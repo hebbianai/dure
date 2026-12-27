@@ -13,10 +13,22 @@ afterEach(() => {
 });
 
 describe("TerminalPage", () => {
-	it("shows only settings backed by the structured terminal", () => {
+	it("shows text, file and editor settings alongside the structured terminal controls", () => {
 		render(<TerminalPage />);
 
-		expect(screen.getAllByRole("switch")).toHaveLength(2);
+		expect(
+			screen.getByText(t("settings.appearance.fontFamily.title")),
+		).toBeTruthy();
+		for (const title of [
+			"settings.appearance.showGitIgnored.title",
+			"settings.general.autoSaveFiles.title",
+		]) {
+			expect(screen.getByRole("switch", { name: t(title) })).toBeTruthy();
+		}
+		const section = screen
+			.getByText(t("settings.terminal.section.interaction"))
+			.closest("section");
+		expect(section?.querySelectorAll('[role="switch"]')).toHaveLength(2);
 		expect(
 			screen.getByRole("switch", {
 				name: t("settings.terminal.copyOnSelect.title"),

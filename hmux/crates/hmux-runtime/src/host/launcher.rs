@@ -35,7 +35,7 @@ type Result<T> = std::result::Result<T, DynError>;
 
 pub(crate) const INTERNAL_HOST_SUBCOMMAND: &str = "internal-hmux-host";
 pub(crate) const HOST_PACKET_SCHEMA: &str = "hmux-runtime-host-v1";
-pub(crate) const READY_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const READY_TIMEOUT: Duration = hmux_client::HOST_START_TIMEOUT;
 pub(crate) const READY_POLL: Duration = Duration::from_millis(25);
 const READY_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(500);
 #[cfg(debug_assertions)]
@@ -107,6 +107,8 @@ pub(crate) struct HostLaunchPacket {
     pub(crate) discovery_root: PathBuf,
     pub(crate) provider_program: PathBuf,
     pub(crate) provider_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) private_input: Option<hmux_runtime_contract::PrivateLaunchInput>,
     pub(crate) provider_cwd: PathBuf,
     pub(crate) workspace_id: String,
     pub(crate) session_id: String,
@@ -436,22 +438,18 @@ fn spawn_target_transport_is_ready(
         .with_optional_capabilities(&[SESSION_RETIREMENT_ADMIN_CAPABILITY])
         .with_handshake_completion_timeout(READY_HANDSHAKE_TIMEOUT)
         .with_handshake_deadline(deadline);
-    #[cfg(feature = "terminal-state-stream")]
     let options = options
         .with_terminal_viewport_projection()
         .with_terminal_viewport_wheel()
         .with_terminal_viewport_multipart();
     // Readiness is the retirement capability, not a viewport. A Host that
     // cannot seed its viewport is still ready.
-    #[cfg(feature = "terminal-state-stream")]
     let connected = match session.connect_with_options(options.clone()) {
         Err(error) if error.is_terminal_viewport_seed_refusal() => {
             session.connect_with_options(options.without_terminal_viewport_projection())
         }
         result => result,
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let connected = session.connect_with_options(options);
     let Ok(connection) = connected else {
         return false;
     };

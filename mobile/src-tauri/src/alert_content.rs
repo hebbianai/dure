@@ -6,8 +6,13 @@
 //! extension (`NotificationService.m`) hands each delivered alert to
 //! [`dure_alert_text`], which asks that computer over the same pinned
 //! channel the screen uses. Its catalog names the agent, its project and its
-//! pending approval, and its transcript carries a finished turn's answer.
+//! pending approval or question, and its transcript carries a finished turn's answer.
+//! For an agent in a Chat, both come from the newest page of its timeline.
 //! Anything missing, refused or late keeps the alert as the relay sent it.
+//!
+//! A message from a command on a server names its computer and its notice,
+//! and no agent. Nothing lists a command, so that alert asks the computer for
+//! the notice alone ([`command_alert`]).
 //!
 //! An alert offers Allow once only when it shows the whole request. The relay
 //! sends every approval alert with Deny alone. This module moves one to the
@@ -17,17 +22,21 @@
 //! an action is pressed.
 
 use crate::{
-    alert_line::{first_line, notice_body, request_line, whole_request},
+    alert_line::{first_line, notice_body, request_line, tool_request, whole_request},
     hub_store,
     push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
+    agent_chat::{
+        AgentChatItem, AgentChatPendingKind, AgentChatRole, AgentChatStatus, AgentChatTimeline,
+        AgentChatTimelineOutcome,
+    },
     hello::HubRequest,
     notice::{HubNoticeAnswer, NoticeStatus},
     push::{
-        PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY,
-        PUSH_WHOLE_APPROVAL_CATEGORY,
+        PushAlertContext, PushApproval, PushId, PushKind, PUSH_APPROVAL_CATEGORY,
+        PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
     },
 };
 use serde::Serialize;
@@ -45,9 +54,13 @@ pub struct AlertText {
     pub subtitle: Option<String>,
     pub body: String,
     /// The category whose actions this text allows, for an alert about an
-    /// approval. Any other alert keeps its own.
+    /// approval or a message. Any other alert keeps its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<&'static str>,
+    /// The conversation a message is in: the system puts its alerts in one
+    /// stack, the newest on top with how many more there are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// The category of an alert with no actions: the system knows none by it.
@@ -63,9 +76,16 @@ const ANSWER_BUDGET: Duration = Duration::from_secs(12);
 /// an older relay, alerts kept generic, an unknown computer or agent, or a
 /// computer that did not answer.
 pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
-    let started = Instant::now();
+    read_before(payload, root, Instant::now() + ANSWER_BUDGET)
+}
+
+fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertText> {
     let context = PushAlertContext::from_payload(payload);
-    let (hub, session, kind) = context.subject()?;
+    let command = command_notice(&context);
+    let hub = match command {
+        Some((hub, _)) => hub,
+        None => context.subject()?.0,
+    };
     let generic = generic_body(payload)?;
     // A mirror never written by this version counts as generic, so a phone
     // that has not opened the app since the update shows nothing new.
@@ -78,26 +98,151 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .hubs
         .into_iter()
         .find(|entry| entry.id == hub)?;
+    if let Some((_, notice)) = command {
+        let answer = ask_notice(&entry, notice.as_str(), deadline)?;
+        return command_alert(answer, &actions);
+    }
+    let (_, session, kind) = context.subject()?;
     let probe = crate::connect_to(&entry).ok()?;
     let row = probe
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
     if kind == PushKind::Message {
-        let deadline = started + ANSWER_BUDGET;
-        let (subtitle, body) = message_said(&context, generic, actions.via(), |notice| {
+        let said = message_said(&context, &actions, |notice| {
             ask_notice(&entry, notice, deadline)
         });
-        return alert_saying(&probe, row, None, subtitle, body);
+        return message_alert(&probe, row, &context, generic, said);
     }
     let detail = match kind {
+        // An alert of a terminal's request or turn, whose agent moved to a
+        // Chat meanwhile, is not about what stands in the Chat now.
+        PushKind::Approval | PushKind::Input | PushKind::Done
+            if row.agent_chat && context.approval.is_none() && context.reply.is_none() =>
+        {
+            chat_detail(&entry, row, kind, deadline)
+        }
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
-        PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
+        PushKind::Done if row.conversation && Instant::now() < deadline => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
-        PushKind::Done | PushKind::Input | PushKind::Message => None,
+        PushKind::Failure => {
+            return alert_saying(&probe, row, None, None, first_line(&actions.turn_failed)?);
+        }
+        PushKind::Input => question_line(row),
+        PushKind::Done | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
+}
+
+/// Read only the newest page, with what remains of the alert's time after
+/// the catalog. Keep the deadline on the stream through the last byte.
+fn chat_detail(
+    entry: &hub_store::HubEntry,
+    row: &HubProbeSession,
+    kind: PushKind,
+    deadline: Instant,
+) -> Option<String> {
+    let relay = entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref());
+    let left = deadline.checked_duration_since(Instant::now())?;
+    let mut stream = crate::hub_client::dial_within(relay, &entry.fingerprint, left).ok()?;
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: row.box_id.clone(),
+        agent_id: row.session.session_id.clone(),
+        before: None,
+        limit: Some(8),
+    };
+    let answer =
+        crate::hub_conversation::agent_chat_timeline_on_stream(&mut stream, &entry.token, request)
+            .ok()?;
+    if answer.outcome != AgentChatTimelineOutcome::Timeline || Instant::now() >= deadline {
+        return None;
+    }
+    let page = answer.timeline?;
+    if page.provider_id != row.session.provider_id {
+        return None;
+    }
+    // If the catalog already saw a different state, the timeline may
+    // describe a later turn that finished between the two reads.
+    let state = row
+        .presentation
+        .as_ref()
+        .and_then(|p| p.display_state.as_deref());
+    match (kind, state) {
+        (PushKind::Done, None | Some("waiting" | "exited")) => chat_answer(&page),
+        (PushKind::Approval, None | Some("blocked")) | (PushKind::Input, None | Some("input")) => {
+            chat_request(&page, kind)
+        }
+        _ => None,
+    }
+}
+
+/// The push names no Chat request. Only one current wait of the right
+/// kind can speak for it. A request whole only beside a file list cannot
+/// be shown on one line.
+fn chat_request(page: &AgentChatTimeline, kind: PushKind) -> Option<String> {
+    let [pending] = page.pending.as_slice() else {
+        return None;
+    };
+    match &pending.kind {
+        AgentChatPendingKind::Permission {
+            tool_name,
+            display_name,
+            summary,
+            whole,
+            allow_scope,
+            ..
+        } if kind == PushKind::Approval
+            && matches!(allow_scope.as_deref(), None | Some("once" | "turn")) =>
+        {
+            let name = tool_name
+                .iter()
+                .chain(display_name)
+                .map(|name| name.trim())
+                .find(|name| !name.is_empty());
+            let (line, whole) = tool_request(name, summary.as_deref(), *whole)?;
+            whole.then_some(line)
+        }
+        AgentChatPendingKind::Question { questions } if kind == PushKind::Input => {
+            first_line(&questions.first()?.question)
+        }
+        _ => None,
+    }
+}
+
+/// A done alert has no turn id. Only a message that ends the page can be the
+/// answer: anything after it, a tool row too, is newer work.
+fn chat_answer(page: &AgentChatTimeline) -> Option<String> {
+    if page.turn.is_some()
+        || page.live_text.is_some()
+        || page.latest_failure.is_some()
+        || !page.queued.is_empty()
+        || !page.pending.is_empty()
+    {
+        return None;
+    }
+    for item in page.items.iter().rev() {
+        match item {
+            AgentChatItem::Message {
+                role: AgentChatRole::Agent,
+                text,
+                notice: None,
+                held: false,
+                ..
+            } => return answer_line(text),
+            AgentChatItem::ConversationSummary { .. }
+            | AgentChatItem::SkippedHooks { .. }
+            | AgentChatItem::Status {
+                state: AgentChatStatus::SessionExited,
+                ..
+            } => continue,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The notice `notice` as the computer that keeps it answers, asked by its
@@ -112,31 +257,123 @@ fn ask_notice(
         .relay_endpoint
         .as_deref()
         .zip(entry.server_id.as_deref());
-    crate::hub_client::read_notice(
-        &entry.endpoint,
-        relay,
-        &entry.fingerprint,
-        &entry.token,
-        notice,
-        deadline,
-    )
-    .ok()
+    crate::hub_client::read_notice(relay, &entry.fingerprint, &entry.token, notice, deadline).ok()
 }
 
-/// The subtitle and body of a message alert: the words of the notice it
-/// names, as `ask` gets them by that exact id, or the relay's sentence.
+/// The computer and the notice of a message that names no agent: a command
+/// on a server sent it, and that computer relayed it (#1297).
+fn command_notice(context: &PushAlertContext) -> Option<(&str, &PushId)> {
+    if context.kind != Some(PushKind::Message) || context.session.is_some() {
+        return None;
+    }
+    context.hub.as_deref().zip(context.notice.as_ref())
+}
+
+/// The alert of a message from a command on a server: the line that says so
+/// and names the server, over the notice's words, with nothing to press and
+/// no agent to open. None keeps the relay's sentence: the notice is gone, is
+/// an agent's, names no server, has no words left to show, or the mirror has
+/// no line to put the server's name in.
+fn command_alert(answer: HubNoticeAnswer, actions: &AlertActions) -> Option<AlertText> {
+    let NoticeStatus::Found {
+        text,
+        server: Some(server),
+        key: None,
+    } = answer.status
+    else {
+        return None;
+    };
+    let line = actions.server_command_title();
+    if !line.contains(SERVER_SLOT) {
+        return None;
+    }
+    Some(AlertText {
+        title: line.replacen(SERVER_SLOT, &first_line(&server)?, 1),
+        subtitle: None,
+        body: notice_body(&text)?,
+        category: None,
+        thread: None,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MessageText {
+    group_title: Option<String>,
+    subtitle: Option<String>,
+    body: String,
+}
+
+/// The text of a message alert: the words of the notice it
+/// names, as `ask` gets them by that exact id. None keeps the relay's sentence.
 fn message_said(
     context: &PushAlertContext,
-    generic: String,
-    via: &str,
+    actions: &AlertActions,
     ask: impl FnOnce(&str) -> Option<HubNoticeAnswer>,
-) -> (Option<String>, String) {
-    context
-        .notice
-        .as_ref()
-        .zip(context.session.as_ref())
-        .and_then(|(notice, session)| shown_notice(ask(notice.as_str())?, via, session.as_str()))
-        .unwrap_or((None, generic))
+) -> Option<MessageText> {
+    let (notice, session) = context.notice.as_ref().zip(context.session.as_ref())?;
+    let mut answer = ask(notice.as_str())?;
+    let group_title = if context.opens_work() {
+        split_group_title(&mut answer, actions)
+    } else {
+        None
+    };
+    let (subtitle, body) = shown_notice(answer, actions, session.as_str())?;
+    Some(MessageText {
+        group_title,
+        subtitle,
+        body,
+    })
+}
+
+/// Move the first sentence into the title only when the computer's count
+/// agrees with its exact words. Otherwise show the complete original text.
+fn split_group_title(answer: &mut HubNoticeAnswer, actions: &AlertActions) -> Option<String> {
+    let count = answer.limit_count?;
+    let NoticeStatus::Found { text, .. } = &mut answer.status else {
+        return None;
+    };
+    let rest = dure_hub_protocol::notice::group_detail(text, count)?;
+    let title = actions
+        .stopped_agents
+        .replace("{count}", &count.to_string());
+    if title == actions.stopped_agents {
+        return None;
+    }
+    let title = first_line(&title)?;
+    *text = rest.to_owned();
+    Some(title)
+}
+
+/// The alert of a message: its words, or the relay's sentence. One that shows
+/// its words takes a typed answer where the computer keeps the conversation.
+fn message_alert(
+    probe: &HubProbe,
+    row: &HubProbeSession,
+    context: &PushAlertContext,
+    generic: String,
+    said: Option<MessageText>,
+) -> Option<AlertText> {
+    if context.opens_work() {
+        let words = said?;
+        return match words.group_title {
+            Some(title) => Some(AlertText {
+                title,
+                subtitle: words.subtitle,
+                body: words.body,
+                category: None,
+                thread: None,
+            }),
+            None => alert_saying(probe, row, None, words.subtitle, words.body),
+        };
+    }
+    let talk = context.message().filter(|_| probe.personal);
+    let category = said.as_ref().and(talk).map(|_| PUSH_REPLY_CATEGORY);
+    let (subtitle, body) = said.map_or((None, generic), |words| (words.subtitle, words.body));
+    Some(AlertText {
+        category,
+        thread: talk.map(|(conversation, _)| conversation.to_string()),
+        ..alert_saying(probe, row, None, subtitle, body)?
+    })
 }
 
 /// What an alert about the agent `session` says for a notice the computer
@@ -146,7 +383,7 @@ fn message_said(
 /// show, or names a server the mirror cannot say.
 fn shown_notice(
     answer: HubNoticeAnswer,
-    via: &str,
+    actions: &AlertActions,
     session: &str,
 ) -> Option<(Option<String>, String)> {
     let NoticeStatus::Found { text, server, key } = answer.status else {
@@ -156,7 +393,9 @@ fn shown_notice(
     if key.as_deref() != Some(session) {
         return None;
     }
-    let body = notice_body(&text)?;
+    let summary = answer.summary_count.and_then(|n| actions.notice_summary(n));
+    let body = notice_body(summary.as_deref().unwrap_or(&text))?;
+    let via = actions.via();
     let subtitle = match server {
         None => None,
         // A relayed notice never reads as this computer's.
@@ -168,7 +407,7 @@ fn shown_notice(
     Some((subtitle, body))
 }
 
-/// Where the mirror's "via" line takes the server's name.
+/// Where a line of the mirror takes the server's name.
 const SERVER_SLOT: &str = "{server}";
 
 /// The relay's text, which says what happened in the phone's language.
@@ -231,6 +470,7 @@ fn alert_saying(
         subtitle,
         body,
         category,
+        thread: None,
     })
 }
 
@@ -270,6 +510,15 @@ fn approval_detail(
     } else {
         format!("{line}\n{more}")
     })
+}
+
+/// The first line of the question the computer last read the agent waiting on,
+/// at most half a minute ago. The alert does not name the one that raised it,
+/// and has no answer to give, so a late alert says the current one. None when it waits on no question, or its computer
+/// does not carry it: the alert then keeps the relay's sentence.
+fn question_line(row: &HubProbeSession) -> Option<String> {
+    let question = row.presentation.as_ref()?.question.as_ref()?;
+    first_line(&question.request.questions.first()?.question)
 }
 
 /// The agent's last answer, as home's finished card reads it: the
@@ -356,10 +605,12 @@ pub unsafe extern "C" fn dure_alert_text_free(text: *mut std::ffi::c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::agent_chat::{self, AgentChatRefusal, HubAgentChatTimelineResult};
     use dure_hub_protocol::catalog::{
         HubCatalog, HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
         HUB_CATALOG_VERSION,
     };
+    use serde_json::{json, Value};
 
     fn entry(
         session: &str,
@@ -385,6 +636,7 @@ mod tests {
             conversation: true,
             background_work: false,
             approval_answer: true,
+            question_answer: true,
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,
@@ -402,6 +654,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: entries,
             unreachable: Vec::new(),
             layout: None,
@@ -409,6 +662,10 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -466,6 +723,7 @@ mod tests {
                 subtitle: Some("An agent is waiting for your approval.".into()),
                 body: "Bash: npm test".into(),
                 category: None,
+                thread: None,
             })
         );
         // A newer approval than the alerted one is not what its actions answer.
@@ -552,6 +810,7 @@ mod tests {
             subtitle: None,
             body: "Bash: npm test".into(),
             category,
+            thread: None,
         };
         assert_eq!(
             serde_json::to_value(text(Some(PUSH_WHOLE_APPROVAL_CATEGORY))).unwrap(),
@@ -611,13 +870,35 @@ mod tests {
         HubNoticeAnswer::found(text.into(), server.map(str::to_string), "managed_1".into())
     }
 
+    fn message_actions(via: &str) -> AlertActions {
+        serde_json::from_value(serde_json::json!({
+            "ownerCheck": false, "details": true, "approve": "Allow once", "deny": "Deny",
+            "failed": "Failed", "reply": "Reply", "send": "Send", "placeholder": "Message",
+            "replyFailed": "Failed", "via": via, "summaryOne": "작업에 새 메시지 1개",
+            "summaryMany": "작업에 새 메시지 {count}개"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_summary_uses_the_phones_language_and_checks_the_sender() {
+        let actions = message_actions("");
+        let mut answer = found("2 new messages in Work", None);
+        answer.summary_count = Some(2);
+        assert_eq!(shown_notice(answer.clone(), &actions, "other"), None);
+        assert_eq!(
+            shown_notice(answer, &actions, "managed_1"),
+            Some((None, "작업에 새 메시지 2개".into()))
+        );
+    }
+
     /// A notice the computer found says its words under the agent's name, and
     /// one relayed from a server names it only in the fixed "via" line, never
     /// in the title (the leads' decisions on #1246).
     #[test]
     fn a_notice_says_its_words_and_a_relayed_one_names_its_server_beneath() {
         let via = "via {server}";
-        let shown = |answer, via| shown_notice(answer, via, "managed_1");
+        let shown = |answer, via| shown_notice(answer, &message_actions(via), "managed_1");
         assert_eq!(
             shown(found("Tests pass.\n\nShip it?", None), via),
             Some((None, "Tests pass.\n\nShip it?".into()))
@@ -635,6 +916,8 @@ mod tests {
         // not say whose it is: the relay's sentence.
         let unnamed = HubNoticeAnswer {
             hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
             status: NoticeStatus::Found {
                 text: "Tests pass.".into(),
                 server: None,
@@ -671,8 +954,79 @@ mod tests {
                 subtitle: Some("via Build box".into()),
                 body: "Tests pass.".into(),
                 category: None,
+                thread: None,
             })
         );
+    }
+
+    /// The mirror with `title` as the line that titles a message from a
+    /// command on a server, or one from before that line.
+    fn command_actions(title: Option<&str>) -> AlertActions {
+        let mut mirror = serde_json::json!({
+            "ownerCheck": false, "details": true, "approve": "Allow once", "deny": "Deny",
+            "failed": "Failed", "reply": "Reply", "send": "Send", "placeholder": "Message",
+            "replyFailed": "Failed", "via": "via {server}",
+        });
+        if let Some(title) = title {
+            mirror["serverCommandTitle"] = title.into();
+        }
+        serde_json::from_value(mirror).unwrap()
+    }
+
+    /// A message from a command on a server is titled with the fixed line
+    /// that says so and names the server, over its words, with no subtitle
+    /// and nothing to press (the leads' decisions on #1297). Any miss keeps
+    /// the relay's sentence: the words are never shown under the bare name,
+    /// or under none.
+    #[test]
+    fn a_server_commands_message_is_titled_with_the_command_and_its_server() {
+        let words = "Tests pass.\n\nShip it?";
+        let said = || HubNoticeAnswer::from_server_command(words.into(), "build box".into());
+        for (line, title) in [
+            ("Command on {server}", "Command on build box"),
+            ("{server}의 명령", "build box의 명령"),
+        ] {
+            assert_eq!(
+                command_alert(said(), &command_actions(Some(line))),
+                Some(AlertText {
+                    title: title.into(),
+                    subtitle: None,
+                    body: words.into(),
+                    category: None,
+                    thread: None,
+                })
+            );
+        }
+        // A mirror from before the line, an empty line, and a line with
+        // nowhere to put the name.
+        for line in [None, Some(""), Some("Command on a server")] {
+            assert_eq!(
+                command_alert(said(), &command_actions(line)),
+                None,
+                "{line:?}"
+            );
+        }
+        // Gone, an agent's notice, one that names neither a sender nor a
+        // server, and one with no words left to show.
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
+        let actions = command_actions(Some("Command on {server}"));
+        for answer in [
+            HubNoticeAnswer::gone(),
+            found("Tests pass.", Some("build box")),
+            unnamed,
+            HubNoticeAnswer::from_server_command("\u{200B}".into(), "build box".into()),
+        ] {
+            assert_eq!(command_alert(answer, &actions), None);
+        }
     }
 
     /// A message alert asks for exactly the notice it names, and keeps the
@@ -688,37 +1042,130 @@ mod tests {
                 .as_bytes(),
             )
         };
-        let generic = || "An agent sent you a message.".to_string();
         let asked = std::cell::RefCell::new(Vec::new());
         let ask = |id: &str| {
             asked.borrow_mut().push(id.to_string());
             Some(found("Tests pass.", None))
         };
         assert_eq!(
-            message_said(
-                &context(r#","notice":"n.7f3a""#),
-                generic(),
-                "via {server}",
-                ask
-            ),
-            (None, "Tests pass.".into())
+            message_said(&context(r#","notice":"n.7f3a""#), &message_actions(""), ask),
+            Some(MessageText {
+                group_title: None,
+                subtitle: None,
+                body: "Tests pass.".into()
+            })
         );
         assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
         assert_eq!(
-            message_said(&context(""), generic(), "via {server}", |_| {
+            message_said(&context(""), &message_actions(""), |_| {
                 panic!("no notice to ask for")
             }),
-            (None, generic())
+            None
         );
         assert_eq!(
             message_said(
                 &context(r#","notice":"n.7f3a""#),
-                generic(),
-                "via {server}",
+                &message_actions(""),
                 |_| None
             ),
-            (None, generic())
+            None
         );
+    }
+
+    /// A message kept in a conversation joins that conversation's alerts, and
+    /// takes a typed answer once its words are shown, where the computer still
+    /// keeps it. Any other message is an alert of its own, with no action.
+    #[test]
+    fn a_kept_messages_alert_takes_an_answer_beside_its_words() {
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub certificate");
+        let alert = |personal: bool, notice: &str, said: Option<&str>| {
+            let presentation = SessionPresentation::default();
+            let mut probe = probe(vec![entry(
+                "managed_1",
+                Some("Fix the login"),
+                presentation,
+            )]);
+            probe.personal = personal;
+            let payload = format!(
+                r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"message","hub":"{hub}","notice":"{notice}"}}}}"#
+            );
+            let context = PushAlertContext::from_payload(payload.as_bytes());
+            let generic = "An agent sent you a message.".to_string();
+            let said = said.map(|words| MessageText {
+                group_title: None,
+                subtitle: None,
+                body: words.to_string(),
+            });
+            let text = message_alert(&probe, &probe.sessions[0], &context, generic, said).unwrap();
+            assert_eq!(text.title, "Fix the login");
+            (text.body, text.category, text.thread)
+        };
+        let (words, generic) = ("A or B?", "An agent sent you a message.");
+        let thread = || Some("cnv-0b".to_string());
+        for (personal, notice, said, shown) in [
+            (
+                true,
+                "cnv-0b:7",
+                Some(words),
+                (words, Some("dure.reply"), thread()),
+            ),
+            (true, "cnv-0b:7", None, (generic, None, thread())),
+            (true, "n.7f3a", Some(words), (words, None, None)),
+            (false, "cnv-0b:7", Some(words), (words, None, None)),
+        ] {
+            let (body, category, thread) = alert(personal, notice, said);
+            assert_eq!(
+                (body.as_str(), category, thread),
+                shown,
+                "{notice} {personal}"
+            );
+        }
+    }
+
+    /// A secret card keeps its place and answers Gone on the notice read.
+    /// An ordinary message in the same conversation still takes a reply.
+    #[test]
+    fn secret_alert_opens_the_conversation_without_offering_reply() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let mut probe = probe(vec![entry(
+            "managed_1",
+            Some("Fix the login"),
+            presentation,
+        )]);
+        probe.personal = true;
+        let generic = "An agent sent you a message.";
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "message", "notice": "cnv-0b:7", "hub": hub },
+        }))
+        .unwrap();
+        let context = PushAlertContext::from_payload(&payload);
+        for (answer, body, category) in [
+            (HubNoticeAnswer::gone(), generic, None),
+            (found("A or B?", None), "A or B?", Some(PUSH_REPLY_CATEGORY)),
+        ] {
+            let said = message_said(&context, &message_actions(""), |id| {
+                assert_eq!(id, "cnv-0b:7");
+                let frame = dure_hub_protocol::notice::encode(&answer).unwrap();
+                Some(dure_hub_protocol::notice::read(&mut frame.as_slice()).unwrap())
+            });
+            let sentence = generic_body(&payload).unwrap();
+            assert_eq!(
+                message_alert(&probe, &probe.sessions[0], &context, sentence, said),
+                Some(AlertText {
+                    title: "Fix the login · dure".into(),
+                    subtitle: None,
+                    body: body.into(),
+                    category,
+                    thread: Some("cnv-0b".into()),
+                })
+            );
+        }
+        crate::push::tests::assert_opens_conversation(&payload, &hub, "cnv-0b");
     }
 
     #[test]
@@ -742,6 +1189,7 @@ mod tests {
                 subtitle: None,
                 body: "An agent finished its turn.".into(),
                 category: None,
+                thread: None,
             })
         );
         assert_eq!(approval_detail(&probe.sessions[0], None, MORE), None);
@@ -829,14 +1277,29 @@ mod tests {
         files
     }
 
-    /// A computer behind a relay on one port, for an alert's two connections:
-    /// the session list that names the agent, then the notice. Its thread
-    /// returns what each connection asked.
+    /// A computer behind a relay on one port, for an alert's `connections`:
+    /// the session list that names the agent, then a message's notice. Its
+    /// thread returns what each connection asked.
     fn computer_behind_a_relay(
-        catalog: HubCatalog,
+        catalog: serde_json::Value,
         notice: HubNoticeAnswer,
+        connections: usize,
     ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
-        use dure_hub_protocol::{catalog as wire, frame, hello, notice as said, relay};
+        serve(catalog, connections, move |request| match request {
+            HubRequest::NoticeV1 { notice: id } => (
+                format!("notice {id}"),
+                dure_hub_protocol::notice::encode(&notice).unwrap(),
+            ),
+            _ => ("other".into(), Vec::new()),
+        })
+    }
+
+    fn serve(
+        catalog: Value,
+        connections: usize,
+        answer: impl Fn(HubRequest) -> (String, Vec<u8>) + Send + 'static,
+    ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
+        use dure_hub_protocol::{frame, hello, relay};
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         use std::io::Write as _;
         let certified = rcgen::generate_simple_self_signed(vec!["hub.invalid".into()]).unwrap();
@@ -859,7 +1322,7 @@ mod tests {
         let relay_endpoint = listener.local_addr().unwrap().to_string();
         let served = std::thread::spawn(move || {
             let mut asked = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..connections {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _: relay::RelayHello =
                     frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).unwrap();
@@ -874,13 +1337,14 @@ mod tests {
                 match greeting.request {
                     HubRequest::Catalog => {
                         asked.push("catalog".to_string());
-                        tls.write_all(&wire::encode(&catalog).unwrap()).unwrap();
+                        let list = frame::encode(&catalog, frame::MAX_CATALOG_BYTES);
+                        tls.write_all(&list.unwrap()).unwrap();
                     }
-                    HubRequest::NoticeV1 { notice: id } => {
-                        asked.push(format!("notice {id}"));
-                        tls.write_all(&said::encode(&notice).unwrap()).unwrap();
+                    request => {
+                        let (name, bytes) = answer(request);
+                        asked.push(name);
+                        tls.write_all(&bytes).unwrap();
                     }
-                    _ => asked.push("other".to_string()),
                 }
                 tls.flush().unwrap();
             }
@@ -889,35 +1353,12 @@ mod tests {
         (relay_endpoint, fingerprint, served)
     }
 
-    /// The extension writes nothing while it reads a notice: not the words,
-    /// nor anything else, in the shared folder it reads its configuration
-    /// from (the Dure lead's condition on #2160).
-    #[test]
-    fn reading_a_notice_for_an_alert_leaves_the_shared_folder_as_it_was() {
-        let presentation = SessionPresentation {
-            project_name: Some("dure".into()),
-            ..SessionPresentation::default()
-        };
-        let catalog = HubCatalog {
-            boxes: Vec::new(),
-            held_hosts: false,
-            hub_catalog_version: HUB_CATALOG_VERSION,
-            sessions: vec![entry("managed_1", Some("Fix the login"), presentation)],
-            unreachable: Vec::new(),
-            layout: None,
-            push_registration: None,
-            chat_sessions: Vec::new(),
-            ssh_key_asks: Vec::new(),
-            ssh_key_answer: false,
-        };
-        let canary = "canary-9e1b: tests pass.";
-        let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(
-            catalog,
-            HubNoticeAnswer::found(canary.into(), None, "managed_1".into()),
-        );
-        let root = tempfile::tempdir().unwrap();
+    /// The phone's configuration in `root`, paired with the computer behind
+    /// `relay_endpoint`, whose alerts say what an agent asks or said where
+    /// `details` are on.
+    fn paired_with(root: &Path, relay_endpoint: &str, fingerprint: &str, details: bool) {
         std::fs::write(
-            root.path().join(hub_store::HUB_STORE_FILE),
+            root.join(hub_store::HUB_STORE_FILE),
             serde_json::to_vec(&serde_json::json!({
                 "version": hub_store::HUB_STORE_VERSION,
                 "hubs": [{
@@ -934,10 +1375,10 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            AlertActions::path_in(root.path()),
+            AlertActions::path_in(root),
             serde_json::to_vec(&serde_json::json!({
                 "ownerCheck": false,
-                "details": true,
+                "details": details,
                 "approve": "Allow once",
                 "deny": "Deny",
                 "failed": "Dure could not answer that approval.",
@@ -946,10 +1387,612 @@ mod tests {
                 "placeholder": "Message the agent",
                 "replyFailed": "Dure could not send that reply.",
                 "via": "via {server}",
+                "serverCommandTitle": "Command on {server}",
             }))
             .unwrap(),
         )
         .unwrap();
+    }
+
+    fn timeline(mut page: Value) -> Vec<u8> {
+        page["provider_id"] = "codex".into();
+        page["latest"] = 9.into();
+        let result = HubAgentChatTimelineResult::timeline(serde_json::from_value(page).unwrap());
+        agent_chat::encode_timeline(&result).unwrap()
+    }
+
+    fn chat_alert(kind: &str, answer: Vec<u8>, expected: Option<&str>) {
+        check_chat(kind, answer, expected, Duration::ZERO, None);
+    }
+
+    fn chat_catalog(state: &str) -> Value {
+        json!({
+            "hub_catalog_version": HUB_CATALOG_VERSION, "sessions": [], "unreachable": [],
+            "chat_sessions": [{
+                "agent_id": "agent-1", "provider_id": "codex", "display_title": "Fix the login",
+                "box_id": "this-laptop", "box_label": "Laptop",
+                "presentation": { "projectName": "dure", "displayState": state },
+            }],
+        })
+    }
+
+    fn check_chat(
+        kind: &str,
+        answer: Vec<u8>,
+        expected: Option<&str>,
+        delay: Duration,
+        catalog_state: Option<&str>,
+    ) {
+        let (state, generic) = match kind {
+            "approval" => ("blocked", "An agent is waiting for your approval."),
+            "input" => ("input", ANSWER_WANTED),
+            "done" => ("waiting", "An agent finished its turn."),
+            _ => unreachable!(),
+        };
+        let catalog = chat_catalog(catalog_state.unwrap_or(state));
+        let (send, asked) = std::sync::mpsc::channel();
+        let (relay, hub, served) = serve(catalog, 2, move |request| {
+            send.send(request).unwrap();
+            std::thread::sleep(delay);
+            ("timeline".into(), answer.clone())
+        });
+        let payload = serde_json::to_vec(&json!({
+            "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+            "dure": { "session": "agent-1", "kind": kind, "hub": hub },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay, &hub, false);
+        assert_eq!(read(&payload, root.path()), None);
+        paired_with(root.path(), &relay, &hub, true);
+        let before = snapshot(root.path());
+        let started = Instant::now();
+        let text = if delay.is_zero() {
+            read(&payload, root.path())
+        } else {
+            read_before(&payload, root.path(), started + Duration::from_secs(3))
+        }
+        .expect("a named Chat agent");
+        if !delay.is_zero() {
+            assert!(started.elapsed() < delay, "waited for a late answer");
+        }
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!((text.category, text.thread), (None, None));
+        assert_eq!(text.body, expected.unwrap_or(generic));
+        assert_eq!(text.subtitle.as_deref(), expected.map(|_| generic));
+        assert_eq!(snapshot(root.path()), before);
+        let HubRequest::AgentChatTimelineV1 {
+            box_id,
+            agent_id,
+            before: None,
+            limit: Some(1..=8),
+        } = asked.try_recv().expect("one bounded timeline read")
+        else {
+            panic!("expected the newest page of the Chat timeline");
+        };
+        assert_eq!(
+            (box_id.as_str(), agent_id.as_str()),
+            ("this-laptop", "agent-1")
+        );
+        assert_eq!(served.join().unwrap(), ["catalog", "timeline"]);
+    }
+
+    fn permission(mut fields: Value) -> Vec<u8> {
+        fields["kind"] = "permission".into();
+        fields["request_id"] = "ask-1".into();
+        timeline(json!({ "pending": [fields] }))
+    }
+
+    #[test]
+    fn chat_approval_uses_the_tool_then_its_display_name() {
+        for (tool, shown) in [("Bash", "Bash: npm test"), ("", "Run: npm test")] {
+            let request = permission(json!({
+                "tool_name": tool, "display_name": "Run", "summary": "npm test", "whole": true,
+            }));
+            chat_alert("approval", request, Some(shown));
+        }
+    }
+
+    #[test]
+    fn chat_command_without_a_tool_name_shows_the_command() {
+        chat_alert(
+            "approval",
+            permission(json!({
+                "summary": "cargo test", "whole": true,
+            })),
+            Some("cargo test"),
+        );
+    }
+
+    #[test]
+    fn chat_file_request_shows_the_whole_summary_only() {
+        let request = permission(json!({
+            "tool_name": "Edit", "summary": "src/login.ts", "whole": true,
+            "files": [{ "path": "src/login.ts", "change": "update" }],
+        }));
+        chat_alert("approval", request, Some("Edit: src/login.ts"));
+        let outside = permission(json!({
+            "summary": "[]", "whole_with_files": true,
+            "files": [{ "path": "/outside", "change": "add", "outside_workspace": true }],
+        }));
+        chat_alert("approval", outside, None);
+    }
+
+    #[test]
+    fn chat_incomplete_or_changed_request_keeps_the_sentence() {
+        for fields in [
+            json!({"tool_name": "Write", "summary": "file", "whole": false}),
+            json!({"tool_name": "Bash", "summary": "ls"}),
+            json!({"tool_name": "Bash", "whole": true}),
+            json!({"summary": "ls\nwhoami", "whole": true}),
+            json!({"summary": "ls\u{200b} -l", "whole": true}),
+            json!({"summary": "x".repeat(281), "whole": true}),
+        ] {
+            chat_alert("approval", permission(fields), None);
+        }
+    }
+
+    #[test]
+    fn chat_question_says_its_first_line_only_for_input() {
+        let page = timeline(json!({"pending": [{
+            "request_id": "ask-2", "kind": "question",
+            "questions": [{"id": "db", "question": "Which\u{200b} database?\nPick one."}],
+        }]}));
+        chat_alert("input", page.clone(), Some("Which database?"));
+        chat_alert("approval", page, None);
+    }
+
+    /// The agent moved from its terminal to a Chat before the alert was read.
+    /// The Chat isn't even asked: what stands there is something else.
+    #[test]
+    fn chat_never_speaks_for_a_terminal_request_or_turn() {
+        for (kind, state, field, value) in [
+            (
+                "approval",
+                "blocked",
+                "approval",
+                json!({ "terminalEpoch": "7", "attentionId": "attention-3" }),
+            ),
+            ("done", "waiting", "reply", json!({ "terminalEpoch": "7" })),
+        ] {
+            let (relay, hub, served) =
+                serve(chat_catalog(state), 1, |_| ("other".into(), Vec::new()));
+            let mut payload = json!({
+                "aps": { "alert": { "title": "Dure", "body": "Generic." }, "mutable-content": 1 },
+                "dure": { "session": "agent-1", "kind": kind, "hub": hub },
+            });
+            payload["dure"][field] = value;
+            let context = PushAlertContext::from_payload(&serde_json::to_vec(&payload).unwrap());
+            assert!(context.approval.is_some() || context.reply.is_some());
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay, &hub, true);
+            let text = read(&serde_json::to_vec(&payload).unwrap(), root.path()).unwrap();
+            assert_eq!((text.body.as_str(), text.subtitle), ("Generic.", None));
+            assert_eq!(served.join().unwrap(), ["catalog"]);
+        }
+    }
+
+    #[test]
+    fn chat_answered_request_keeps_the_sentence() {
+        let page = timeline(json!({"pending": [], "turn": {"turn_id": "turn-1"}}));
+        chat_alert("approval", page.clone(), None);
+        chat_alert("input", page, None);
+    }
+
+    #[test]
+    fn chat_does_not_guess_between_pending_approvals() {
+        let page = timeline(json!({"pending": [
+            {"request_id": "one", "kind": "permission", "summary": "ls", "whole": true},
+            {"request_id": "two", "kind": "permission", "summary": "pwd", "whole": true},
+        ]}));
+        chat_alert("approval", page, None);
+    }
+
+    #[test]
+    fn chat_does_not_show_a_request_the_card_cannot_recognize() {
+        let request = permission(json!({"summary": "pwd", "whole": true, "allow_scope": "week"}));
+        chat_alert("approval", request, None);
+    }
+
+    fn finished(text: &str) -> Value {
+        json!({"items": [
+            {"sequence": 1, "kind": "message", "role": "agent", "text": "An older answer"},
+            {"sequence": 3, "kind": "message", "role": "user", "text": "Fix the login"},
+            {"sequence": 6, "kind": "message", "role": "agent", "text": "Working on it"},
+            {"sequence": 8, "kind": "message", "role": "agent", "text": text},
+        ]})
+    }
+
+    #[test]
+    fn chat_finished_turn_says_the_last_answer() {
+        chat_alert("done", timeline(finished("Fixed.")), Some("Fixed."));
+    }
+
+    #[test]
+    fn chat_finished_answer_survives_a_summary_or_session_exit() {
+        let page = timeline(json!({"items": [
+            {"sequence": 5, "kind": "message", "role": "agent", "text": "Fixed."},
+            {"sequence": 6, "kind": "conversation_summary", "text": "History"},
+            {"sequence": 7, "kind": "status", "state": "session_exited"},
+        ]}));
+        chat_alert("done", page, Some("Fixed."));
+    }
+
+    #[test]
+    fn chat_answer_drops_markdown_controls_and_following_lines() {
+        let page = finished("\n## **Fi\u{202e}xed** \u{0007}the \t `login`\nDetails");
+        chat_alert("done", timeline(page), Some("Fixed the login"));
+    }
+
+    #[test]
+    fn chat_long_answer_is_clipped_at_the_alert_limit() {
+        let page = finished(&"é".repeat(300));
+        chat_alert(
+            "done",
+            timeline(page),
+            Some(&format!("{}…", "é".repeat(279))),
+        );
+    }
+
+    #[test]
+    fn chat_empty_answer_never_reaches_back_to_an_earlier_message() {
+        chat_alert("done", timeline(finished("\n \u{200b}")), None);
+    }
+
+    #[test]
+    fn chat_newer_work_never_shows_the_previous_answer() {
+        for (field, value) in [
+            ("turn", json!({"turn_id": "newer"})),
+            ("live_text", json!("Still typing")),
+            ("queued", json!([{"preview": "Next"}])),
+            (
+                "pending",
+                json!([{"request_id": "new", "kind": "permission"}]),
+            ),
+            ("latest_failure", json!({"sequence": 9})),
+        ] {
+            let mut page = finished("Old.");
+            page[field] = value;
+            chat_alert("done", timeline(page), None);
+        }
+        for mut item in [
+            json!({"kind": "message", "role": "user", "text": "Newer"}),
+            json!({"kind": "tool", "name": "Read", "state": "running"}),
+            json!({"kind": "status", "state": "turn_failed"}),
+            json!({"kind": "status", "state": "turn_canceled"}),
+            json!({"kind": "error", "message": "Do not show"}),
+        ] {
+            let mut page = finished("Old.");
+            item["sequence"] = 9.into();
+            page["items"].as_array_mut().unwrap().push(item);
+            chat_alert("done", timeline(page), None);
+        }
+    }
+
+    #[test]
+    fn chat_done_is_stale_if_the_catalog_already_saw_another_turn_running() {
+        // The new turn finished between the two reads. Its answer is not
+        // the one the alert was about.
+        check_chat(
+            "done",
+            timeline(finished("New answer")),
+            None,
+            Duration::ZERO,
+            Some("working"),
+        );
+    }
+
+    #[test]
+    fn chat_refusal_keeps_the_sentence_even_with_a_timeline() {
+        let mut refused =
+            HubAgentChatTimelineResult::refused(AgentChatRefusal::Rejected, "Private");
+        refused.timeline = agent_chat::read_timeline(&mut timeline(finished("Private")).as_slice())
+            .unwrap()
+            .timeline;
+        chat_alert("done", agent_chat::encode_timeline(&refused).unwrap(), None);
+    }
+
+    #[test]
+    fn chat_older_computer_closing_after_the_ack_keeps_the_sentence() {
+        chat_alert("done", Vec::new(), None);
+    }
+
+    #[test]
+    fn chat_silent_computer_does_not_get_a_second_budget() {
+        check_chat("done", Vec::new(), None, Duration::from_secs(6), None);
+    }
+
+    #[test]
+    fn chat_details_off_leaves_the_connection_for_when_enabled() {
+        chat_alert("done", timeline(finished("Private.")), Some("Private."));
+    }
+
+    /// The alert of a message from a command on a server asks its computer
+    /// for that notice alone: nothing lists a command, so no session list is
+    /// read. With details off the computer is not asked at all.
+    #[test]
+    fn a_server_commands_alert_asks_its_computer_for_the_notice_alone() {
+        let payload = |hub: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "aps": {
+                    "alert": { "title": "Dure", "body": "A command sent you a message." },
+                    "mutable-content": 1,
+                },
+                "dure": { "kind": "message", "hub": hub, "notice": "n.7f3a" },
+            }))
+            .unwrap()
+        };
+        let relayed =
+            HubNoticeAnswer::from_server_command("Tests pass.".into(), "build box".into());
+        for (answer, shown) in [(relayed, true), (HubNoticeAnswer::gone(), false)] {
+            let (relay_endpoint, fingerprint, served) =
+                computer_behind_a_relay(serde_json::Value::Null, answer, 1);
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay_endpoint, &fingerprint, true);
+            assert_eq!(
+                read(&payload(&fingerprint), root.path()),
+                shown.then(|| AlertText {
+                    title: "Command on build box".into(),
+                    subtitle: None,
+                    body: "Tests pass.".into(),
+                    category: None,
+                    thread: None,
+                })
+            );
+            assert_eq!(served.join().unwrap(), ["notice n.7f3a".to_string()]);
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let fingerprint = dure_hub_protocol::fingerprint::of_der(b"hub");
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay_endpoint, &fingerprint, false);
+        assert_eq!(read(&payload(&fingerprint), root.path()), None);
+        assert!(listener.accept().is_err(), "the computer was asked");
+    }
+
+    /// The list of a computer whose one agent waits on `question`, as it is on
+    /// the wire.
+    fn catalog_asking(question: serde_json::Value) -> serde_json::Value {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            display_state: Some("input".into()),
+            ..SessionPresentation::default()
+        };
+        let mut row =
+            serde_json::to_value(entry("managed_1", Some("Fix the login"), presentation)).unwrap();
+        row["presentation"]["question"] = question;
+        serde_json::json!({
+            "hub_catalog_version": HUB_CATALOG_VERSION,
+            "sessions": [row],
+            "unreachable": [],
+        })
+    }
+
+    /// What the alert that an agent waits for an answer says, from a computer
+    /// whose list is `catalog`.
+    fn input_alert(catalog: serde_json::Value) -> (Option<String>, String) {
+        let (relay_endpoint, fingerprint, served) =
+            computer_behind_a_relay(catalog, HubNoticeAnswer::gone(), 1);
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": { "alert": { "title": "Dure", "body": ANSWER_WANTED }, "mutable-content": 1 },
+            "dure": { "session": "managed_1", "kind": "input", "hub": fingerprint },
+        }))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // With details off the computer is not asked: its one connection is
+        // still there for the read that follows.
+        paired_with(root.path(), &relay_endpoint, &fingerprint, false);
+        assert_eq!(read(&payload, root.path()), None);
+        paired_with(root.path(), &relay_endpoint, &fingerprint, true);
+        let text = read(&payload, root.path()).expect("the list was read");
+        assert_eq!(served.join().unwrap(), ["catalog".to_string()]);
+        assert_eq!(text.title, "Fix the login · dure");
+        assert_eq!((text.category, text.thread), (None, None));
+        (text.subtitle, text.body)
+    }
+
+    #[test]
+    fn a_failure_names_the_agent_without_buttons_only_when_details_are_available() {
+        for (generic, body) in [
+            ("An agent's turn failed.", "Turn failed"),
+            ("에이전트의 작업이 실패했습니다.", "작업 실패"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (relay, hub, served) = computer_behind_a_relay(
+                catalog_asking(serde_json::Value::Null),
+                HubNoticeAnswer::gone(),
+                2,
+            );
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "aps": { "alert": { "title": "Dure", "body": generic }, "mutable-content": 1 },
+                "dure": { "session": "managed_1", "kind": "failure", "hub": hub },
+            }))
+            .unwrap();
+            let read_alert = || read(&payload, root.path());
+            paired_with(root.path(), &relay, &hub, false);
+            assert_eq!(read_alert(), None);
+            paired_with(root.path(), &relay, &hub, true);
+            assert_eq!(read_alert(), None, "older mirror");
+            let path = AlertActions::path_in(root.path());
+            let mut actions = AlertActions::load(&path).unwrap();
+            actions.turn_failed = body.into();
+            std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+            let text = read_alert().unwrap();
+            assert_eq!(text.title, "Fix the login · dure");
+            assert_eq!(text.body, body);
+            assert_eq!(
+                (text.subtitle, text.category, text.thread),
+                (None, None, None)
+            );
+            assert_eq!(served.join().unwrap(), ["catalog", "catalog"]);
+            assert_eq!(read_alert(), None, "computer unavailable");
+        }
+    }
+
+    const ANSWER_WANTED: &str = "An agent is waiting for your answer.";
+
+    /// The alert of a question says its first line, under the sentence that
+    /// says the agent waits for an answer (#2011).
+    #[test]
+    fn a_question_alert_says_the_first_line_of_the_question() {
+        let options = serde_json::json!([{ "label": "PostgreSQL" }, { "label": "SQLite" }]);
+        let question = serde_json::json!({
+            "attentionId": "attention-4",
+            "request": { "questions": [
+                { "question": "Which database?\nFor the image.", "options": options },
+                { "question": "Deploy now?", "options": options },
+            ] },
+        });
+        assert_eq!(
+            input_alert(catalog_asking(question)),
+            (Some(ANSWER_WANTED.into()), "Which database?".into())
+        );
+    }
+
+    /// An agent that waits on no question now, one whose question is over the
+    /// Host's bounds and one of a wrong type: the list still loads, and the
+    /// alert names the agent over today's sentence.
+    #[test]
+    fn a_question_alert_without_a_readable_question_keeps_its_sentence() {
+        let asking = |text: String| {
+            serde_json::json!({
+                "attentionId": "attention-4",
+                "request": { "questions": [{ "question": text, "options": [{ "label": "Yes" }] }] },
+            })
+        };
+        for question in [
+            serde_json::Value::Null,
+            asking("Which? ".repeat(1_500)),
+            serde_json::json!({ "attentionId": 4, "request": "Which database?" }),
+        ] {
+            assert_eq!(
+                input_alert(catalog_asking(question)),
+                (None, ANSWER_WANTED.into())
+            );
+        }
+    }
+
+    /// Whether to trust a folder is asked in the app. No alert says the folder,
+    /// the provider or the account, with details on, or off, where
+    /// [`input_alert`] has it say nothing of its own (#3460).
+    #[test]
+    fn a_folder_question_is_in_no_alert() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
+        ))
+        .unwrap();
+        let mut catalog = catalog_asking(serde_json::Value::Null);
+        catalog["folder_questions"] = vector["catalog"]["folder_questions"].clone();
+        catalog["folder_answer"] = true.into();
+        assert_eq!(input_alert(catalog), (None, ANSWER_WANTED.into()));
+    }
+
+    #[test]
+    fn group_titles_use_the_phones_language_and_only_a_matching_private_count() {
+        let body = "Studio is at its weekly limit for Fable. It resets in 4 days. They wait until you give them work.";
+        let full = format!("2 agents stopped. {body}");
+        for (count, template, server, title, shown) in [
+            (
+                Some(2),
+                "{count} agents stopped",
+                None,
+                "2 agents stopped",
+                body,
+            ),
+            (
+                Some(2),
+                "에이전트 {count}개가 멈췄습니다",
+                Some("Build box"),
+                "에이전트 2개가 멈췄습니다",
+                body,
+            ),
+            (
+                Some(3),
+                "{count} agents stopped",
+                None,
+                "Fix the login · dure",
+                full.as_str(),
+            ),
+            (
+                None,
+                "{count} agents stopped",
+                None,
+                "Fix the login · dure",
+                full.as_str(),
+            ),
+            (Some(2), "", None, "Fix the login · dure", full.as_str()),
+        ] {
+            let mut answer = found(&full, server);
+            answer.limit_count = count;
+            let (relay, hub, served) =
+                computer_behind_a_relay(catalog_asking(serde_json::Value::Null), answer, 2);
+            let root = tempfile::tempdir().unwrap();
+            let id = format!("w.{}", "f".repeat(32));
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "aps": { "alert": { "title": "Dure", "body": "An agent sent you a message." }, "mutable-content": 1 },
+                "dure": { "session": "managed_1", "kind": "message", "notice": id, "hub": hub },
+            })).unwrap();
+            let read_alert = || read(&payload, root.path());
+            paired_with(root.path(), &relay, &hub, false);
+            assert_eq!(read_alert(), None);
+            paired_with(root.path(), &relay, &hub, true);
+            let path = AlertActions::path_in(root.path());
+            let mut actions = AlertActions::load(&path).unwrap();
+            actions.stopped_agents = template.into();
+            std::fs::write(path, serde_json::to_vec(&actions).unwrap()).unwrap();
+            assert_eq!(
+                read_alert(),
+                Some(AlertText {
+                    title: title.into(),
+                    subtitle: server.map(|name| format!("via {name}")),
+                    body: shown.into(),
+                    category: None,
+                    thread: None,
+                })
+            );
+            assert_eq!(
+                served.join().unwrap(),
+                ["catalog".to_owned(), format!("notice {id}")]
+            );
+            assert_eq!(read_alert(), None, "computer unavailable");
+        }
+    }
+
+    /// The extension writes nothing while it reads a notice: not the words,
+    /// nor anything else, in the shared folder it reads its configuration
+    /// from (the Dure lead's condition on #2160).
+    #[test]
+    fn reading_a_notice_for_an_alert_leaves_the_shared_folder_as_it_was() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let catalog = HubCatalog {
+            boxes: Vec::new(),
+            held_hosts: false,
+            hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
+            sessions: vec![entry("managed_1", Some("Fix the login"), presentation)],
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
+        };
+        let canary = "canary-9e1b: tests pass.";
+        let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(
+            serde_json::to_value(catalog).unwrap(),
+            HubNoticeAnswer::found(canary.into(), None, "managed_1".into()),
+            2,
+        );
+        let root = tempfile::tempdir().unwrap();
+        paired_with(root.path(), &relay_endpoint, &fingerprint, true);
         let before = snapshot(root.path());
         let payload = serde_json::json!({
             "aps": {
@@ -971,6 +2014,7 @@ mod tests {
                 subtitle: None,
                 body: canary.into(),
                 category: None,
+                thread: None,
             })
         );
         assert_eq!(

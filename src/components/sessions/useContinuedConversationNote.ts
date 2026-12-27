@@ -1,7 +1,6 @@
-import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
+import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { t } from "@/lib/i18n";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
-import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** What a surface that switched to this Agent by itself says about it: the
@@ -10,7 +9,7 @@ export function useContinuedConversationNote(agent: Agent): string | undefined {
 	const noted = useContinuedConversationNotes(({ agentIds }) =>
 		agentIds.has(agent.id),
 	);
-	const account = useStore((state) => agentAccountName(agent, state.accounts));
+	const account = useAgentAccountName(agent);
 	if (!noted) return undefined;
 	return account
 		? t("sessions.continued.onAccount", { account })

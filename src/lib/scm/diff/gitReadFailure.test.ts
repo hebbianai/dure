@@ -61,6 +61,19 @@ describe("git read failures", () => {
 		});
 	});
 
+	it("explains plainly when a review's worktree was replaced or its base commit is gone", () => {
+		expect(gitReadFailureView("git_read:worktree_replaced")).toEqual({
+			message:
+				"Another repository now sits where this review's worktree was. Close this review, or start a new one on this repository.",
+			detail: null,
+		});
+		expect(gitReadFailureView("git_read:base_commit_missing")).toEqual({
+			message:
+				"The commit this review compared against no longer exists. Close this review, or start a new one on this repository.",
+			detail: null,
+		});
+	});
+
 	it("leads with a sentence of its own and keeps git's words as the detail", () => {
 		const refusal = "fatal: bad revision 'HEAD...origin/main'\n";
 

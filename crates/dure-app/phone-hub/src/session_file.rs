@@ -48,9 +48,10 @@
 
 use super::catalog::HubCatalogEntry;
 use super::conversation::{BoxRoute, bounded_identifier};
-use super::host::{LocalBox, StillAsked};
+use super::host::LocalBox;
 use super::layout::RemoteHost;
 use super::notice::{Pace, SenderBudgets};
+use super::permission::PhonePermission;
 use super::roundtrip::ROUND_TRIP_DEADLINE;
 use super::server::ServedHub;
 use super::session_route::{ROUTES_FILES, route};
@@ -111,6 +112,14 @@ impl PasteBudget {
             .unwrap_or_else(PoisonError::into_inner)
             .spend(device, now)
     }
+
+    /// Give back what `device` was counted at `at`: none of it was kept.
+    pub(crate) fn refund(&self, device: &str, at: Instant) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .refund(device, at);
+    }
 }
 
 /// Who saves this hub's pastes, and each phone's budget for them.
@@ -132,7 +141,7 @@ pub trait SessionPastes: Send + Sync {
         target: &PasteTarget,
         kind: PromptImageType,
         bytes: &[u8],
-        asked: &StillAsked,
+        asked: &PhonePermission,
     ) -> SessionFileResult;
 }
 
@@ -154,7 +163,7 @@ impl SessionPastes for LocalPastes {
         target: &PasteTarget,
         kind: PromptImageType,
         bytes: &[u8],
-        asked: &StillAsked,
+        asked: &PhonePermission,
     ) -> SessionFileResult {
         let catalog = match self.local.catalog() {
             Ok(catalog) => catalog,
@@ -169,13 +178,13 @@ impl SessionPastes for LocalPastes {
             return route_refusal(&gone);
         }
         paste::save_and_route(kind, bytes, |paths| {
-            still_pastes(asked)?;
             route(
                 &catalog,
                 &target.workspace_id,
                 &target.session_id,
                 &target.expected_terminal_epoch,
                 paths,
+                asked,
             )
         })
     }
@@ -225,6 +234,8 @@ pub(super) fn receive_file(
     paste::receive_file(
         stream,
         || {
+            // Before the servers are asked for their sessions, too.
+            still_pastes(&hub.permission).map_err(|gone| route_refusal(&gone))?;
             // The file is read whole by now; reading the catalog spends
             // some of the phone's wait.
             let until = Instant::now() + ROUND_TRIP_DEADLINE;
@@ -240,11 +251,11 @@ pub(super) fn receive_file(
 
 /// Refuses the paste of a phone that was removed meanwhile, with a route's error. The
 /// answer goes nowhere, and what was saved goes with it.
-fn still_pastes(asked: &StillAsked) -> Result<(), String> {
-    if asked.says_so() {
+fn still_pastes(asked: &PhonePermission) -> Result<(), String> {
+    if asked.holds() {
         Ok(())
     } else {
-        Err("session_file_phone_removed".into())
+        Err(super::session_route::NOT_PAIRED.into())
     }
 }
 
@@ -258,7 +269,7 @@ fn save(
     bytes: &[u8],
     until: Instant,
 ) -> SessionFileResult {
-    let asked = hub.still_asked();
+    let asked = hub.permission.clone();
     if let Err(gone) = still_pastes(&asked) {
         return route_refusal(&gone);
     }
@@ -274,7 +285,8 @@ fn save(
                 media_type: kind.media_type().to_string(),
                 bytes: bytes.len() as u64,
             };
-            hub.source.remote_paste(&host, target, &image, bytes, until)
+            hub.source
+                .remote_paste(&host, target, &image, bytes, until, &asked)
         }
     }
 }
@@ -307,14 +319,19 @@ pub(crate) fn listed_fence(rows: &[HubCatalogEntry], target: &PasteTarget) -> Op
     })
 }
 
-/// The refusal of a paste past the phone's budget, `wait` before the next.
-fn rate_limited(wait: Duration) -> SessionFileResult {
+/// Human-readable wait before the next paced request.
+pub(crate) fn retry_after(wait: Duration) -> String {
     let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
-    let when = if seconds < 90 {
+    if seconds < 90 {
         format!("{seconds} seconds")
     } else {
         format!("{} minutes", seconds.div_ceil(60))
-    };
+    }
+}
+
+/// The refusal of a paste past the phone's budget, `wait` before the next.
+fn rate_limited(wait: Duration) -> SessionFileResult {
+    let when = retry_after(wait);
     SessionFileResult::refused_with(
         SessionFileRefusal::RateLimited,
         format!(
@@ -417,4 +434,6 @@ fn admit_listed<'a>(
 
 #[cfg(test)]
 #[path = "session_file_tests.rs"]
-mod tests;
+pub(crate) mod tests;
+#[cfg(test)]
+pub(crate) use tests::{OneSession, older_paste};

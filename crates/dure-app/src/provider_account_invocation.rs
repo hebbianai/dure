@@ -35,9 +35,11 @@ pub struct ProviderAccountInvocationV1 {
     /// What the provider must also see for the account's login to stay in
     /// its folder.
     environment: &'static [(&'static str, &'static str)],
-    /// Where in the provider's folder its login files are, by name prefix.
+    /// Where in the provider's folder its login files are, by name prefix, and
+    /// the exact file names that must all be present for a login to be usable.
     login_directory: &'static str,
     login_file_prefix: &'static str,
+    required_login_files: &'static [&'static str],
     sign_in: &'static [&'static str],
     sign_out: &'static [&'static str],
     /// Exits 0 when the folder holds a login, 1 when it does not.
@@ -60,6 +62,10 @@ pub const ANTIGRAVITY_ACCOUNT_INVOCATION_V1: ProviderAccountInvocationV1 =
         environment: &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")],
         login_directory: "antigravity-cli",
         login_file_prefix: "antigravity-oauth-token",
+        required_login_files: &[
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-unified-session",
+        ],
         sign_in: &["login", "--no-browser"],
         sign_out: &["logout"],
         status: &["login", "--status"],
@@ -76,14 +82,6 @@ pub fn provider_account_invocation_v1(
     INVOCATIONS
         .iter()
         .find(|invocation| invocation.provider == provider)
-}
-
-/// Whether `provider` keeps each conversation on the account it started on:
-/// each of its accounts keeps its conversations in its own folder, so a
-/// conversation never follows its agent to another account.
-#[must_use]
-pub fn provider_keeps_conversations_on_account_v1(provider: &str) -> bool {
-    provider_account_invocation_v1(provider).is_some()
 }
 
 /// The providers whose accounts report their quota usage with the
@@ -216,15 +214,19 @@ impl ProviderAccountInvocationV1 {
     }
 
     /// Whether `account` holds a login, judged by its files' names alone:
-    /// nothing is read.
+    /// nothing is read. When the provider requires a fixed set of login files
+    /// (such as agy's unified token and unified-session pair, #2645), every
+    /// required file must be present.
     pub fn holds_login(&self, account: &Path) -> std::io::Result<bool> {
-        Ok(!self.login_files(account)?.is_empty())
-    }
-
-    fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
-        let folder = self.provider_folder(account);
-        let login = folder.join(self.login_directory);
-        [folder, login]
+        let files = self.login_files(account)?;
+        if self.required_login_files.is_empty() {
+            return Ok(!files.is_empty());
+        }
+        Ok(self.required_login_files.iter().all(|required| {
+            files
+                .iter()
+                .any(|path| path.file_name().and_then(|name| name.to_str()) == Some(*required))
+        }))
     }
 
     /// The login files the provider has written in `account`, sorted. Only
@@ -254,6 +256,12 @@ impl ProviderAccountInvocationV1 {
 
 #[cfg(unix)]
 impl ProviderAccountInvocationV1 {
+    fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
+        let folder = self.provider_folder(account);
+        let login = folder.join(self.login_directory);
+        [folder, login]
+    }
+
     /// Leaves the login a sign-in wrote in `account` owner-only: its folders
     /// `0700` and its files `0600`. A link among them is refused.
     pub fn secure_login(&self, account: &Path) -> Result<(), ProviderAccountLoginRefusalV1> {
@@ -420,9 +428,7 @@ mod tests {
         assert!(provider_account_invocation_v1("antigravity").is_some());
         for provider in ["claude", "codex", "kimi", "gemini", ""] {
             assert!(provider_account_invocation_v1(provider).is_none());
-            assert!(!provider_keeps_conversations_on_account_v1(provider));
         }
-        assert!(provider_keeps_conversations_on_account_v1("antigravity"));
         assert_eq!(
             quota_group_providers_v1().collect::<Vec<_>>(),
             ["antigravity"]
@@ -556,6 +562,19 @@ mod tests {
     #[test]
     fn an_account_holds_a_login_when_its_login_files_are_there() {
         assert!(antigravity().holds_login(signed_in(0o600).path()).unwrap());
+        // Missing either half of agy's unified login pair reads as signed out (#2645).
+        for missing in [
+            "antigravity-oauth-token-unified-session",
+            "antigravity-oauth-token-unified",
+        ] {
+            let partial = signed_in(0o600);
+            std::fs::remove_file(partial.path().join(".gemini/antigravity-cli").join(missing))
+                .unwrap();
+            assert!(
+                !antigravity().holds_login(partial.path()).unwrap(),
+                "missing {missing}"
+            );
+        }
         let empty = ScratchDir::new();
         assert!(!antigravity().holds_login(empty.path()).unwrap());
         std::fs::create_dir_all(empty.path().join(".gemini/antigravity-cli")).unwrap();

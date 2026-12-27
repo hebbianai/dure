@@ -1,12 +1,16 @@
 // What waits for the person in the team space while they are elsewhere
 // (#1631): the unread messages of their direct conversations and the unread
 // messages that name them in channels, as far as what they chose for each
-// conversation lets those alert them, as alerts do. The Channels tab on the
-// rail and the app icon's badge count it. The Channels list shows each
-// row's own unread and mentions, whatever was chosen there.
+// conversation lets those alert them, as alerts do. What their agents told
+// them in their personal workspace counts on the rail's Work tab, where it is
+// read (#2970); the rest on Channels. The app icon's badge counts both. An
+// agent that waits for the person and whose words wait unread counts once,
+// as unread. The
+// Channels list shows each row's own unread and mentions, whatever was
+// chosen there.
 import { alertsByChoice } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
-import type { TeamListedConversation } from "@/lib/team/teamModel";
+import { conversationKey, type ConversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 
 type Counted = Pick<
 	TeamListedConversation,
@@ -24,13 +28,75 @@ export function unreadForPerson(listed: Counted, nowMs: number): number {
 		: 0;
 }
 
-/** What every joined workspace holds for the person. */
-export function teamUnreadCount(state: TeamClientState, nowMs: number): number {
-	let count = 0;
-	for (const workspace of state.workspaces.values()) {
-		for (const listed of workspace.listed.values())
-			count += unreadForPerson(listed, nowMs);
+type PersonalUnread = { unread: number; lastSeq: number; agentId?: string };
+
+/** What waits for the person, by where they read it. */
+export interface TeamUnread {
+	/** In Channels: its channels and the person's conversations with people. */
+	channels: number;
+	/** In Work: what their agents told them in their personal workspace. */
+	agents: number;
+	/** Agent ids for the needs-person count. The team store names local
+	 * agents only. Work matches senders to app agents by backend first. */
+	unreadFrom: readonly string[];
+	/** Work needs the last message even for conversations outside its
+	 * recent page, and even when a read leaves the unread total unchanged. */
+	personal?: ReadonlyMap<ConversationKey, PersonalUnread>;
+}
+
+/** What every joined workspace holds for the person, each message counted
+ * once. */
+export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnread {
+	let channels = 0;
+	let agents = 0;
+	const unreadFrom = new Set<string>();
+	const personal = new Map<ConversationKey, PersonalUnread>();
+	for (const { workspace, listed: conversations, people } of state.workspaces.values()) {
+		for (const listed of conversations.values()) {
+			const unread = unreadForPerson(listed, nowMs);
+			if (workspace.personal !== true || listed.conversation.kind !== "dm") {
+				channels += unread;
+				continue;
+			}
+			agents += unread;
+			if (unread === 0) continue;
+			let agentId: string | undefined;
+			for (const party of listed.conversation.parties ?? []) {
+				const principal = people.get(party);
+				if (principal?.kind === "agent" && principal.agentId !== undefined) {
+					agentId = principal.agentId;
+					unreadFrom.add(agentId);
+				}
+			}
+			personal.set(conversationKey(workspace.id, listed.conversation.id), {
+				unread, lastSeq: listed.conversation.lastSeq, agentId,
+			});
+		}
 	}
+	return { channels, agents, unreadFrom: [...unreadFrom].sort(), ...(personal.size && { personal }) };
+}
+
+/** Whether two counts say the same, for whoever keeps the older object. */
+export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
+	if (one.personal?.size !== other.personal?.size) return false;
+	for (const [key, entry] of one.personal ?? []) {
+		const next = other.personal?.get(key);
+		if (entry.unread !== next?.unread || entry.lastSeq !== next.lastSeq || entry.agentId !== next.agentId) return false;
+	}
+	return (
+		one.channels === other.channels &&
+		one.agents === other.agents &&
+		one.unreadFrom.join("\n") === other.unreadFrom.join("\n")
+	);
+}
+
+/** How many of the agents in `needsYou` wait for the person with nothing
+ * unread from them: one whose words wait unread counts once, as unread
+ * (#2970). */
+export function needYouOnly(needsYou: Iterable<string>, unread: TeamUnread): number {
+	const told = new Set(unread.unreadFrom);
+	let count = 0;
+	for (const agentId of needsYou) if (!told.has(agentId)) count += 1;
 	return count;
 }
 

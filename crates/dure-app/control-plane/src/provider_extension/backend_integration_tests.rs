@@ -1,6 +1,5 @@
-use super::backend_integration::publish_at;
+use super::backend_integration::{NotWritten, publish_at};
 use super::*;
-use crate::ControlPlaneError;
 use crate::fixture_executable::write_fixture_executable;
 use dure_app::{MANAGED_HOOK_PROVIDERS_V1, managed_hook_integration_v1};
 use std::os::unix::fs::PermissionsExt;
@@ -24,13 +23,52 @@ fn publish(
     source: &ChannelProviderRuntimeIntegrationSource,
     control_plane: &Path,
     hmux_runtime: &Path,
-) -> Result<BackendIntegration, ControlPlaneError> {
+) -> Result<BackendIntegration, NotWritten> {
     publish_at(
         source,
         control_plane,
         hmux_runtime,
-        Ok(PathBuf::from("/nonexistent/dure-fixture/.codex")),
+        no_codex_config(),
+        &mut LeftOutProviders::new(),
     )
+}
+
+fn no_codex_config() -> Result<PathBuf, String> {
+    Ok(PathBuf::from("/nonexistent/dure-fixture/.codex"))
+}
+
+/// The stable channel in `home` after a backend's start: what it published,
+/// and the source its refusals read.
+fn started(
+    home: &Path,
+    (control_plane, hmux_runtime): &(PathBuf, PathBuf),
+    codex_config: Result<PathBuf, String>,
+) -> (
+    Result<BackendIntegration, NotWritten>,
+    ChannelProviderRuntimeIntegrationSource,
+) {
+    let mut source = ChannelProviderRuntimeIntegrationSource::at("stable", home.to_path_buf());
+    let mut left_out = LeftOutProviders::new();
+    let published = publish_at(
+        &source,
+        control_plane,
+        hmux_runtime,
+        codex_config,
+        &mut left_out,
+    );
+    source.left_out = left_out;
+    (published, source)
+}
+
+/// The file a refused start of `provider` names, and what is wrong with it.
+fn named_fault(
+    source: &ChannelProviderRuntimeIntegrationSource,
+    provider: &str,
+) -> Option<(String, &'static str)> {
+    source
+        .refusal(&ProviderIdV1::new(provider).unwrap())
+        .and_then(|refusal| refusal.fault)
+        .map(|fault| (fault.file, fault.problem))
 }
 
 /// Codex's integration as the backend published it: its launcher's path.
@@ -309,7 +347,14 @@ fn codex_keeps_running_the_persons_own_notify_chain() {
     let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
 
     assert_eq!(
-        publish_at(&source, &control_plane, &hmux_runtime, Ok(codex_home)).unwrap(),
+        publish_at(
+            &source,
+            &control_plane,
+            &hmux_runtime,
+            Ok(codex_home),
+            &mut LeftOutProviders::new()
+        )
+        .unwrap(),
         Published
     );
     let chain = ["/usr/local/bin/notify me".to_string(), "--done".to_string()];
@@ -334,7 +379,14 @@ fn a_codex_config_the_backend_cannot_read_leaves_codex_out_and_claude_in() {
 
     for codex_config in [Ok(codex_home), Err("HOME is not set".to_string())] {
         assert_eq!(
-            publish_at(&source, &control_plane, &hmux_runtime, codex_config).unwrap(),
+            publish_at(
+                &source,
+                &control_plane,
+                &hmux_runtime,
+                codex_config,
+                &mut LeftOutProviders::new()
+            )
+            .unwrap(),
             Published
         );
         assert!(source.inspect(&claude()).is_ok());
@@ -459,4 +511,111 @@ fn a_document_an_app_wrote_meanwhile_is_not_replaced() {
     assert!(!crate::private_record::create_bytes(&path, b"later\n").unwrap());
     assert_eq!(fs::read(&path).unwrap(), b"backend\n");
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_refused_codex_start_names_the_config_and_what_is_wrong_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let installation = installation(root.path(), "1.0.0");
+    let codex_home = owner_directory(&root.path().join(".codex"));
+    let config = codex_home.join("config.toml");
+    let home = owner_directory(&root.path().join("home"));
+    let named = |problem| Some(("~/.codex/config.toml".to_string(), problem));
+
+    for contents in [&b"notify = \"one string\"\n"[..], b"not = = toml", b"\xff"] {
+        fs::write(&config, contents).unwrap();
+        let (published, source) = started(&home, &installation, Ok(codex_home.clone()));
+        assert_eq!(published.unwrap(), Published);
+        assert_eq!(named_fault(&source, "codex"), named("invalid"));
+        assert_eq!(source.refusal(&claude()), None);
+    }
+
+    // A directory in its place can't be read by anyone, root included.
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(&config).unwrap();
+    let (_, source) = started(&home, &installation, Ok(codex_home.clone()));
+    assert_eq!(named_fault(&source, "codex"), named("unreadable"));
+
+    // Without a home there is no file to name.
+    let (_, source) = started(&home, &installation, Err("HOME is not set".into()));
+    assert!(source.refusal(&codex()).is_some());
+    assert_eq!(named_fault(&source, "codex"), None);
+
+    // Once an app published, its document decides, not what the backend met.
+    let (_, source) = started(&home, &installation, Ok(codex_home.clone()));
+    app_publication(&home, &["claude"]);
+    assert!(source.refusal(&codex()).is_some());
+    assert_eq!(named_fault(&source, "codex"), None);
+
+    // The next start after the fix publishes it.
+    fs::remove_file(home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap();
+    fs::remove_dir(&config).unwrap();
+    let (_, source) = started(&home, &installation, Ok(codex_home));
+    assert_eq!(source.refusal(&codex()), None);
+}
+
+#[test]
+fn a_refused_start_names_the_file_of_the_backends_own_it_could_not_write() {
+    // A directory in a file's place stops the write, for root too.
+    for (blocked, refused, kept) in [
+        (
+            "managed-claude-backend-hook.sh",
+            &["claude", "codex", "pi"][..],
+            &[][..],
+        ),
+        (
+            "managed-codex-backend-launch.sh",
+            &["codex"],
+            &["claude", "pi"],
+        ),
+        (
+            "managed-backend-hooks/managed-pi-launch.sh",
+            &["pi"],
+            &["claude", "codex", "gemini"],
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let home = owner_directory(&root.path().join("home"));
+        if let Some((directory, _)) = blocked.split_once('/') {
+            owner_directory(&home.join(directory));
+        }
+        fs::create_dir(home.join(blocked)).unwrap();
+        let (_, source) = started(
+            &home,
+            &installation(root.path(), "1.0.0"),
+            no_codex_config(),
+        );
+        for provider in refused {
+            assert_eq!(
+                named_fault(&source, provider),
+                Some((blocked.to_string(), "unwritable")),
+                "{provider}"
+            );
+        }
+        for provider in kept {
+            let provider = ProviderIdV1::new(*provider).unwrap();
+            assert_eq!(source.refusal(&provider), None, "{provider:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_start_names_a_hooks_directory_others_can_open() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let hooks = home.join("managed-backend-hooks");
+    fs::create_dir(&hooks).unwrap();
+    fs::set_permissions(&hooks, fs::Permissions::from_mode(0o755)).unwrap();
+    let (_, source) = started(
+        &home,
+        &installation(root.path(), "1.0.0"),
+        no_codex_config(),
+    );
+    for provider in MANAGED_HOOK_PROVIDERS_V1 {
+        assert_eq!(
+            named_fault(&source, provider),
+            Some(("managed-backend-hooks".to_string(), "unsafe")),
+            "{provider}"
+        );
+    }
 }

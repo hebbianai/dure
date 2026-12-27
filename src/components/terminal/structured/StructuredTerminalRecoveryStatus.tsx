@@ -16,10 +16,14 @@ import {
 	type SessionRecoveryAction,
 	SessionRecoveryMessage,
 } from "@/components/terminal/structured/SessionRecoveryMessage";
-import { usePaneRecoveryRunning } from "@/components/terminal/usePaneRecoveryRunning";
+import {
+	usePaneRecoveryFailure,
+	usePaneRecoveryRunning,
+} from "@/components/terminal/usePaneRecoveryRunning";
 import { Alert } from "@/components/ui/alert";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
+import { REMOTE_HMUX_HOST_ABSENT } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { t } from "@/lib/i18n";
 import { sessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import type { TerminalFailureMessageId } from "@/lib/terminal/state/terminalFailurePresentation";
@@ -29,6 +33,7 @@ import type {
 } from "@/lib/terminal/terminalAttachRecovery";
 import {
 	type TerminalRecoveryFailure,
+	sessionStartFailureReason,
 	terminalRecoveryFailure,
 	terminalRecoveryFailureMessageId,
 } from "@/lib/terminal/terminalRecoveryFailure";
@@ -47,6 +52,9 @@ interface StructuredTerminalRecoveryStatusProps {
 	readonly signInRequired?: boolean;
 	readonly onPresentationChange?: (visible: boolean) => void;
 	readonly placement?: SessionMessagePlacement;
+	/** What a surface that wakes a resting Agent by writing to it shows in
+	 * place of the status, unless something else has to be done first. */
+	readonly renderResting?: () => ReactNode;
 	/** What the place shows while there is nothing to say. */
 	readonly fallback?: ReactNode;
 }
@@ -62,6 +70,7 @@ export function StructuredTerminalRecoveryStatus({
 	signInRequired = false,
 	onPresentationChange,
 	placement = "pane",
+	renderResting,
 	fallback = null,
 }: StructuredTerminalRecoveryStatusProps) {
 	const [resumeState, setResumeState] = useState<
@@ -74,6 +83,10 @@ export function StructuredTerminalRecoveryStatus({
 		useState<TerminalRecoveryFailure>();
 	const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
 	const autoResumeAttemptedRef = useRef(false);
+	const heldRefusalRevisionRef = useRef<number | undefined>(undefined);
+	const continuationCheckRevision = attachRecovery?.continuationCheckRevision;
+	const continuationCheckRevisionRef = useRef(continuationCheckRevision);
+	continuationCheckRevisionRef.current = continuationCheckRevision;
 	const worktreeRecoveryRef = useRef(attachRecovery?.worktree);
 	worktreeRecoveryRef.current = attachRecovery?.worktree;
 	const worktreePath = attachRecovery?.worktree?.path;
@@ -89,6 +102,7 @@ export function StructuredTerminalRecoveryStatus({
 	// the automatic effect starts. Inspection alone keeps its manual escape.
 	const automaticResumeReady = Boolean(
 		attachRecovery?.automatic &&
+			!attachRecovery.unresumable &&
 			!signInRequired &&
 			!continuation &&
 			!checking &&
@@ -101,6 +115,7 @@ export function StructuredTerminalRecoveryStatus({
 	);
 	// The app brings the session back by itself, or a person asked for it here.
 	const broughtBack = usePaneRecoveryRunning(paneId);
+	const paneRecoveryFailure = usePaneRecoveryFailure(paneId);
 	const card = placement === "card";
 	const attempting = resumeState === "resuming" || resumeState === "recreating";
 	const recovering =
@@ -141,8 +156,12 @@ export function StructuredTerminalRecoveryStatus({
 		try {
 			return await attachRecovery.resume();
 		} catch (cause) {
+			const failure = terminalRecoveryFailure("resume", cause);
+			heldRefusalRevisionRef.current = failure.heldElsewhere
+				? continuationCheckRevisionRef.current
+				: undefined;
 			setResumeState("failed");
-			setActionFailure(terminalRecoveryFailure("resume", cause));
+			setActionFailure(failure);
 			throw cause;
 		}
 	}, [attachRecovery]);
@@ -187,17 +206,35 @@ export function StructuredTerminalRecoveryStatus({
 	const heldElsewhere =
 		attachRecovery?.heldElsewhere === true ||
 		(resumeState === "failed" && actionFailure?.heldElsewhere === true);
+	const openHeldSession = attachRecovery?.openHeldSession;
+	const unresumable = attachRecovery?.unresumable === true;
 	const close = attachRecovery?.close;
 	// Each button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
 	// Only what can work now is offered: no session is resumed while another
-	// one holds its conversation, or before that is known.
+	// one holds its conversation, before that is known, or when it cannot be
+	// resumed.
 	const actions: readonly SessionRecoveryAction[] = checking || continuation
 		? []
 		: heldElsewhere
-			? close
-				? [{ name: "close", label: t("common.close"), run: async () => close() }]
-				: []
+			? [
+					...(openHeldSession
+						? [
+								{
+									name: "open_in_sessions",
+									label: t("terminal.recovery.openInSessions"),
+									run: async () => openHeldSession(),
+								},
+							]
+						: []),
+					...(close
+						? [{ name: "close", label: t("common.close"), run: async () => close() }]
+						: []),
+				]
+			: unresumable
+				? close
+					? [{ name: "close", label: t("common.close"), run: async () => close() }]
+					: []
 			: [
 				...(worktreeMissing
 					? [
@@ -277,22 +314,42 @@ export function StructuredTerminalRecoveryStatus({
 	}, [error, automaticResumeReady, recoveryAction, replacing]);
 
 	// What is known about who holds the conversation replaces what the last
-	// refusal said. When that session ends, the pane can resume again.
+	// refusal said. When that session ends — or a later ledger check confirms
+	// nobody holds the claim — the pane can resume again.
 	const answered =
 		continuation !== undefined || attachRecovery?.heldElsewhere === true;
+	const clearedAfterRefusal =
+		resumeState === "failed" &&
+		actionFailure?.heldElsewhere === true &&
+		!answered &&
+		continuationCheckRevision !== undefined &&
+		heldRefusalRevisionRef.current !== undefined &&
+		continuationCheckRevision > heldRefusalRevisionRef.current;
 	useEffect(() => {
-		if (!answered) return;
+		if (!answered && !clearedAfterRefusal) return;
+		heldRefusalRevisionRef.current = undefined;
 		setResumeState("idle");
 		setActionFailure(undefined);
-	}, [answered]);
+	}, [answered, clearedAfterRefusal]);
 
+	const namesCause =
+		attachRecovery?.startSession !== undefined ||
+		attachRecovery?.remote === true;
+	const failedStartCause = namesCause
+		? resumeState === "failed" && actionFailure && !actionFailure.heldElsewhere
+			? actionFailure.detail
+			: resumeState === "idle"
+				? paneRecoveryFailure
+				: undefined
+		: undefined;
 	const errorDetails = [
 		attachRecovery?.context,
 		attachRecovery?.worktree
 			? `worktree=${attachRecovery.worktree.path} branch=${attachRecovery.worktree.branch}`
 			: undefined,
 		error,
-		actionFailure?.detail,
+		actionFailure?.detail ??
+			(resumeState === "idle" ? paneRecoveryFailure : undefined),
 	]
 		.filter(Boolean)
 		.join("\n");
@@ -335,6 +392,22 @@ export function StructuredTerminalRecoveryStatus({
 		);
 	}
 
+	if (
+		renderResting &&
+		attachRecovery.restingSinceMs !== undefined &&
+		// Until the inspection answers, a worktree counts as there: nearly every
+		// one is, and the status would only flash before the box.
+		!worktreeMissing &&
+		resumeState !== "failed" &&
+		!signInRequired &&
+		!checking &&
+		!continuation &&
+		!heldElsewhere &&
+		!failedStartCause
+	) {
+		return renderResting();
+	}
+
 	return (
 		<SessionRecoveryMessage
 			placement={placement}
@@ -345,6 +418,7 @@ export function StructuredTerminalRecoveryStatus({
 			copy={sessionRecoveryCopy(attachRecovery, {
 				worktreeMissing,
 				signInRequired: signInVisible,
+				endUnconfirmed: error.includes(REMOTE_HMUX_HOST_ABSENT),
 			})}
 			instead={
 				continuation ? (
@@ -354,6 +428,21 @@ export function StructuredTerminalRecoveryStatus({
 					/>
 				) : heldElsewhere ? (
 					t("terminal.recovery.heldElsewhere")
+				) : failedStartCause ? (
+					<>
+						<span>
+							{t(
+								reconnects ||
+									actionFailure?.busy ||
+									actionFailure?.operation === "recreate"
+									? terminalRecoveryFailureMessageId(actionFailure, reconnects)
+									: "terminal.recovery.startFailed",
+							)}
+						</span>
+						<span className="mt-0.5 block text-[0.92em] break-words text-muted-foreground/80">
+							{sessionStartFailureReason(failedStartCause)}
+						</span>
+					</>
 				) : resumeState === "failed" ? (
 					t(terminalRecoveryFailureMessageId(actionFailure, reconnects))
 				) : undefined

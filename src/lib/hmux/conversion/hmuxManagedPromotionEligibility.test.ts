@@ -104,6 +104,30 @@ describe("hmuxManagedPromotionAvailability", () => {
     ).toBe("eligible");
   });
 
+  it("keeps a provider whose ended turn left work running from converting (#2886)", () => {
+    // The turn is over and reads waiting, but converting would stop the
+    // shell, subagent or scheduled prompt it left.
+    const left = {
+      lifecycle: "running",
+      activity: "working",
+      attention: "none",
+      backgroundWork: true,
+    } as const;
+    for (const runtime of [left, { ...left, scheduledOnly: true }]) {
+      expect(sessionRuntimeDisplayState(runtime)).toBe("waiting");
+      expect(
+        hmuxManagedPromotionAvailability(
+          {
+            ...candidate,
+            displayState: sessionRuntimeDisplayState(runtime),
+            busy: runtime.activity === "working",
+          },
+          [project],
+        ),
+      ).toBe("working");
+    }
+  });
+
   it("shares reviewed provider support and explains unsupported providers", () => {
     expect(
       hmuxManagedPromotionAvailability(

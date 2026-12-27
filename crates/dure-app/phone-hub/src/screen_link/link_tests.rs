@@ -1,18 +1,23 @@
 //! Both halves against each other, over a real socket.
 
 use super::desktop::DesktopScreen;
-use super::hub::{HubLink, Published, ScreenSink};
+use super::hub::{HubLink, Published, ScreenSink, Unanswered};
 use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
+use crate::folder_questions::{AnsweringPhone, FolderAnswers, FolderQuestionState};
 use crate::host::ListedBox;
 use crate::layout::{LayoutState, ServerBox, SidebarLayout};
+use crate::permission::Asks;
 use crate::roundtrip::Deliver;
 use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
+use dure_hub_protocol::folder_question::{
+    FolderAnswer, FolderAnswerOutcome, HubFolderAnswerResult, HubFolderQuestion,
+};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::offer::HostMachine;
@@ -30,6 +35,8 @@ use std::sync::{Arc, Mutex};
 /// What the screen reaches over SSH: remote boxes, and chats on other backends.
 #[path = "reach_tests.rs"]
 mod reach;
+#[path = "server_messages_tests.rs"]
+mod servers;
 
 /// A kind of round trip that only these tests have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,12 +144,20 @@ impl Published for Recorded {
     }
 
     fn alert_rules(&self, rules: AlertRules) {
-        self.add(format!("rules {}", rules.managed_agent_done));
+        self.add(format!("rules {}", rules.agent_messages));
     }
 
     fn ssh_key_asks(&self, asks: Vec<HubSshKeyAsk>) {
         let hosts: Vec<&str> = asks.iter().map(|ask| ask.host_id.as_str()).collect();
         self.add(format!("asks {}", hosts.join(",")));
+    }
+
+    fn folder_questions(&self, questions: Vec<HubFolderQuestion>) {
+        let starts: Vec<&str> = questions
+            .iter()
+            .map(|question| question.operation_id.as_str())
+            .collect();
+        self.add(format!("folders {}", starts.join(",")));
     }
 
     fn screen_left(&self) {
@@ -212,7 +227,10 @@ impl Hub {
     }
 
     fn ask(&self, question: &str) -> Probe {
-        ScreenSink::<Probe>::new(Arc::clone(&self.link)).deliver(json!({ "q": question }))
+        ScreenSink::<Probe>::new(Arc::clone(&self.link)).deliver(
+            json!({ "q": question }),
+            &crate::permission::PhonePermission::always(),
+        )
     }
 
     /// A control stream a test speaks on itself.
@@ -270,7 +288,7 @@ where
 /// A screen that answers each probe with what was asked and how long it had.
 fn echoing() -> Arc<dyn Answers> {
     answering(|stream| {
-        screen::answer_round_trip(stream, |question, within| {
+        screen::answer_round_trip(stream, |question, within, _| {
             Probe(format!(
                 "{} in {}",
                 question["q"].as_str().unwrap(),
@@ -430,6 +448,7 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
             &sidebar,
             &offer,
             &KeyAskState::default(),
+            &FolderQuestionState::default(),
             false,
         );
         attachment
@@ -470,6 +489,7 @@ fn the_hub_hears_a_server_s_account_once_the_app_proved_it() {
         &sidebar,
         &LaunchOfferState::default(),
         &KeyAskState::default(),
+        &FolderQuestionState::default(),
         false,
     );
     let proved = |profiles: &[&str]| {
@@ -535,7 +555,14 @@ fn each_attachment_is_told_the_keys_that_wait_on_the_person() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer, &asks, false);
+        desktop.attached(
+            &attachment,
+            &sidebar,
+            &offer,
+            &asks,
+            &FolderQuestionState::default(),
+            false,
+        );
         attachment
     };
     let told = |what: &[&str]| {
@@ -568,7 +595,7 @@ impl Answers for KeyScreen {
 
     fn answer(&self, serves: &str, stream: UnixStream) {
         assert_eq!(serves, wire::SSH_KEY_ANSWER);
-        key_asks::answer_key(stream, |answer| {
+        key_asks::answer_key(stream, |answer, _| {
             self.answered.lock().unwrap().push(answer.clone());
             HubSshKeyAnswerResult::new(self.outcome)
         });
@@ -596,7 +623,7 @@ fn a_phones_key_answer_is_answered_by_the_screen() {
         accept: true,
     };
 
-    let unanswered = answers.answer(&answer);
+    let unanswered = answers.answer(&answer, &crate::permission::PhonePermission::always());
     assert_eq!(
         unanswered.outcome,
         SshKeyAnswerOutcome::Refused,
@@ -611,10 +638,118 @@ fn a_phones_key_answer_is_answered_by_the_screen() {
     let (_attachment, _) = hub.attach(screen.clone());
     until("the screen attached", || hub.link.attached());
     assert_eq!(
-        answers.answer(&answer),
+        answers.answer(&answer, &crate::permission::PhonePermission::always()),
         HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Accepted)
     );
     assert_eq!(*screen.answered.lock().unwrap(), [answer]);
+}
+
+fn folder_question(operation_id: &str) -> HubFolderQuestion {
+    HubFolderQuestion {
+        operation_id: operation_id.into(),
+        folder: "/Users/dev/outside".into(),
+        provider_id: "claude".into(),
+        account: None,
+        provider_name: None,
+        account_name: None,
+        agent_name: "outside".into(),
+        asked_by: None,
+        schedule: None,
+        account_gone: false,
+    }
+}
+
+/// The starts that wait for a folder's trust go to the hub on each change and
+/// again on each attachment, as the server keys do.
+#[test]
+fn each_attachment_is_told_the_starts_that_wait_for_a_folder() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let questions = FolderQuestionState::default();
+    let attach = || {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(
+            &attachment,
+            &LayoutState::default(),
+            &LaunchOfferState::default(),
+            &KeyAskState::default(),
+            &questions,
+            false,
+        );
+        attachment
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
+        hub.recorded.take();
+    };
+
+    let first = attach();
+    desktop.publish_folder_questions(&questions, vec![folder_question("start-1")]);
+    told(&["folders start-1"]);
+    drop(first);
+    told(&["left"]);
+
+    desktop.publish_folder_questions(&questions, vec![folder_question("start-2")]);
+    let _second = attach();
+    told(&["folders start-2"]);
+}
+
+/// A screen that trusts the folder of each answer, and records them.
+#[derive(Default)]
+struct FolderScreen(Mutex<Vec<(FolderAnswer, AnsweringPhone)>>);
+
+impl Answers for FolderScreen {
+    fn serves(&self) -> Vec<String> {
+        vec![wire::FOLDER_ANSWER.into()]
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        assert_eq!(serves, wire::FOLDER_ANSWER);
+        folder_questions::answer_folder(stream, |answer, phone, _| {
+            let mut answered = self.0.lock().unwrap();
+            answered.push((answer.clone(), phone.clone()));
+            HubFolderAnswerResult::new(FolderAnswerOutcome::Trusted)
+        });
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
+        panic!("no remote box is listed")
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+/// A phone's answer about a folder reaches the attached screen with the phone
+/// it came from. With no screen nothing is trusted, and the phone hears so.
+#[test]
+fn a_phones_folder_answer_is_answered_by_the_screen() {
+    let hub = Hub::hosting();
+    let answers = folder_questions::ScreenFolderAnswers::new(Arc::clone(&hub.link));
+    let answer = FolderAnswer {
+        operation_id: "start-1".into(),
+        folder: "/Users/dev/outside".into(),
+        provider_id: "claude".into(),
+        account: None,
+        trust: true,
+    };
+    let phone = AnsweringPhone {
+        device_id: "device-1".into(),
+        label: "Phone".into(),
+    };
+    let answered = || {
+        let permission = crate::permission::PhonePermission::always();
+        answers.answer(&answer, &phone, &permission)
+    };
+
+    assert_eq!(answered().outcome, FolderAnswerOutcome::Refused);
+
+    let screen = Arc::new(FolderScreen::default());
+    let (_attachment, _) = hub.attach(screen.clone());
+    until("the screen attached", || hub.link.attached());
+    assert_eq!(answered().outcome, FolderAnswerOutcome::Trusted);
+    assert_eq!(*screen.0.lock().unwrap(), [(answer.clone(), phone.clone())]);
 }
 
 /// The person's alert rules go to a hub that takes them, on each change and
@@ -633,6 +768,7 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
             &sidebar,
             &offer,
             &KeyAskState::default(),
+            &FolderQuestionState::default(),
             takes,
         );
         attachment
@@ -642,8 +778,7 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
         hub.recorded.take();
     };
     let on = AlertRules {
-        managed_agent_done: true,
-        ..AlertRules::default()
+        agent_messages: true,
     };
 
     let first = attach(true);
@@ -688,6 +823,7 @@ fn a_hubs_layout_names_a_remote_box_and_how_to_reach_it_comes_beside() {
             &sidebar,
             &offer,
             &KeyAskState::default(),
+            &FolderQuestionState::default(),
             false,
         );
         attachment
@@ -747,6 +883,7 @@ fn nothing_is_told_again_before_anything_was_published() {
         &sidebar,
         &LaunchOfferState::default(),
         &KeyAskState::default(),
+        &FolderQuestionState::default(),
         false,
     );
     desktop.publish_layout_again(&sidebar);
@@ -844,6 +981,26 @@ fn without_a_screen_that_answers_the_kind_the_question_is_undeliverable_at_once(
     }));
     assert_eq!(hub.ask("status"), Probe::undeliverable());
     assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+}
+
+/// An app newer than this hub serves kinds it never asks for, such as one a
+/// later hub adds: it is taken all the same, and answers what this hub asks.
+/// The hub keeps the names it is told and asks only those it knows, as it did
+/// before `server-messages` (#3203).
+#[test]
+fn a_screen_that_serves_kinds_this_hub_does_not_know_is_taken_and_asked_the_rest() {
+    let hub = Hub::hosting();
+    let (widths, _) = channel();
+    let (_screen, _) = hub.attach(Arc::new(Answering {
+        serves: vec!["a-later-kind".into(), Probe::PREFIX.into()],
+        answer: |stream| {
+            screen::answer_round_trip(stream, |question, _, _| {
+                Probe(question["q"].as_str().unwrap().to_string())
+            });
+        },
+        widths: Mutex::new(widths),
+    }));
+    assert_eq!(hub.ask("status"), Probe("status".into()));
 }
 
 /// Nothing was handed over, so the phone may ask again.
@@ -957,7 +1114,7 @@ fn a_held_link_asks_nothing() {
 fn questions_do_not_wait_for_each_other() {
     let hub = Hub::hosting();
     let (screen, _widths) = answering(|stream| {
-        screen::answer_round_trip(stream, |question, _| {
+        screen::answer_round_trip(stream, |question, _, _| {
             let question = question["q"].as_str().unwrap().to_string();
             if question == "slow" {
                 std::thread::sleep(Duration::from_millis(900));
@@ -977,9 +1134,17 @@ fn questions_do_not_wait_for_each_other() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let open: Vec<_> = (0..16)
-        .map(|_| hub.link.open(Probe::PREFIX, deadline).expect("a stream"))
+        .map(|_| {
+            hub.link
+                .open(Probe::PREFIX, deadline, Asks::Reads)
+                .expect("a stream")
+        })
         .collect();
-    assert!(hub.link.open(Probe::PREFIX, deadline).is_none());
+    assert!(
+        hub.link
+            .open(Probe::PREFIX, deadline, Asks::Reads)
+            .is_none()
+    );
     drop(open);
     assert_eq!(hub.ask("again"), Probe("again".into()));
 }
@@ -1159,4 +1324,89 @@ fn a_connection_that_says_nothing_is_closed() {
     let connected = Instant::now();
     assert_eq!(mute.read(&mut [0]).unwrap(), 0);
     assert!(connected.elapsed() >= Duration::from_millis(1_900));
+}
+
+/// A question is not asked for a phone that was removed. One that was asked ends as its
+/// phone is removed: the hub waits no longer, and the screen sees that it may not write.
+#[test]
+fn a_question_ends_with_its_permission() {
+    use crate::permission::PhonePermission;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let hub = Hub::hosting();
+    let (asked, was_asked) = channel();
+    let (saw, has_seen) = channel();
+    let (screen, _widths) = answering(move |stream| {
+        let (asked, saw) = (asked.clone(), saw.clone());
+        screen::answer_round_trip(stream, move |_, _, permission| {
+            asked.send(permission.holds()).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while permission.holds() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            saw.send(!permission.holds()).unwrap();
+            Probe("too late".into())
+        });
+    });
+    let (_screen, _) = hub.attach(screen);
+    let paired = Arc::new(AtomicBool::new(true));
+    let still = Arc::clone(&paired);
+    let permission = PhonePermission::given_while(move || still.load(Ordering::SeqCst));
+    let sink = ScreenSink::<Probe>::new(Arc::clone(&hub.link));
+    std::thread::scope(|scope| {
+        // One the hub would wait for a good while longer.
+        let answer = scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(60);
+            let question = |answer_within_ms| {
+                let request = json!({ "q": "push" });
+                frame::encode(
+                    &wire::RoundTripRequest {
+                        answer_within_ms,
+                        request,
+                    },
+                    1_024,
+                )
+            };
+            let asks = Asks::Writes(&permission);
+            let answer =
+                hub.link
+                    .ask::<serde_json::Value>(Probe::PREFIX, until, asks, question, 1_024);
+            answer.map(|(answer, _)| answer)
+        });
+        let wait = Duration::from_secs(10);
+        assert!(was_asked.recv_timeout(wait).unwrap(), "it may write first");
+        paired.store(false, Ordering::SeqCst);
+        assert!(has_seen.recv_timeout(wait).unwrap(), "the screen sees it");
+        assert_eq!(answer.join().unwrap().unwrap_err(), Unanswered::Lost);
+    });
+    assert_eq!(
+        sink.deliver(json!({ "q": "push" }), &permission),
+        Probe::undeliverable()
+    );
+    assert!(was_asked.try_recv().is_err(), "it is not asked at all");
+}
+
+/// The screen dials before it gets the question, which takes a moment. Where the phone
+/// was removed in it, the question is not written.
+#[test]
+fn a_question_is_not_written_once_its_permission_ended() {
+    use crate::permission::PhonePermission;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let hub = Hub::hosting();
+    let (screen, _widths) = answering(|mut stream| {
+        let _ = stream.read_to_end(&mut Vec::new());
+    });
+    let (_screen, _) = hub.attach(screen);
+    let paired = Arc::new(AtomicBool::new(true));
+    let still = Arc::clone(&paired);
+    let permission = PhonePermission::given_while(move || still.load(Ordering::SeqCst));
+    let until = Instant::now() + Duration::from_secs(5);
+    let open = || {
+        hub.link
+            .open(Probe::PREFIX, until, Asks::Writes(&permission))
+    };
+    let mut question = open().expect("a stream");
+    question.write_all(b"while it is paired").unwrap();
+    paired.store(false, Ordering::SeqCst);
+    assert!(question.write_all(b"after that").is_err());
+    assert!(open().is_none());
 }

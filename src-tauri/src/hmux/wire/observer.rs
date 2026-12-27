@@ -36,6 +36,10 @@ pub struct ObserverAgentRuntimeState {
     pub activity: &'static str,
     pub attention: &'static str,
     pub attention_id: Option<String>,
+    /// When that attention began, on the Host's clock (Unix ms). Omitted
+    /// without one and by older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention_since_unix_ms: Option<u64>,
     pub source: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<hmux_client::AgentProgressProjection>,
@@ -63,9 +67,9 @@ pub struct ObserverAgentRuntimeState {
     /// for the same reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question_request: Option<Box<ObserverQuestionRequest>>,
-    /// How many agent prompts, such as inbox messages, the person's unsent
-    /// input holds back, and since when. Omitted while it holds none and by
-    /// older Hosts.
+    /// How many agent prompts, such as inbox messages, the person's input
+    /// holds back, and since when. Omitted while it holds none and by older
+    /// Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<ObserverHeldPrompts>,
     /// The gate the provider is stopped at, such as an expired sign-in
@@ -80,15 +84,19 @@ pub struct ObserverAgentRuntimeState {
     pub input_reason: Option<&'static str>,
 }
 
-/// The distinct messages the Host could not hand over because unsent input
-/// stands at the prompt, when the first was refused (Unix ms), and who sent
-/// the most of them. Never the unsent text itself: that rides only on the
+/// The distinct messages the Host could not hand over because unsent text, or
+/// what the person's Enter opened, stands at the prompt, when the first was
+/// refused (Unix ms), and who sent the most of them. Never the unsent text itself: that rides only on the
 /// pane's own stream (`stream::ObserverHeldDraft`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObserverHeldPrompts {
     pub count: u64,
     pub since_unix_ms: u64,
+    /// What the person's Enter opened holds them, not unsent text. Omitted
+    /// otherwise and by older Hosts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opened_by_enter: bool,
     /// At most five, most first, as the sender's Backend recorded them.
     /// Omitted while none is named and by older Hosts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -128,6 +136,10 @@ pub struct ObserverApprovalRequest {
     /// it: a card offers that choice only with it, and shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub always_rule: Option<String>,
+    /// Why the program asks, as its dialog says under the request, beside
+    /// `dialog_name`: a card shows it with the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -139,7 +151,11 @@ impl fmt::Debug for ObserverApprovalRequest {
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
             .field("dialog_named", &self.dialog_name.is_some())
-            .field("always_rule_len", &self.always_rule.as_ref().map(String::len))
+            .field(
+                "always_rule_len",
+                &self.always_rule.as_ref().map(String::len),
+            )
+            .field("reason_len", &self.reason.as_ref().map(String::len))
             .finish()
     }
 }
@@ -298,6 +314,7 @@ pub(crate) fn project_agent_runtime_state(
             AgentRuntimeAttention::Error => "error",
         },
         attention_id: state.attention_id,
+        attention_since_unix_ms: state.attention_since_unix_ms,
         source: match state.source {
             AgentRuntimeStateSource::ProviderEvent => "provider_event",
             AgentRuntimeStateSource::OrchestrationEvent => "orchestration_event",
@@ -317,6 +334,7 @@ pub(crate) fn project_agent_runtime_state(
                 dialog_name: request.dialog_name,
                 whole: request.whole,
                 always_rule: request.always.map(|always| always.rule),
+                reason: request.reason,
             })
         }),
         question_request: state
@@ -325,6 +343,7 @@ pub(crate) fn project_agent_runtime_state(
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,
+            opened_by_enter: held.opened_by_enter,
             senders: held
                 .senders
                 .into_iter()

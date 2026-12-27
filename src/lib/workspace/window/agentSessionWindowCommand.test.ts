@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import {
 	type AgentSessionWindowCommandBackend,
+	AgentSessionWindowClosedError,
 	agentSessionWindowCredentialPort,
 	agentSessionWindowProjectMovePort,
 	agentSessionWindowViewPort,
@@ -14,11 +15,32 @@ import {
 	agentSessionWindowLaunchSelection,
 } from "./agentSessionWindowPaneMirrors";
 
-function transport() {
+/** The app's windows as the asking window sees them, closed by hand. */
+function appWindows(open = ["win-large-view", "win-workspace-2", "main"]) {
+	let labels = [...open];
+	const listeners = new Set<() => void>();
+	return {
+		labels: vi.fn(async (): Promise<readonly string[]> => [...labels]),
+		listenChanged: vi.fn(async (onChange: () => void) => {
+			listeners.add(onChange);
+			return () => {
+				listeners.delete(onChange);
+			};
+		}),
+		listening: () => listeners.size,
+		close(label: string) {
+			labels = labels.filter((other) => other !== label);
+			for (const listener of listeners) listener();
+		},
+	};
+}
+
+function transport(windows = appWindows()) {
 	let commandListener: ((payload: unknown) => void) | undefined;
 	let resultListener: ((payload: unknown) => void) | undefined;
 	const backend: AgentSessionWindowCommandBackend = {
 		currentWindowLabel: () => "win-large-view",
+		openWindows: () => windows,
 		listenCommand: vi.fn(async (listener) => {
 			commandListener = listener;
 			return vi.fn();
@@ -119,6 +141,60 @@ describe("large-view source command routing", () => {
 		stop();
 	});
 
+	it.each([
+		["the agreement to share", { shareConversations: true }],
+		["a pick that keeps the current login (#3836)", { keepCurrentLogin: true }],
+	] as const)("carries %s to the window that owns the agent", async (_, option) => {
+		const backend = transport();
+		const execute = vi.fn(async () => ({
+			kind: "completed" as const,
+			conversationId: "conversation-1",
+		}));
+		const stop = subscribeAgentSessionWindowCommands(
+			execute,
+			backend,
+			() => 10,
+		);
+		await vi.waitFor(() =>
+			expect(backend.listenCommand).toHaveBeenCalledOnce(),
+		);
+
+		await expect(
+			requestAgentSessionCredentialCommand(
+				{
+					action: "switch",
+					agentId: "agent-1",
+					targetCredentialId: "account-2",
+					...option,
+					sourceWindowLabel: "win-workspace-2",
+					sourcePaneOwnerId: "desktop-2:agent:agent-1",
+				},
+				backend,
+				() => 10,
+			),
+		).resolves.toEqual({
+			kind: "completed",
+			conversationId: "conversation-1",
+		});
+		expect(backend.emitCommand).toHaveBeenCalledWith(
+			"win-workspace-2",
+			expect.objectContaining({
+				action: "switch",
+				replyWindowLabel: "win-large-view",
+				sourcePaneOwnerId: "desktop-2:agent:agent-1",
+			}),
+		);
+		expect(execute).toHaveBeenCalledWith({
+			action: "switch",
+			agentId: "agent-1",
+			desktopId: "desktop-2",
+			panelId: "agent:agent-1",
+			targetCredentialId: "account-2",
+			...option,
+		});
+		stop();
+	});
+
 	it("presents a fork in the exact desktop owned by the source pane", async () => {
 		const backend = transport();
 		const execute = vi.fn(async () => ({ kind: "presented" as const }));
@@ -164,11 +240,18 @@ describe("large-view source command routing", () => {
 
 	it("runs the large window's View moves in the exact source pane", async () => {
 		const backend = transport();
-		const execute = vi.fn(async (command: { action: string }) =>
-			command.action === "set_native_view"
-				? { kind: "view_set" as const }
-				: { kind: "chat_handover" as const, outcome: "scheduled" as const },
-		);
+		type Outcome = "scheduled" | "busy" | "completed" | "applied";
+		const answers: Outcome[] = ["scheduled", "busy"];
+		const execute = vi.fn(async (command: { action: string; step?: string }) => {
+			if (command.action === "set_native_view") {
+				return { kind: "view_set" as const };
+			}
+			const outcome: Outcome =
+				command.step === "request"
+					? (answers.shift() ?? "completed")
+					: "applied";
+			return { kind: "chat_handover" as const, outcome };
+		});
 		const stop = subscribeAgentSessionWindowCommands(execute, backend);
 		await vi.waitFor(() =>
 			expect(backend.listenCommand).toHaveBeenCalledOnce(),
@@ -183,10 +266,10 @@ describe("large-view source command routing", () => {
 		);
 
 		await port.setView("conversation");
-		await expect(port.requestChat()).resolves.toEqual({
-			kind: "chat_handover",
-			outcome: "scheduled",
-		});
+		// The View control is answered as the source pane's own is.
+		await expect(port.requestChat()).resolves.toBe("scheduled");
+		await expect(port.requestChat()).resolves.toBe("busy");
+		await expect(port.requestChat()).resolves.toBe("completed");
 		await port.applyChatNow();
 		await port.cancelChat();
 
@@ -198,7 +281,9 @@ describe("large-view source command routing", () => {
 				panelId: "agent:agent-1",
 				view: "conversation",
 			},
-			...(["request", "apply_now", "cancel"] as const).map((step) => ({
+			...(
+				["request", "request", "request", "apply_now", "cancel"] as const
+			).map((step) => ({
 				action: "chat_handover",
 				agentId: "agent-1",
 				desktopId: "desktop-2",
@@ -423,6 +508,27 @@ describe("large-view source command routing", () => {
 		).rejects.toMatchObject({
 			code: "client_project_move_preview_stale",
 			submitted: false,
+		});
+		stop();
+	});
+
+	it("carries the backend's reason for a kept source across the bridge (#2662)", async () => {
+		const backend = transport();
+		const stop = subscribeAgentSessionWindowCommands(async () => {
+			throw Object.assign(new Error("agent_runtime_source_retained"), {
+				code: "agent_runtime_source_retained",
+				details: { reasonCode: "managed_provider_credential_stale" },
+			});
+		}, backend);
+		await vi.waitFor(() =>
+			expect(backend.listenCommand).toHaveBeenCalledOnce(),
+		);
+
+		await expect(
+			agentSessionWindowProjectMovePort(sourceRoute, backend).prepare(),
+		).rejects.toMatchObject({
+			code: "agent_runtime_source_retained",
+			details: { reasonCode: "managed_provider_credential_stale" },
 		});
 		stop();
 	});
@@ -684,6 +790,119 @@ describe("large-view source command routing", () => {
 		expect(execute).toHaveBeenCalledWith(
 			expect.objectContaining({ forkedAgentId: "f".repeat(512) }),
 		);
+		stop();
+	});
+});
+
+describe("a command to a window that is not open", () => {
+	const request = (backend: AgentSessionWindowCommandBackend) => {
+		const outcome: { error?: unknown; result?: unknown } = {};
+		void requestAgentSessionCredentialCommand(
+			{ action: "switch", targetCredentialId: "account-2", ...sourceRoute },
+			backend,
+			() => 10,
+		).then(
+			(result) => {
+				outcome.result = result;
+			},
+			(error) => {
+				outcome.error = error;
+			},
+		);
+		return outcome;
+	};
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("ends at once, not after the two minutes an answer may take", async () => {
+		const windows = appWindows(["win-large-view", "main"]);
+		const outcome = request(transport(windows));
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(outcome.error).toBeInstanceOf(AgentSessionWindowClosedError);
+		expect(windows.listening()).toBe(0);
+	});
+
+	it("ends as the window closes before it answered, and not when another one does", async () => {
+		const windows = appWindows();
+		const outcome = request(transport(windows));
+		await vi.advanceTimersByTimeAsync(5_000);
+		windows.close("main");
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(outcome).toEqual({});
+		windows.close("win-workspace-2");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(outcome.error).toBeInstanceOf(AgentSessionWindowClosedError);
+		expect(windows.listening()).toBe(0);
+	});
+
+	it("is still told that the window is not open when it cannot follow the windows", async () => {
+		const windows = appWindows(["win-large-view"]);
+		windows.listenChanged.mockRejectedValue(new Error("no events"));
+		const outcome = request(transport(windows));
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(outcome.error).toBeInstanceOf(AgentSessionWindowClosedError);
+	});
+
+	it("waits its two minutes, as before, when the windows cannot be listed", async () => {
+		const windows = appWindows(["win-large-view"]);
+		windows.labels.mockRejectedValue(new Error("no list"));
+		const outcome = request(transport(windows));
+		await vi.advanceTimersByTimeAsync(119_000);
+		expect(outcome).toEqual({});
+		await vi.advanceTimersByTimeAsync(1_001);
+		expect(String(outcome.error)).toContain("response timed out");
+		expect(windows.listening()).toBe(0);
+	});
+
+	it("stops following the windows when it began to only after the answer", async () => {
+		const windows = appWindows();
+		let follow: (stop: () => void) => void = () => {};
+		const stopFollowing = vi.fn();
+		windows.listenChanged.mockReturnValue(
+			new Promise((resolve) => {
+				follow = resolve;
+			}),
+		);
+		const backend = transport(windows);
+		const stop = subscribeAgentSessionWindowCommands(
+			async () => ({ kind: "completed" as const, conversationId: "c-1" }),
+			backend,
+			() => 10,
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		const outcome = request(backend);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(outcome.result).toBeDefined();
+		follow(stopFollowing);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(stopFollowing).toHaveBeenCalledOnce();
+		stop();
+	});
+
+	it("sends the command without waiting for the list of windows, and stops following them once answered", async () => {
+		const windows = appWindows();
+		windows.labels.mockReturnValue(new Promise(() => {}));
+		const backend = transport(windows);
+		const stop = subscribeAgentSessionWindowCommands(
+			async () => ({ kind: "completed" as const, conversationId: "c-1" }),
+			backend,
+			() => 10,
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		const outcome = request(backend);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(outcome.result).toEqual({
+			kind: "completed",
+			conversationId: "c-1",
+		});
+		expect(windows.listening()).toBe(0);
+		// A window that closes afterwards is no longer its concern.
+		windows.close("win-workspace-2");
+		expect(windows.labels).toHaveBeenCalledOnce();
 		stop();
 	});
 });

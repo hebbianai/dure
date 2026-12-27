@@ -13,6 +13,7 @@
 //! A mark only rises, so asking again after a lost answer changes nothing.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -90,52 +91,16 @@ pub fn encode(result: &HubAgentReadResult) -> Result<Vec<u8>, FrameError> {
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubAgentReadResult, AgentReadError> {
-    let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
-    // The loose probe reads the version first, so a document from another
-    // version says "update one side" rather than "malformed".
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| AgentReadError::Frame(FrameError::Malformed("Missing version")))?;
-    if probe.hub_agent_read_version != HUB_AGENT_READ_VERSION {
-        return Err(AgentReadError::UnsupportedVersion {
-            found: probe.hub_agent_read_version,
-        });
-    }
-    serde_json::from_slice(&payload).map_err(|_| {
-        AgentReadError::Frame(FrameError::Malformed("Could not read the read mark answer"))
-    })
+pub fn read<R: Read>(reader: &mut R) -> Result<HubAgentReadResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_HELLO_BYTES)
 }
 
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_agent_read_version: u16,
-}
-
-#[derive(Debug)]
-pub enum AgentReadError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for AgentReadError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for AgentReadError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "This computer speaks read mark answer version {found}. Update one side"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for AgentReadError {}
+const DOCUMENT: Document = Document {
+    name: "read mark answer",
+    field: "hub_agent_read_version",
+    version: HUB_AGENT_READ_VERSION,
+    unreadable: "Could not read the read mark answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -169,7 +134,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             read(&mut other.as_slice()),
-            Err(AgentReadError::UnsupportedVersion { found: 2 })
+            Err(DocumentError::UnsupportedVersion { found: 2, .. })
         ));
     }
 }

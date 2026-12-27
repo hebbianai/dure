@@ -43,9 +43,11 @@ const fail=(status,message='fixture API refusal')=>{save();console.log(JSON.stri
 fs.appendFileSync(process.env.RELEASE_TEST_CALLS,JSON.stringify(argv)+'\n');
 if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['gh',...argv.slice(0,2)])+'\n');
 const arg=name=>argv[argv.indexOf(name)+1];
-const timeout=key=>{if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
+// Takes the request, writes a part and then sends nothing more.
+const stall=key=>{if(!(state.stalledDownloads?.[key]>0))return;state.stalledDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20000);console.error('the stalled download was never ended');process.exit(9);};
+const timeout=key=>{stall(key);if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
 const sha=bytes=>crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
-const previous=bytes=>({type:'file',path:'beta/latest.json',encoding:'base64',sha:sha(bytes),content:bytes.toString('base64')});
+const previous=(bytes,channel='beta')=>({type:'file',path:channel+'/latest.json',encoding:'base64',sha:sha(bytes),content:bytes.toString('base64')});
 // Public CI: one completed run per commit unless state.ciRuns lists several.
 // Run ids are registered on listing and stay clear of the release run id.
 const ciJobNames=${JSON.stringify(PUBLIC_CI_JOB_NAMES)};
@@ -69,14 +71,28 @@ if(argv[0]==='api'){
     const ref=decodeURIComponent(route.split('/commits/')[1]);
     const sha=state.refs?.[ref];
     if(!sha)fail(404);else answer({sha});
+  }else if(route.includes('/contents/stable/latest.json')){
+    // The Stable feed, absent until a first promotion writes it.
+    if(argv.includes('--method')){
+      const input=JSON.parse(fs.readFileSync(0,'utf8'));
+      if(input.sha!==state.stablePrevious?.sha)fail(409);
+      state.stablePrevious=previous(Buffer.from(input.content,'base64'),'stable');
+      answer({content:{sha:state.stablePrevious.sha}});
+    }else if(state.stablePrevious)answer(state.stablePrevious);else fail(404);
+  }else if(route.startsWith('repos/hebbianai/dure/issues?')){
+    answer(state.stableBlockers??[]);
   }else if(route.includes('/contents/beta/latest.json')){
     if(argv.includes('--method')){
       const input=JSON.parse(fs.readFileSync(0,'utf8'));
       if(state.metadataConflict){state.previous=previous(Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(state.previous.content,'base64')),version:'0.2.30',platforms:{'darwin-aarch64':{signature:'other',url:'https://github.com/hebbianai/dure/releases/download/v0.2.30/Dure.app.tar.gz'}}})));fail(409);}
       if(input.sha!==state.previous?.sha)fail(409);
       state.previous=previous(Buffer.from(input.content,'base64'));
+      state.staleMetadataReads=state.staleReadsAfterPut;
       if(state.lostMetadataResponse)fail(500,'response lost after commit');
       answer({content:{sha:state.previous.sha}});
+    }else if(state.staleMetadataReads===true||state.staleMetadataReads>0){
+      if(typeof state.staleMetadataReads==='number')state.staleMetadataReads--;
+      answer(state.originalPrevious);
     }else if(state.previous)answer(state.previous);else fail(404);
   }else if(route.includes('/releases/tags/')){
     if(state.releaseReadError)fail(state.releaseReadError);
@@ -107,7 +123,7 @@ if(argv[0]==='api'){
     }else{
       const verification=state.actualVerification??'success',preflight=verification==='success'?'skipped':'success';
       const linuxJobs=['linux-packages / Hmux for Linux','linux-packages / Linux package (x86_64)','linux-packages / Linux package (aarch64)','linux-sign'];
-      const names=['source','candidate','verification','host-preflight','version','build',...linuxJobs,'release-host','draft','queue-wait'];
+      const names=['source','candidate','verification','host-preflight','version','build',...linuxJobs,'draft','queue-wait'];
       const linuxConclusion=state.linuxOriginal?'success':'skipped';
       answer({total_count:names.length,jobs:names.map(name=>({name,conclusion:state.jobConclusions?.[name]??(name==='verification'?verification:name==='host-preflight'?preflight:linuxJobs.includes(name)?linuxConclusion:'success')}))});
     }
@@ -158,7 +174,7 @@ if(argv[0]==='api'){
     if(state.lostNotesResponse)fail(500,'response lost after notes update');
   }else{
     if(!argv.includes('--draft=false')||!argv.includes('--latest=false')||!argv.includes('--prerelease'))fail(400);
-    if(!state.publishStillDraft)state.release.draft=false;
+    if(!state.publishStillDraft){state.release.draft=false;state.release.published_at=state.publishedAt??new Date().toISOString();}
     if(state.lostPublishResponse)fail(500,'response lost after publish');
   }
   answer(state.release);
@@ -171,12 +187,25 @@ const argv=process.argv.slice(2),state=JSON.parse(fs.readFileSync(process.env.RE
 fs.appendFileSync(process.env.RELEASE_TEST_CURL,JSON.stringify(argv)+'\n');
 if(argv[0]!=='--disable'||argv.some(arg=>/authorization/i.test(arg)))process.exit(2);
 const output=argv.includes('--output')?argv[argv.indexOf('--output')+1]:null,key=output?path.basename(argv.at(-1)):'feed';
+if(state.stalledDownloads?.[key]>0){
+  state.stalledDownloads[key]--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));
+  if(output)fs.writeFileSync(output,'partial');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20000);console.error('the stalled download was never ended');process.exit(9);
+}
 if(state.flakyDownloads?.[key]>0){
   state.flakyDownloads[key]--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));
   if(output)fs.writeFileSync(output,'partial');
   console.error('curl: (28) Operation timed out after 30000 milliseconds with 0 bytes received');process.exit(28);
 }
 if(output)fs.copyFileSync(path.join(state.published??state.original,key),output);
+else if(argv.at(-1).includes('/stable/')){
+  // A missing feed, or one the raw cache still reads as missing for stableCached404 more reads.
+  if(!state.stablePrevious||state.stableCached404>0){
+    if(state.stableCached404>0){state.stableCached404--;fs.writeFileSync(process.env.RELEASE_TEST_STATE,JSON.stringify(state));}
+    console.error('curl: (22) The requested URL returned error: 404');process.exit(22);
+  }
+  process.stdout.write(Buffer.from(state.stablePrevious.content,'base64'));
+}
 else{
   // true keeps the raw cache stale; a number goes stale for that many reads.
   const stale=state.staleReadback===true||state.staleReadback>0;
@@ -185,12 +214,33 @@ else{
 }
 `;
 
-const fakeGit = `#!/usr/bin/env node
+// Both of the repository's URLs reach the fixture's bare remote.
+const remotes = [
+  "https://github.com/hebbianai/dure.git",
+  "git@github.com:hebbianai/dure.git",
+];
+
+// A release command calls git about forty times, and starting Node for each took
+// most of the tests' time. Only what a test reads back goes through the recorder:
+// a push, and any call that received the tag deploy key.
+const fakeGit = `#!/bin/sh
+record=$RELEASE_TAG_KEY
+for arg do [ "$arg" != push ] || record=push; done
+[ -z "$record" ] || exec "$(dirname "$0")/record-git" "$@"
+for arg do
+  shift
+  case "$arg" in ${remotes.join("|")}) arg=$RELEASE_TEST_BARE ;; esac
+  set -- "$@" "$arg"
+done
+exec /usr/bin/git "$@"
+`;
+
+const recordGit = `#!/usr/bin/env node
 const cp=require('node:child_process');
 const fs=require('node:fs');
-// Both of the repository's URLs reach the fixture's bare remote. A push records
-// which credential it carried, and whether the deploy key was on disk then.
-const remotes=['https://github.com/hebbianai/dure.git','git@github.com:hebbianai/dure.git'];
+// A push records which credential it carried, and whether the deploy key was on
+// disk then.
+const remotes=${JSON.stringify(remotes)};
 const given=process.argv.slice(2);
 // Records any git child that received the tag deploy key in its environment.
 if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['git',...given.slice(0,2)])+'\\n');
@@ -399,6 +449,7 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
   for (const [name, contents] of [
     ["gh", fakeGh],
     ["git", fakeGit],
+    ["record-git", recordGit],
     ["curl", fakeCurl],
   ])
     fs.writeFileSync(path.join(bin, name), contents, { mode: 0o700 });
@@ -429,6 +480,8 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     GH_TOKEN: "fixture-token",
     GITHUB_OUTPUT: path.join(root, "github-output"),
     DURE_RELEASE_DOWNLOAD_RETRY_MS: "1",
+    DURE_RELEASE_FEED_READBACK_POLL_MS: "1",
+    DURE_RELEASE_FEED_READBACK_WAIT_MS: "1000",
     DURE_RELEASE_FEED_POLL_MS: "1",
     DURE_RELEASE_FEED_WAIT_MS: "20",
   };

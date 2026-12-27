@@ -1,3 +1,5 @@
+import { asParsedQaFlag, type ParsedQaFlag } from "@/lib/qa/qaFlag";
+
 export interface QaSshFixture {
 	name: string;
 	host: string;
@@ -11,14 +13,10 @@ type QaSshFixtureDirective = "onboardingssh" | "sshproject";
 
 /** Parse the shared key-auth SSH fixture at the QA flag boundary. */
 export function qaSshFixture(
-	flag: string,
+	flag: ParsedQaFlag | string,
 	directive: QaSshFixtureDirective,
 ): QaSshFixture | undefined {
-	const prefix = `${directive}=`;
-	const encoded = flag
-		.split(/\s+/u)
-		.find((part) => part.startsWith(prefix))
-		?.slice(prefix.length);
+	const encoded = asParsedQaFlag(flag).pairs.get(directive);
 	if (!encoded) return undefined;
 
 	let candidate: unknown;

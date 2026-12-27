@@ -1,11 +1,15 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     ExactDiscoveryWorker, ExactSessionProbeResult, LocalSessionCatalog, SessionSelector,
     inspect_local_sessions_exact_isolated,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -15,21 +19,24 @@ fn hmux_executable() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_hmux"))
 }
 
+/// How long a stalled lookup helper sleeps, which is how long it would hold
+/// its slot if nobody stopped it.
+const STALL: Duration = Duration::from_secs(60);
+
 #[test]
 fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
     let fixture = TempDir::new().unwrap();
     let pid_directory = fixture.path().join("worker-pids");
     fs::create_dir(&pid_directory).unwrap();
     let worker_script = fixture.path().join("stalled-worker");
-    fs::write(
+    write_fixture_executable(
         &worker_script,
         format!(
-            "#!/bin/sh\nset -eu\n: >{}/\"$$\"\nexec /bin/sleep 60\n",
-            shell_quote(&pid_directory)
+            "#!/bin/sh\nset -eu\n: >{}/\"$$\"\nexec /bin/sleep {}\n",
+            shell_quote(&pid_directory),
+            STALL.as_secs()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&worker_script, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let calls = 16;
     let start = Arc::new(Barrier::new(calls + 1));
@@ -87,8 +94,10 @@ fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
             [ExactSessionProbeResult::Unprobed(_)]
         ));
     }
+    // The slots come back when the stalled lookups give up. A slot kept
+    // until its helper ended by itself would leave this lookup queued past
+    // its budget, which ends long before the stall does, on any runner.
     let healthy_worker = ExactDiscoveryWorker::new(hmux_executable());
-    let healthy_started = Instant::now();
     let results = inspect_local_sessions_exact_isolated(
         &catalog,
         &healthy_worker,
@@ -97,16 +106,12 @@ fn stalled_exact_discovery_is_process_wide_bounded_and_reclaimable() {
             Some("workspace".into()),
         )],
         1,
-        Duration::from_secs(1),
+        STALL / 2,
     )
     .unwrap();
-    assert!(matches!(
-        results.as_slice(),
-        [ExactSessionProbeResult::NotFound(_)]
-    ));
     assert!(
-        healthy_started.elapsed() < Duration::from_secs(1),
-        "a healthy exact lookup was starved after stalled workers"
+        matches!(results.as_slice(), [ExactSessionProbeResult::NotFound(_)]),
+        "a healthy exact lookup was starved after stalled workers: {results:?}"
     );
 }
 

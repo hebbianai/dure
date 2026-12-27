@@ -3,7 +3,10 @@ import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionIns
 import { resolveAgentByName } from "@/lib/hmux/identity/hmuxAgentTarget";
 import { isHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { isManagedStopReceiptV2 } from "@/lib/hmux/managed/managedRehostTargetReceipt";
-import type { RemoteHmuxCatalogTargetV1 } from "@/lib/hmux/remote/remoteHmuxBroker";
+import type {
+	RemoteHmuxCatalogTargetV1,
+	RemoteHmuxManagedStopRequestV1,
+} from "@/lib/hmux/remote/remoteHmuxBroker";
 import {
 	type HmuxManagedStopFenceV1,
 	hmux,
@@ -21,6 +24,7 @@ import {
 } from "@/lib/sessions/managed/managedAgentStopSync";
 import { requireAnyManagedAgentBinding } from "@/lib/sessions/managed/managedAgentTarget";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
+import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -236,6 +240,10 @@ export type PreparedManagedAgentStopOperation =
 			readonly authorityKey: string;
 	  };
 
+type ExpectedStopConversation = NonNullable<
+	RemoteHmuxManagedStopRequestV1["expectedConversation"]
+>;
+
 export async function prepareManagedAgentStopOperation(
 	target: Agent | ManagedAgentStopTarget,
 ): Promise<PreparedManagedAgentStopOperation> {
@@ -316,30 +324,84 @@ export async function prepareManagedAgentStopOperation(
 	return operation;
 }
 
-function exactManagedAgentStopOperation(
-	target: ManagedAgentStopTarget,
+/** Has the Host record the end of a session whose Host process it says is
+ * gone. The conversation makes that Host end nothing: it refuses unless the
+ * agent and every process of its session are gone too. Never falls back to a
+ * stop without it, which would end an agent that outlived its Host. It stops
+ * nothing, so it is also right for an Agent whose stop its backend owns
+ * (#4047). */
+export async function recordRemoteSessionEnd(
+	binding: Pick<
+		RemoteHmuxManagedPaneBindingV1,
+		"hostId" | "sessionId" | "workspaceId"
+	>,
+	remoteTarget: TrustedSshTargetV1,
 	stopFence: HmuxManagedStopFenceV1,
-): Extract<PreparedManagedAgentStopOperation, { kind: "exact" }> {
-	const remoteAuthority = target.remoteTarget
-		? remoteStopAuthorityIdentity(target.remoteTarget)
-		: "local";
-	const authorityKey = [
+	expectedConversation: ExpectedStopConversation,
+): Promise<void> {
+	await remoteHmuxManagedStop({
+		target: remoteTarget,
+		stopId: exactStopId(
+			exactStopAuthorityKey(binding, remoteTarget, stopFence, expectedConversation),
+		),
+		sessionId: binding.sessionId,
+		workspaceId: binding.workspaceId,
+		expectedFence: stopFence,
+		expectedConversation,
+	});
+}
+
+/** Names one stop of one session generation. The Host resumes a stop it knows
+ * by its ID as it was first asked, so one that names the conversation never
+ * shares the ID of a stop that ends what still runs. */
+function exactStopAuthorityKey(
+	binding: Pick<
+		RemoteHmuxManagedPaneBindingV1,
+		"hostId" | "sessionId" | "workspaceId"
+	>,
+	remoteTarget: TrustedSshTargetV1 | undefined,
+	stopFence: HmuxManagedStopFenceV1,
+	expectedConversation?: ExpectedStopConversation,
+): string {
+	return [
 		"exact-generation",
-		target.binding.hostId,
-		target.binding.workspaceId,
-		target.binding.sessionId,
+		binding.hostId,
+		binding.workspaceId,
+		binding.sessionId,
 		stopFence.runnerPrincipal,
 		stopFence.runnerInstance,
 		stopFence.channelEpoch,
 		stopFence.hostInstanceId,
 		stopFence.terminalEpoch,
-		remoteAuthority,
+		remoteTarget ? remoteStopAuthorityIdentity(remoteTarget) : "local",
+		...(expectedConversation
+			? [
+					"expected-conversation",
+					expectedConversation.providerId,
+					...(expectedConversation.conversationId === null
+						? ["none"]
+						: ["id", expectedConversation.conversationId]),
+				]
+			: []),
 	].join("\0");
+}
+
+const exactStopId = (authorityKey: string) => `stop_${fnv1a64Hex(authorityKey)}`;
+
+function exactManagedAgentStopOperation(
+	target: ManagedAgentStopTarget,
+	stopFence: HmuxManagedStopFenceV1,
+): Extract<PreparedManagedAgentStopOperation, { kind: "exact" }> {
+	const authorityKey = exactStopAuthorityKey(
+		target.binding,
+		target.remoteTarget,
+		stopFence,
+	);
 	return {
 		kind: "exact",
 		target,
 		stopFence,
-		stopId: `stop_${fnv1a64Hex(authorityKey)}`,
+		stopId: exactStopId(authorityKey),
 		authorityKey,
 	};
 }

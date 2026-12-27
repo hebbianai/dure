@@ -75,7 +75,7 @@ export function chatComposerSessionFixture(
 		loadOlder: vi.fn(async () => {}),
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn(async () => {}),
-		resend: vi.fn(async () => {}),
+		resendFailedTurn: vi.fn(async () => {}),
 		retryTurn: vi.fn(async () => {}),
 		editRetryableTurn: vi.fn(async () => undefined),
 		answerPending: vi.fn(async () => {}),

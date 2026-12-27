@@ -1,8 +1,6 @@
-import { useEffect, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationKey, TeamListedConversation, TeamPlaceNotice } from "@/lib/team/teamModel";
-import { settle } from "@/lib/team/teamNotices";
+import type { ConversationKey, TeamPlaceNotice } from "@/lib/team/teamModel";
 
 /** What the Channels view shows now, shared by its sidebar column and its
  * main area: the organization (the person's own first), its conversations,
@@ -47,16 +45,14 @@ export function usePlaceNotice(conversation: ConversationKey): TeamPlaceNotice |
 	return listed.find((each) => each.key === conversation)?.placeNotice;
 }
 
-/** Where the "new" line stays while a conversation is open: the read mark it
- * had when it was opened. Showing it reads it, up to its newest message. */
-export function useReadingMark(listed: TeamListedConversation): number {
-	const { actions } = useTeamChannels();
-	const { key } = listed;
-	const { lastSeq } = listed.conversation;
-	const [mark] = useState(listed.lastReadSeq);
-	useEffect(() => {
-		// Reading is best effort: a refused mark only leaves the count.
-		if (lastSeq > listed.lastReadSeq) void settle(() => actions.markRead(key, lastSeq));
-	}, [actions, key, lastSeq, listed.lastReadSeq]);
-	return mark;
+/** The conversation-specific actions that become available after the first send. */
+export function useComposerConversation(conversation: ConversationKey, threadRoot?: number) {
+	const { snapshot, actions } = useTeamChannels();
+	const { organization, listed } = useChannelsSelection();
+	const row = listed.find((each) => each.key === conversation);
+	return {
+		snapshot, actions, organization, conversation, threadRoot,
+		place: row?.placeNotice,
+		replies: threadRoot === undefined && organization?.answers === true && row?.conversation.kind === "dm",
+	};
 }

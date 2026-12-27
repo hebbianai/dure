@@ -10,10 +10,17 @@ import {
 	within,
 } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
+import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
+import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel as StructuredAgentPanelImpl } from "@/components/panels/StructuredAgentPanel";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import type {
+	AgentLaunchSelectionPresentationV1,
+	AgentLaunchSelectionSurface,
+} from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { dispatchCliPaneActionRequest } from "@/lib/cli/cliPaneActions";
 import { t } from "@/lib/i18n";
@@ -24,15 +31,19 @@ import {
 	paneActionSnapshot,
 } from "@/lib/workspace/pane/paneActionRegistry";
 import type { StructuredAgentPaneSurface } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
+import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { executeAgentSessionLaunchSelectionStep } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type { Project } from "@/types";
+import { codexLogin } from "@/test/loginUsageFixture";
+import type { Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	chatHook: vi.fn(),
@@ -53,12 +64,16 @@ const mocks = vi.hoisted(() => ({
 	setAgentActivity: vi.fn(),
 	automaticPaneTitle: vi.fn(),
 	usageRecent: vi.fn(),
-	chatResend: vi.fn(),
 	autoSwitch: true,
 	launchFreshConversation: vi.fn(async () => ({})),
 	openAgentSessionWindow: vi.fn(async () => {}),
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
+	openCommand: vi.fn(),
+	openProviderSignIn: vi.fn(() => true),
+	openTerminal: vi.fn(async () => {}),
+	runSignIn: vi.fn(),
+	sshHosts: [] as SshHostConfig[],
 	/** The surface the pane publishes for its large window. */
 	published: undefined as
 		| undefined
@@ -114,7 +129,7 @@ vi.mock("@/components/panels/useAgentPanelState", () => ({
 		agentCwd: agent.worktreePath,
 		project: mocks.project,
 		accounts: mocks.accounts,
-		sshHosts: [],
+		sshHosts: mocks.sshHosts,
 		setAgentActivity: mocks.setAgentActivity,
 		getActiveSpaceId: () => "desktop-1",
 	}),
@@ -140,12 +155,22 @@ vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
 			...args: Parameters<typeof real.createAccountRecoveryClient>
 		) => ({
 			...real.createAccountRecoveryClient(...args),
-			...(args[0] === "build-box" ? { get: registry.get } : {}),
+			...(["build-box", "sign-in-box"].includes(args[0] ?? "")
+				? { get: registry.get }
+				: {}),
 		}),
 	};
 });
+vi.mock("@/lib/workspace/dock/openCommandTerminal", () => ({
+	openCommandTerminalOn: mocks.openCommand,
+}));
+vi.mock(import("@/lib/workspace/dock/terminalOpen"), async (importOriginal) => ({
+	...(await importOriginal()),
+	openTerminal: mocks.openTerminal,
+}));
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => "desktop-1",
+	useWorkspaceRuntimeActive: () => true,
 }));
 vi.mock("@/components/agents/useAgentPaneAttentionAck", () => ({
 	useAgentPaneAttentionAck: vi.fn(),
@@ -183,6 +208,13 @@ vi.mock("@/components/agents/AgentStatusCard", () => ({
 			{children}
 		</div>
 	),
+}));
+vi.mock(import("@/lib/agents/backendSignIn"), async (importOriginal) => ({
+	...(await importOriginal()),
+	runBackendSignIn: mocks.runSignIn,
+}));
+vi.mock("@/lib/agents/providerSignIn", () => ({
+	openProviderSignIn: mocks.openProviderSignIn,
 }));
 vi.mock("@/components/agents/AgentCredentialSwitcher", () => ({
 	AgentCredentialSwitcher: (props: Record<string, unknown>) => {
@@ -244,7 +276,9 @@ const launchSelection: AgentRuntimeLaunchSelectionView = {
 	permissionMode: "default",
 	switching: false,
 	error: null,
-	switchSelection: vi.fn(),
+	switchSelection: vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+		async () => ({ outcome: "applied" }),
+	),
 	retryHydration: vi.fn(),
 	dismissError: vi.fn(),
 };
@@ -261,7 +295,7 @@ const panelProps = {
 
 const historyActionLease = {
 	busy: false,
-	async run(action: () => Promise<void>) {
+	async run(_target: AgentConversationTarget, action: () => Promise<void>) {
 		await action();
 		return true;
 	},
@@ -285,6 +319,23 @@ function busyCallback(props: Record<string, unknown> | undefined, name: string) 
   const callback = props?.[name];
   expect(callback).toBeTypeOf("function");
   return callback as (busy: boolean) => void;
+}
+
+const largeWindow = {
+	action: "launch_selection",
+	panelId: "agent:agent-1",
+	replyWindowLabel: "win-large",
+} as const;
+
+/** The launch pills the pane publishes now, as its large window reads them. */
+async function publishedPills(): Promise<AgentLaunchSelectionPresentationV1 | null> {
+	const read = await executeAgentSessionLaunchSelectionStep({
+		...largeWindow,
+		step: "watch",
+	});
+	await executeAgentSessionLaunchSelectionStep({ ...largeWindow, step: "unwatch" });
+	if (read.kind !== "launch_selection_watched") throw new Error(read.kind);
+	return read.presentation;
 }
 
 describe("StructuredAgentPanel mount", () => {
@@ -527,6 +578,126 @@ describe("StructuredAgentPanel mount", () => {
 		expect(screen.getByTestId("structured-chat")).toBeTruthy();
 	});
 
+	it("owns the launch pills and publishes them, also while its large window presents the conversation (#2718)", async () => {
+		mocks.chatHook.mockReturnValue(
+			qaChatSessionView({
+				identity: {
+					agentId: agent.id,
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+				rows: [],
+			}),
+		);
+		const source = {
+			windowLabel: "main",
+			paneOwnerId: "desktop-1:agent:agent-1",
+		};
+		const switchSelection = vi.fn<
+			AgentRuntimeLaunchSelectionView["switchSelection"]
+		>(async () => ({ outcome: "applied" }));
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={{ ...launchSelection, switchSelection }}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const pills = mocks.chatProps?.launchSelection as
+			| AgentLaunchSelectionSurface
+			| undefined;
+		expect(pills?.presentation.model).toBe("gpt-5.6-sol");
+		expect(mocks.chatProps?.replacing).toBe(false);
+
+		try {
+			expect(await publishedPills()).toMatchObject({
+				model: "gpt-5.6-sol",
+				effort: "high",
+			});
+			act(() => setAgentSessionSourceOpen(agent.id, source, true));
+			expect(screen.queryByTestId("structured-chat")).toBeNull();
+			// The composer is gone, and the pills are still the pane's to give.
+			expect(await publishedPills()).toMatchObject({
+				model: "gpt-5.6-sol",
+				effort: "high",
+			});
+			await act(() =>
+				executeAgentSessionLaunchSelectionStep({
+					...largeWindow,
+					step: "run",
+					command: {
+						kind: "select",
+						field: "permissionMode",
+						value: "skip_permissions",
+					},
+				}),
+			);
+			expect(switchSelection).toHaveBeenCalledOnce();
+		} finally {
+			act(() => setAgentSessionSourceOpen(agent.id, source, false));
+		}
+	});
+
+	it("holds the picks it publishes while its composer sends, its draft moves or it switches (#2718)", async () => {
+		mocks.chatHook.mockReturnValue(
+			qaChatSessionView({
+				identity: {
+					agentId: agent.id,
+					backendProfileId: "local",
+					interactionSessionId: "interaction-1",
+				},
+				rows: [],
+			}),
+		);
+		const pane = (selection: AgentRuntimeLaunchSelectionView) => (
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={selection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>
+		);
+		const view = render(pane(launchSelection));
+		const moves = useStore.getState().chatDraftMoves;
+		const busy = async () => (await publishedPills())?.busy;
+		try {
+			expect(await busy()).toBeUndefined();
+			// A Claude Chat takes no pick from its next turn: its composer's
+			// send on its way, such as files uploading, holds them all.
+			const report = mocks.chatProps?.onSubmittingChange as (
+				submitting: boolean,
+			) => void;
+			act(() => report(true));
+			expect(await busy()).toBe(true);
+			act(() => report(false));
+			expect(await busy()).toBeUndefined();
+			// A move of the draft to another window holds them too.
+			act(() =>
+				useStore.setState({
+					chatDraftMoves: {
+						...moves,
+						[agent.id]: { role: "source" } as unknown as (typeof moves)[string],
+					},
+				}),
+			);
+			expect(await busy()).toBe(true);
+			act(() => useStore.setState({ chatDraftMoves: moves }));
+			expect(await busy()).toBeUndefined();
+			// So does a switch of its own.
+			view.rerender(pane({ ...launchSelection, switching: true }));
+			expect(await busy()).toBe(true);
+		} finally {
+			act(() => useStore.setState({ chatDraftMoves: moves }));
+		}
+	});
+
 	it("keeps its conversation while a large window presents another pane", () => {
 		render(
 			<StructuredAgentPanel
@@ -702,9 +873,6 @@ describe("StructuredAgentPanel mount", () => {
 		await expect(run({ kind: "recovery_switch_account" })).rejects.toMatchObject(
 			{ code: "client_chat_pane_action_unavailable", submitted: false },
 		);
-		await expect(run({ kind: "resend_last_message" })).rejects.toMatchObject({
-			code: "client_chat_pane_action_unavailable",
-		});
 
 		mocks.launchFreshConversation.mockClear();
 		await act(async () => {
@@ -1132,6 +1300,10 @@ describe("StructuredAgentPanel mount", () => {
 				hostName: "build-box",
 			}),
 		);
+		// An account is added there from here (#2298).
+		const { signIn } = mocks.accountProps as { signIn: BackendSignInActions };
+		act(() => signIn.add());
+		expect(screen.getByRole("dialog").textContent).toContain("build-box");
 		// Nothing of this computer is offered on that host.
 		expect(mocks.accountProps?.onManageAccounts).toBeUndefined();
 		expect(mocks.accountProps?.hostActions).toBeUndefined();
@@ -1144,6 +1316,349 @@ describe("StructuredAgentPanel mount", () => {
 			await run({ kind: "switch_account", accountId: null });
 		});
 		expect(switchCredential).toHaveBeenCalledExactlyOnceWith("agent-1", null);
+	});
+
+	describe("a remote backend's named login", () => {
+		const label = t("agents.chat.recovery.signInToOn", {
+			account: "Work",
+			host: "sign-in-box",
+		});
+		const parked = {
+			operationId: "repair-1",
+			failureKind: "credential_unavailable" as const,
+			providerCode: "codex_app_server_credential_unavailable",
+			routeAuthority: testDureBackendRouteAuthority("sign-in-box", "backend-1"),
+			change: "restart" as const,
+		};
+		let say: (state: BackendSignInState) => void;
+		const cancel = vi.fn();
+		const recovery = () =>
+			mocks.chatProps?.recovery as {
+				signIn: { label: string; run(): void };
+			};
+
+		beforeEach(() => {
+			cancel.mockClear();
+			mocks.openCommand.mockClear();
+			mocks.openTerminal.mockClear();
+			mocks.runSignIn
+				.mockReset()
+				.mockImplementation((_target: unknown, onState: typeof say) => {
+					say = onState;
+					return { answer: vi.fn(), cancel };
+				});
+		});
+		afterEach(() => act(() => useStore.setState({ agentRuntimeRepair: {} })));
+
+		async function show() {
+			// The agent runs on the app's ID; a second ID of the login names its
+			// folder.
+			registry.get.mockResolvedValue({
+				profiles: ["app-id", "codex-work"].map((referenceId) => ({
+					schemaVersion: 1,
+					providerId: "codex",
+					referenceId,
+					credentialGeneration: "generation-work",
+				})),
+				policy: null,
+				logins: null,
+				names: new Map([["generation-work", "Work"]]),
+			});
+			mocks.project = {
+				id: "project-1",
+				name: "Remote Project",
+				path: "/srv/repo",
+				kind: "ssh",
+				sshHostId: "host-1",
+				isRepo: true,
+			};
+			const remoteProfile = { ...profile, backendProfileId: "sign-in-box" };
+			const view = render(
+				<StructuredAgentPanel
+					agent={{
+						...agent,
+						interactionProfile: remoteProfile,
+						executionProfile: {
+							kind: "credential_reference",
+							reference_id: "app-id",
+							credential_generation: "generation-work",
+						},
+					}}
+					profile={remoteProfile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+			await vi.waitFor(() => expect(recovery()).toMatchObject({ signIn: { label } }));
+			return view;
+		}
+		const steps = () =>
+			mocks.published!.surface.presentation.runtimeRepair?.steps;
+
+		it("signs in again in the dialog, on its own backend (#1230, #3940)", async () => {
+			await show();
+			act(() => recovery().signIn.run());
+			expect(screen.getByRole("dialog").textContent).toContain(
+				t("agents.signIn.againTitle", {
+					account: "Work",
+					provider: "Codex",
+					server: "sign-in-box",
+				}),
+			);
+			expect(mocks.runSignIn.mock.calls.map(([target]) => target)).toEqual([
+				{
+					profileId: "sign-in-box",
+					provider: "codex",
+					directory: "codex-work",
+					again: true,
+				},
+			]);
+			expect(mocks.openCommand).not.toHaveBeenCalled();
+			expect(mocks.openTerminal).not.toHaveBeenCalled();
+		});
+
+		it("offers Resume once signed in, and not when the dialog is closed before", async () => {
+			await show();
+			act(() =>
+				useStore.setState({ agentRuntimeRepair: { [agent.id]: parked } }),
+			);
+			const repair = () =>
+				mocks.chatProps?.runtimeRepair as { run(step: string): void };
+			expect(steps()).toEqual(["sign_in", "choose_account"]);
+			act(() => repair().run("sign_in"));
+			fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(screen.queryByRole("dialog")).toBeNull();
+			expect(steps()).toEqual(["sign_in", "choose_account"]);
+
+			act(() => repair().run("sign_in"));
+			await act(async () => say({ kind: "done", name: "work" }));
+			expect(steps()).toEqual(["resume", "choose_account"]);
+		});
+
+		it("takes no other account's sign-in for its own", async () => {
+			await show();
+			// A change of its own: a sign-in is remembered for the one it was for.
+			const other = { ...parked, operationId: "0d1f9b52-6a43-4c5e-8b1b-3d6f0e1c7a90" };
+			act(() =>
+				useStore.setState({ agentRuntimeRepair: { [agent.id]: other } }),
+			);
+			const { signIn } = mocks.accountProps as { signIn: BackendSignInActions };
+			act(() => signIn.add());
+			fireEvent.click(screen.getByRole("button", { name: t("common.login") }));
+			await act(async () => say({ kind: "done", name: "side" }));
+			expect(steps()).toEqual(["sign_in", "choose_account"]);
+		});
+
+		it("cancels when the pane closes", async () => {
+			const { unmount } = await show();
+			act(() => recovery().signIn.run());
+			expect(cancel).not.toHaveBeenCalled();
+			unmount();
+			expect(cancel).toHaveBeenCalledOnce();
+		});
+
+		it("says a backend too old for it needs an update", async () => {
+			await show();
+			act(() => recovery().signIn.run());
+			act(() =>
+				say({ kind: "failed", reason: "outdated", detail: "provider_sign_in_unsupported" }),
+			);
+			expect(screen.getByRole("alert").textContent).toContain(
+				t("agents.signIn.failed.outdated", {
+					provider: "Codex",
+					server: "sign-in-box",
+				}),
+			);
+			expect(mocks.openCommand).not.toHaveBeenCalled();
+		});
+	});
+
+	it("never signs in locally for a folderless SSH Chat without a known host", async () => {
+		mocks.project = undefined;
+		const remoteProfile = { ...profile, backendProfileId: "ssh-dev" };
+		render(
+			<StructuredAgentPanel
+				agent={{
+					...agent,
+					projectId: agent.id,
+					interactionProfile: remoteProfile,
+				}}
+				profile={remoteProfile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		expect(mocks.published?.surface.presentation.recovery?.signIn).toBeNull();
+		await expect(
+			mocks.published!.surface.run({ kind: "sign_in" }),
+		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+	});
+
+	it("offers managing accounts, and no sign-in, for a login it can't tell (#1230)", async () => {
+		// The account left the app's list while its agent kept running on it.
+		mocks.accounts = [];
+		render(
+			<StructuredAgentPanel
+				agent={{
+					...agent,
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "removed-account",
+						credential_generation: "generation-1",
+					},
+				}}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		expect(mocks.published?.surface.presentation.recovery?.signIn).toBeNull();
+		expect(mocks.chatProps?.recovery).toEqual({
+			manageAccounts: expect.any(Function),
+		});
+		await expect(
+			mocks.published!.surface.run({ kind: "sign_in" }),
+		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+	});
+
+	it("signs a host's default login in on that host (#1230)", async () => {
+		const host = {
+			id: "host-1",
+			name: "devbox",
+			host: "devbox",
+			port: 22,
+		} as SshHostConfig;
+		mocks.sshHosts = [host];
+		mocks.project = {
+			id: "project-1",
+			name: "Remote Project",
+			path: "/srv/repo",
+			kind: "ssh",
+			sshHostId: "host-1",
+			isRepo: true,
+		};
+		const remoteProfile = { ...profile, backendProfileId: "sign-in-box" };
+		try {
+			render(
+				<StructuredAgentPanel
+					agent={{ ...agent, interactionProfile: remoteProfile }}
+					profile={remoteProfile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+			const label = t("agents.chat.recovery.signInToOn", {
+				account: "Codex",
+				host: "devbox",
+			});
+			expect(mocks.chatProps?.recovery).toMatchObject({ signIn: { label } });
+			mocks.openCommand.mockClear();
+			await act(async () => {
+				await mocks.published!.surface.run({ kind: "sign_in" });
+			});
+			expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(
+				panelProps.containerApi,
+				{
+					kind: "ssh",
+					hostId: "host-1",
+					hostName: "devbox",
+					commandLine: providerDefaultRemoteLoginCmd("codex"),
+					title: label,
+				},
+			);
+			expect(mocks.openCommand).not.toHaveBeenCalled();
+		} finally {
+			mocks.sshHosts = [];
+		}
+	});
+
+	it("offers signing in to the account a switch found signed out, for this pane and its large window (#2662)", async () => {
+		const accountB = {
+			id: "account-b",
+			provider: "codex" as const,
+			name: "B",
+			dir: "/home/user/.dure/accounts/codex-b",
+		};
+		mocks.accounts = [
+			{
+				id: "account-a",
+				provider: "codex",
+				name: "A",
+				dir: "/home/user/.dure/accounts/codex-a",
+			},
+			accountB,
+		];
+		const signedOut = new AccountSwitchFailure(
+			"account_switch_target_signed_out",
+			t("agents.accountSwitch.targetSignedOut", { account: "B" }),
+		);
+		const underWay = new AccountSwitchFailure(
+			"account_switch_under_way",
+			t("agents.accountSwitch.underWay", {
+				account: "B",
+				pending: t("agents.accountPending.loginExposed"),
+			}),
+		);
+		const switchCredential = vi
+			.fn()
+			.mockRejectedValueOnce(signedOut)
+			.mockRejectedValueOnce(underWay);
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={switchCredential}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const switchToB = () =>
+			act(async () => {
+				await mocks.published?.surface
+					.run({ kind: "switch_account", accountId: "account-b" })
+					.catch(() => {});
+			});
+
+		await switchToB();
+		expect(mocks.published?.surface.presentation).toMatchObject({
+			accountFailure: signedOut.message,
+			failedAccountId: "account-b",
+		});
+		const offer = mocks.accountProps?.signInTarget as
+			| { name: string; signIn: () => void }
+			| undefined;
+		expect(offer?.name).toBe("B");
+		offer?.signIn();
+		expect(mocks.openProviderSignIn).toHaveBeenCalledWith(
+			"codex",
+			"B",
+			accountB,
+		);
+
+		// A switch under way failed nothing, so it names no account to sign in.
+		await switchToB();
+		expect(mocks.published?.surface.presentation.accountFailure).toBe(
+			underWay.message,
+		);
+		expect(mocks.published?.surface.presentation).not.toHaveProperty(
+			"failedAccountId",
+		);
+		expect(mocks.accountProps?.signInTarget).toBeUndefined();
 	});
 
 	it("keeps account and terminal switches available while chat reconnects", () => {
@@ -1194,6 +1709,83 @@ describe("StructuredAgentPanel mount", () => {
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
 		}));
 	});
+
+	it.each([
+		[
+			"a login registered again",
+			"managed_provider_credential_stale",
+			"lifecycle-2",
+			true,
+		],
+		[
+			"a login that can't be used",
+			"managed_provider_credential_unavailable",
+			"lifecycle-2",
+			false,
+		],
+		[
+			"a refusal of an earlier exit",
+			"managed_provider_credential_stale",
+			"lifecycle-1",
+			false,
+		],
+	])(
+		"takes the current account again at a ready Chat for a Resume refused for %s: %s (#2662)",
+		(_case, loginFailure, exitItemId, again) => {
+			mocks.chatHook.mockReturnValue({
+				phase: "ready",
+				reconnecting: false,
+				sending: false,
+				interrupting: false,
+				answeringRequestId: undefined,
+				activeTurn: undefined,
+				page: {
+					rows: [
+						{
+							cursor: { epoch: "timeline-1", sequence: 2 },
+							item: {
+								itemId: "lifecycle-2",
+								turnId: null,
+								clientMessageId: null,
+								providerMessageId: null,
+								createdAtMs: 2,
+								body: {
+									type: "lifecycle",
+									state: "session_exited",
+									detail: null,
+								},
+							},
+						},
+					],
+				},
+				providerResume: {
+					exitItemId,
+					state: "failed",
+					refusal: {
+						code: "agent_conversation_conflict",
+						message: "refused",
+						loginFailure,
+					},
+				},
+			});
+
+			render(
+				<StructuredAgentPanel
+					agent={agent}
+					profile={profile}
+					panelProps={panelProps}
+					launchSelection={launchSelection}
+					onRuntimeInvalidated={vi.fn()}
+					switchCredential={vi.fn()}
+					switchToNativeTerminal={vi.fn()}
+				/>,
+			);
+
+			expect(mocks.accountProps).toMatchObject({
+				allowCurrentAccountReselect: again,
+			});
+		},
+	);
 
 	it("keeps the terminal escape available while a stale active turn reconnects", () => {
 		useStore.setState((state) => ({
@@ -1404,7 +1996,11 @@ const switchCredentialMock = () =>
 				targetCredentialId: string | null,
 			) => Promise<AgentCredentialTransitionResult>
 		>()
-		.mockResolvedValue({ kind: "completed", conversationId: null });
+		.mockResolvedValue({
+			kind: "completed",
+			conversationId: null,
+			runtime: { continuesTurnStoppedBy: "usage_limit" },
+		} as AgentCredentialTransitionResult);
 
 describe("StructuredAgentPanel usage-limit handoff", () => {
 	const NOW_SEC = Math.floor(Date.now() / 1000);
@@ -1459,7 +2055,6 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 
 	beforeEach(() => {
 		mocks.autoSwitch = true;
-		mocks.chatResend.mockReset().mockResolvedValue(undefined);
 		mocks.accounts = [
 			{ id: "acc-a", provider: "codex", name: "personal", dir: "/accounts/codex-personal" },
 			{ id: "acc-b", provider: "codex", name: "work", dir: "/accounts/codex-work" },
@@ -1467,9 +2062,8 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		mocks.usageRecent.mockReset().mockResolvedValue({
 			claude: {},
 			codex: {},
-			claudeAccounts: [],
 			codexAccounts: [],
-			codexAccountSnapshots: [
+			codexLogins: [
 				{
 					credentialId: "acc-b",
 					capturedAt: NOW_SEC - 60,
@@ -1477,7 +2071,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 					error: null,
 					rateLimits: [{ limitId: "codex", limitName: null, usedPercent: 20, usedPercentWeekly: 10, resetsAt: NOW_SEC + 3600, weeklyResetsAt: null }],
 				},
-			],
+			].map(codexLogin),
 		});
 		mocks.chatHook.mockReturnValue({
 			phase: "ready",
@@ -1488,7 +2082,6 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			activeTurn: undefined,
 			page: failedTurnPage,
 			interrupt: vi.fn(),
-			resend: mocks.chatResend,
 		});
 	});
 
@@ -1512,16 +2105,15 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		return render(pinnedPanel(switchCredential, id));
 	}
 
-	function resendFromSurface() {
-		return (mocks.chatProps?.recovery as
-			| { handedOff?: { resend?: () => Promise<void> } }
-			| undefined)?.handedOff?.resend;
+	function answered() {
+		return (mocks.chatProps?.recovery as { answered?: boolean } | undefined)
+			?.answered;
 	}
 
 
     function observedRecovery(turnState: "prepared" | "accepted" | "uncertain" | "failed" | null) {
         const current = mocks.chatHook.mock.results[mocks.chatHook.mock.results.length - 1]?.value ?? {
-            phase: "ready", sending: false, reconnecting: false, interrupting: false, resend: mocks.chatResend,
+            phase: "ready", sending: false, reconnecting: false, interrupting: false,
         };
         mocks.chatHook.mockReturnValue({ ...current, page: { ...failedTurnPage, recovery: {
             attemptId: "server-attempt", failureItemId: failedTurnPage.latestFailure.itemId,
@@ -1540,86 +2132,33 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         expect(paneActionSnapshot(`agent:${id}`)?.error).toBeTruthy();
         expect(recover).not.toHaveBeenCalled();
         await act(async () => { await expect(invokePaneAction(`agent:${id}`, action)).resolves.toMatchObject({ ok: true }); });
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
+        await waitFor(() => expect(answered()).toBe(true));
+        expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff");
         expect(recover).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
-        expect(mocks.chatResend).not.toHaveBeenCalled();
         pane.unmount();
     });
 
-    it.each(["prepared", "accepted", "uncertain"] as const)("does not offer GUI or CLI resend for a shared %s delivery", async (outcome) => {
+    it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {
         const id = `backend-resume-${outcome}`;
         observedRecovery(outcome);
         const transition = switchCredentialMock();
         const view = renderPinned(transition, id);
         await act(async () => {});
-        expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
-        expect(resendFromSurface()).toBeUndefined();
+        expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff");
+        expect(answered()).toBe(true);
         view.rerender(pinnedPanel(transition, id));
         expect(transition).not.toHaveBeenCalled();
-        expect(mocks.chatResend).not.toHaveBeenCalled();
     });
 
-	it.each(["gui", "cli"])("awaits the retained failed message through the shared resend handler (%s)", async (surface) => {
-		const id = `resend-awaited-${surface}`;
-		renderPinned(switchCredentialMock(), id);
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-        await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
-		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
-		let finish!: () => void;
-		mocks.chatResend.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
-		let settled = false;
-		const request = surface === "gui"
-			? resendFromSurface()?.()
-			: invokePaneAction(`agent:${id}`, "resend_last_message");
-		expect(request).toBeInstanceOf(Promise);
-		const observed = request?.then(() => { settled = true; });
-		expect(mocks.chatResend).toHaveBeenCalledExactlyOnceWith("finish the report");
-		await Promise.resolve();
-		expect(settled).toBe(false);
-		finish();
-		await observed;
-		expect(settled).toBe(true);
-	});
-
-	it.each(["gui", "cli"])("propagates a refused resend without a fresh submission (%s)", async (surface) => {
-		const id = `resend-refused-${surface}`;
-		renderPinned(switchCredentialMock(), id);
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-        await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
-		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
-		mocks.chatResend.mockRejectedValue(new Error("agent_chat_turn_already_pending"));
-		if (surface === "gui") {
-			await expect(resendFromSurface()?.()).rejects.toThrow("agent_chat_turn_already_pending");
-		} else {
-			await expect(invokePaneAction(`agent:${id}`, "resend_last_message")).resolves.toMatchObject({
-				ok: false, error: { code: "pane_action_failed", message: "agent_chat_turn_already_pending" },
-			});
-		}
-		expect(mocks.chatResend).toHaveBeenCalledExactlyOnceWith("finish the report");
-	});
-
-	it.each([
-		["sending", { sending: true }],
-		["uncertain submission", { retryTurnAvailable: true }],
-		["reconnecting", { reconnecting: true }],
-		["not ready", { phase: "connecting" }],
-		["active turn", { activeTurn: { turnId: "next-turn" } }],
-		["missing retained input", { page: { latestFailure: { ...failedTurnPage.latestFailure, userInput: null }, rows: failedTurnPage.rows.filter((row) => row.item.body.type !== "message") } }],
-		["newer user input", { page: { latestFailure: null, rows: [...failedTurnPage.rows, failedTurnPage.rows[1]] } }],
-	])("removes GUI and CLI resend together when %s", async (label, patch) => {
-		const id = `resend-eligibility-${label}`;
-		const switchCredential = switchCredentialMock();
-		const view = renderPinned(switchCredential, id);
-        await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
-        await act(async () => { await invokePaneAction(`agent:${id}`, "handoff"); });
-		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("resend_last_message"));
-		expect(resendFromSurface()).toEqual(expect.any(Function));
-		const snapshots = mocks.chatHook.mock.results;
-		mocks.chatHook.mockReturnValue({ ...snapshots[snapshots.length - 1]?.value, ...patch });
-		view.rerender(pinnedPanel(switchCredential, id));
-		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("resend_last_message");
-		expect(resendFromSurface()).toBeUndefined();
-		expect(mocks.chatResend).not.toHaveBeenCalled();
+	it.each(["handoff", "switch_account:acc-b"])("keeps the failed turn's actions when a switch through %s doesn't say it continues the turn", async (action) => {
+		const id = `handoff-untold-${action}`;
+		const untold = switchCredentialMock().mockResolvedValue({ kind: "completed", conversationId: null });
+		renderPinned(untold, id);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
+		await act(async () => { await invokePaneAction(`agent:${id}`, action); });
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff"));
+		expect(untold).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
+		expect(answered()).toBeFalsy();
 	});
 
 	it("hands the pane off once on request to the account with the lowest fresh usage", async () => {
@@ -1651,19 +2190,13 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			expect(paneActionSnapshot("agent:agent-handoff")?.error).toBeUndefined(),
 		);
 		expect(paneActionSnapshot("agent:agent-handoff")?.actions).toEqual([
-			"resend_last_message",
 			"switch_account:acc-b",
 			"switch_account:default",
 			"switch_runtime:terminal",
 		]);
-		// The surface is told what happened and can resend the failed message.
-		const recovery = mocks.chatProps?.recovery as
-			| { handedOff?: { fromName?: string; toName: string; resend?: () => void } }
-			| undefined;
-		expect(recovery?.handedOff).toMatchObject({ fromName: "personal", toName: "work" });
-		mocks.chatResend.mockReset().mockResolvedValue(undefined);
-		recovery?.handedOff?.resend?.();
-		expect(mocks.chatResend).toHaveBeenCalledWith("finish the report");
+		// The failed turn offers nothing more: the conversation's own notice
+		// says the move continues it.
+		expect(answered()).toBe(true);
 	});
 
 	it("does not move the pane by itself for a failure replayed from before it mounted", async () => {
@@ -1723,9 +2256,8 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		mocks.usageRecent.mockResolvedValue({
 			claude: {},
 			codex: {},
-			claudeAccounts: [],
 			codexAccounts: [],
-			codexAccountSnapshots: [],
+			codexLogins: [],
 		});
 		const switchCredential = switchCredentialMock();
 		renderPinned(switchCredential, "agent-stale");
@@ -1738,7 +2270,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		await waitFor(() =>
 			expect(paneActionSnapshot("agent:agent-stale")?.error).toBeUndefined(),
 		);
-		expect(paneActionSnapshot("agent:agent-stale")?.actions).toContain("resend_last_message");
+		expect(answered()).toBe(true);
 	});
 });
 

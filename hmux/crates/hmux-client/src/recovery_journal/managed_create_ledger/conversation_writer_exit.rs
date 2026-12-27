@@ -38,8 +38,7 @@ pub(super) fn completed_conversation_writer_has_exited(
         || receipt.session_id() != record.session_id
         || receipt.discovery_root() != discovery_root
         || record
-            .conversation_identity
-            .as_ref()
+            .claimed_conversation()
             .is_some_and(|identity| identity.provider_id() != receipt.provider_id())
     {
         return Err(
@@ -112,8 +111,10 @@ pub(super) fn completed_conversation_writer_has_exited(
 /// A Ready manifest is the writer's own generation until its Host publishes an
 /// exit. When that Host died without one, as every Host does in a reboot, the
 /// writer is gone only if the OS proves both the exact Host generation and the
-/// provider's whole process session are gone. Anything less, including a
-/// different generation or an unobservable process table, keeps the claim.
+/// provider's whole process session are gone, the rule the stop broker retires
+/// such a generation by. A process the provider started in a session of its own
+/// does not write the conversation and keeps no claim. Anything less, including
+/// a different generation or an unobservable process table, keeps the claim.
 fn ready_writer_is_gone(
     record: &ManagedCreateLedgerRecord,
     receipt: &ManagedCreateReceipt,
@@ -140,10 +141,8 @@ fn ready_writer_is_gone(
 
 #[cfg(all(unix, feature = "local-runtime"))]
 fn host_and_provider_session_are_gone(ready: &ReadyManifest) -> bool {
-    use crate::{
-        LocalProcessGenerationStatus, ProcessDescriptor, local_process_session_is_stably_empty,
-        probe_local_process_generation,
-    };
+    use crate::legacy_terminate::provider_process_session_is_stably_empty;
+    use crate::{LocalProcessGenerationStatus, ProcessDescriptor, probe_local_process_generation};
     let host = ProcessDescriptor {
         process_id: ready.common.host_process.process_id,
         start_marker: ready.common.host_process.start_marker.clone(),
@@ -155,7 +154,7 @@ fn host_and_provider_session_are_gone(ready: &ReadyManifest) -> bool {
     matches!(
         probe_local_process_generation(&host),
         Ok(LocalProcessGenerationStatus::Absent)
-    ) && local_process_session_is_stably_empty(&provider).unwrap_or(false)
+    ) && provider_process_session_is_stably_empty(&provider).unwrap_or(false)
 }
 
 /// Without a POSIX session census the provider cannot be proven gone; such a

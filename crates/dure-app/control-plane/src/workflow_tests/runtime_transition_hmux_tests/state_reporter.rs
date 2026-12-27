@@ -30,6 +30,35 @@ pub(super) fn report_conversation(
     );
 }
 
+/// Report what a provider's hook reports once it continued from `previous`
+/// into `conversation` (Claude's `/clear`), and then that its turn ended.
+/// Hook reports are causal, and a continuation must be one.
+pub(super) fn report_continued(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    previous: &str,
+    conversation: &str,
+) {
+    for (sequence, continued) in [(1, true), (2, false)] {
+        report_state(
+            hmux,
+            source,
+            hmux_client::AgentRuntimeActivity::Waiting,
+            hmux_client::AgentRuntimeAttention::None,
+            !continued,
+            continued.then_some(conversation),
+            Detail {
+                previous_conversation: continued.then(|| previous.to_owned()),
+                causality: Some(hmux_client::AgentStateReportCausality {
+                    sequence,
+                    work_id: (!continued).then(|| "continued-turn".into()),
+                }),
+                ..Detail::default()
+            },
+        );
+    }
+}
+
 /// Report what a provider's hook reports when its turn ended on an API
 /// error: waiting on that error, with why it failed when the hook knows.
 pub(super) fn report_turn_failure(
@@ -78,7 +107,53 @@ pub(super) fn report_approval(
     request: hmux_client::AgentApprovalRequest,
     the_dialog_opened: impl FnOnce(),
 ) {
-    let report = |sequence, activity, attention, approval_request| {
+    let detail = Detail {
+        approval_request: Some(request),
+        ..Detail::default()
+    };
+    let attention = hmux_client::AgentRuntimeAttention::ApprovalRequired;
+    report_ask(
+        hmux,
+        source,
+        conversation,
+        attention,
+        detail,
+        the_dialog_opened,
+    );
+}
+
+/// The same of a turn that comes to a question, `request`.
+pub(super) fn report_question(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    conversation: &str,
+    request: hmux_client::AgentQuestionRequest,
+    the_dialog_opened: impl FnOnce(),
+) {
+    let detail = Detail {
+        question_request: Some(request),
+        ..Detail::default()
+    };
+    let attention = hmux_client::AgentRuntimeAttention::InputRequired;
+    report_ask(
+        hmux,
+        source,
+        conversation,
+        attention,
+        detail,
+        the_dialog_opened,
+    );
+}
+
+fn report_ask(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    conversation: &str,
+    attention: hmux_client::AgentRuntimeAttention,
+    asked: Detail,
+    the_dialog_opened: impl FnOnce(),
+) {
+    let report = |sequence, activity, attention, detail| {
         report_state(
             hmux,
             source,
@@ -87,12 +162,11 @@ pub(super) fn report_approval(
             false,
             Some(conversation),
             Detail {
-                approval_request,
                 causality: Some(hmux_client::AgentStateReportCausality {
                     sequence,
                     work_id: Some("turn-1".into()),
                 }),
-                ..Detail::default()
+                ..detail
             },
         );
     };
@@ -100,14 +174,14 @@ pub(super) fn report_approval(
         1,
         hmux_client::AgentRuntimeActivity::Working,
         hmux_client::AgentRuntimeAttention::None,
-        None,
+        Detail::default(),
     );
     the_dialog_opened();
     report(
         2,
         hmux_client::AgentRuntimeActivity::Waiting,
-        hmux_client::AgentRuntimeAttention::ApprovalRequired,
-        Some(request),
+        attention,
+        asked,
     );
 }
 
@@ -190,6 +264,32 @@ pub(super) fn report_prompt_taken_up(
     );
 }
 
+/// Report the end of that `turn`, and wait until the Host publishes it.
+pub(super) fn report_turn_ended(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    sequence: u64,
+    turn: &str,
+) {
+    let waiting = hmux_client::AgentRuntimeActivity::Waiting;
+    report_state(
+        hmux,
+        source,
+        waiting,
+        hmux_client::AgentRuntimeAttention::None,
+        true,
+        None,
+        Detail {
+            causality: Some(hmux_client::AgentStateReportCausality {
+                sequence,
+                work_id: Some(turn.into()),
+            }),
+            ..Detail::default()
+        },
+    );
+    await_agent_state(hmux, source, |state| state.activity == waiting);
+}
+
 /// Waits up to five seconds until the agent state the Host publishes meets
 /// `published`.
 pub(super) fn await_agent_state(
@@ -228,9 +328,11 @@ struct Detail {
     turn_failure: Option<hmux_client::AgentTurnFailure>,
     startup_gate: Option<hmux_client::AgentStartupGate>,
     approval_request: Option<hmux_client::AgentApprovalRequest>,
+    question_request: Option<hmux_client::AgentQuestionRequest>,
     background_work: bool,
     scheduled_only: bool,
     causality: Option<hmux_client::AgentStateReportCausality>,
+    previous_conversation: Option<String>,
 }
 
 fn report_state(
@@ -244,9 +346,11 @@ fn report_state(
         turn_failure,
         startup_gate,
         approval_request,
+        question_request,
         background_work,
         scheduled_only,
         causality,
+        previous_conversation,
     }: Detail,
 ) {
     let fence = hmux_client::SessionFence {
@@ -261,26 +365,31 @@ fn report_state(
     hmux_client::ManagedAgentStateReporter::new(
         PathBuf::from(std::env::var_os("DURE_QA_HMUX_RUNTIME").unwrap()),
         &hmux.root,
+        hmux_client::ReportWait::Patient,
     )
     .with_discovery_root(&hmux.discovery)
     .report_agent_state_for_fence(
         hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
         hmux_client::AgentStateReport {
             approval_request,
-            question_request: None,
+            question_request,
             progress: None,
             identity_only: false,
             activity,
             attention,
             turn_completed: completed,
-            turn_completion_id: None,
+            // A causal report of a turn's end names that turn.
+            turn_completion_id: causality
+                .as_ref()
+                .filter(|_| completed)
+                .and_then(|causality| causality.work_id.clone()),
             causality,
             working_ttl_ms: Some(60_000),
             conversation_identity: conversation.map(|id| {
                 hmux_client::ProviderConversationIdentity {
                     provider_id: source.provider_id.as_str().into(),
                     conversation_id: id.into(),
-                    previous_conversation_id: None,
+                    previous_conversation_id: previous_conversation.clone(),
                     expected_fence: Some(fence.clone()),
                 }
             }),

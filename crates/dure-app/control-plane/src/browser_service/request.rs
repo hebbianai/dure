@@ -1,8 +1,8 @@
-use crate::browser_engine::runtime::{
-    BrowserAction, BrowserLaunchScripts, BrowserPageUrl, BrowserQuery, BrowserWait, ImageCapture,
-};
 use dure_app::{
     BrowserProfileIdV1, BrowserProfileScopeV1, BrowserProfileUserAgentModeV1, OperationIdV1,
+};
+use dure_browser_engine::runtime::{
+    BrowserAction, BrowserLaunchScripts, BrowserPageUrl, BrowserQuery, BrowserWait, ImageCapture,
 };
 use hmux_session_protocol::browser_dialog::{BrowserDialogIdentity, BrowserDialogResponse};
 use hmux_session_protocol::browser_resource::*;
@@ -54,7 +54,7 @@ pub(super) enum BrowserRequest {
     },
     UploadChunk {
         resource: BrowserResourceIdentity,
-        chunk: crate::browser_engine::runtime::BrowserUploadChunk,
+        chunk: dure_browser_engine::runtime::BrowserUploadChunk,
     },
     Create {
         operation_id: OperationIdV1,
@@ -63,7 +63,7 @@ pub(super) enum BrowserRequest {
         #[serde(default)]
         init_scripts: BrowserLaunchScripts,
         #[serde(default)]
-        features: Vec<crate::browser_engine::runtime::BrowserLaunchFeature>,
+        features: Vec<dure_browser_engine::runtime::BrowserLaunchFeature>,
     },
     List {},
     Observe {
@@ -101,7 +101,7 @@ pub(super) enum BrowserRequest {
     Snapshot {
         page: BrowserPageIdentity,
         #[serde(default)]
-        options: crate::browser_engine::runtime::BrowserSnapshotOptions,
+        options: dure_browser_engine::runtime::BrowserSnapshotOptions,
     },
     Screenshot {
         page: BrowserPageIdentity,
@@ -117,7 +117,7 @@ pub(super) enum BrowserRequest {
     CaptureDiff {
         page: BrowserPageIdentity,
         options: ImageCapture,
-        baseline: crate::browser_engine::runtime::BrowserUploadId,
+        baseline: dure_browser_engine::runtime::BrowserUploadId,
         threshold: f64,
         operation_id: OperationIdV1,
     },

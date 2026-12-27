@@ -231,6 +231,30 @@ export function agentRanLogins(result, providerId) {
     .map((profile) => profile.credentialGeneration));
 }
 
+/** Whether the provider's recovery list names the login an agent runs on as
+ * `referenceId` with `credentialGeneration`, by that ID or that credential,
+ * as the backend decides which logins recovery shares agents among
+ * (ProviderRecoveryPolicyV1::shares); null while the policy switches no
+ * account (none, or switching off), when the list decides nothing. */
+export function recoveryListing(policy) {
+  if (policy?.enabled !== true || !Array.isArray(policy.accounts)) return null;
+  const listed = policy.accounts.map((account) => account?.profile).filter(Boolean);
+  return (referenceId, credentialGeneration) => listed.some((profile) =>
+    profile.referenceId === referenceId || profile.credentialGeneration === credentialGeneration);
+}
+
+/** Where the backend says each login's own conversations stay once its account
+ * shares the person's, and how many other files stay only there, by
+ * generation, or null from a backend that predates sharing them. */
+export function ownConversationFolders(result, providerId) {
+  if (!Array.isArray(result?.ownConversations)) return null;
+  return new Map(result.ownConversations
+    .filter((profile) => profile?.providerId === providerId && isDureDomainIdV1(profile.credentialGeneration) &&
+      typeof profile.keptFolder === "string" && profile.keptFolder)
+    .map(({ credentialGeneration, keptFolder, staysBehind }) => [credentialGeneration, { keptFolder,
+      ...(Number.isSafeInteger(staysBehind) && staysBehind > 0 ? { staysBehind } : {}) }]));
+}
+
 /** Shown beside a login no Agent ran on: its provider may open on one-time
  * notices that wait for a person. */
 const NO_AGENT_RAN = "No agent has run on this account through Dure yet";
@@ -242,32 +266,42 @@ function validProfiles(result, providerId) {
     isDureDomainIdV1(profile.credentialGeneration)) ? profiles : null;
 }
 
-/** What people call a registered account: the name its recovery policy gives
- * it, and its profile directory when the backend runs on this computer. Each
- * is undefined when unknown. */
+/** What people call a registered account: the name its backend keeps for the
+ * login (#2659), else the one its recovery policy gives the ID, and its
+ * profile directory when the backend runs on this computer. Each is
+ * undefined when unknown. */
 export function registeredAccountNames({ providerId, result, local, environment = process.env,
   homeDirectory = homedir() }) {
+  const kept = new Map((Array.isArray(result?.names) ? result.names : [])
+    .filter((entry) => typeof entry?.credentialGeneration === "string" &&
+      typeof entry.name === "string" && entry.name.trim())
+    .map((entry) => [entry.credentialGeneration, entry.name.trim()]));
   const names = new Map((Array.isArray(result?.policy?.accounts) ? result.policy.accounts : [])
     .filter((account) => typeof account?.name === "string" && account.name.trim())
     .map((account) => [account.profile?.referenceId, account.name.trim()]));
   const profileNames = local ? readLocalProfileNames({ providerId,
     accountsRoot: join(appRootDirectory(environment, homeDirectory), "accounts") }) : new Map();
   return ({ referenceId, credentialGeneration }) =>
-    ({ name: names.get(referenceId), profileName: profileNames.get(credentialGeneration) });
+    ({ name: kept.get(credentialGeneration) ?? names.get(referenceId),
+      profileName: profileNames.get(credentialGeneration) });
 }
 
 /** One entry per registered credential. Client-local account IDs that the
  * backend aliased to one profile directory share its generation, so they are
  * one login; the policy-named ID is offered first. `signedIn` and `usage`
- * are what the backend observed on its host, and `agentRan` whether Dure ran
- * an Agent on the login there, each null when unknown. Returns null when the
- * backend result is not a profile list. */
+ * are what the backend observed on its host, `agentRan` whether Dure ran
+ * an Agent on the login there, each null when unknown, and `recoveryListed`
+ * whether the recovery list names it under every one of its IDs (a list
+ * that names one ID under a replaced credential leaves the others out), null
+ * while recovery switches no account. Returns null when the backend result
+ * is not a profile list. */
 function summarizeRegisteredAccounts({ providerId, result, local, environment, homeDirectory }) {
   const profiles = validProfiles(result, providerId);
   if (!profiles) return null;
   const signedOut = signedOutLogins(result, providerId);
   const agentRan = agentRanLogins(result, providerId);
   const observed = observedLogins(result);
+  const listed = recoveryListing(result?.policy);
   const namesOf = registeredAccountNames({ providerId, result, local, environment, homeDirectory });
   const logins = new Map();
   for (const { referenceId, credentialGeneration } of profiles) {
@@ -292,6 +326,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       usage: usageSummary(login?.usage),
       organization: organizationSummary(login?.organization),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
+      recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
     };
   });
 }
@@ -300,9 +335,10 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
  * and, as summarized above, its `accounts` (null when the result is not a
  * profile list). `observed` says whether the backend served its observation
  * of the logins; `observation` is the request field that asks for it, empty
- * for a caller that only needs what the backend recorded. */
+ * for a caller that only needs what the backend recorded. Set
+ * `includeProfileNames` to false to skip looking up local directories. */
 export async function readRegisteredAccounts({ providerId, backend, requestBackend,
-  observation = everyLogin(backend.profile),
+  observation = everyLogin(backend.profile), includeProfileNames = true,
   environment = process.env, homeDirectory = homedir() }) {
   const { result } = await requestBackend(backend.profile, {
     operation: "provider_recovery.get", requiredCapabilities: ["account_recovery.v1"],
@@ -311,7 +347,7 @@ export async function readRegisteredAccounts({ providerId, backend, requestBacke
   return { providerId, result, policy: result?.policy ?? null, observed: observedLogins(result) !== null,
     // A backend that predates the boundary neither reports organizations nor keeps to them.
     boundary: backend.profile.expected?.capabilities?.includes(RECOVERY_BOUNDARY_CAPABILITY) === true,
-    accounts: summarizeRegisteredAccounts({ providerId, result, local: onThisComputer(backend.profile),
+    accounts: summarizeRegisteredAccounts({ providerId, result, local: includeProfileNames && onThisComputer(backend.profile),
       environment, homeDirectory }) };
 }
 
@@ -439,9 +475,10 @@ function signInLines({ providerId, accounts, environment, homeDirectory }) {
   const signedOut = accounts.filter(({ signedIn, profileName }) => signedIn === false && profileName);
   if (!signedOut.length || !provider?.configEnv || !provider.loginCmd) return [];
   const accountsRoot = join(appRootDirectory(environment, homeDirectory), "accounts");
+  const login = provider.localLoginCmd ?? provider.loginCmd;
   return ["A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     ...signedOut.map(({ profileName }) => `  ${provider.configEnv}=` +
-      `${shellPath(join(accountsRoot, profileName), homeDirectory)} ${provider.loginCmd}`)];
+      `${shellPath(join(accountsRoot, profileName), homeDirectory)} ${login}`)];
 }
 
 function policyState(policy) {
@@ -457,6 +494,7 @@ export function accountRows({ accounts, boundary }, nowMs) {
   for (const account of accounts) {
     lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ` +
       `${account.signedIn === false ? "signed out · " : ""}` +
+      `${account.recoveryListed === false ? `${NOT_LISTED} · ` : ""}` +
       `${boundary ? `${formatOrganization(account.organization)} · ` : ""}${formatUsage(account.usage, nowMs)}`);
     const notes = [
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
@@ -466,6 +504,9 @@ export function accountRows({ accounts, boundary }, nowMs) {
   }
   return lines;
 }
+
+/** Marks a login the recovery list leaves out while recovery switches accounts. */
+const NOT_LISTED = "not on the recovery list";
 
 /** One provider's heading and a row per login. */
 function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
@@ -494,8 +535,12 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
     signInLines({ providerId, accounts, environment, homeDirectory })));
   if (listings.some(({ boundary }) => boundary)) {
     lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
-      "personal plans, or within a recovery group; an unknown organization or plan counts as another one. " +
-      "An agent on a registered account that is not on the recovery list stays on it.");
+      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+  }
+  if (listings.some(({ accounts }) => accounts.some(({ recoveryListed }) => recoveryListed === false))) {
+    lines.push(`An account ${NOT_LISTED} is one automatic recovery never moves an agent to, and an agent on it ` +
+      "stays there at its limit unless dure runs recovery NAME on turned recovery on for that agent. " +
+      "dure recovery put changes the list; copy its accounts from get --json.");
   }
   lines.push("Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.");
   lines.push("Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart");

@@ -26,6 +26,43 @@ fn database_path(temp_dir: &TempDir) -> PathBuf {
     temp_dir.path().join("domain.sqlite")
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_store_file_is_its_owners_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn open_waits_for_a_busy_schema_past_one_sqlite_timeout() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    SqliteDomainStore::open(&path).await.unwrap().close().await;
+
+    // An ordinary WAL writer allows readers. Take an exclusive lock to
+    // force the read-only schema inspection to encounter SQLITE_BUSY.
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .locking_mode(sqlx::sqlite::SqliteLockingMode::Exclusive);
+    let mut holder = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("BEGIN EXCLUSIVE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        holder.close().await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(SqliteDomainStore::open(&path), release);
+    opened.unwrap().close().await;
+}
+
 fn project() -> ProjectRecordV1 {
     ProjectRecordV1 {
         project_id: ProjectIdV1::new("project-1").unwrap(),
@@ -154,7 +191,7 @@ async fn fixture_connection(path: &Path) -> SqliteConnection {
         .unwrap()
 }
 
-async fn create_v1_fixture(path: &Path, with_events: bool) {
+pub(crate) async fn create_v1_fixture(path: &Path, with_events: bool) {
     let mut connection = fixture_connection(path).await;
     execute_statements(&mut connection, V1_SCHEMA_STATEMENTS, "test_fixture")
         .await
@@ -699,18 +736,18 @@ async fn previous_schema_is_backed_up_migrated_and_projected() {
                 .is_some_and(|name| name.to_string_lossy().ends_with(".bak"))
         })
         .collect::<Vec<_>>();
-    // One copy for the whole upgrade, taken before its first step.
+    // One copy for the whole upgrade, taken before its first non-additive step (3 -> 4).
     assert_eq!(backups.len(), 1);
     assert!(is_recoverable_backup(&backups[0]));
 
-    let v1_backup = &backups[0];
+    let upgrade_backup = &backups[0];
     assert!(
-        v1_backup
+        upgrade_backup
             .to_string_lossy()
-            .contains(&format!("schema-1-to-{CURRENT_STORE_SCHEMA_VERSION}."))
+            .contains(&format!("schema-3-to-{CURRENT_STORE_SCHEMA_VERSION}."))
     );
     let options = SqliteConnectOptions::new()
-        .filename(v1_backup)
+        .filename(upgrade_backup)
         .read_only(true);
     let mut backup = SqliteConnection::connect_with(&options).await.unwrap();
     assert_eq!(
@@ -719,7 +756,7 @@ async fn previous_schema_is_backed_up_migrated_and_projected() {
             .unwrap()
             .schema_info
             .schema_version,
-        1
+        3
     );
 }
 

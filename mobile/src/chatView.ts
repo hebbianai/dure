@@ -36,19 +36,19 @@
  */
 
 import "./chatView.css";
-import { type AgentApprovalChoice, type PendingApproval, pendingApproval } from "@/lib/agents/approvalRequest";
+import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
+import { approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
+import { type ChatAnswerOptions, createChatAnswers } from "./chatAnswers";
+import { createQuestionCard } from "./chatQuestionCard";
 import { type Clock, computerClock } from "./computerClock";
 import {
-  type ApprovalAnswer,
   agentReadiness,
   attentionNotice,
-  approvalAnswerProblem,
   approvalButtons,
   CHAT_POLL_INTERVAL_MS,
   type ChatFallback,
@@ -79,7 +79,8 @@ import {
   loadChatEntry,
   type PromptTarget,
   type QueuedPrompt,
-  type ReturnReason,
+  type Returned,
+  returnedOf,
   returnToComposer,
   saveQueuedPrompt,
   saveReturnedDraft,
@@ -95,9 +96,10 @@ import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { createRequestPresses } from "./requestPress";
 import { holdSentPictures } from "./sentPictures";
-import type { AgentPromptAnswer, ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
+import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 
-export interface ChatViewOptions extends ChatWatchSources {
+export interface ChatViewOptions extends ChatWatchSources, ChatAnswerOptions {
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
   /** The provider process the catalog named, until a transcript names one. */
@@ -135,18 +137,6 @@ export interface ChatViewOptions extends ChatWatchSources {
    * the catalog entry carries `background_work`; without it there is no line.
    */
   readonly backgroundWork?: () => Promise<BackgroundWorkAnswer>;
-  /**
-   * Answer the agent's pending approval on the computer. Given only when the
-   * catalog entry carries `approval_answer`; without it the chat says the
-   * agent is asking in the terminal, as before. Resolves `undefined` when
-   * nothing was sent (the owner did not pass the approval sheet).
-   */
-  readonly answerApproval?: (
-    attentionId: string,
-    choice: AgentApprovalChoice,
-    terminalEpoch: string,
-    shown: AllowShown | undefined,
-  ) => Promise<AgentPromptAnswer | undefined>;
   /**
    * Read one image a message names. A computer or a server names images
    * only where it answers this, so one that predates it is never asked.
@@ -198,7 +188,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let sent: SentPrompt | undefined;
   let note: ComposerNote | undefined;
   /** Text given back to the composer stays stored, with why, until sent or cleared. */
-  let returned: ReturnReason | undefined;
+  let returned: Returned | undefined;
   let runtime: AgentRuntimeState | undefined;
   let lastMark: string | undefined;
   let delivering = false;
@@ -206,6 +196,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let again: { force: boolean } | undefined;
   let visible = false;
   let disposed = false;
+  let whileWorkingWithdrawn = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * The retry floor came due after a "not now". It stays due until a delivery
@@ -225,12 +216,13 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   // The approval the agent waits on, answered here: what it asks, and the
   // answers its provider offers. The terminal stays one tap away.
-  /** This chat's last answer, to the approval `key` names (`approvalKey`). */
-  let approvalAnswer: (ApprovalAnswer & { readonly key: string }) | undefined;
+  const answers = createChatAnswers(options, () => target().terminalEpoch, () => paint());
   const approval = element("section", "chat__approval");
   approval.setAttribute("aria-live", "polite");
   const approvalTitle = element("h3", "chat__approval-title");
   const approvalSummary = element("pre", "chat__approval-summary");
+  // Why the agent asks, as its terminal says under the request.
+  const approvalReason = element("p", "chat__approval-reason");
   const approvalProblem = element("p", "chat__approval-problem");
   approvalProblem.setAttribute("role", "alert");
   const approvalElsewhere = element("p", "chat__approval-elsewhere", t("chat.approval.inTerminal"));
@@ -241,10 +233,19 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approvalTerminal.type = "button";
   approvalTerminal.addEventListener("click", () => options.openTerminal());
   const approvalPresses = createRequestPresses();
-  /** The approval the card shows (`approvalKey`). */
+  /** The approval the card shows (`answers.key`). */
   let approvalDrawn: string | undefined;
-  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalAlways, approvalActions);
+  approval.append(
+    approvalTitle,
+    approvalSummary,
+    approvalReason,
+    approvalProblem,
+    approvalElsewhere,
+    approvalAlways,
+    approvalActions,
+  );
   approval.hidden = true;
+  const question = createQuestionCard(() => options.openTerminal());
 
   // The agent's subagents, workflows, shells and monitors: one line,
   // collapsed, over what runs and what ended beside it. Its chevron says it
@@ -270,7 +271,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     : undefined;
   const frame = createChatFrame({
     top: older,
-    aboveComposer: [approval, attention, background],
+    aboveComposer: [approval, question.node, attention, background],
     ...(pictures ? { composerTray: pictures.tray } : {}),
     ...(pictures?.attach ? { composerLeading: [pictures.attach] } : {}),
     refresh: () => void refresh(true),
@@ -289,7 +290,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const readiness = () => agentReadiness(runtime);
   const admission = () =>
     promptAdmission(runtime, {
-      whileWorking: options.promptWhileWorking === true,
+      whileWorking: options.promptWhileWorking === true && !whileWorkingWithdrawn,
       unseen: sent !== undefined,
     });
 
@@ -305,7 +306,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   /** Keep what the composer holds as given back, with why. */
   const saveReturned = () => {
-    if (returned !== undefined) saveReturnedDraft(options.storage, key, input.value, returned, attached());
+    if (returned) saveReturnedDraft(options.storage, key, input.value, returned.reason, attached(), returned.retryAtMs);
   };
 
   /** Given-back words and pictures stay given back as they are edited; emptied, they are forgotten. */
@@ -319,11 +320,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
   };
 
   /** Put text and pictures back in the composer, in front of the draft, and keep them stored. */
-  const giveBack = (text: string, reason: ReturnReason, given: readonly PromptPicture[] = []) => {
+  const giveBack = (text: string, why: Returned, given: readonly PromptPicture[] = []) => {
     input.value = returnToComposer(text, input.value);
-    returned = reason;
+    returned = returnedOf(why);
     pictures?.putBack(given);
-    note = { kind: "returned", reason };
+    note = { kind: "returned", ...returned };
     saveReturned();
   };
 
@@ -439,56 +440,35 @@ export function createChatView(options: ChatViewOptions): ChatController {
     status.hidden = parts.length === 0;
   };
 
-  /** A Host counts its attention ids from the start of each terminal. */
-  const approvalKey = (attentionId: string) => JSON.stringify([target().terminalEpoch, attentionId]);
-  const answerTo = (attentionId: string) =>
-    approvalAnswer?.key === approvalKey(attentionId) ? approvalAnswer : undefined;
   const shownApproval = () => {
     const pending = options.answerApproval ? pendingApproval(runtime) : undefined;
-    return pendingRequestShown(pending, pending && answerTo(pending.attentionId)) ? pending : undefined;
-  };
-
-  const answerApproval = async ({ attentionId, request }: PendingApproval, choice: AgentApprovalChoice) => {
-    const answer = options.answerApproval;
-    if (!answer || answerTo(attentionId)?.state === "sending") return;
-    const key = approvalKey(attentionId);
-    approvalAnswer = { key, attentionId, state: "sending" };
-    paint();
-    let next: ApprovalAnswer | undefined;
-    try {
-      const result = await answer(attentionId, choice, target().terminalEpoch, allowShown(request, choice));
-      const problem = result && approvalAnswerProblem(result);
-      next = result === undefined
-        ? undefined
-        : problem
-          ? { attentionId, state: "failed", problem }
-          : { attentionId, state: "sent" };
-    } catch {
-      next = { attentionId, state: "failed", problem: "chat.approval.failed" };
-    }
-    if (disposed) return;
-    approvalAnswer = next && { ...next, key };
-    paint();
+    return pendingRequestShown(pending, pending && answers.to(pending.attentionId)) ? pending : undefined;
   };
 
   const paintApproval = () => {
     const pending = shownApproval();
     approval.hidden = pending === undefined;
-    const key = pending && approvalKey(pending.attentionId);
+    const key = pending && answers.key(pending.attentionId);
     // An answer that appears, as "Always allow" once its rule settled, moves
-    // the others: the card holds presses again.
+    // the others, as does another reason above them: the card holds presses
+    // again.
     const offered = pending ? approvalButtons(pending.request) : [];
-    approvalPresses.place(key ? [key, ...offered, pending?.request.alwaysRule ?? ""] : []);
+    approvalPresses.place(
+      key ? [key, ...offered, pending?.request.alwaysRule ?? "", pending?.request.reason ?? ""] : [],
+    );
     // Another request is read from its first line.
     if (key !== approvalDrawn) approval.scrollTop = 0;
     approvalDrawn = key;
     approval.dataset.request = key ?? "";
     if (!pending) return;
-    const answer = answerTo(pending.attentionId);
+    const answer = answers.to(pending.attentionId);
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });
     const requestSummary = pending.request.summary ?? "";
     withMessageLang(approvalSummary, requestSummary).textContent = requestSummary;
     approvalSummary.hidden = !requestSummary;
+    const reason = pending.request.reason ?? "";
+    withMessageLang(approvalReason, reason).textContent = reason;
+    approvalReason.hidden = !reason;
     approvalProblem.textContent = answer?.problem ? t(answer.problem) : "";
     approvalProblem.hidden = !answer?.problem;
     const choices = offered;
@@ -501,8 +481,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
         t(`chat.approval.${choice}`),
       );
       button.type = "button";
-      approvalPresses.wire(button, approvalKey(pending.attentionId), () => answer?.state === "sending", () =>
-        void answerApproval(pending, choice));
+      approvalPresses.wire(button, answers.key(pending.attentionId), () => answer?.state === "sending", () =>
+        void answers.approve(pending, choice));
       return button;
     });
     // The rule "Always allow" saves stands with the answers, which then stand
@@ -524,8 +504,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintAttention = () => {
     paintApproval();
+    const { pending, answering, answered } = answers.question(runtime);
+    question.show(pending, answering);
     const notice = attentionNotice(runtime);
-    attention.hidden = notice === undefined || !approval.hidden;
+    attention.hidden = notice === undefined || !approval.hidden || !question.node.hidden || answered;
     attentionText.textContent = notice ? attentionNoticeText(notice) : "";
   };
 
@@ -534,10 +516,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
     // The placeholder is true whatever happens to a message. While one sent
     // now would wait, the line over the field says so, and a queued message
     // says it in its own caption. The button names it for a screen reader.
-    const now = sendsNow(admission(), queued !== undefined);
-    send.setAttribute("aria-label", now ? t("chat.composer.send") : t("chat.composer.queue"));
+    const direct = sendsNow(admission(), queued !== undefined);
+    send.setAttribute("aria-label", direct ? t("chat.composer.send") : t("chat.composer.queue"));
     send.disabled = !composerReady();
-    const text = noteText(note);
+    const text = noteText(note, now());
     composerNote.hidden = text === "";
     // Set only when it changes: the line is read out as it changes.
     if (composerNote.textContent !== text) composerNote.textContent = text;
@@ -691,7 +673,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
   /** Settle a delivery this controller owns, into its state and storage. */
   function settle(flight: Flight, result: DeliveryResult): void {
     delivering = false;
-    const delivery = settleDelivery(flight.prompt, result);
+    const withdrawn = result.kind === "answer" && result.answer.prompt_while_working_negotiated === false;
+    if (withdrawn) whileWorkingWithdrawn = true;
+    const delivery = settleDelivery(flight.prompt, result, now());
     // A send made meanwhile added to the prompt in flight; this splits it again.
     const after = afterDelivery(flight.prompt, queued, delivery);
     queued = after.queued;
@@ -704,15 +688,16 @@ export function createChatView(options: ChatViewOptions): ChatController {
           after.returned.text,
           after.returned.reason,
           after.returned.pictures,
+          after.returned.retryAtMs,
         );
         return;
       }
-      giveBack(after.returned.text, after.returned.reason, after.returned.pictures);
+      giveBack(after.returned.text, after.returned, after.returned.pictures);
     } else {
       persist();
     }
     if (disposed) return;
-    if (delivery.kind === "kept" && retryTimer === undefined) {
+    if (delivery.kind === "kept" && retryTimer === undefined && !(withdrawn && admission() === "later")) {
       // "Not now" waits for the next idle report; this is the floor under it,
       // for a refusal that raced a report already seen.
       retryTimer = setTimeout(() => {
@@ -780,16 +765,17 @@ export function createChatView(options: ChatViewOptions): ChatController {
     void follow(inFlight);
   } else if (entry?.kind === "queued" && entry.prompt.interrupted) {
     // A closed app never heard back, so the computer may have written it.
-    giveBack(entry.prompt.text, entry.picturesLost ? "uncertain_pictures_lost" : "uncertain", entry.prompt.pictures);
+    const reason = entry.picturesLost ? "uncertain_pictures_lost" : "uncertain";
+    giveBack(entry.prompt.text, { reason }, entry.prompt.pictures);
   } else if (entry?.kind === "queued" && entry.picturesLost) {
-    giveBack(entry.prompt.text, "pictures_lost");
+    giveBack(entry.prompt.text, { reason: "pictures_lost" });
   } else if (entry?.kind === "queued") {
     queued = entry.prompt;
   } else if (entry?.kind === "returned") {
     input.value = entry.text;
-    returned = entry.reason;
+    returned = returnedOf(entry);
     pictures?.putBack(entry.pictures ?? []);
-    note = { kind: "returned", reason: entry.reason };
+    note = { kind: "returned", ...returned };
   }
 
   const submit = () => {
@@ -822,6 +808,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   return {
     mount(container) {
       frame.mount(container);
+      question.moved();
     },
     observe(next) {
       runtime = next;
@@ -856,6 +843,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     },
     dispose() {
       disposed = true;
+      answers.dispose();
       stopPolling();
       holdWatch();
       log.dispose();

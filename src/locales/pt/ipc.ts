@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"O executável do provedor não foi encontrado no host de execução. Instale nele o provedor selecionado ou corrija PATH e tente esta solicitação novamente.",
+		"A CLI deste agente não está instalada onde ele seria executado ou não está no PATH. Instale-a lá e tente de novo.",
 	"ipc.dureRun.providerNotExecutable":
 		"O executável do provedor não pode ser executado. Verifique o caminho e as permissões de execução no host e tente esta solicitação novamente.",
 	"ipc.dureRun.providerLookupFailed":
@@ -26,7 +26,9 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "Não foi possível confirmar a entrega da mensagem. Verifique a conversa antes de enviar novamente.",
 	"ipc.dureBackend.generationChanged": "A geração do backend do Dure mudou. Tente novamente com a mesma solicitação.",
 	"ipc.dureBackend.operationNotListed": "Esta versão do Dure não consegue fazer isso. Atualize o Dure e tente novamente.",
-	"ipc.dureBackend.stoppedOnTheWay": "Não foi possível conectar ao backend pelos hosts de salto. Configurações → Backends mostra por quê.",
+	"ipc.dureBackend.projectRootUnsafe": "A pasta do projeto deve ser um diretório de sua propriedade, indicado pelo caminho real sem links simbólicos e no qual outros usuários não possam gravar. Corrija a pasta ou escolha outra e tente novamente.",
+	"ipc.dureBackend.projectRootWritableByOthers": "Outros usuários podem gravar na pasta do projeto, então o Dure não executará agentes nela. Remova a permissão de gravação com chmod go-w <project-folder> e tente novamente. A gravação por grupo só é aceita quando o grupo da pasta é o seu grupo privado.",
+	"ipc.dureBackend.stoppedOnTheWay": "Não foi possível conectar ao backend pelos hosts de salto. Configurações → Servidores mostra por quê.",
 	"ipc.dureCoordinator.bindingMismatch": "A resposta do vínculo do coordenador não corresponde ao painel atual.",
 	"ipc.dureDelegation.invalidResponse": "O backend do Dure retornou uma resposta de delegação inválida.",
 	"ipc.dureDelegation.receiptMismatch": "O backend do Dure retornou um recibo de delegação que não corresponde à solicitação.",
@@ -40,8 +42,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureOrchestration.requestFailed": "A solicitação de orquestração do Dure falhou.",
 	"ipc.dureOrchestration.responseMismatch": "A resposta de orquestração do Dure não corresponde à solicitação.",
 	"ipc.dureRun.invalidResponse": "O backend do Dure retornou uma resposta de Run inválida.",
-	"ipc.dureRun.stageFailed": "Não foi possível iniciar o agente — a etapa {stage} falhou ({code}). Tente novamente.",
-	"ipc.dureRun.promptUncertain": "O agente iniciou, mas nunca confirmou o prompt ({code}). Verifique o terminal dele antes de enviar de novo.",
+	"ipc.dureRun.promptUncertain": "O agente iniciou, mas nunca confirmou o prompt. Verifique o terminal dele antes de enviar de novo.",
 	"ipc.dureRun.receiptMismatch": "O backend do Dure retornou um recibo de Run que não corresponde à solicitação.",
 	"ipc.dureRun.requestFailed": "A solicitação de Run ao backend do Dure falhou.",
 	"ipc.browser.installationFailed": "A instalação do navegador não foi concluída. Verifique a conexão e tente novamente.",

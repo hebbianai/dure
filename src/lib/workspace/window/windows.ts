@@ -1,9 +1,10 @@
 import { t } from "@/lib/i18n";
-import { DurableRehydrationCoordinator } from "@/lib/persistence/durableRehydrationCoordinator";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { DURABLE_APP_STORE_NAME, useStore } from "@/store";
 import { useEffect } from "react";
 import { create } from "zustand";
+import { emitTo } from "@tauri-apps/api/event";
 import {
   currentMonitor,
   getCurrentWindow,
@@ -17,6 +18,7 @@ import {
   PRESENTATION_WINDOW_MIN_SIZE,
   presentationWindowGeometry,
 } from "@/lib/workspace/window/presentationWindowGeometry";
+import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import {
   SHELL_CORNER_RADIUS,
@@ -24,9 +26,8 @@ import {
   loadShellCornerRadius,
 } from "@/lib/workspace/window/windowShellShape";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
-import {
-  subscribeDurableStoreChanged,
-} from "@/lib/workspace/window/durableStoreBroadcast";
+import { followHiddenFilePanesOfOtherWindows } from "@/lib/workspace/pane/hiddenFilePanesStore";
+import { followHiddenPanesOfOtherWindows } from "@/lib/workspace/pane/hiddenPanesStore";
 import { subscribeCurrentWindowResize } from "@/lib/workspace/window/currentWindowResize";
 import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyboardFocusRecovery";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
@@ -42,6 +43,7 @@ import {
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
 import { backendStatusWindowMirror } from "@/lib/platform/backendStatusWindowMirror";
+import { shareLaunchPresentations } from "@/lib/agents/launchPresentationSharing";
 import { agentRuntimeWindowMirror } from "@/lib/workspace/window/agentRuntimeWindowMirror";
 import { paneRecoveryWindowMirror } from "@/lib/workspace/window/paneRecoveryWindowMirror";
 import { subscribeAgentSessionWindowCommands } from "@/lib/workspace/window/agentSessionWindowCommand";
@@ -49,7 +51,10 @@ import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSe
 import {
 	type CreatedSecondaryWindow,
 	lookupSecondaryWindow,
+	pollForWindow,
 	revealSecondaryWindow,
+	SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
+	secondaryWindowOpening,
 	SecondaryWindowOperationTimeout,
 	waitForSecondaryWindowCreation,
 } from "@/lib/workspace/window/secondaryWindowOperation";
@@ -65,6 +70,16 @@ import {
 	currentWindowRole,
 	windowRoleUrl,
 } from "@/lib/workspace/window/windowRole";
+import {
+	LOADING_WINDOW_WAIT_MS,
+	waitForMountedWorkspaceWindow,
+} from "@/lib/workspace/window/mountedWorkspaceWindow";
+import {
+	onSpaceWindowRequest,
+	SPACE_WINDOW_ACTION_EVENT,
+	type SpaceWindowAction,
+} from "@/lib/workspace/window/spaceWindow";
+import type { Space } from "@/types";
 
 export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
 export {
@@ -106,6 +121,19 @@ export function rememberMainDesktopId(desktopId: string): void {
   } catch {
     /* localStorage unavailable — keep the runtime selection only */
   }
+}
+
+/** The Space this window opens on: the one its address names or, in the main
+ *  window, the one it last showed, displayed as any active Space is
+ *  (`visibleActiveDesktopId`): when this window can show it, otherwise the
+ *  first Space it can show. */
+export function openingSpaceId(
+	spaces: readonly Pick<Space, "id" | "kind">[],
+): string | undefined {
+	return visibleActiveDesktopId(
+		spaces,
+		initialDesktopId() ?? rememberedMainDesktopId() ?? undefined,
+	);
 }
 
 /** Whether this is the main window, where backend services run once. The
@@ -269,7 +297,8 @@ const uncertainSessionWindows = new Map<
 	string,
 	{ window: CreatedSecondaryWindow; expiresAt: number }
 >();
-const UNCERTAIN_SESSION_WINDOW_TTL_MS = 10_000;
+/** How long a window whose creation was given up on can still appear. */
+const LATE_WINDOW_MS = 10_000;
 
 /** Return native and WebView focus to the originating surface before exit. */
 export async function restoreWindowAfterSecondaryClose(windowLabel = "main") {
@@ -308,6 +337,11 @@ interface SecondaryWindowConfig {
   url: string;
   title: string;
   frame: SecondaryWindowFrameOptions;
+  /** Whether the window takes the keyboard, as one a person just opened does.
+   *  With `false` a new window is created without it and is not shown again,
+   *  since showing a window gives it the keyboard on macOS; one that is
+   *  already there is left as it is. */
+  focus?: boolean;
 }
 
 /** Shared open-or-focus flow for single-instance secondary windows
@@ -320,16 +354,18 @@ async function revealOrCreateSecondaryWindow({
   url,
   title,
   frame,
+  focus = true,
 }: SecondaryWindowConfig): Promise<SecondaryWindowOpening> {
   // 빠른 더블클릭 방지: getByLabel~생성 사이 비동기 창에서 두 호출이 모두
   // "없음"을 보고 같은 label로 생성하면 두 번째가 거부된다. 진행 중 표시로 막는다.
   if (openingSecondaryWindows.has(label)) return "busy";
   openingSecondaryWindows.add(label);
+  const opening = secondaryWindowOpening();
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    const existing = await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label));
+    const existing = await opening.lookup(() => WebviewWindow.getByLabel(label));
     if (existing) {
-      await revealSecondaryWindow(existing);
+      if (focus) await opening.reveal(existing);
       return "revealed";
     }
     const w = new WebviewWindow(label, {
@@ -339,11 +375,11 @@ async function revealOrCreateSecondaryWindow({
       ...frame,
       ...GLASS_WINDOW_NATIVE_OPTIONS,
       ...keepOnTopWindowOptions(label),
-      focus: true,
+      focus,
       backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
     });
-    const created = await waitForSecondaryWindowCreation(w, () => WebviewWindow.getByLabel(label));
-    await revealSecondaryWindow(created);
+    const created = await opening.creation(w, () => WebviewWindow.getByLabel(label));
+    if (focus) await opening.reveal(created);
     return "created";
   } finally {
     openingSecondaryWindows.delete(label);
@@ -405,20 +441,19 @@ export async function openAgentSessionWindow(
 	rememberAgentSessionSource(agentId, source);
   if (openingSecondaryWindows.has(ownLabel)) return;
   openingSecondaryWindows.add(ownLabel);
+  const opening = secondaryWindowOpening();
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
 		// A large window that followed a conversation to this Agent keeps the
 		// label it was opened with.
 		const followedLabel = followedSessionWindowLabel(agentId);
 		const followed = followedLabel
-			? await lookupSecondaryWindow(() =>
-					WebviewWindow.getByLabel(followedLabel),
-				)
+			? await opening.lookup(() => WebviewWindow.getByLabel(followedLabel))
 			: null;
 		const label = followedLabel && followed ? followedLabel : ownLabel;
 		const existing =
 			followed ??
-			(await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label)));
+			(await opening.lookup(() => WebviewWindow.getByLabel(label)));
     if (existing) {
 			uncertainSessionWindows.delete(label);
 			void publishAgentSessionSource(
@@ -426,11 +461,13 @@ export async function openAgentSessionWindow(
 				agentId,
 				source,
 			).catch(() => {});
-      await revealSecondaryWindow(existing);
+      await opening.reveal(existing);
       return;
     }
 		const uncertain = uncertainSessionWindows.get(label);
 		if (uncertain && uncertain.expiresAt > Date.now()) {
+			// The opening that gave this window up waited its whole time for
+			// it; this one only looks whether it has come since.
 			const recovered = await waitForSecondaryWindowCreation(
 				uncertain.window,
 				() => WebviewWindow.getByLabel(label),
@@ -441,7 +478,7 @@ export async function openAgentSessionWindow(
 				agentId,
 				source,
 			).catch(() => {});
-			await revealSecondaryWindow(recovered);
+			await opening.reveal(recovered);
 			return;
 		}
 		uncertainSessionWindows.delete(label);
@@ -466,20 +503,20 @@ export async function openAgentSessionWindow(
     });
 		let created: CreatedSecondaryWindow;
 		try {
-			created = await waitForSecondaryWindowCreation(w, () =>
+			created = await opening.creation(w, () =>
 				WebviewWindow.getByLabel(label),
 			);
 		} catch (error) {
 			if (error instanceof SecondaryWindowOperationTimeout) {
 				uncertainSessionWindows.set(label, {
 					window: w,
-					expiresAt: Date.now() + UNCERTAIN_SESSION_WINDOW_TTL_MS,
+					expiresAt: Date.now() + LATE_WINDOW_MS,
 				});
 			}
 			throw error;
 		}
 		uncertainSessionWindows.delete(label);
-    await revealSecondaryWindow(created);
+    await opening.reveal(created);
   } catch (e) {
     console.error("Failed to open the session window:", e);
   } finally {
@@ -487,14 +524,21 @@ export async function openAgentSessionWindow(
   }
 }
 
-/** pane 분리(popout) 경량 창 — 사이드바·데스크탑 바 없이 그 데스크탑의
- *  pane들만 렌더한다(diff/소스 제어 창과 같은 bare-root 문법, 사용자 요청).
- *  label이 desktopId로 안정적이라 같은 popout을 다시 열면 기존 창을 포커스한다. */
-export async function openPopoutWindow(desktopId: string, title?: string) {
+/** The light window of a popout Space: it renders that Space's panes without
+ *  the sidebar or the Space bar, as the diff and source control windows do.
+ *  Its label is stable, so opening the same popout again brings the window
+ *  that is there forward. `focus: false` opens it without the keyboard, for a
+ *  window the person did not just ask for. */
+export async function openPopoutWindow(
+  desktopId: string,
+  title?: string,
+  { focus }: { focus?: boolean } = {},
+) {
   return openOrFocusSecondaryWindow({
     label: popoutWindowLabel(desktopId),
     url: windowRoleUrl({ kind: "popout", desktopId }),
     title: title || "Dure",
+    focus,
     frame: {
       ...POPOUT_WINDOW_GEOMETRY,
       titleBarStyle: "overlay",
@@ -503,6 +547,62 @@ export async function openPopoutWindow(desktopId: string, title?: string) {
     },
     failureLog: "Failed to open the popout window:",
   });
+}
+
+/** Brings the window of a popout Space forward, or opens it when it is not
+ *  there. An opening of it that is already under way, such as the one that
+ *  brings it back without the keyboard when the app starts, is waited for;
+ *  that window then comes forward too. */
+async function goToPopoutWindow(spaceId: string, name: string) {
+	if (await openPopoutWindow(spaceId, name)) return;
+	const label = popoutWindowLabel(spaceId);
+	const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+	const late = await pollForWindow(
+		() => WebviewWindow.getByLabel(label).catch(() => null),
+		LATE_WINDOW_MS,
+		200,
+	);
+	if (late) await revealSecondaryWindow(late, SECONDARY_WINDOW_OPEN_TIMEOUT_MS);
+}
+
+/** Tells the window of a popout Space what to do there. A window hears
+ *  nothing while its page loads, so this waits until it shows the Space. */
+async function sendSpaceWindowAction(spaceId: string, action: SpaceWindowAction) {
+	const label = popoutWindowLabel(spaceId);
+	await waitForMountedWorkspaceWindow(spaceId, label, LOADING_WINDOW_WAIT_MS);
+	await emitTo({ kind: "WebviewWindow", label }, SPACE_WINDOW_ACTION_EVENT, {
+		spaceId,
+		action,
+	});
+}
+
+/** Takes a person to the window of a popout Space that they went to from
+ *  this window (`requestSpaceWindow`): it comes forward, or opens when it is
+ *  not there, and takes the keyboard. What they started there, it then does. */
+export function startSpaceWindowRequests(): () => void {
+	return onSpaceWindowRequest(({ spaceId, action }) => {
+		const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
+		if (space?.kind !== "popout") return;
+		void goToPopoutWindow(space.id, space.name)
+			.then(() => action && sendSpaceWindowAction(space.id, action))
+			.catch((error) =>
+				console.error("Failed to reach the popout window:", error),
+			);
+	});
+}
+
+/** Closes the window of a popout Space once it is there. A failed move looks
+ *  for it for ten seconds: a lookup can fail or take seconds on a busy machine,
+ *  and a window whose creation was given up on can still appear. */
+export async function closePopoutWindow(desktopId: string) {
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const label = popoutWindowLabel(desktopId);
+  const opened = await pollForWindow(
+    () => WebviewWindow.getByLabel(label).catch(() => null),
+    LATE_WINDOW_MS,
+    500,
+  );
+  await opened?.close();
 }
 
 /** 소스 제어 별도 창 — 사이드바 패널의 미러(단일 창, 이미 있으면 포커스).
@@ -585,11 +685,6 @@ const MAIN_WINDOW_MIRRORS = [
  * and hold what only the main window knows in every other window.
  * activeSpaceId remains window-local because it is not persisted. */
 export function startWindowSync() {
-	const rehydration = new DurableRehydrationCoordinator(
-		async () => {
-			await recoverCurrentDurableStoreProjection();
-		},
-	);
   const stopAgentSessionCommands = subscribeAgentSessionWindowCommands(
     executeAgentSessionWindowCommand,
   );
@@ -599,33 +694,31 @@ export function startWindowSync() {
   );
   const mirrorSide = isMainWindow() ? "publish" : "follow";
   const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) => mirror[mirrorSide]());
-  const onStorage = (event: StorageEvent) => {
-		if (event.key !== DURABLE_APP_STORE_NAME) return;
-		rehydration.request();
-  };
-  window.addEventListener("storage", onStorage);
-  // Tauri WebViews do not share browser storage events. The native event carries
-  // no state; subscribe first, then read the one durable authority.
-  const stopDurableStore = subscribeDurableStoreChanged(
-    DURABLE_APP_STORE_NAME,
-    () => rehydration.request(),
-  );
+  const stopLaunchSettings = shareLaunchPresentations();
+  const appStore = followDurableStore(DURABLE_APP_STORE_NAME, async () => {
+    await recoverCurrentDurableStoreProjection();
+  });
+  // Every window hides panes and brings them back.
+  const stopHiddenPanes = [
+    followHiddenPanesOfOtherWindows(),
+    followHiddenFilePanesOfOtherWindows(),
+  ];
   // A delayed receipt may describe a superseded Host. Reuse the durable read;
   // its post-commit invalidation also covers hints delivered before persistence.
   const stopManagedRehost = listenWhenReady(
     MANAGED_AGENT_REHOSTED_EVENT,
-    () => rehydration.request(),
+    () => appStore.request(),
   ).catch((error) => {
     console.warn("[window-sync] managed rehost subscription failed", error);
     return () => {};
   });
   return () => {
-    window.removeEventListener("storage", onStorage);
-		rehydration.dispose();
+    appStore.stop();
+    for (const stopHidden of stopHiddenPanes) stopHidden();
     stopAgentSessionCommands();
     stopRuntimeState();
     for (const stopMirror of stopMirrors) stopMirror();
-    stopDurableStore();
+    stopLaunchSettings();
     void stopManagedRehost.then((stop) => stop());
   };
 }

@@ -90,6 +90,68 @@ it("reads the logins an Agent ran on, and nothing either way from an older backe
 	});
 });
 
+it("reads which accounts keep conversations of their own still", async () => {
+	const own = { ...profile, keptFolder: "~/kept" };
+	const answers = [
+		{ ownConversations: [own, { ...own, staysBehind: 3 }] },
+		{},
+		{ ownConversations: [{ ...own, providerId: "claude" }] },
+		{ ownConversations: [{ ...own, staysBehind: -1 }] },
+		{ ownConversations: [{ ...own, keptFolder: "" }] },
+		{ ownConversations: [{ ...own, files: ["notes.md"] }] },
+	];
+	const invoke = vi.fn();
+	for (const answer of answers) {
+		invoke.mockResolvedValueOnce(
+			envelope({ policy: null, profiles: [profile], ...answer }),
+		);
+	}
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.get("codex")).resolves.toMatchObject({
+		ownConversations: [
+			{ profile, keptFolder: "~/kept", staysBehind: 0 },
+			{ profile, keptFolder: "~/kept", staysBehind: 3 },
+		],
+	});
+	// A backend that predates sharing says nothing, which is not "none".
+	await expect(client.get("codex")).resolves.toMatchObject({
+		ownConversations: null,
+	});
+	for (const _ of answers.slice(2)) {
+		await expect(client.get("codex")).rejects.toMatchObject({
+			code: "provider_recovery_response_invalid",
+		});
+	}
+});
+
+it("reads the names a backend keeps for its logins, and none from an older backend (#2659)", async () => {
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				policy: null,
+				profiles: [profile],
+				names: [{ credentialGeneration: "generation-a", name: "Office" }],
+			}),
+		)
+		.mockResolvedValueOnce(envelope({ policy: null, profiles: [profile] }))
+		.mockResolvedValueOnce(
+			envelope({
+				policy: null,
+				profiles: [profile],
+				names: [{ credentialGeneration: "generation-a" }],
+			}),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+	expect((await client.get("codex")).names).toEqual(
+		new Map([["generation-a", "Office"]]),
+	);
+	expect((await client.get("codex")).names).toBeNull();
+	await expect(client.get("codex")).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
 it("reads account choices against the conversation's exact server route", async () => {
 	const invoke = vi
 		.fn()
@@ -444,4 +506,43 @@ it("keeps an agent on its account only against the backend that served its pin",
 	await expect(
 		client.setPin("agent-1", true, read.routeAuthority),
 	).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
+});
+
+it("asks only a backend that offered limit notices, on that exact route", async () => {
+	const invoke = vi.fn()
+		.mockResolvedValueOnce(envelope({ waits: [] }))
+		.mockResolvedValueOnce(envelope({ waits: [], limitNotices: true }))
+		.mockResolvedValueOnce(envelope({ limit: true }));
+	const client = createAccountRecoveryClient("team", invoke);
+	expect(await client.ownsLimit("a", "episode")).toBe(false);
+	expect(invoke).toHaveBeenCalledTimes(1);
+	expect(await client.ownsLimit("a", "episode")).toBe(true);
+	expect(invoke.mock.calls[2]?.[1]).toMatchObject({
+		operation: "agent_recovery.waits",
+		route: { kind: "exact", authority },
+		body: { schemaVersion: 1, limitEpisode: { agentId: "a", eventId: "episode" } },
+	});
+});
+
+it("moves only an offered group on the exact generation that served it", async () => {
+	const id = "a".repeat(32);
+	const limit = { count: 2, window: "weekly", account: "Work", resetsAtMs: Date.now() + 60000 };
+	const offer = { id, limit, target: "Home" };
+	const invoke = vi.fn()
+		.mockResolvedValueOnce(envelope({ waits: [], limitMoves: [
+			{ ...offer, id: "agent-1" }, { ...offer, target: " " },
+			{ ...offer, limit: { ...limit, count: 1 } },
+			{ ...offer, limit: { ...limit, resetsAtMs: 1 } }, offer,
+		] }))
+		.mockResolvedValueOnce(envelope({ moved: 1, skipped: 1, reason: "busy" }))
+		.mockResolvedValueOnce(envelope({ moved: 3, skipped: 0, reason: null }));
+	const client = createAccountRecoveryClient("team", invoke);
+	const { limitMoves } = await client.waits();
+	expect(limitMoves).toEqual([{ ...offer, authority, profileId: "team" }]);
+	await expect(client.move(limitMoves![0]!)).resolves.toEqual({ moved: 1, skipped: 1, reason: "busy" });
+	expect(invoke.mock.calls[1]?.[1]).toMatchObject({
+		operation: "agent_runtime.transition", route: { kind: "exact", authority },
+		body: { schemaVersion: 1, limitMove: id },
+	});
+	await expect(client.move(limitMoves![0]!)).rejects.toMatchObject({ code: "provider_recovery_response_invalid" });
 });

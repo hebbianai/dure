@@ -9,7 +9,9 @@ import type { AgentChatPending } from "./agentChatPendingWire";
 /**
  * The conversation's latest turn failed at this status row and nothing has
  * started since. `user_input`: the person's message that opened it, whole,
- * which the phone may send again.
+ * which the phone may send again. Absent unless the turn, as shown here,
+ * holds only that message: the agent had not begun. Absent too while
+ * anything waits in the queue.
  */
 export interface AgentChatLatestFailure {
   sequence: number;
@@ -31,5 +33,5 @@ export interface AgentChatTimeline {
   /** What the agent is writing in the running turn. */
   live_text?: string | null;
   pending: AgentChatPending[];
-  queued: { preview: string }[];
+  queued: { preview: string; notice?: unknown }[];
 }

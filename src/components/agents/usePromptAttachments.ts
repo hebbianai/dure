@@ -1,46 +1,41 @@
-import { readText } from "@tauri-apps/plugin-clipboard-manager";
+import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
+import { broughtFiles } from "@/components/files/broughtFiles";
 import {
-	type ClipboardEvent,
-	type DragEvent,
-	type Dispatch,
-	type SetStateAction,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
-import {
+	type DraftFile,
 	type DroppedFilePayload,
 	describeExternalFileDropError,
 	draftFilesToAdd,
-	isExternalFileDrag,
 	prepareDroppedFilePayloads,
 } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
-import { readClipboardImage } from "@/lib/ipc";
-import { bytesToBase64 } from "@/lib/platform/base64";
-import { resolvePaste } from "@/lib/platform/clipboardImagePaste";
 
-/** Own paste/drop capture lifetime; callers own draft text, files and submission. */
-export function usePromptAttachments({
+/** Own the capture lifetime of files picked, pasted or dropped on a prompt
+ * (broughtFiles): each is read into the draft's files while its scope
+ * lasts, so the draft holds a copy and never the system's file. Words
+ * pasted stay the field's. Callers own draft text, files and submission;
+ * `keep` says what the draft holds of a file read in, where that is more
+ * than its payload. */
+export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload>({
 	attachments,
 	setAttachments,
 	scope,
 	unavailable,
-	imageName,
-	onText,
 	onError,
 	onAttach,
 	onReadyToSubmit,
+	accepts,
+	keep = (payload) => payload as Kept,
 }: {
-	attachments: DroppedFilePayload[];
-	setAttachments: Dispatch<SetStateAction<DroppedFilePayload[]>>;
+	attachments: Kept[];
+	setAttachments: Dispatch<SetStateAction<Kept[]>>;
 	scope: string | null;
 	unavailable?: string;
-	imageName: (ext: string, index: number) => string;
-	onText: (text: string) => void;
 	onError: (error: string) => void;
 	onAttach?: () => void;
 	onReadyToSubmit?: () => void;
+	/** Whether the draft still takes a file read just now. Not said: it does. */
+	accepts?: () => boolean;
+	keep?: (payload: DroppedFilePayload, file: File) => Kept;
 }) {
 	const capture = useRef<{ pending: number; submitRequested: boolean } | null>(null);
 	// The draft's files as of the latest render or add: a capture that
@@ -61,38 +56,30 @@ export function usePromptAttachments({
 			onReadyToSubmit?.();
 		}
 	});
-	function allowed() {
+	function take(files: readonly File[]) {
 		if (unavailable) onError(unavailable);
-		return capture.current !== null && !unavailable;
-	}
-	function observe<T>(
-		work: Promise<T>,
-		accept: (value: T) => void,
-		reject = (error: unknown) => onError(describeExternalFileDropError(error, t)),
-	) {
 		const ticket = capture.current;
-		if (ticket) ticket.pending++;
-		void work.then(
-			(value) => {
-				if (ticket && capture.current === ticket) {
-					accept(value);
-					ticket.pending--;
-					settle((current) => current + 1);
-				}
+		if (!ticket || unavailable) return;
+		ticket.pending++;
+		void prepareDroppedFilePayloads(files).then(
+			(payloads) => {
+				if (capture.current !== ticket) return;
+				add(payloads.map((payload, at) => keep(payload, files[at] as File)));
+				ticket.pending--;
+				settle((current) => current + 1);
 			},
 			(error) => {
-				if (ticket && capture.current === ticket) {
-					ticket.submitRequested = false;
-					ticket.pending--;
-					reject(error);
-					settle((current) => current + 1);
-				}
+				if (capture.current !== ticket) return;
+				ticket.submitRequested = false;
+				ticket.pending--;
+				onError(describeExternalFileDropError(error, t));
+				settle((current) => current + 1);
 			},
 		);
 	}
-	function add(files: DroppedFilePayload[]) {
-		if (!files.length) return;
-		let added: DroppedFilePayload[];
+	function add(files: Kept[]) {
+		if (!files.length || accepts?.() === false) return;
+		let added: Kept[];
 		try {
 			added = draftFilesToAdd(latest.current, files);
 		} catch (error) {
@@ -113,6 +100,8 @@ export function usePromptAttachments({
 			ticket.submitRequested = true;
 			return true;
 		},
+		/** Whether a Send deferred so still waits for a file on its way. */
+		submitHeld: () => capture.current?.submitRequested === true,
 		clear() {
 			capture.current = scope === null ? null : { pending: 0, submitRequested: false };
 			setAttachments([]);
@@ -120,64 +109,28 @@ export function usePromptAttachments({
 		remove(index: number) {
 			setAttachments((current) => current.filter((_, at) => at !== index));
 		},
-		inputProps: {
-			onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-				const item = Array.from(event.clipboardData.items).find((item) =>
-					item.type.startsWith("image/"),
-				);
-				// Ordinary text paste keeps the browser's selection and undo behavior.
-				if (!item) return;
-				event.preventDefault();
-				if (!allowed()) return;
-				const file = item.getAsFile();
-				const ext = (item.type.split("/")[1] ?? "png").split("+")[0];
-				observe(
-					resolvePaste({
-						readClipboardImage,
-						readClipboardText: () => readText(),
-						readEventImage: file
-							? async () => ({
-									dataB64: bytesToBase64(
-										new Uint8Array(await file.arrayBuffer()),
-									),
-									ext,
-								})
-							: null,
-						eventText: "",
-					}),
-					(resolved) => {
-						if (!resolved) {
-							if (capture.current) capture.current.submitRequested = false;
-							onError(t("files.transfer.infoUnreadable"));
-							return;
-						}
-						if (resolved.kind === "image")
-							add([
-								{
-									fileName: imageName(resolved.ext, attachments.length),
-									dataB64: resolved.dataB64,
-								},
-							]);
-						else if (resolved.kind === "text") onText(resolved.text);
-					},
-				);
-			},
-			onDragOver(event: DragEvent<HTMLTextAreaElement>) {
-				if (isExternalFileDrag(event.dataTransfer)) event.preventDefault();
-			},
-			onDrop(event: DragEvent<HTMLTextAreaElement>) {
-				if (!isExternalFileDrag(event.dataTransfer)) return;
-				event.preventDefault();
-				// A drop never moves keyboard focus, so without this the next
-				// Enter goes nowhere until the user clicks back into the composer.
-				event.currentTarget.focus();
-				if (allowed())
-					observe(
-						prepareDroppedFilePayloads(event.dataTransfer.files),
-						add,
-						(error) => onError(describeExternalFileDropError(error, t)),
-					);
-			},
+		/** Files brought some other way than to the field: its file picker, or
+		 * a drop elsewhere on the conversation. */
+		take,
+		/** Files the caller reads itself, such as a picture it takes: on their
+		 * way while it does, so a Send asked for meanwhile waits for them as
+		 * for files read in, and they join the draft the same way. `null`:
+		 * the reading came to nothing, and that Send does not go; the caller
+		 * says why. Over once they are in the draft, or were left out. */
+		takeRead(reading: Promise<Kept[] | null>): Promise<void> {
+			if (unavailable) onError(unavailable);
+			const ticket = capture.current;
+			if (!ticket || unavailable) return Promise.resolve();
+			ticket.pending++;
+			const settled = (files: Kept[] | null) => {
+				if (capture.current !== ticket) return;
+				if (files) add(files);
+				else ticket.submitRequested = false;
+				ticket.pending--;
+				settle((current) => current + 1);
+			};
+			return reading.then(settled, () => settled(null));
 		},
+		inputProps: broughtFiles<HTMLTextAreaElement>(take),
 	};
 }

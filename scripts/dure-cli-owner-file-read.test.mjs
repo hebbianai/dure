@@ -1,4 +1,4 @@
-import fs, { chmodSync, closeSync, fstatSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, closeSync, fstatSync, mkdtempSync, openSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,15 +28,24 @@ describe("reading an owner file while a publisher replaces it", () => {
     chmodSync(root, 0o700);
     const path = join(root, "control-plane.json");
     writeFileSync(path, content, { mode: 0o600 });
-    // Before Linux 6.13 a ctime moves once per clock tick, so a replacement in
-    // the tick that wrote the fixture could keep its ctime. Let a tick pass.
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     return path;
   }
 
   function publish(path, content) {
     const temporary = `${path}.publishing`;
-    writeFileSync(temporary, content, { mode: 0o600 });
+    // Every retry needs an observable rename, not just the first one. Wait
+    // for the filesystem clock to move past the current inode's ctime before
+    // replacing it. The temporary file observes that clock without changing
+    // the bytes or timestamps of the descriptor under test.
+    const before = statSync(path, { bigint: true }).ctimeNs;
+    const deadline = performance.now() + 1_000;
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) {
+      writeFileSync(temporary, content, { mode: 0o600 });
+      if (statSync(temporary, { bigint: true }).ctimeNs > before) break;
+      if (performance.now() >= deadline) throw new Error("Fixture filesystem clock did not advance");
+      Atomics.wait(sleeper, 0, 0, 1);
+    }
     renameSync(temporary, path);
   }
 

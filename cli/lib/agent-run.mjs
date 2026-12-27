@@ -4,19 +4,29 @@ import {
   agentSpawnErrorReport,
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
-  formatAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
-import { resolveAppSelectedAccount } from "./app-selected-account.mjs";
+import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { claimPlannedName } from "./agent-name.mjs";
+import { formatRunReceipt } from "./spawn-receipt-text.mjs";
+import { wholeProjectId } from "./project-selector.mjs";
+import { resolveAppSelectedAccount, selectedAccountNotOnBackend } from "./app-selected-account.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
+import { agentLifecycleUnsupported, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
+import { withLaunchNamesakes } from "./run-namesakes.mjs";
+import { launchNamesakeLine } from "./live-agent-names.mjs";
+import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
-import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
+import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { shortId } from "./short-id.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
+import { limitResetTime } from "./usage-pace.mjs";
 
 export function defaultAgentRunName(providerId, idempotencyKey) {
   const suffix = createHash("sha256")
@@ -31,6 +41,32 @@ export function defaultAgentRunName(providerId, idempotencyKey) {
   return `${provider}-${suffix}`;
 }
 
+// New delegates naming to the backend. Legacy spawn keeps its old rule.
+export function runDestination(opts, { providerId, legacySpawn, idempotencyKey }) {
+  const explicit = typeof opts.worktree === "string" ? opts.worktree : undefined;
+  const suppliedName = opts.name || explicit;
+  const agentName = suppliedName || (legacySpawn ? defaultAgentRunName(providerId, idempotencyKey) : undefined);
+  const legacyWorktree = legacySpawn && (opts.agent || opts.prompt) && opts.worktree !== false;
+  const worktreeName = explicit || (legacyWorktree ? agentName : undefined);
+  const worktree = opts.cloud ? { kind: "cloud", ...(opts.environmentId === undefined ? {} : { environmentId: opts.environmentId }) }
+    : worktreeName ? {
+      kind: "dedicated",
+      ...(opts.baseCommit !== undefined ? { base_commit_sha: opts.baseCommit } : {}),
+      branch: opts.branch ?? `agent/${worktreeName}`,
+    } : { kind: "project_root" };
+  return { suppliedName, agentName, worktree };
+}
+
+// Neither pre-launch question can start a Run. Even when the window took
+// the question, a timeout leaves the CLI free to consult the backend.
+function launchQueryUnavailable(error) {
+  return isAppConnectionError(error) || launchQueryTimedOut(error);
+}
+
+function launchQueryTimedOut(error) {
+  return error instanceof AppControlClientError && error.code === "frontend_timeout";
+}
+
 /**
  * Resolve a new Run's interface through the app's existing preference authority.
  * An undefined result leaves no pin, so the backend starts the provider's
@@ -43,7 +79,8 @@ export async function resolveAgentRunInteractionPreference(
   requestClient = requestAppControl,
 ) {
   if (!descriptor) return undefined;
-  // The app's background lifecycle adopts only native Runs.
+  // Without a pane a Run starts in a terminal, as it did while the app's
+  // background lifecycle adopted only terminal Runs; it adopts chat Runs too.
   const background = () => appAdoptsBackgroundRuns(descriptor, profile) ? "native_cli" : undefined;
   if (!presenting) return background();
   if (
@@ -56,7 +93,7 @@ export async function resolveAgentRunInteractionPreference(
   try {
     preference = await requestClient({ descriptor, path: "/agent/launch-preference" });
   } catch (error) {
-    if (isAppConnectionError(error)) return background();
+    if (launchQueryUnavailable(error)) return background();
     throw error;
   }
   if (
@@ -148,16 +185,28 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
       // An app that answers decides, except that the backend may have an
       // explicit account the app does not list.
       const unlisted = account !== undefined && error?.code === "agent_launch_account_unavailable";
-      if (!unlisted && !isAppConnectionError(error)) throw error;
+      if (!unlisted && !launchQueryUnavailable(error)) {
+        throw selectedAccountNotOnBackend(error, { providerId, backendId: backendProfileId }) ?? error;
+      }
       appError = error;
     }
   }
-  if (!backend?.profile) throw appError;
-  if (account !== undefined) return resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
-  const selected = await resolveAppSelectedAccount({ providerId, appChannel: descriptor.channel, backend,
-    resolveAppBackend, requestBackend });
-  if (!selected) throw appError;
-  return selected;
+  try {
+    if (!backend?.profile) throw appError;
+    if (account !== undefined) {
+      return await resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
+    }
+    const selected = await resolveAppSelectedAccount({ providerId, appChannel: descriptor.channel, backend,
+      resolveAppBackend, requestBackend });
+    if (!selected) throw appError;
+    return selected;
+  } catch (error) {
+    if (!launchQueryTimedOut(appError)) throw error;
+    const reason = error === appError
+      ? "The backend could not confirm the Run account. Nothing was started."
+      : error.message;
+    throw new AppControlClientError(error.code, `The Dure app did not answer in time. ${reason}`, { cause: error });
+  }
 }
 
 /** runs switch-account launches any account registered on the backend, so a
@@ -178,7 +227,7 @@ async function resolveRegisteredRunAccount({ providerId, account, backend, reque
       credential_generation: profile.credentialGeneration };
   }
   // The app may list an account the backend does not, so its outage stays the cause.
-  if (isAppConnectionError(appError)) throw appError;
+  if (launchQueryUnavailable(appError)) throw appError;
   throw new AppControlClientError("agent_launch_account_unavailable", registeredAccountUnavailableMessage({
     providerId, account, profiles, backendId: backend.profile.id }));
 }
@@ -196,7 +245,36 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
   return profile;
 }
 
-export async function collectAgentRun({
+function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed, shared) {
+  const cause = selectedProfile.reference_id ?? "Default account";
+  const { executionProfile, worktree } = receipt.plan.request;
+  const chosen = executionProfile.reference_id ?? "the default account";
+  const { reason, alternative, limit } = accountNotice;
+  if (reason === "planned") {
+    return { code: "account_already_planned", cause, message: `Using ${chosen} for this Run, as when it was first sent.` };
+  }
+  const window = limit.window === "5h" ? "5-hour" : limit.window;
+  const scope = limit.scope ? ` for ${limit.scope}` : "";
+  const reset = limitResetTime(limit.resetsAtMs);
+  const reasonKept = worktree?.kind === "cloud" && worktree.environmentId
+    ? ", because this cloud environment belongs to it"
+    : fixed ? ", as you chose it" : "";
+  const move = shared ? `Using ${chosen}, the lead’s account, because no other eligible account was known to have room.`
+    : `Using ${chosen} for this Run.`;
+  const action = executionProfile.reference_id !== selectedProfile.reference_id ? move
+    : `Keeping ${chosen}${reasonKept}. ` +
+      (alternative ? `Account ${alternative} has room. Use --account ${alternative}.` : "This Run may stop at its first answer.");
+  return { code: "account_at_limit", cause, message: `${selectedProfile.reference_id ?? "The default account"} is at its ${window} limit${scope} until ${reset}. ${action}` };
+}
+
+export function collectAgentRun(options = {}) {
+  return withLaunchNamesakes(options, startAgentRun);
+}
+
+async function startAgentRun({
+  newAgent = false,
+  appSelected = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -204,6 +282,7 @@ export async function collectAgentRun({
   agentNameSupplied,
   prompt,
   idempotencyKey,
+  generatedKey = false,
   worktree = { kind: "project_root" },
   permissionOverride,
   model,
@@ -218,10 +297,13 @@ export async function collectAgentRun({
   runtime,
   chatFallback = false,
   parent,
+  parentSource,
   sendDelivery,
   notify,
   noRecovery = false,
+  ephemeral = false,
   verbose = false,
+  json = false,
   introduce = introduceCaller,
   recordRun = recordRunParent,
   warn = (text) => process.stderr.write(text),
@@ -250,6 +332,12 @@ export async function collectAgentRun({
       record: (receipt) => requestRecoveryPin({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
         agentId: receipt.plan.agentId, pinned: true }),
     },
+    ephemeral && {
+      what: "agent lifecycle",
+      unsupported: agentLifecycleUnsupported,
+      record: (receipt) => requestAgentLifecycle({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+        agentId: receipt.plan.agentId, mode: "ephemeral" }),
+    },
   ].filter(Boolean);
   // A fact the backend can't record is refused before anything is planned,
   // and so is an inbox the provider has none of.
@@ -259,9 +347,30 @@ export async function collectAgentRun({
     const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
   }
-  const preview = (selectedPreference) => collectAgentSpawnQuery({
-    action: "preview",
-    projectId,
+  // Resolve the typed project once for all previews, including a chat fallback.
+  const previewWait = createPreviewWait({ deadlineMs, generatedKey, json, warn });
+  const project = await wholeProjectId(projectId, { backend, requestBackend, previewWait });
+  if (project.error) {
+    const { code, ...details } = project.error;
+    if (code === "backend_projects_request_invalid") details.disposition = "terminal";
+    return { report: failed("preview", code, details), presentationProject: null };
+  }
+  if (newAgent && worktree.kind === "cloud" && providerId === "codex") {
+    const { selectCloudEnvironment } = await import("./run-cloud-environments.mjs");
+    const choice = await selectCloudEnvironment(worktree.environmentId, {
+      backend, requestBackend, executionProfile, projectId: project.projectId, projectPath, implicitProject,
+    });
+    if (choice.error) return { report: failed("preview", "agent_spawn_request_invalid",
+      { disposition: "terminal", message: choice.error }), presentationProject: null };
+    worktree = { kind: "cloud", ...choice };
+  }
+  const fixedAccount = !appSelected || noRecovery;
+  const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
+    action,
+    previewWait,
+    newAgent,
+    implicitProject,
+    projectId: project.projectId,
     projectPath,
     providerId,
     agentName,
@@ -270,7 +379,9 @@ export async function collectAgentRun({
     permissionOverride,
     model,
     effort,
-    executionProfile,
+    executionProfile: profile,
+    accountChoice: action === "preview" && executionProfile
+      ? fixedAccount ? "fixed" : "app_selected" : undefined,
     interactionPreference: selectedPreference,
     parent,
     sendDelivery,
@@ -283,13 +394,13 @@ export async function collectAgentRun({
     requestBackend,
     verbose,
   });
-  let planned = await preview(interactionPreference);
+  let planned = await spawn(interactionPreference);
   // A refused plan records nothing, so the same key can ask the backend for
   // its default interface: the provider's chat runtime when it has one.
   const refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
     ? terminalOnlyRefusal(planned)
     : null;
-  if (refusal) planned = await preview(undefined);
+  if (refusal) planned = await spawn(undefined);
   const interactionFallback = refusal
     ? { from: "native_cli", to: "structured_protocol", reasonCode: refusal }
     : undefined;
@@ -330,6 +441,11 @@ export async function collectAgentRun({
     }
   }
 
+  if (parentSource === "explicit" && agentNameSupplied) {
+    await claimPlannedName({ backend, requestBackend: requestBackend ?? performBackendProfileRequest,
+      agentId: previewReport.receipt.plan.agentId, name: agentName });
+  }
+
   // This computer records the Run before its child can act, so that the
   // child's first result finds it (#1799). Without the record, no result of
   // the Run reaches the agent that starts it.
@@ -346,7 +462,19 @@ export async function collectAgentRun({
     }
   }
 
-  const report = await collectAgentSpawnQuery({
+  // Said before the start makes a worktree, and kept in the report.
+  const { receipt, accountNotice } = previewReport;
+  const request = receipt.plan.request;
+  const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
+    request.executionProfile.reference_id !== executionProfile.reference_id;
+  const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
+    accountWarning: checkLead ? accountWarning : undefined });
+  if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
+  for (const { message } of hostWarnings) warn(`${message}\n`);
+
+  const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",
+    previewReport.receipt.plan.request.executionProfile) : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
@@ -357,6 +485,7 @@ export async function collectAgentRun({
     requestBackend,
     verbose,
   });
+  const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {
@@ -366,4 +495,18 @@ export async function collectAgentRun({
 }
 
 export const agentRunExitCode = agentSpawnQueryExitCode;
-export const formatAgentRun = formatAgentSpawnQuery;
+
+/** A Run's report as `dure run` prints it: its receipt, what to do about a
+ * login or first-run question that stopped it, then where its pane opened
+ * (`presentation`) and a failed `registration` in the app's Agent list, when
+ * there is one. */
+export function formatAgentRun(report, { presentation, registration } = {}) {
+  return [
+    formatRunReceipt(report),
+    report.namesakes && launchNamesakeLine(report.namesakes),
+    runReceiptGuidance(report, presentation),
+    presentation && formatRunPresentation(presentation),
+    registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +
+      dureCommandLine(["runs", "show", shortId(report.receipt.plan.agentId)]),
+  ].filter(Boolean).join("\n");
+}

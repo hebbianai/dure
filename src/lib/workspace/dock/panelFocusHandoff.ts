@@ -6,6 +6,10 @@ import {
   cancelPaneContentFocus,
   settlePaneContentFocus,
 } from "@/lib/workspace/pane/paneContentFocusHandoff";
+import {
+  requestSpaceWindow,
+  thisWindowShows,
+} from "@/lib/workspace/window/spaceWindow";
 import { useStore } from "@/store";
 
 /**
@@ -71,7 +75,14 @@ export function applyPendingPanelFocus(desktopId: string): boolean {
  * (dispose된) api가 남아 있어도 오판하지 않도록.
  */
 export function navigateToPanel(desktopId: string, panelKey: string): void {
-  if (desktopId === useStore.getState().activeSpaceId) {
+  const { activeSpaceId, spaces } = useStore.getState();
+  const space = spaces.find((candidate) => candidate.id === desktopId);
+  if (space && !thisWindowShows(space)) {
+    // The pane is in another window, which brings it forward itself.
+    requestSpaceWindow(desktopId, { kind: "focus-pane", panelId: panelKey });
+    return;
+  }
+  if (desktopId === activeSpaceId) {
     // Already the active Space, perhaps behind the Work view.
     useStore.getState().setActiveSpace(desktopId, "reveal");
     const api = dockviewRegistry.get(desktopId);

@@ -1,0 +1,106 @@
+/* A conversation with one agent (`talkView.ts`), on the chats' frame. */
+
+/* Where a day begins, and where what the person has not read begins. */
+.talk__line {
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  text-align: center;
+}
+
+.talk__line--new {
+  color: var(--status-blocked);
+}
+
+/* Said together with the one above. */
+.talk__row--grouped {
+  margin-top: -6px;
+}
+
+.talk .chat__row--agent > .chat__meta {
+  justify-content: flex-start;
+}
+
+/* An agent that was removed takes no message: that, and how old its messages
+   are while the computer can't be reached. */
+.talk__closed {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.talk__closed p {
+  margin: 0;
+}
+
+/* One file a row, each as wide as it needs: side by side, the same files would
+   stand differently in each language. */
+.talk .chat__files {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* What the agent asks the person (`talkAsk.ts`), between the messages and the
+   box: the Work row's own card, whose text it may hold in full, scrolled where
+   it outgrows half the screen. */
+.talk__asks {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 50%;
+  margin: 0;
+  padding: 0 16px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.talk__asks[hidden] {
+  display: none;
+}
+
+.talk__asks > .work-approval {
+  margin: 0;
+}
+
+/* A question has the approval's frame: one kind of card above the box. */
+.talk__asks > .talk-ask {
+  border: 1px solid color-mix(in srgb, var(--status-blocked) 24%, transparent);
+}
+
+/* A failed turn: the reason over the one way on, both the card's full width. */
+.talk__asks > .talk-ask--failed {
+  border-color: color-mix(in srgb, var(--status-error) 24%, transparent);
+  background: color-mix(in srgb, var(--status-error) 8%, transparent);
+  color: var(--foreground);
+}
+
+.talk-ask__why > p {
+  margin: 0;
+}
+
+.talk-ask__why > .needs-you__ask {
+  color: var(--error);
+}
+
+.talk-ask__why > .talk-ask__more {
+  margin-top: 2px;
+}
+
+.talk-ask__way {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.talk .working-turn {
+  flex: none;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.talk__report {
+  /* Its dot sits one space after the words, not at the row's gap. */
+  margin-left: -4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

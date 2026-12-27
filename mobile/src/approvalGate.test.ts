@@ -95,7 +95,7 @@ describe("createApprovalGate", () => {
   });
 
   it("treats an unavailable or failed check as a refusal, never a bypass", async () => {
-    for (const outcome of ["unavailable", "failed"] as const) {
+    for (const outcome of ["no_passcode", "unavailable", "failed"] as const) {
       const { refused, sent, admit, answer, gate } = harness();
       gate.observe(runtime());
       admit("a");

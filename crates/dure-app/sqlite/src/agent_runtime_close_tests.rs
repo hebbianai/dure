@@ -9,10 +9,9 @@ use dure_app::{
     AgentRuntimeSelectionV1, AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRepairRequestV1, AgentRuntimeTransitionStore,
-    AgentRuntimeTransitionSupersedeRequestV1, AgentStartTurnIntentV1, AgentTimelineEpochV1,
-    AgentTimelineStore, AgentTurnIdV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore,
-    DomainStoreErrorV1, OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
+    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1, AgentStartTurnIntentV1,
+    AgentTimelineEpochV1, AgentTimelineStore, AgentTurnIdV1, CURRENT_STORE_SCHEMA_VERSION,
+    DomainStore, DomainStoreErrorV1, OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
     ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1,
     WorkspaceRecordV1,
 };
@@ -132,6 +131,8 @@ fn transition_intent() -> AgentRuntimeTransitionIntentV1 {
         workspace_move: None,
         requested_at_ms: 110,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
     }
 }
 
@@ -363,6 +364,14 @@ async fn admitted_close_is_durable_idempotent_and_advances_once() {
             .await
             .unwrap()
             .is_empty()
+    );
+    assert!(
+        reopened
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty(),
+        "a settled stopped close without pending removal must not re-enter startup recovery"
     );
 }
 
@@ -685,50 +694,12 @@ async fn exact_repair_required_transition_can_be_closed_and_replayed() {
     assert_eq!(
         store.admit_agent_runtime_close(&exact).await.unwrap(),
         admitted,
-        "the exact close admission must replay after it fences repair"
+        "the exact close admission must replay"
     );
-    let repair = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: parked.intent.operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        repair_operation_id: OperationIdV1::new("repair-after-close").unwrap(),
-        repaired_at_ms: 150,
-    };
-    assert!(matches!(
-        store
-            .authorize_agent_runtime_transition_repair(&repair)
-            .await,
-        Err(DomainStoreErrorV1::IdentityConflict { .. })
-    ));
 }
 
 #[tokio::test]
-async fn repair_or_supersede_wins_before_a_stale_repair_required_close() {
-    let repair_dir = TempDir::new().unwrap();
-    let repair_store = initialized_store(&repair_dir.path().join("domain.sqlite")).await;
-    let (_, repair_parked) = park_transition(&repair_store).await;
-    let stale_repair_close = close_parked_transition(&repair_parked, "close-after-repair");
-    let repair = repair_store
-        .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: repair_parked.intent.operation_id.clone(),
-            expected_journal_revision: repair_parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("repair-before-close").unwrap(),
-            repaired_at_ms: 140,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        repair,
-        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(_)
-    ));
-    assert!(matches!(
-        repair_store
-            .admit_agent_runtime_close(&stale_repair_close)
-            .await,
-        Err(DomainStoreErrorV1::IdentityConflict { .. })
-    ));
-
+async fn supersede_wins_before_a_stale_repair_required_close() {
     let supersede_dir = TempDir::new().unwrap();
     let supersede_store = initialized_store(&supersede_dir.path().join("domain.sqlite")).await;
     let (_, supersede_parked) = park_transition(&supersede_store).await;
@@ -891,6 +862,7 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
                 target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
                 provider_conversation_ref: Some("thread-1".into()),
                 replaced_at_ms: 120,
+                target_provider_id: None,
             })
             .await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })
@@ -1109,4 +1081,110 @@ async fn schema_thirty_seven_migrates_close_uniqueness_to_selection_generation()
     .unwrap();
     assert!(index_sql.contains("json_extract"));
     assert!(index_sql.contains("source.revision"));
+}
+
+/// An old stop has no evidence about work at the stop boundary. Neither
+/// migration nor replay may infer it from a turn the parent heard earlier.
+#[tokio::test]
+async fn closes_migrated_from_before_resting_turns_have_no_evidence() {
+    for version in [84, 85, 86] {
+        verify_migrated_closes(version).await;
+    }
+}
+
+async fn verify_migrated_closes(version: i64) {
+    for advance in [
+        None,
+        Some(AgentRuntimeCloseAdvanceV1::Stopped),
+        Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+    ] {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = initialized_store(&path).await;
+        let intent = close_intent();
+        let admitted = store.admit_agent_runtime_close(&intent).await.unwrap();
+        let request = AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: advance.unwrap_or(AgentRuntimeCloseAdvanceV1::Stopped),
+            advanced_at_ms: 120,
+        };
+        let original = match advance {
+            Some(_) => store.advance_agent_runtime_close(&request).await.unwrap(),
+            None => admitted,
+        };
+        sqlx::query("ALTER TABLE agent_runtime_closes DROP COLUMN resting_turn_json")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        if version == 84 {
+            sqlx::query("DROP TABLE provider_credential_profile_names")
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE store_metadata SET schema_version = ?1, min_reader_version = ?1, min_writer_version = ?1")
+            .bind(version)
+            .execute(&store.pool).await.unwrap();
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        let id = &intent.operation_id;
+        assert_eq!(
+            migrated.agent_runtime_close(id).await.unwrap(),
+            Some(original)
+        );
+        assert_eq!(migrated.resting_turn_at_close(id).await.unwrap(), None);
+        if advance != Some(AgentRuntimeCloseAdvanceV1::SourceRetained) {
+            let turn = crate::RestingTurn {
+                turn: "turn_completed:interaction-1:turn-3".into(),
+                heard_turn: None,
+            };
+            migrated
+                .advance_close_with_resting_turn(&request, Some(&turn))
+                .await
+                .unwrap();
+            migrated
+                .advance_agent_runtime_close(&request)
+                .await
+                .unwrap();
+            assert_eq!(
+                migrated.resting_turn_at_close(id).await.unwrap(),
+                advance.is_none().then_some(turn)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn unreadable_resting_turn_cannot_withhold_the_stop() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&root.path().join("store.sqlite")).await;
+    let intent = close_intent();
+    let admitted = store.admit_agent_runtime_close(&intent).await.unwrap();
+    let id = &intent.operation_id;
+    let stopped = store
+        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advanced_at_ms: 120,
+        })
+        .await
+        .unwrap();
+    for bytes in [b"{".as_slice(), b"{}", &[0xff]] {
+        sqlx::query("UPDATE agent_runtime_closes SET resting_turn_json = CAST(?1 AS TEXT) WHERE operation_id = ?2")
+            .bind(bytes).bind(id.as_str()).execute(&store.pool).await.unwrap();
+        assert_eq!(store.resting_turn_at_close(id).await.unwrap(), None);
+        assert_eq!(
+            store.agent_runtime_close(id).await.unwrap().as_ref(),
+            Some(&stopped)
+        );
+    }
 }

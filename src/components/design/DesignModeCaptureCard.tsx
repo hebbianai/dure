@@ -6,6 +6,7 @@
 // already shows it, so one click finishes.
 import { Clipboard, PenTool, Send, X } from "lucide-react";
 import { useState } from "react";
+import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -50,9 +51,7 @@ export function DesignModeCaptureCard({
 	// above). When both are up they still overlap; stacking them is a
 	// follow-up.
 	return (
-		<div
-			className={`fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))] p-4 text-foreground ${FLOATING_CARD}`}
-		>
+		<CornerNotice className={`p-4 text-foreground ${FLOATING_CARD}`}>
 			<div className="flex items-start gap-3">
 				<p className="min-w-0 flex-1 truncate text-base font-semibold">
 					{t("design.capture.title", { label })}
@@ -86,8 +85,7 @@ export function DesignModeCaptureCard({
 							: t("design.capture.target.noRecentConversation")}
 					</p>
 					{/* The app's Select, not a bare <select>: the card wears the
-					    system's chrome outside and inside (owner, 2026-09-13). The
-					    menu opens above the card's z-[100]. */}
+					    system's chrome outside and inside (owner, 2026-09-13). */}
 					<Select value={selected} onValueChange={setSelected} disabled={busy}>
 						<SelectTrigger
 							className="mt-2 w-full"
@@ -95,7 +93,7 @@ export function DesignModeCaptureCard({
 						>
 							<SelectValue placeholder={t("common.sendToAgent")} />
 						</SelectTrigger>
-						<SelectContent className="z-[110]">
+						<SelectContent>
 							{choice.candidates.map((candidate) => (
 								<SelectItem key={candidate.id} value={candidate.id}>
 									{candidate.name} · {candidate.provider}
@@ -145,6 +143,6 @@ export function DesignModeCaptureCard({
 					{t("design.capture.insertOnlyHint")}
 				</p>
 			)}
-		</div>
+		</CornerNotice>
 	);
 }

@@ -274,11 +274,13 @@ function toolingAfterCrateRename(value) {
     fs.cpSync(path.resolve(directory), path.join(tooling, directory), { recursive: true });
   }
   fs.copyFileSync(script, path.join(tooling, "scripts/release-public.mjs"));
+  // A Beta reads where main's checks reach as main's runs do.
+  fs.copyFileSync(path.resolve("scripts/public-ci.mjs"), path.join(tooling, "scripts/public-ci.mjs"));
   const inventory = path.join(tooling, RELEASE_CARGO_INVENTORY_PATH);
   const renamed = fs
     .readFileSync(inventory, "utf8")
-    .replace('"terminal-core-ghostty"', '"terminal-core-ghostty-renamed"');
-  expect(renamed).toContain("terminal-core-ghostty-renamed");
+    .replace('"hmux-runtime"', '"hmux-runtime-renamed"');
+  expect(renamed).toContain("hmux-runtime-renamed");
   fs.writeFileSync(inventory, renamed);
   return path.join(tooling, "scripts/release-public.mjs");
 }
@@ -334,6 +336,19 @@ test("retries transient download timeouts and still compares complete files", ()
     curls(value).filter((args) => args.at(-1).endsWith("/Dure.app.tar.gz")),
   ).toHaveLength(3);
   expect(curls(value).filter((args) => !args.includes("--output"))).toHaveLength(2);
+  expect(value.state().release.draft).toBe(false);
+});
+
+test("a download that stops sending is ended and made again, by gh and by curl", () => {
+  const value = fixture();
+  success(stage(value));
+  value.change({ stalledDownloads: { "release-assets-v0.2.29": 1, "Dure.app.tar.gz": 1 } });
+  value.env.DURE_RELEASE_DOWNLOAD_LIMIT_MS = "4000";
+  const result = value.run(script, "publish", "v0.2.29");
+  success(result);
+  expect(result.stderr).toContain("release-assets-v0.2.29 artifact: transport failure on attempt 1 of 3");
+  expect(result.stderr).toContain("anonymous Dure.app.tar.gz: transport failure on attempt 1 of 3");
+  expect(Object.values(value.state().stalledDownloads)).toEqual([0, 0]);
   expect(value.state().release.draft).toBe(false);
 });
 
@@ -441,8 +456,40 @@ test("recovers lost publish and feed responses from exact committed readback", (
   expect(writes(value).filter((args) => args.includes("PUT"))).toHaveLength(1);
 });
 
+const feedWrites = (value) => writes(value).filter((args) => args.includes("PUT")).length;
 const feedReads = (value) =>
   curls(value).filter((args) => !args.includes("--output")).length;
+const metadataReads = (value) =>
+  value.calls().filter((args) => args[1]?.endsWith("/contents/beta/latest.json?ref=main")).length;
+
+test.each([false, true])(
+  "publish retries a stale contents API read without repeating the PUT (lost response: %s)",
+  (lostMetadataResponse) => {
+    const value = fixture();
+    success(stage(value));
+    value.change({ staleReadsAfterPut: 1, lostMetadataResponse });
+    success(value.run(script, "publish", "v0.2.29"));
+    expect(feedWrites(value)).toBe(1);
+    expect(metadataReads(value)).toBe(3); // Initial read, stale readback, committed feed.
+    expect(feedReads(value)).toBe(1);
+  },
+);
+
+test.each([
+  [false, "beta_metadata_readback_mismatch"],
+  [true, "HTTP 500"],
+])("publish with lost response %s reports %s when the contents API stays stale", (lostMetadataResponse, error) => {
+  const value = fixture();
+  success(stage(value));
+  value.change({ staleReadsAfterPut: true, lostMetadataResponse });
+  value.env.DURE_RELEASE_FEED_READBACK_WAIT_MS = "500";
+  const result = value.run(script, "publish", "v0.2.29");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(error);
+  expect(feedWrites(value)).toBe(1);
+  expect(metadataReads(value)).toBeGreaterThan(2);
+  expect(feedReads(value)).toBe(0);
+});
 
 test("publish waits for the raw cache to serve the new feed within its bound", () => {
   const value = fixture();
@@ -891,6 +938,178 @@ describe("preflight for a commit that landed through the merge queue", () => {
   });
 });
 
+// Rewrites a fixture repository's package.json through `change`.
+function editManifest(repo, change) {
+  const file = path.join(repo, "package.json");
+  fs.writeFileSync(file, `${JSON.stringify(change(JSON.parse(fs.readFileSync(file, "utf8"))), null, 2)}\n`);
+}
+
+describe("a Beta builds main's newest commit its checks reached, not one with a run of every suite (#2866)", () => {
+  // The successful public runs GitHub lists, as public-ci.mjs reads them.
+  const listed = (event, branch) =>
+    `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=${event}&status=success&per_page=100${branch ? `&branch=${branch}` : ""}`;
+  const done = (head_sha, head_branch, event) => ({ head_sha, head_branch, event, status: "completed", conclusion: "success" });
+  const checks = ({ main = [], queue = [] } = {}) => ({
+    [listed("push", "main")]: { workflow_runs: main.map((sha) => done(sha, "main", "push")) },
+    [listed("workflow_dispatch", "main")]: { workflow_runs: [] },
+    [listed("merge_group")]: {
+      workflow_runs: queue.map(([sha, base]) => done(sha, `gh-readonly-queue/main/pr-2866-${base}`, "merge_group")),
+    },
+  });
+  // main: green (v0.2.28's source, tagged here as its tag), first, head; main's
+  // runs on the last two failed, as every other run of the fixture does.
+  // `changing` is a file first writes, `edit` what else it changes.
+  const beta = ({ changing, edit } = {}) => {
+    const value = fixture({ remoteVersion: false });
+    value.env.RELEASE_VERIFICATION = "beta";
+    const commit = (message) => {
+      value.git("-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", message);
+      return value.git("rev-parse", "HEAD");
+    };
+    const green = value.sourceSha;
+    value.git("tag", "v0.2.28", green);
+    if (changing) {
+      fs.mkdirSync(path.dirname(path.join(value.repo, changing)), { recursive: true });
+      fs.writeFileSync(path.join(value.repo, changing), "// changed\n");
+      value.git("add", changing);
+    }
+    if (edit) {
+      edit(value.repo);
+      value.git("add", "-A");
+    }
+    const first = commit("first");
+    const head = commit("head");
+    value.env.GITHUB_SHA = head;
+    value.change({ ciConclusion: "failure" });
+    return { value, green, first, head };
+  };
+
+  // The commits a successful preflight chose.
+  const chosen = (value) => {
+    const result = value.run(script, "preflight");
+    success(result);
+    const { sourceSha, workflowSha, releaseOfMain } = JSON.parse(result.stdout);
+    return { sourceSha, workflowSha, releaseOfMain };
+  };
+
+  test("starts once the queue checked every commit above main's newest green run", () => {
+    const { value, green, first, head } = beta();
+    value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
+    expect(chosen(value)).toEqual({ sourceSha: head, workflowSha: head, releaseOfMain: true });
+    expect(value.calls().some((args) => args[0] === "run" && args[1] === "list")).toBe(false);
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("builds the newest checked commit below a head that isn't checked yet, or whose check failed, and hands its build on", () => {
+    const { value, green, first, head } = beta();
+    // first was put on main outside the queue, so the queue's check of head
+    // says nothing of it; main's runs on both failed.
+    value.change({ routes: checks({ main: [green], queue: [[head, first]] }) });
+    expect(chosen(value)).toEqual({ sourceSha: green, workflowSha: head, releaseOfMain: true });
+    expect(writes(value)).toEqual([]);
+    value.change({ routes: checks({ main: [green, first], queue: [[head, first]] }) });
+    expect(chosen(value).sourceSha).toBe(head);
+    value.change({ routes: checks({ main: [green, first] }) });
+    expect(chosen(value).sourceSha).toBe(first);
+    value.change({ routes: checks({ main: [head] }) });
+    expect(chosen(value).sourceSha).toBe(head);
+    // A run of every suite on a commit main's checks don't reach counts too.
+    value.change({ routes: checks({ main: [green] }), ciConclusions: { [head]: "success" } });
+    expect(chosen(value).sourceSha).toBe(head);
+  });
+
+  test("runs from main's head while its release tooling is its source's, and waits for the head's check when it isn't", () => {
+    const { value, green, head } = beta({ changing: "scripts/build-latest-json.mjs" });
+    value.change({ routes: checks({ main: [green] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}: scripts/build-latest-json.mjs); ` +
+        `release_beta_ci_required: ${head} (main's checks reach ${green})`,
+    );
+    expect(writes(value)).toEqual([]);
+    value.change({ ciConclusions: { [head]: "success" } });
+    expect(chosen(value)).toEqual({ sourceSha: head, workflowSha: head, releaseOfMain: true });
+  });
+
+  test.each([
+    ["a workflow", { changing: ".github/workflows/release.yml" }, false],
+    ["a script's test", { changing: "scripts/build-latest-json.test.mjs" }, true],
+    ["the app", { changing: "src/lib/changed.ts" }, true],
+    ["package.json's version alone", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, version: "0.2.29" })) }, true],
+    ["package.json beyond its version", { edit: (repo) => editManifest(repo, (manifest) => ({ ...manifest, private: !manifest.private })) }, false],
+  ])("a change to %s between the source and main's head %s", (_, change, accepted) => {
+    const { value, green, head } = beta(change);
+    value.change({ routes: checks({ main: [green] }) });
+    const result = value.run(script, "preflight");
+    if (accepted) {
+      success(result);
+      expect(JSON.parse(result.stdout)).toMatchObject({ sourceSha: green, workflowSha: head });
+    } else {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}:`);
+    }
+  });
+
+  test("waits for main's run of every suite when the checks themselves changed since the version it follows", () => {
+    const { value, green, first, head } = beta({ changing: "scripts/public-ci.mjs" });
+    value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
+    const result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    // It builds green, below the change, and the head that runs it needs a run of every suite.
+    expect(result.stderr).toContain(
+      `release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}: scripts/public-ci.mjs); ` +
+        `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
+    );
+    expect(writes(value)).toEqual([]);
+    value.change({ ciConclusions: { [head]: "success" } });
+    success(value.run(script, "preflight"));
+    // Without the tag it can't tell, so it waits for that run too.
+    value.git("tag", "-d", "v0.2.28");
+    value.change({ ciConclusions: {} });
+    expect(value.run(script, "preflight").stderr).toContain(`(what changed since v0.2.28 is unreadable)`);
+  });
+
+  test("refuses without a green run of main within reach, and when GitHub can't be read", () => {
+    const { value, first, head } = beta();
+    value.change({ routes: checks({ queue: [[first, value.sourceSha], [head, first]] }) });
+    const result = value.run(script, "preflight");
+    expect(result.stderr).toContain("release_beta_source_required: none of main's newest");
+    expect(result.stderr).toContain(`release_beta_ci_required: ${head} (no successful run of main within reach)`);
+    value.change({ routes: { ...checks(), [listed("merge_group")]: 502 } });
+    expect(value.run(script, "preflight").status).toBe(1);
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("publishes without waiting for its tag's run; a full version waits for it", () => {
+    const value = fixture();
+    // The release run that selected it, and skipped the full regression.
+    value.change({
+      actualVerification: "skipped",
+      selection: {
+        schemaVersion: 1,
+        runId: "239",
+        sourceRef: "main",
+        workflowSha: value.sourceSha,
+        sourceSha: value.sourceSha,
+        tag: "v0.2.29",
+        verification: "beta",
+      },
+    });
+    success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "beta"));
+    // Its source job checked the source and workflow commits; lists of recent runs aren't read again.
+    value.change({ ciConclusion: "failure" });
+    success(value.run(script, "verify", "v0.2.29"));
+    expect(value.calls().some((args) => args[0] === "api" && args[1].includes("/actions/workflows/"))).toBe(false);
+    expect(value.calls().some((args) => args[0] === "run" && args[1] === "list")).toBe(false);
+
+    const full = fixture();
+    success(stage(full));
+    full.change({ ciConclusions: { [full.tagSha]: "failure" } });
+    expect(full.run(script, "verify", "v0.2.29").stderr).toContain(`release_exact_ci_required: ${full.tagSha}`);
+  });
+});
+
 test("freezes default main without a manually copied source SHA", () => {
   const value = fixture({ remoteVersion: false });
   delete value.env.REQUESTED_SOURCE_SHA;
@@ -899,7 +1118,7 @@ test("freezes default main without a manually copied source SHA", () => {
   const result = value.run(script, "preflight");
   success(result);
   expect(JSON.parse(result.stdout)).toMatchObject({
-    sourceSha: value.sourceSha, workflowSha: value.sourceSha, sourceRef: "main",
+    sourceSha: value.sourceSha, workflowSha: value.sourceSha, sourceRef: "main", releaseOfMain: true,
   });
   expect(value.calls().some((args) => args[1]?.includes("/commits/"))).toBe(false);
   expect(writes(value)).toEqual([]);
@@ -1010,6 +1229,117 @@ test.each(["version", "stage"])("refuses a non-admin rerun of privileged %s", (c
   expect(writes(value)).toEqual([]);
 });
 
+test("a Beta draft's notes say it had the short check and that the full regression comes before Stable (#2865)", () => {
+  const value = fixture();
+  success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "beta"));
+  const body = value.state().release.body;
+  expect(body).toContain("Beta: this version had the short check every Beta version gets");
+  expect(body).toContain("The full regression comes before a version reaches Stable");
+  expect(body).not.toContain("Full release regression completed.");
+  expect(body).not.toMatch(/emergency|DEFERRED/i);
+  expect(body).toContain('"verification":"beta"');
+});
+
+describe("promoting to Stable (#2865)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const feedOf = (entry) => entry && JSON.parse(Buffer.from(entry.content, "base64"));
+  /** A published release of `verification`, on Beta for `age` milliseconds. */
+  function published(verification = "full", age = DAY + 60_000) {
+    const value = fixture();
+    success(value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, verification));
+    if (verification !== "full") {
+      const { sourceSha, workflowSha } = value.state();
+      value.change({
+        actualVerification: "skipped",
+        selection: { schemaVersion: 1, runId: "239", sourceRef: "main", workflowSha: workflowSha ?? sourceSha, sourceSha, tag: "v0.2.29", verification },
+      });
+    }
+    value.change({ publishedAt: new Date(Date.now() - age).toISOString() });
+    success(value.run(script, "publish", "v0.2.29"));
+    return value;
+  }
+
+  test("moves the Stable feed to the same signed files as the Beta feed, and nothing else", () => {
+    const value = published();
+    const beta = value.state().previous;
+    const assets = value.state().release.assets;
+    // The raw cache reads the feed this first promotion creates as missing at first.
+    value.change({ stableCached404: 2 });
+    success(value.run(script, "stable", "v0.2.29"));
+    expect(value.state().stableCached404).toBe(0);
+    const stable = feedOf(value.state().stablePrevious);
+    expect(stable).toEqual({ ...feedOf(beta), channel: "stable" });
+    expect(value.state().previous).toEqual(beta);
+    expect(value.state().release.assets).toEqual(assets);
+    // Running it again finds the feed already there and writes nothing.
+    const before = writes(value).length;
+    success(value.run(script, "stable", "v0.2.29"));
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("a Beta release publishes to the Beta feed, and Stable refuses it without the full regression", () => {
+    const value = published("beta");
+    expect(feedOf(value.state().previous).version).toBe("0.2.29");
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain(
+      "stable_requires_full_regression: v0.2.29 was released with verification=beta",
+    );
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test.each([
+    ["a version on Beta for less than a day", { age: DAY - 60_000 }, "stable_needs_a_day_on_beta"],
+    [
+      "an open serious report",
+      { stableBlockers: [{ number: 4242 }, { number: 4243, pull_request: {} }] },
+      "stable_blocked_by_open_reports: #4242 labelled blocks:stable",
+    ],
+  ])("refuses %s and writes nothing", (_name, { age, ...change }, refusal) => {
+    const value = published("full", age);
+    value.change(change);
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain(refusal);
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("refuses a version the Beta feed never offered, as when publishing stopped before it", () => {
+    const value = published();
+    value.change({ previous: value.state().originalPrevious });
+    const before = writes(value).length;
+    expect(value.run(script, "stable", "v0.2.29").stderr).toMatch(
+      /stable_not_on_beta: the Beta feed offers [\d.]+, so v0\.2\.29 has not been on Beta/,
+    );
+    expect(value.state().stablePrevious).toBeUndefined();
+    expect(writes(value)).toHaveLength(before);
+  });
+
+  test("refuses a draft, which has not been on Beta", () => {
+    const value = fixture();
+    success(stage(value));
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain("stable_requires_public_release");
+    expect(value.state().stablePrevious).toBeUndefined();
+  });
+
+  test("never moves the Stable feed back to an older version", () => {
+    const value = published();
+    success(value.run(script, "stable", "v0.2.29"));
+    const newer = Buffer.from(
+      Buffer.from(value.state().stablePrevious.content, "base64").toString().replaceAll("0.2.29", "0.2.30"),
+    );
+    value.change({
+      stablePrevious: {
+        ...value.state().stablePrevious,
+        content: newer.toString("base64"),
+        sha: createHash("sha1").update(`blob ${newer.length}\0`).update(newer).digest("hex"),
+      },
+    });
+    expect(value.run(script, "stable", "v0.2.29").stderr).toContain("stable_metadata_downgrade_refused");
+    expect(feedOf(value.state().stablePrevious).version).toBe("0.2.30");
+  });
+});
+
 describe("compatibility notes", () => {
   const note =
     "An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.";
@@ -1094,7 +1424,6 @@ function verifiedDraft(value) {
   success(verified);
   return fs.realpathSync(path.join(evidence(verified), "receipt.json"));
 }
-const feedWrites = (value) => writes(value).filter((args) => args.includes("PUT")).length;
 
 test("publish reuses an unchanged verify of the same draft and still checks every public file", () => {
   const value = fixture({ linux: true });

@@ -17,6 +17,14 @@ pub enum AgentRuntimeRequestOutcomeV1 {
         selection: Box<AgentRuntimeSelectionV1>,
         authority: Box<AgentRuntimeBindingAuthorityV1>,
     },
+    /// The request waits for its Agent to rest (#3902): the change it wrote,
+    /// as it was then. Kept under the change's ID, not the request's key,
+    /// which may also name the journal of the stop that kept the source.
+    AtRest {
+        change: Box<crate::AgentRuntimeAtRestChangeV1>,
+        /// What kept the Agent busy when the request was answered.
+        reason_code: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -38,6 +46,7 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         fingerprint: &'a str,
         selection: &'a AgentRuntimeSelectionV1,
         authority: &'a AgentRuntimeBindingAuthorityV1,
+        retain: Option<&'a AgentRuntimeTransitionAdvanceRequestV1>,
     ) -> DomainStoreFuture<'a, AgentRuntimeRequestReceiptV1>;
 
     fn initialize_agent_runtime_selection<'a>(
@@ -65,7 +74,34 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         request: &'a AgentRuntimeTransitionAdvanceRequestV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
 
+    /// Commits a change of turn settings that the source's live runtime takes
+    /// without a restart ([`AgentRuntimeTransitionRecordV1::committed_in_place`]):
+    /// its journal record and the selection it names, in one transaction,
+    /// under the checks of an admission. The same request replays its record.
+    fn commit_agent_runtime_transition_in_place<'a>(
+        &'a self,
+        intent: &'a AgentRuntimeTransitionIntentV1,
+    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
+
     fn admit_deferred_agent_runtime_transition<'a>(
+        &'a self,
+        intent: &'a AgentRuntimeTransitionIntentV1,
+    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1> {
+        self.admit_agent_rest(intent, None)
+    }
+
+    /// Admits a rest that keeps the `failure` its Agent's last turn stopped
+    /// on, if it did (#3928).
+    fn admit_agent_rest<'a>(
+        &'a self,
+        intent: &'a AgentRuntimeTransitionIntentV1,
+        failure: Option<AgentRestAfterFailureV1>,
+    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
+
+    /// As `admit_deferred_agent_runtime_transition`, for a hibernation whose
+    /// recorded stop also grants its wake
+    /// ([`AgentRuntimeDeferredTargetV1::WakeAfterStop`]).
+    fn admit_agent_runtime_transition_waking_after_stop<'a>(
         &'a self,
         intent: &'a AgentRuntimeTransitionIntentV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
@@ -73,11 +109,6 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
     fn authorize_agent_runtime_transition_wake<'a>(
         &'a self,
         request: &'a AgentRuntimeTransitionWakeRequestV1,
-    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionEffectAuthorizationV1>;
-
-    fn authorize_agent_runtime_transition_repair<'a>(
-        &'a self,
-        request: &'a AgentRuntimeTransitionRepairRequestV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionEffectAuthorizationV1>;
 
     fn resume_agent_runtime_transition<'a>(

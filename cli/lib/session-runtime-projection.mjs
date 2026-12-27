@@ -1,6 +1,10 @@
 import { agentProgress } from "./agent-progress.mjs";
+import { preparationCheck, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
-export const SESSION_QUERY_SCHEMA_VERSION = 1;
+import { sessionHostBuild } from "./session-host-build.mjs";
+import { SESSION_QUERY_SCHEMA_VERSION } from "./contracts/sessions-list.mjs";
+
+export { SESSION_QUERY_SCHEMA_VERSION };
 const MAX_ID_BYTES = 512;
 const MAX_PATH_BYTES = 4_096;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/;
@@ -36,8 +40,9 @@ function workingDirectory(value, generation, outputSequence) {
   };
 }
 
-// Agent prompts the person's unsent input holds back, such as inbox messages,
-// counted once each by the Host, and since when (Unix ms). Only beside a
+// Agent prompts the person's input holds back, such as inbox messages, counted
+// once each by the Host, and since when (Unix ms). openedByEnter: what their
+// Enter opened in the terminal holds them, not unsent text. Only beside a
 // running agent; anything malformed is absent rather than a failed row.
 function heldPrompts(value, lifecycle) {
   if (
@@ -51,7 +56,11 @@ function heldPrompts(value, lifecycle) {
   ) {
     return null;
   }
-  return { count: Number(value.count), sinceMs: Number(value.since_unix_ms) };
+  return {
+    count: Number(value.count),
+    sinceMs: Number(value.since_unix_ms),
+    ...(value.opened_by_enter === true ? { openedByEnter: true } : {}),
+  };
 }
 
 // Why the provider's last turn ended on an API error, as its adapter reported
@@ -70,15 +79,14 @@ function turnFailure(value) {
     : null;
 }
 
-// Gates a provider can be stopped at that a person must answer. A gate rides
-// only beside the running input request it arrived with.
-const STARTUP_GATES = new Set(["login"]);
-
+// Gates a provider can be stopped at that a person must answer: the sign-in
+// its adapter reported, or Claude's one-time Code Mode question, the only wait
+// a Host raises as first_run_prompt. A gate rides only beside the running
+// input request it arrived with. A Host that predates the reason says neither.
 function startupGate(value) {
-  return value.lifecycle === "running" && value.attention === "input_required" &&
-    STARTUP_GATES.has(value.startup_gate)
-    ? value.startup_gate
-    : null;
+  if (value.lifecycle !== "running" || value.attention !== "input_required") return null;
+  if (value.startup_gate === "login") return "login";
+  return value.input_reason === "first_run_prompt" ? "code_mode" : null;
 }
 
 /** Whether the provider is stopped at its sign-in, missing or expired, as
@@ -99,7 +107,40 @@ export function settledStopReason(state) {
     : undefined;
 }
 
-const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
+const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt", "start_held"]);
+const PROGRAM_STATUS_STATES = new Set(["idle", "working", "blocked", "done", "error"]);
+const PROGRAM_STATUS_BLOCKED_KINDS = new Set(["permission", "question", "auth"]);
+const PROGRAM_STATUS_APP = /^[A-Za-z0-9_.+-]{1,32}$/;
+const PROGRAM_STATUS_MESSAGE_MAX_BYTES = 2048;
+// Hmux rejects control characters and invisible formatting in projected text.
+const PROGRAM_STATUS_NONDISPLAYABLE = /[\p{Cc}\p{Cf}]/u;
+
+// The terminal program's own status report (OSC 7501), kept only beside a
+// running agent. Anything malformed is absent rather than dropping the state.
+function programStatus(value, lifecycle) {
+  if (lifecycle !== "running" || !record(value) || !PROGRAM_STATUS_STATES.has(value.state)) {
+    return null;
+  }
+  const { state, blocked_kind, app, message } = value;
+  if (
+    (blocked_kind !== undefined &&
+      (state !== "blocked" || !PROGRAM_STATUS_BLOCKED_KINDS.has(blocked_kind))) ||
+    (app !== undefined && (typeof app !== "string" || !PROGRAM_STATUS_APP.test(app))) ||
+    (message !== undefined &&
+      (typeof message !== "string" ||
+        message.length === 0 ||
+        Buffer.byteLength(message, "utf8") > PROGRAM_STATUS_MESSAGE_MAX_BYTES ||
+        PROGRAM_STATUS_NONDISPLAYABLE.test(message)))
+  ) {
+    return null;
+  }
+  return {
+    state,
+    ...(blocked_kind === undefined ? {} : { blockedKind: blocked_kind }),
+    ...(app === undefined ? {} : { app }),
+    ...(message === undefined ? {} : { message }),
+  };
+}
 
 // Project the Host's observation; terminal output and client state never infer it.
 function agentRuntimeState(value, generation, outputSequence) {
@@ -117,6 +158,7 @@ function agentRuntimeState(value, generation, outputSequence) {
   ) {
     return null;
   }
+  const program = programStatus(value.program_status, value.lifecycle);
   return {
     terminalEpoch: value.terminal_epoch,
     revision: value.revision,
@@ -132,6 +174,7 @@ function agentRuntimeState(value, generation, outputSequence) {
     ...(agentProgress(value.progress) ? { progress: agentProgress(value.progress) } : {}),
     // The turn ended and the prompt accepts input; background work keeps it busy.
     ...(value.background_work === true && value.activity === "working" ? { backgroundWork: true } : {}),
+    ...(program ? { programStatus: program } : {}),
     ...(heldPrompts(value.held_prompts, value.lifecycle)
       ? { heldPrompts: heldPrompts(value.held_prompts, value.lifecycle) }
       : {}),
@@ -148,14 +191,37 @@ export function accountReference(executionProfile, ...fallbacks) {
   return [executionProfile?.reference_id, ...fallbacks].find((value) => boundedString(value)) ?? null;
 }
 
+// Why a Chat turn failed: every reason the backend keeps for one.
+const CHAT_TURN_FAILURES = new Set([
+  ...TURN_FAILURES, "authentication_failed", "context_window_exceeded", "runtime_replaced",
+]);
+
 const CHAT_LIFECYCLE = new Set(["starting", "running", "exited"]);
 const ATTENTION = new Set(["none", "input_required", "approval_required", "error"]);
+
+// Whether work a Chat runtime's provider started still runs after its turn
+// ended, as the backend asked the provider: true only beside working, as a
+// Host reports it, and false when the provider says none does. Absent when
+// the provider can't say, during a turn and from backends that predate it.
+function chatBackgroundWork(value) {
+  if (value.backgroundWork === false) return { backgroundWork: false };
+  return value.backgroundWork === true && value.activity === "working" ? { backgroundWork: true } : {};
+}
+
+// The messages that wait in a Chat's queue, and since when the oldest does
+// (Unix ms). Absent when none waits and from backends that predate it.
+function chatQueuedInputs({ queuedInputs: queued }) {
+  return record(queued) && [queued.count, queued.sinceMs].every((value) => Number.isSafeInteger(value) && value > 0)
+    ? { queuedInputs: { count: queued.count, sinceMs: queued.sinceMs } } : {};
+}
 
 // The Chat runtime that runs in a live Session, as the backend that runs it
 // reads the runtime's committed conversation: its Agent and the name the
 // backend records for it, the account it was started on and what it is doing.
 // Anything malformed is absent rather than a failed row; a name that is not
-// text, or one from a backend that predates it, is null.
+// text, or one from a backend that predates it, is null. So are why its last
+// turn failed and when the limit it stopped at resets, which ride only beside
+// the error it waits on.
 function chatRuntime(value) {
   if (
     !record(value) ||
@@ -173,6 +239,8 @@ function chatRuntime(value) {
   }
   const account = accountReference(value.executionProfile);
   if (account === null) return null;
+  const failed = value.attention === "error";
+  const resetsAtMs = value.limitResetsAtMs;
   return {
     agentId: value.agentId,
     name: boundedString(value.name) ? value.name : null,
@@ -182,8 +250,18 @@ function chatRuntime(value) {
     activity: value.activity,
     attention: value.attention,
     attentionId: value.attentionId ?? null,
+    turnFailure: failed && CHAT_TURN_FAILURES.has(value.turnFailure) ? value.turnFailure : null,
+    // The Agent's own login its backend could not start it on, while a
+    // prompt waits for it: only a code a Resume names for that (#2662).
+    reasonCode: failed && resumeLoginFailure(value.reasonCode) ? value.reasonCode : null,
+    // Beside it, the check of the account's folder that login failed, when
+    // it names one this client words.
+    reasonCheck: failed && resumeLoginFailure(value.reasonCode) ? preparationCheck(value.reasonCheck) ?? null : null,
+    limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
+    ...chatBackgroundWork(value),
+    ...chatQueuedInputs(value),
   };
 }
 
@@ -554,6 +632,8 @@ export function projectSession(value, observedAtMs) {
     idleSinceMs,
     heldPrompts: held,
     processLoad: load,
+    // How it stands against the installed build is the listing's to say.
+    hostBuild: sessionHostBuild(value.host_build_version),
     fieldSources: {
       conversationId: conversation ? "hmux_host" : "unavailable",
       forkedFrom: "unavailable",

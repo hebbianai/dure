@@ -9,49 +9,89 @@
 //! backend as the home: its agents are those it runs, each known by the id
 //! it gives them, and none is managed by another here yet.
 //!
-//! It is opened, and founded the first time, only while it is on and this
-//! backend holds the phone hub's host lock, as the hosted organizations
-//! are: one process has its file at a time.
+//! It is opened only while this backend holds the phone hub's host lock, as
+//! the hosted organizations are: one process has its file at a time. It is
+//! founded the first time it is used: an agent's word kept for the person,
+//! or a request of the person's. Its switch no longer opens or closes
+//! anything: it only says whether the old Channels tab shows (#2651).
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use dure_team::conversation::DeliveryState;
+use dure_team::frame::Cursor;
 use dure_team::home::{
-    AgentSettings, Held, HomeAgent, HomeFacts, HomeRefusal, InboxRef, Origin, Turn, act,
+    AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxRef, Turn, act,
     for_person, outgoing,
 };
 use dure_team::host::{
-    Acting, Answer, Caller, Command, Host, HostFacts, IdSource, PERSONAL_FEATURES, Query, Refusal,
-    Reply, Route, Served, found_personal, serve_query,
+    Acting, Answer, Caller, Change, Command, CursorFor, Deliver, Host, HostFacts, IdSource,
+    PERSONAL_FEATURES, Query, Refusal, Reply, Route, Served, found_personal, serve_command,
+    serve_query,
 };
-use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
+use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId, ResourceId};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
-use dure_team_sqlite::{Ports, StoreError, TeamStore};
+use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore};
+
+mod delivery;
+mod direct;
+mod files;
+mod orders;
+mod replies;
+mod route;
+mod secret;
+mod stretch;
+
+pub(crate) use direct::{Due, Said};
+pub(crate) use files::{Beginning, Carried, UploadError};
+pub(crate) use route::{AnsweredBy, Mention, Planned, Reading, UNCONFIRMED};
+pub(crate) use secret::{Offered, SecretState};
 
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys};
+use super::trouble::record_work_failed;
+use super::watch::Wake;
 use crate::ControlPlaneError;
+use crate::backend_log::event::{FileStep, OwnFile, WorkStep};
+use crate::backend_log::record_file_failed;
 use crate::phone_hub::HostLock;
 
 /// What the workspace is called in its store. Each app names it in its own
 /// words.
 const NAME: &str = "Personal";
 
+type Waiting = dyn Fn(&ResourceId, &Opened) -> SecretState + Send + Sync;
+type OnDelete = dyn Fn(&ResourceId, u64) + Send + Sync;
+
 /// The person's personal workspace, while this backend hosts.
 pub(crate) struct PersonalWorkspace {
+    on_delete: Arc<OnDelete>,
+    orders: Arc<orders::Orders>,
+    waiting: Arc<Waiting>,
     home: TeamHome,
     clock: Clock,
-    /// One step at a time: opening, founding, turning off and closing.
+    /// What wakes its watchers: it rises each time the workspace logs
+    /// something, whoever asked for it.
+    wake: Arc<Wake>,
+    /// What wakes its route ([`crate::phone_hub::personal_route`]): a
+    /// delivery it made, and its closing.
+    route: Arc<tokio::sync::Notify>,
+    /// Closing admission and taking a permit are atomic with respect to
+    /// each other. Once closed, only work already in flight can finish.
+    work: Arc<tokio::sync::Semaphore>,
+    /// Its person's switch: whether the old Channels tab shows.
+    on: std::sync::atomic::AtomicBool,
+    /// One step at a time: opening, founding and closing.
     state: tokio::sync::Mutex<Kept>,
 }
 
 enum Kept {
-    /// Its switch is off: nothing is opened.
-    Off,
-    /// On, and opened when first asked for.
-    On(Option<Opened>),
+    /// Opened when first asked for.
+    Open(Option<Opened>),
     /// This backend stopped hosting: nothing is opened again.
     Closed,
 }
@@ -63,29 +103,50 @@ pub(crate) struct Opened {
     /// Its one person: this backend's.
     pub(crate) person: PrincipalId,
     store: TeamStore,
+    orders: Arc<orders::Orders>,
+    work: Arc<tokio::sync::Semaphore>,
     clock: Clock,
+    wake: Arc<Wake>,
+    /// The files coming in now ([`files`]).
+    uploads: Arc<std::sync::Mutex<files::Uploads>>,
+    /// Where the files the person sends an agent are put for it to open,
+    /// each in a folder of its own: beside the store, and gone with it.
+    pub(crate) received: PathBuf,
 }
 
 /// Why the workspace could not be reached.
 #[derive(Debug)]
 pub(crate) enum PersonalError {
-    /// Its switch is off.
-    Off,
     /// This backend no longer hosts.
     Closed,
     /// It is kept here and could not be opened, for this reason.
     Unavailable(String),
+    /// It is kept here, and its store refused to open.
+    Unopened(StoreError),
     Store(StoreError),
     Storage(ControlPlaneError),
+}
+
+impl PersonalError {
+    /// Whether this backend let go of the workspace, as when another takes
+    /// over: nothing failed.
+    pub(crate) fn is_let_go(&self) -> bool {
+        matches!(self, Self::Closed | Self::Store(StoreError::Closed))
+    }
 }
 
 impl std::fmt::Display for PersonalError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Off => formatter.write_str("the personal workspace is off"),
             Self::Closed => formatter.write_str("this backend no longer hosts"),
             Self::Unavailable(why) => {
                 write!(formatter, "the personal workspace cannot be opened: {why}")
+            }
+            Self::Unopened(error) => {
+                write!(
+                    formatter,
+                    "the personal workspace cannot be opened: {error}"
+                )
             }
             Self::Store(error) => error.fmt(formatter),
             Self::Storage(error) => error.fmt(formatter),
@@ -113,62 +174,106 @@ pub(crate) enum Who {
 }
 
 impl PersonalWorkspace {
-    /// The workspace kept in `home`, while `lock` is held: on or off as its
-    /// switch was kept.
-    pub(crate) fn open(home: TeamHome, _lock: &HostLock, clock: Clock, on: bool) -> Self {
+    /// The workspace kept in `home`, while `lock` is held, with its
+    /// person's switch as it was kept.
+    pub(crate) fn open(
+        home: TeamHome,
+        _lock: &HostLock,
+        clock: Clock,
+        on: bool,
+        waiting: impl Fn(&ResourceId, &Opened) -> SecretState + Send + Sync + 'static,
+        on_delete: impl Fn(&ResourceId, u64) + Send + Sync + 'static,
+    ) -> Self {
         home.sweep_tombstones();
         Self {
             home,
             clock,
-            state: tokio::sync::Mutex::new(if on { Kept::On(None) } else { Kept::Off }),
+            on_delete: Arc::new(on_delete),
+            orders: Arc::default(),
+            waiting: Arc::new(waiting),
+            wake: Arc::default(),
+            route: Arc::default(),
+            work: Arc::new(tokio::sync::Semaphore::new(
+                tokio::sync::Semaphore::MAX_PERMITS,
+            )),
+            on: std::sync::atomic::AtomicBool::new(on),
+            state: tokio::sync::Mutex::new(Kept::Open(None)),
         }
     }
 
-    /// Whether its switch is on.
-    pub(crate) async fn on(&self) -> bool {
-        matches!(*self.state.lock().await, Kept::On(_))
+    /// Whether its person's switch is on: the old Channels tab shows.
+    pub(crate) fn on(&self) -> bool {
+        self.on.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Whether its switch is off, as against this backend no longer
-    /// hosting.
-    pub(crate) async fn off(&self) -> bool {
-        matches!(*self.state.lock().await, Kept::Off)
+    /// What wakes its route: something for it to give an agent, or this
+    /// backend stopped hosting.
+    pub(crate) fn route_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.route)
     }
 
-    /// Turns it on or off. Off lets go of its file; what it holds stays.
-    pub(crate) async fn set(&self, on: bool) {
-        let mut state = self.state.lock().await;
-        match (&mut *state, on) {
-            (Kept::Closed, _) | (Kept::On(_), true) | (Kept::Off, false) => {}
-            (Kept::Off, true) => *state = Kept::On(None),
-            (Kept::On(opened), false) => {
-                let opened = opened.take();
-                *state = Kept::Off;
-                close(opened).await;
-            }
-        }
+    /// Stop between deliveries, leaving the store open for the current receipt.
+    pub(crate) fn stop_route(&self) {
+        self.work.close();
+        self.route.notify_one();
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.work.is_closed()
+    }
+
+    pub(crate) fn work_in_flight(&self) -> bool {
+        self.work.available_permits() != tokio::sync::Semaphore::MAX_PERMITS
+    }
+
+    /// Keeps its person's switch. It opens and closes nothing.
+    pub(crate) fn set(&self, on: bool) {
+        self.on.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Lets go of its file. Nothing is opened afterwards.
     pub(crate) async fn close(&self) {
         let mut state = self.state.lock().await;
-        if let Kept::On(opened) = std::mem::replace(&mut *state, Kept::Closed) {
+        if let Kept::Open(opened) = std::mem::replace(&mut *state, Kept::Closed) {
             close(opened).await;
         }
+        self.route.notify_one();
+        self.wake.rise();
+    }
+
+    /// Whether it was ever founded here. Asking founds and opens nothing. A home
+    /// that can't be read counts as one that keeps it: opening it says why.
+    pub(crate) fn founded(&self) -> bool {
+        !self.home.kept().is_ok_and(|kept| kept.is_empty())
     }
 
     /// The workspace, open: opened now if it was not, and founded if this
     /// home keeps none yet.
     pub(crate) async fn opened(&self) -> Result<Opened, PersonalError> {
+        self.opened_or_found(true)
+            .await?
+            .ok_or_else(|| PersonalError::Unavailable("it is not founded".to_string()))
+    }
+
+    /// The workspace, open, when it was ever founded here: `None` while
+    /// nothing was kept in it yet. Asking founds nothing.
+    pub(crate) async fn opened_if_kept(&self) -> Result<Option<Opened>, PersonalError> {
+        self.opened_or_found(false).await
+    }
+
+    async fn opened_or_found(&self, found: bool) -> Result<Option<Opened>, PersonalError> {
         let mut state = self.state.lock().await;
         match &mut *state {
-            Kept::Off => Err(PersonalError::Off),
             Kept::Closed => Err(PersonalError::Closed),
-            Kept::On(Some(opened)) => Ok(opened.clone()),
-            Kept::On(opened) => {
+            Kept::Open(Some(opened)) => Ok(Some(opened.clone())),
+            Kept::Open(opened) => {
+                let kept = self.home.kept().map_err(PersonalError::Storage)?;
+                if kept.is_empty() && !found {
+                    return Ok(None);
+                }
                 let made = self.open_or_found().await?;
                 *opened = Some(made.clone());
-                Ok(made)
+                Ok(Some(made))
             }
         }
     }
@@ -193,19 +298,26 @@ impl PersonalWorkspace {
                 })?;
         match TeamStore::open(&directory, organization.clone(), self.ports()).await {
             Ok(store) => {
-                let read = person(&store).await;
-                match read {
-                    Ok(person) => Ok(Opened {
-                        organization,
-                        person,
-                        store,
-                        clock: Arc::clone(&self.clock),
-                    }),
+                let person = match person(&store).await {
+                    Ok(person) => person,
                     Err(error) => {
                         let _ = store.close().await;
-                        Err(error)
+                        return Err(error);
                     }
-                }
+                };
+                let opened = Opened {
+                    organization,
+                    person,
+                    store,
+                    orders: Arc::clone(&self.orders),
+                    work: Arc::clone(&self.work),
+                    clock: Arc::clone(&self.clock),
+                    wake: Arc::clone(&self.wake),
+                    uploads: Arc::default(),
+                    received: directory.join(files::RECEIVED),
+                };
+                self.finish_waits(&opened).await;
+                Ok(opened)
             }
             // Its founding stopped before it held anything: it is founded
             // again, under a new id.
@@ -215,7 +327,7 @@ impl PersonalWorkspace {
                     .map_err(PersonalError::Storage)?;
                 self.found().await
             }
-            Err(error) => Err(PersonalError::Unavailable(error.to_string())),
+            Err(error) => Err(PersonalError::Unopened(error)),
         }
     }
 
@@ -247,13 +359,20 @@ impl PersonalWorkspace {
                     by: None,
                 };
                 if let Err(error) = self.home.audit(&audited) {
-                    eprintln!("[team-personal] Could not add to the home audit: {error}");
+                    record_file_failed(OwnFile::TeamAudit, FileStep::Write, &error);
                 }
+                // Its route waits for it to be founded.
+                self.route.notify_one();
                 Ok(Opened {
                     organization,
                     person,
                     store,
+                    orders: Arc::clone(&self.orders),
+                    work: Arc::clone(&self.work),
                     clock: Arc::clone(&self.clock),
+                    wake: Arc::clone(&self.wake),
+                    uploads: Arc::default(),
+                    received: directory.join(files::RECEIVED),
                 })
             }
             // Made a moment ago, and nothing has it open.
@@ -269,19 +388,68 @@ impl PersonalWorkspace {
     }
 
     /// What its store is given. Nobody reaches it over the relay, so it has
-    /// no route, and nobody watches it from another device yet. Its watch
-    /// cursors are sealed with a key of its own place, made when it is first
-    /// opened: nothing is written for a person who never turns it on.
+    /// no route. Its watch cursors are sealed with a key of its own place,
+    /// made when it is first opened: nothing is written for a person no
+    /// agent ever spoke to. Whatever it logs wakes whoever watches: its
+    /// windows on this computer ([`Opened::watch`]) and the person's phones.
+    /// So does what its log leaves out and a list still shows: what was read,
+    /// and what became of an answer. A new or taken delivery wakes its route.
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
-                eprintln!("[team-personal] Could not keep the watch cursor key: {error}");
+                record_file_failed(OwnFile::WatchKey, FileStep::Write, &error);
                 CursorKey::new()
             },
             |key| CursorKey::of(&key),
         );
+        let (wake, route) = (Arc::clone(&self.wake), Arc::clone(&self.route));
+        let on_delete = Arc::clone(&self.on_delete);
+        let orders = Arc::clone(&self.orders);
+        let stored = move |stored: Stored| {
+            for change in &stored.changes {
+                orders.changed(change);
+                if let Change::DeleteMessage {
+                    conversation, seq, ..
+                } = change
+                {
+                    on_delete(conversation, *seq);
+                }
+            }
+            let changes = &stored.changes;
+            if changes.iter().any(|change| {
+                matches!(
+                    change,
+                    Change::Log { .. } | Change::MarkRead { .. } | Change::SettleDelivery { .. }
+                )
+            }) {
+                wake.rise();
+            }
+            // The first Run note is held before its agent launches. Its
+            // successful delivery must rediscover that agent afterwards. A
+            // question with a time, asked or opened again, sets when the
+            // route next passes (#2843).
+            if changes.iter().any(|change| match change {
+                Change::AppendMessage(message) => message
+                    .ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.question.by_ms.is_some()),
+                Change::SetAsk { ask, .. } => {
+                    ask.state == dure_team::ask::AskState::Open && ask.question.by_ms.is_some()
+                }
+                change => matches!(
+                    change,
+                    Change::AddDelivery(_)
+                        | Change::SettleDelivery {
+                            state: DeliveryState::Taken,
+                            ..
+                        }
+                ),
+            }) {
+                route.notify_one();
+            }
+        };
         Ports {
-            stored: Box::new(|_| {}),
+            stored: Box::new(stored),
             keys: Box::new(HostKeys),
             cursors: Box::new(SealedCursors(Arc::new(cursors))),
             route: Route {
@@ -295,6 +463,11 @@ impl PersonalWorkspace {
 }
 
 impl Opened {
+    /// Protect a delivery or file sweep from cancellation during handover.
+    pub(crate) fn begin_work(&self) -> Result<tokio::sync::SemaphorePermit<'_>, PersonalError> {
+        self.work.try_acquire().map_err(|_| PersonalError::Closed)
+    }
+
     /// Answers a query of `who`.
     pub(crate) async fn ask(
         &self,
@@ -302,19 +475,10 @@ impl Opened {
         who: Who,
         query: Query,
     ) -> Result<Decided<Answer>, PersonalError> {
-        let caller = match self.caller(home, &who).await? {
-            Ok(caller) => caller,
-            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+        let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+            serve_query(host, caller, &query)
         };
-        let asked = self
-            .store
-            .serve(move |host, _| serve_query(host, &caller, &query))
-            .await
-            .map_err(PersonalError::Store)?;
-        Ok(match asked {
-            Ok(answer) => Decided::Done(answer),
-            Err(refusal) => Decided::Refused(refusal),
-        })
+        self.serve_as(home, &who, asked, Vec::new()).await
     }
 
     /// Carries out a command of `who`: an agent's as it leaves this
@@ -327,25 +491,31 @@ impl Opened {
         who: Who,
         command: Command,
     ) -> Result<Decided<Reply>, PersonalError> {
+        self.run_keeping(home, who, command, Vec::new()).await
+    }
+
+    /// [`Self::run`], and keeps what this backend decided as the home with
+    /// the last command it takes, in its transaction: only when the host
+    /// carried it out.
+    async fn run_keeping(
+        &self,
+        home: &HomeId,
+        who: Who,
+        command: Command,
+        keep: Vec<HomeChange>,
+    ) -> Result<Decided<Reply>, PersonalError> {
         if matches!(
             command,
             Command::SetManagers { .. } | Command::Settle { .. }
         ) {
             return Ok(Decided::RefusedAtHome(HomeRefusal::BackendOnly));
         }
-        let caller = match self.caller(home, &who).await? {
-            Ok(caller) => caller,
-            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
-        };
         let commands = match &who {
             Who::Agent(_) => outgoing(&command).map(|command| vec![command]),
             Who::Person { present } => {
-                let (organization, person, home) =
-                    (self.organization.clone(), self.person.clone(), home.clone());
-                let present = present.clone();
-                self.look(move |facts| {
-                    let home = Home::new(facts, &organization, &person, &home, &present);
-                    for_person(&home, &organization, &command)
+                let organization = self.organization.clone();
+                self.at_home(home, present.clone(), move |home| {
+                    for_person(home, &organization, &command)
                 })
                 .await?
             }
@@ -355,49 +525,191 @@ impl Opened {
             Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
         };
         let mut reply = Reply::Done;
-        for command in commands {
-            let caller = caller.clone();
-            let ran = self
-                .store
-                .run(caller, command)
-                .await
-                .map_err(PersonalError::Store)?;
-            match ran {
-                Ok(done) => reply = done,
-                Err(refusal) => return Ok(Decided::Refused(refusal)),
+        let last = commands.len().saturating_sub(1);
+        let mut keep = Some(keep);
+        for (index, command) in commands.into_iter().enumerate() {
+            let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
+                serve_command(host, ids, caller, &command)
+            };
+            let kept = if index == last {
+                keep.take().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            match self.serve_as(home, &who, ran, kept).await? {
+                Decided::Done(done) => reply = done,
+                refused => return Ok(refused),
             }
         }
         Ok(Decided::Done(reply))
     }
 
-    /// How a request of `who` reaches the rules: as the person, on this
+    /// Serves a request of `who` in one transaction: as the person, on this
     /// backend; or as one of its agents, which says neither who it is there
-    /// nor which request it works on.
-    async fn caller(
+    /// nor which request it works on. The home says that, from its record
+    /// of the agent's turn as the request is served: a turn that ends
+    /// meanwhile gives the request nothing of its own. `keep` is kept with
+    /// it when the host carries it out.
+    async fn serve_as<T: Send + 'static>(
         &self,
         home: &HomeId,
         who: &Who,
-    ) -> Result<Result<Caller, HomeRefusal>, PersonalError> {
-        let acting = match who {
+        serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
+        keep: Vec<HomeChange>,
+    ) -> Result<Decided<T>, PersonalError> {
+        self.serve_bringing(home, who, serve, keep, None).await
+    }
+
+    /// [`Self::serve_as`], for a request that may bring a file's bytes for
+    /// the store to keep with it.
+    async fn serve_bringing<T: Send + 'static>(
+        &self,
+        home: &HomeId,
+        who: &Who,
+        serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
+        keep: Vec<HomeChange>,
+        file: Option<Staged>,
+    ) -> Result<Decided<T>, PersonalError> {
+        let agent = match who {
             Who::Person { .. } => None,
-            Who::Agent(agent) => {
-                let (organization, person, home) =
-                    (self.organization.clone(), self.person.clone(), home.clone());
-                let agent = agent.clone();
-                let acting = self
-                    .look(move |facts| {
-                        let present = BTreeSet::from([agent.clone()]);
-                        let home = Home::new(facts, &organization, &person, &home, &present);
-                        act(&home, &agent, &organization)
-                    })
-                    .await?;
-                match acting {
-                    Ok(acting) => Some(acting),
-                    Err(refusal) => return Ok(Err(refusal)),
-                }
-            }
+            Who::Agent(agent) => Some(agent.clone()),
         };
-        Ok(Ok(local_caller(&self.person, home, acting, (self.clock)())))
+        let (organization, person, home) =
+            (self.organization.clone(), self.person.clone(), home.clone());
+        let now_ms = (self.clock)();
+        let decide = move |host: &Host<'_>, records: &HomeRecords<'_>, ids: &mut dyn IdSource| {
+            let acting = match &agent {
+                None => None,
+                Some(agent) => {
+                    let present = BTreeSet::from([agent.clone()]);
+                    let at_home = Home {
+                        facts: host.facts,
+                        records,
+                        organization: &organization,
+                        person: &person,
+                        home: &home,
+                        present: &present,
+                        moved: Vec::new(),
+                    };
+                    match act(&at_home, agent, &organization) {
+                        Ok(acting) => Some(acting),
+                        Err(refusal) => {
+                            let refused = Served {
+                                answer: Ok(Err(refusal)),
+                                changes: Vec::new(),
+                                effects: Vec::new(),
+                            };
+                            return (refused, Vec::new());
+                        }
+                    }
+                }
+            };
+            let caller = local_caller(&person, &home, acting, now_ms);
+            let Served {
+                answer,
+                changes,
+                effects,
+            } = serve(host, &caller, ids);
+            let served = Served {
+                answer: answer.map(Ok),
+                changes,
+                effects,
+            };
+            (served, keep)
+        };
+        let served = match file {
+            Some(file) => self.store.serve_home_keeping(file, decide).await,
+            None => self.store.serve_home(decide).await,
+        };
+        Ok(match served.map_err(PersonalError::Store)? {
+            Ok(Ok(done)) => Decided::Done(done),
+            Ok(Err(refusal)) => Decided::RefusedAtHome(refusal),
+            Err(refusal) => Decided::Refused(refusal),
+        })
+    }
+
+    /// What the person may see of what the workspace logged after `cursor`,
+    /// as [`Query::Watch`] answers it. With nothing to tell yet, it waits for
+    /// something to be logged, up to `wait`, and then asks again: a window
+    /// asks once more as soon as it is answered, so it hears of a change at
+    /// once and asks little while nothing happens.
+    pub(crate) async fn watch(
+        &self,
+        home: &HomeId,
+        cursor: Option<Cursor>,
+        limit: usize,
+        wait: Duration,
+        invalidated_at: i64,
+    ) -> Result<Decided<Answer>, PersonalError> {
+        let until = Instant::now() + wait;
+        let began = self.wake.count();
+        loop {
+            // Read before asking, so that what is logged while the page is
+            // read wakes the wait below.
+            let seen = self.wake.count();
+            let from = cursor.clone();
+            let read = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+                // Queue and progress changes have no log event. A window may
+                // have been between watches when the annotation changed.
+                let missed = invalidated_at > 0
+                    && from.as_ref().is_some_and(|cursor| {
+                        let whose = CursorFor::caller(host.organization, caller);
+                        host.cursors
+                            .open(&whose, cursor)
+                            .is_some_and(|at| at.at_ms <= invalidated_at)
+                    });
+                let mut served = serve_query(
+                    host,
+                    caller,
+                    &Query::Watch {
+                        cursor: from,
+                        limit,
+                    },
+                );
+                if missed && let Ok(Answer::Watched(watched)) = &mut served.answer {
+                    watched.gap = true;
+                }
+                served
+            };
+            let who = Who::Person {
+                present: BTreeSet::new(),
+            };
+            let mut asked = self.serve_as(home, &who, read, Vec::new()).await?;
+            // Delivery settlement changes the page's wait lines without
+            // adding a message event. A watch must still invalidate it.
+            if self.wake.count() != began
+                && let Decided::Done(Answer::Watched(watched)) = &mut asked
+                && watched.events.is_empty()
+            {
+                watched.gap = true;
+            }
+            let quiet = matches!(
+                &asked,
+                Decided::Done(Answer::Watched(watched)) if !watched.gap && watched.events.is_empty()
+            );
+            let left = until.saturating_duration_since(Instant::now());
+            if !quiet || left.is_zero() {
+                return Ok(asked);
+            }
+            self.changed_past(seen, left).await?;
+        }
+    }
+
+    /// How many times what its person reads changed so far.
+    pub(crate) fn changed(&self) -> u64 {
+        self.wake.count()
+    }
+
+    /// Waits until [`Self::changed`] is no longer `seen`, or `wait` has passed.
+    pub(crate) async fn changed_past(
+        &self,
+        seen: u64,
+        wait: Duration,
+    ) -> Result<(), PersonalError> {
+        let wake = Arc::clone(&self.wake);
+        tokio::task::spawn_blocking(move || wake.wait_past(seen, wait))
+            .await
+            .map_err(|_| PersonalError::Unavailable("its watch stopped".to_string()))
     }
 
     /// The agent of this backend that a principal of the workspace is, if
@@ -415,11 +727,88 @@ impl Opened {
         .await
     }
 
+    /// Which of `agents` of this backend are in the workspace, and which of
+    /// `principals` are agents of this backend: each pair once, by the agent
+    /// of this backend and its principal there.
+    pub(crate) async fn agents(
+        &self,
+        home: &HomeId,
+        agents: Vec<AgentRef>,
+        principals: Vec<PrincipalId>,
+    ) -> Result<Vec<(AgentRef, PrincipalId)>, PersonalError> {
+        let (person, home) = (self.person.clone(), home.clone());
+        self.look(move |facts| {
+            let mut found = BTreeSet::new();
+            for agent in agents {
+                // One agent stands once here, for whoever owns it: it is
+                // the person's only when they own it.
+                let principal = facts.agent_principal(&home, &agent).filter(|principal| {
+                    facts.principal(principal).and_then(|found| found.owner) == Some(person.clone())
+                });
+                if let Some(principal) = principal {
+                    found.insert((agent, principal));
+                }
+            }
+            for principal in principals {
+                if let Some((at, agent)) = facts.agent_home(&principal)
+                    && at == home
+                {
+                    found.insert((agent, principal));
+                }
+            }
+            found.into_iter().collect()
+        })
+        .await
+    }
+
     async fn look<T: Send + 'static>(
         &self,
         read: impl FnOnce(&dyn HostFacts) -> T + Send + 'static,
     ) -> Result<T, PersonalError> {
         look(&self.store, read).await
+    }
+
+    /// Commits local changes without settling a delivery.
+    pub(crate) async fn keep_at_home(&self, changes: Vec<HomeChange>) -> Result<(), PersonalError> {
+        let kept = self.store.serve_home(move |_, _, _| {
+            let done = Served {
+                answer: Ok(()),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            };
+            (done, changes)
+        });
+        refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
+    }
+
+    /// Reads the workspace as this backend, the home of `present`, sees it:
+    /// the host's records and the home's own, in one transaction.
+    async fn at_home<T: Send + 'static>(
+        &self,
+        home: &HomeId,
+        present: BTreeSet<AgentRef>,
+        read: impl FnOnce(&Home<'_>) -> T + Send + 'static,
+    ) -> Result<T, PersonalError> {
+        let (organization, person, home) =
+            (self.organization.clone(), self.person.clone(), home.clone());
+        let seen = self.store.serve_home(move |host, records, _| {
+            let home = Home {
+                facts: host.facts,
+                records,
+                organization: &organization,
+                person: &person,
+                home: &home,
+                present: &present,
+                moved: Vec::new(),
+            };
+            let read = Served {
+                answer: Ok(read(&home)),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            };
+            (read, Vec::new())
+        });
+        refused_as_unavailable(seen.await.map_err(PersonalError::Store)?)
     }
 }
 
@@ -452,32 +841,19 @@ fn local_caller(
 }
 
 /// This backend, as the home of the agents in its personal workspace: every
-/// agent here belongs to that workspace alone, none manages another, and
-/// nothing waits for an agent's turn, since nothing is delivered yet.
+/// agent here belongs to that workspace alone, and none manages another.
+/// Where each agent is between turns, and what waits for it, are the home's
+/// own records, kept beside the host's.
 struct Home<'a> {
     facts: &'a dyn HostFacts,
+    records: &'a HomeRecords<'a>,
     organization: &'a OrgId,
     person: &'a PrincipalId,
     home: &'a HomeId,
     present: &'a BTreeSet<AgentRef>,
-}
-
-impl<'a> Home<'a> {
-    fn new(
-        facts: &'a dyn HostFacts,
-        organization: &'a OrgId,
-        person: &'a PrincipalId,
-        home: &'a HomeId,
-        present: &'a BTreeSet<AgentRef>,
-    ) -> Self {
-        Self {
-            facts,
-            organization,
-            person,
-            home,
-            present,
-        }
-    }
+    /// What a reading decided and is not kept yet: the records say
+    /// otherwise until then.
+    moved: Vec<HomeChange>,
 }
 
 impl HomeFacts for Home<'_> {
@@ -502,7 +878,13 @@ impl HomeFacts for Home<'_> {
     }
 
     fn principal_of(&self, agent: &AgentRef) -> Option<PrincipalId> {
-        self.facts.agent_principal(self.person, self.home, agent)
+        // The core lets one agent stand once, and only for its owner here.
+        let principal = self.facts.agent_principal(self.home, agent)?;
+        let owner = self
+            .facts
+            .principal(&principal)
+            .and_then(|facts| facts.owner);
+        (owner.as_ref() == Some(self.person)).then_some(principal)
     }
 
     fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef> {
@@ -513,22 +895,47 @@ impl HomeFacts for Home<'_> {
         (&home == self.home).then_some(agent)
     }
 
-    fn turn(&self, _agent: &AgentRef) -> Turn {
-        Turn::Idle {
-            last: Origin::Direct,
-        }
+    fn turn(&self, agent: &AgentRef) -> Turn {
+        let moved = self.moved.iter().rev().find_map(|change| match change {
+            HomeChange::SetTurn { agent: set, turn } if set == agent => Some(turn.clone()),
+            _ => None,
+        });
+        moved.unwrap_or_else(|| self.records.turn(agent))
     }
 
-    fn held(&self, _agent: &AgentRef) -> Vec<Held> {
-        Vec::new()
+    fn held(&self, agent: &AgentRef) -> Vec<Held> {
+        let mut held = self.records.held(agent);
+        held.retain(|held| {
+            !self.moved.iter().any(|change| {
+                matches!(change, HomeChange::Release { held: gone, .. }
+                    | HomeChange::Drop { held: gone, .. } if gone == &held.id())
+            })
+        });
+        held
     }
 
-    fn seen(&self, _item: &InboxRef) -> bool {
-        false
+    fn seen(&self, item: &InboxRef) -> bool {
+        self.records.seen(item)
     }
 
-    fn dropped(&self, _item: &InboxRef) -> bool {
-        false
+    fn dropped(&self, item: &InboxRef) -> bool {
+        self.records.dropped(item)
+    }
+
+    /// The host is this same backend: its own records say whether the
+    /// message is still there, and whether the host still has the delivery
+    /// as held here. A delivery it has not is given to nobody.
+    fn withdrawn(&self, deliver: &Deliver) -> bool {
+        let delivery = &deliver.delivery;
+        let held = self
+            .facts
+            .delivery(&delivery.id)
+            .is_some_and(|found| found.state == DeliveryState::Held);
+        let there = self
+            .facts
+            .message(&delivery.conversation, delivery.seq)
+            .is_some_and(|message| message.deleted_at_ms.is_none());
+        &deliver.organization == self.organization && !(held && there)
     }
 }
 
@@ -556,16 +963,19 @@ async fn look<T: Send + 'static>(
         changes: Vec::new(),
         effects: Vec::new(),
     });
-    match seen.await.map_err(PersonalError::Store)? {
-        Ok(seen) => Ok(seen),
-        Err(refusal) => Err(PersonalError::Unavailable(format!("{refusal:?}"))),
-    }
+    refused_as_unavailable(seen.await.map_err(PersonalError::Store)?)
+}
+
+/// What a read came to. A read answers whatever it found, so a refusal is
+/// not its own: it is told as the workspace being out of reach.
+fn refused_as_unavailable<T>(read: Result<T, Refusal>) -> Result<T, PersonalError> {
+    read.map_err(|refusal| PersonalError::Unavailable(format!("{refusal:?}")))
 }
 
 async fn close(opened: Option<Opened>) {
     if let Some(opened) = opened
         && let Err(error) = opened.store.close().await
     {
-        eprintln!("[team-personal] Could not close the personal workspace: {error}");
+        record_work_failed(WorkStep::Close, None, &error);
     }
 }

@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 
+// The control plane's tests write their fixtures the same way.
+#[cfg(unix)]
+#[path = "../../dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 #[path = "process_tree/async_execution.rs"]
 mod async_execution;
 
@@ -141,6 +146,46 @@ fn explicit_environment_survives_clear() {
 
     assert!(output.status.success());
     assert_eq!(output.stdout, b"isolated");
+}
+
+/// A program given by name is the first one the command's own `PATH` can run,
+/// and is started by that name.
+#[cfg(unix)]
+#[test]
+fn a_named_program_is_found_on_the_commands_own_path() {
+    const NAME: &str = "dure-bounded-process-named-shell";
+    let folders = tempfile::tempdir().unwrap();
+    let [not_runnable, a_folder, dead, runnable] = ["1", "2", "3", "4"].map(|name| {
+        let folder = folders.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    });
+    std::fs::write(not_runnable.join(NAME), "not a program").unwrap();
+    std::fs::create_dir(a_folder.join(NAME)).unwrap();
+    // A script whose interpreter is gone: only starting it tells.
+    fixture_executable::write_fixture_executable(dead.join(NAME), "#!/nowhere/interpreter\n");
+    std::os::unix::fs::symlink("/bin/sh", runnable.join(NAME)).unwrap();
+    let named = |path: &[&std::path::Path]| {
+        let mut command = CommandSpec::new(NAME);
+        command
+            .args(["-c", r#"printf '%s' "$0""#])
+            .clear_env()
+            .env("PATH", std::env::join_paths(path).unwrap());
+        run(&command, PROCESS_TIMEOUT, 64)
+    };
+
+    for path in [
+        &[&*not_runnable, &*a_folder, &*runnable][..],
+        &[&*dead, &*runnable],
+    ] {
+        let output = named(path).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, NAME.as_bytes());
+    }
+    assert_eq!(
+        named(&[folders.path()]).unwrap_err(),
+        CommandFailure::ProgramNotFound
+    );
 }
 
 #[test]

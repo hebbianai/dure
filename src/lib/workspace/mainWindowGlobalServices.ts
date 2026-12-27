@@ -1,6 +1,6 @@
-import { installAgentManagerLinkSync } from "@/lib/agents/agentManagerLinkSync";
+import { installAgentFactSync, type NamedChildren } from "@/lib/agents/agentManagerLinkSync";
 import { installAgentWorkTimeStats } from "@/lib/agents/agentWorkTimeStats";
-import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
+import { installAgentRuntimeChangeWatch, type RuntimeChanges } from "@/lib/agents/agentRuntimeChangeWatch";
 import {
 	type AgentRuntimeProjectionReconciler,
 	installAgentRuntimeProjectionReconciliationRuntime,
@@ -11,6 +11,8 @@ import {
 	type ManagedAgentRuntimeProjectionRefresh,
 } from "@/lib/agents/managedAgentSemanticObserverRuntime";
 import { installProviderConversationMetadataRuntime } from "@/lib/agents/providerConversationMetadataRuntime";
+import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListing";
+import { installWorkAgentListing } from "@/lib/work/workAgentListing";
 import { hmux, volumeSpace } from "@/lib/ipc";
 import {
 	type DiscoveryStateGcReport,
@@ -31,6 +33,7 @@ import {
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { installConversationContinuationRuntime } from "@/lib/sessions/recovery/conversationContinuationRuntime";
 import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconciliation";
+import { installRemoteRepositoryKeys } from "@/lib/spaces/remoteRepositoryKeys";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
 
@@ -42,14 +45,18 @@ interface MainWindowGlobalServices {
 	): () => void;
 	installRuntimeChangeWatch(
 		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
+		changed: RuntimeChanges,
 	): () => void;
 	installProviderConversationMetadata(): () => void;
 	installConversationContinuation(): () => void;
-	installManagerLinkSync(): () => void;
+	installManagerLinkSync(children: NamedChildren, followRuntime: (tell: RuntimeChanges) => void): () => void;
+	installUnlistedManagers(follow: (tell: NamedChildren) => void): () => void;
+	installWorkAgents(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
 	reconcileCanonicalStops(): Promise<unknown>;
 	reconcileProjects(): Promise<void>;
+	installRemoteRepositoryKeys(): () => void;
 	startRegistry(): () => void;
 }
 
@@ -62,12 +69,14 @@ const defaultServices: MainWindowGlobalServices = {
 			undefined,
 			refreshRuntimeProjection,
 		),
-	installRuntimeChangeWatch: (refreshRuntimeProjection) =>
-		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
+	installRuntimeChangeWatch: (refreshRuntimeProjection, changed) =>
+		installAgentRuntimeChangeWatch(refreshRuntimeProjection, undefined, changed),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
 	installConversationContinuation: () =>
 		installConversationContinuationRuntime(),
-	installManagerLinkSync: () => installAgentManagerLinkSync(),
+	installManagerLinkSync: installAgentFactSync,
+	installUnlistedManagers: (follow) => installUnlistedManagerListing(undefined, follow),
+	installWorkAgents: () => installWorkAgentListing(),
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
 			runGc: (mode) => hmux.localStateGc<DiscoveryStateGcReport>(mode),
@@ -86,6 +95,7 @@ const defaultServices: MainWindowGlobalServices = {
 		}),
 	reconcileCanonicalStops: reconcileCanonicalAgentStopsOnceV1,
 	reconcileProjects: reconcilePersistedLocalProjects,
+	installRemoteRepositoryKeys,
 	startRegistry: startRegistrySync,
 };
 
@@ -105,15 +115,18 @@ export function startMainWindowGlobalServices(
 				runtimeProjectionReconciler.request,
 			),
 		);
-		own(
-			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
-		);
+		let runtime: RuntimeChanges | undefined;
+		own(services.installRuntimeChangeWatch(runtimeProjectionReconciler.request, (profile, ids) => runtime?.(profile, ids)));
 		own(services.installProviderConversationMetadata());
 		own(services.installConversationContinuation());
-		own(services.installManagerLinkSync());
+		let children: NamedChildren | undefined;
+		own(services.installManagerLinkSync((named) => children?.(named), (tell) => { runtime = tell; }));
+		own(services.installUnlistedManagers((tell) => { children = tell; }));
+		own(services.installWorkAgents());
 		own(services.installDiscoveryStateGc());
 		own(services.installLowDiskWorktrees());
 		void services.reconcileProjects();
+		own(services.installRemoteRepositoryKeys());
 		own(services.startRegistry());
 		void services.reconcileCanonicalStops();
 

@@ -1,8 +1,9 @@
 use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
+use super::turnless_submit::SubmitWaitEnd;
 use super::{
-    DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
-    WorkingDeadline, validate_agent_runtime_observation,
+    AgentProvider, DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay,
+    TerminalReplayError, WorkingDeadline, validate_agent_runtime_observation,
 };
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,16 @@ use crate::local_protocol::{
     AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
     AgentStateReportObservationFence, AgentTurnFailure, ProgramStatusState,
 };
+
+/// A startup report can arrive while a first-run dialog still owns the
+/// keys. Until the editor appears, an Enter answers startup just as it does
+/// before the report. A person's own text still spends the brief.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ProviderStart {
+    Unreported,
+    AwaitingEditor,
+    Ready,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentRuntimeObservation {
@@ -171,6 +182,24 @@ impl AgentStateReportObservation {
         self.background_work && !self.turn_completed
     }
 
+    /// The report says the provider's own turn works, not only its
+    /// background work: a turn that began, a step of it, or a turn its Stop
+    /// hook kept going.
+    pub(super) fn reports_own_turn_work(&self) -> bool {
+        self.activity == AgentRuntimeActivity::Working && !self.background_work
+    }
+
+    /// The report says the provider's own turn stopped: it ended, beside the
+    /// work it left or not, failed, or stopped at a gate such as its sign-in.
+    /// A question or approval does not say so: a background agent asks under
+    /// the provider's name, and the turn that asked goes on once it is
+    /// answered. Nor does a rest that names none of those, which a provider
+    /// that orders its reports cannot end a turn with
+    /// (`causal_report_matches`).
+    pub(super) fn stops_own_turn(&self) -> bool {
+        self.ends_foreground_turn() || self.turn_failure.is_some() || self.startup_gate.is_some()
+    }
+
     /// What the report says the provider's turn left as it ended: background
     /// work beside its ready prompt, or nothing once the turn completed.
     /// None for a report that ends no turn, or one that failed: its provider
@@ -226,7 +255,9 @@ pub enum SubmitWrite {
     /// Ordinary input whose write also carried text before its Enter.
     OrdinaryText,
     /// Input admitted for a sender: an agent prompt to a conversation (a
-    /// Work detail send, an inbox wake) or a draft-guarded write.
+    /// Work detail send, an inbox wake) or a draft-guarded write. Its Enter
+    /// may be lost as a brief's while the program still starts
+    /// (`brief_submit`).
     Admitted,
     /// A fresh agent's brief, admitted for its sender. If the program came to
     /// its prompt only after it, its Enter may never have been read
@@ -311,11 +342,22 @@ pub(super) enum SubmittedInput {
     /// the program itself reported open (OSC 7501 `blocked`) or a provider's
     /// confirmation after its sign-in, answered by an ordinary Enter that
     /// submits no text the Host counted, as choosing an option does, or by a
-    /// character the dialog surely took (`DialogKey::MayAnswer`). The
+    /// character the dialog surely took (`DialogKey::MayAnswer`), as a
+    /// question the provider asks as it starts takes a digit. The
     /// answer may start no turn, so no provider report need follow it: the
     /// program reporting itself back at rest acknowledges it as well, and a
     /// confirmation's close does.
     DialogAnswer,
+    /// An ordinary Enter after keys the Host could not count, such as an
+    /// arrow choosing an option, pressed while a dialog holds the keys after
+    /// an earlier answer nothing has acknowledged. Had that dialog already
+    /// closed, the keys may have recalled a prompt the Enter sent, so it
+    /// waits as a prompt does. But the program read it in a dialog it
+    /// reported open, as the next one it shows under the same name with
+    /// nothing reported in between (#2705), so once it left that dialog and
+    /// no turn was reported in time, the dialog's close acknowledges it
+    /// (`turnless_submit`). Text the Host counted makes the Enter a `Prompt`.
+    UncountedInDialog,
     /// The provider's own prompt, typed text, or anything admitted for a
     /// sender. Only a provider report proves the provider read it, unless
     /// the program shows it started no turn (`turnless_submit`).
@@ -342,12 +384,17 @@ pub(super) enum InputAcknowledgement {
     ProviderReport,
     /// The program reported itself at rest after the dialog an Enter answered.
     ProgramAtRest,
-    /// The Enter closed a dialog that reports nothing once it is closed: the
-    /// confirmation a provider shows after its sign-in, once its grace passed
-    /// with the program not working (`SignInConfirmation::Answered`).
+    /// The Enter closed a dialog and no report of a turn it began follows:
+    /// the confirmation a provider shows after its sign-in, which reports
+    /// nothing once it is closed, once its grace passed with the program not
+    /// working (`SignInConfirmation::Answered`), or a dialog the program
+    /// reported, once no turn was reported in time after the program left it
+    /// (`turnless_submit`), for the answer and the Enters after keys the
+    /// Host could not count pressed into it.
     DialogClosed,
-    /// The program rested from the Enter on and is back at its empty prompt:
-    /// the Enter started no turn, so no report will follow it
+    /// The program rested from the Enter on, or the agent rested beside its
+    /// background work with no turn reported since, and is back at its empty
+    /// prompt: the Enter started no turn, so no report will follow it
     /// (`turnless_submit`).
     NoTurnStarted,
 }
@@ -356,10 +403,17 @@ impl SubmittedInput {
     fn acknowledged_by(self, acknowledgement: InputAcknowledgement) -> bool {
         match acknowledgement {
             InputAcknowledgement::ProviderReport | InputAcknowledgement::NoTurnStarted => true,
-            InputAcknowledgement::ProgramAtRest | InputAcknowledgement::DialogClosed => {
-                self == Self::DialogAnswer
-            }
+            // A rest ingested before keys that recalled a prompt reached the
+            // provider's prompt says nothing of them.
+            InputAcknowledgement::ProgramAtRest => self == Self::DialogAnswer,
+            InputAcknowledgement::DialogClosed => self != Self::Prompt,
         }
+    }
+
+    /// Whether it may have submitted a prompt the provider reads: anything
+    /// but an Enter that surely answered a dialog.
+    pub(super) fn may_be_a_prompt(self) -> bool {
+        self != Self::DialogAnswer
     }
 }
 
@@ -394,15 +448,21 @@ impl PendingControllerInput {
 
     /// Ends the wait of a submit `acknowledgement` proves was taken up. A
     /// draft typed after it stays pending on its own.
+    /// Whether `acknowledgement` settles the submit still waiting.
+    pub(super) fn settles_on(self, acknowledgement: InputAcknowledgement) -> bool {
+        self.unacknowledged_submit()
+            .is_some_and(|submit| submit.acknowledged_by(acknowledgement))
+    }
+
     fn acknowledged(self, acknowledgement: InputAcknowledgement) -> Self {
-        match self.unacknowledged_submit() {
-            Some(submit) if submit.acknowledged_by(acknowledgement) => match self {
-                Self::Submitted(_) => Self::None,
-                _ => Self::Draft {
-                    after_unacknowledged_submit: None,
-                },
+        if !self.settles_on(acknowledgement) {
+            return self;
+        }
+        match self {
+            Self::Submitted(_) => Self::None,
+            _ => Self::Draft {
+                after_unacknowledged_submit: None,
             },
-            _ => self,
         }
     }
 }
@@ -469,6 +529,17 @@ impl ControllerDraft {
     #[must_use]
     pub(super) fn is_empty(&self) -> bool {
         *self == Self::Empty
+    }
+
+    /// Whether characters the Host counted are in it.
+    fn has_counted_text(&self) -> bool {
+        matches!(
+            self,
+            Self::Counted(_)
+                | Self::Uncounted {
+                    with_counted_text: true
+                }
+        )
     }
 
     /// The text, while the Host counts every character of it.
@@ -566,9 +637,8 @@ impl TerminalReplay {
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
-        if acknowledges_input {
-            self.acknowledge_provider_report(working_observation, true);
-        }
+        let released =
+            acknowledges_input && self.acknowledge_provider_report(working_observation, true);
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
         // after the fallible fold so revision exhaustion cannot erase pending
@@ -579,6 +649,11 @@ impl TerminalReplay {
             // provider completion even when `working` is a projection no-op.
             self.retire_pending_turn_completion();
         }
+        let projection = if released {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         // Legacy controller estimates and semantic working observations share
         // one revision-fenced deadline. Repeated observations refresh that
         // deadline; later accepted state supersedes it. Semantic sessions do
@@ -611,12 +686,12 @@ impl TerminalReplay {
     /// they take nothing from the brief. Typed text stays the person's own
     /// prompt (`apply_controller_draft_edit`).
     pub fn record_controller_write(&mut self) {
-        if self.provider_reported {
-            if !self.first_run_prompt_may_show() {
+        if self.provider_start == ProviderStart::Ready {
+            if !self.start_held() {
                 self.spend_fresh_prompt();
             }
         } else {
-            self.input_before_provider_report = true;
+            self.input_before_provider_start = true;
         }
         self.program_status.key_reached_program();
     }
@@ -664,9 +739,7 @@ impl TerminalReplay {
             None => {}
         }
         self.apply_controller_draft_edit(edit, read);
-        let released =
-            self.unsubmitted_controller_draft.is_empty() && self.held_agent_prompts.release();
-        if !released && !self.held_agent_prompts.holds_any() {
+        if !self.held_agent_prompts.holds_any() {
             return Ok(None);
         }
         self.republish_presentation(Instant::now())
@@ -687,9 +760,12 @@ impl TerminalReplay {
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
         // Text the person typed is a prompt of theirs even before the
-        // provider reported anything; only keys that choose are left for its
-        // first report to settle (`record_controller_write`).
-        if matches!(edit, ControllerDraftEdit::Inserted(_)) {
+        // provider reported anything; only keys that choose and what its
+        // sign-in takes are left for its first report to settle
+        // (`record_controller_write`).
+        if matches!(edit, ControllerDraftEdit::Inserted(_))
+            && !self.sign_in_takes_text(Instant::now())
+        {
             self.spend_fresh_prompt();
         } else if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
@@ -763,6 +839,38 @@ impl TerminalReplay {
         self.has_pending_controller_input() || self.person_enter_holds_keys()
     }
 
+    /// Whether all of the person's input that holds an agent prompt back is
+    /// their last Enter, in a wait that something other than the person ends
+    /// as things stand `now`: nothing they typed since stands unsent, the
+    /// Enter's wait ends as the program stands (`submit_wait_end`), and the
+    /// prompt shows again where the Enter may have opened something
+    /// (`person_enter_sees_prompt`). A turn the Enter began, whether the
+    /// program goes on from a dialog it answered or works since, leaves the
+    /// agent at work, so a prompt waits for it only where its provider takes
+    /// input while it works (`takes_input_while_working`).
+    pub(super) fn only_their_enter_holds_prompt(
+        &self,
+        takes_input_while_working: bool,
+        now: Instant,
+    ) -> bool {
+        let submit_ends = match self.pending_controller_input {
+            PendingControllerInput::Draft { .. } => return false,
+            PendingControllerInput::Submitted(_) => match self.submit_wait_end(now) {
+                // Nothing the program drew since the Enter can have opened
+                // anything yet.
+                Some(SubmitWaitEnd::Unanswered) => return true,
+                Some(SubmitWaitEnd::EmptyPrompt) => true,
+                Some(SubmitWaitEnd::DialogLeft) => {
+                    !self.program_worked_since_submit() || takes_input_while_working
+                }
+                Some(SubmitWaitEnd::TurnReport) => takes_input_while_working,
+                None => false,
+            },
+            PendingControllerInput::None => true,
+        };
+        submit_ends && (!self.person_enter_holds_keys() || self.person_enter_sees_prompt())
+    }
+
     /// Whether draft-capable input reached the PTY after its last submit
     /// without every counted character being erased again. Line editors may
     /// erase text without echoing it, so input the Host cannot count
@@ -774,7 +882,7 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts unsent input holds, a
+    /// changed: the program's own status, the prompts the person's input holds, a
     /// person-wait the Host raises (see `person_wait`) coming due or ending,
     /// or whether a raised approval's or question's dialog takes an answer
     /// from outside the terminal (`answerable`). Only those and the ordering
@@ -787,11 +895,12 @@ impl TerminalReplay {
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.release_unheld_prompts();
         let Some(current) = &self.agent_runtime_state else {
             return Ok(None);
         };
         let program_status = self.program_status_projection(current.lifecycle);
-        let held_prompts = self.held_prompts_projection(current.lifecycle);
+        let held_prompts = self.held_prompts_projection(current.lifecycle, now);
         let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
@@ -861,7 +970,7 @@ impl TerminalReplay {
     /// reports a question or approval prompt it has not moved past and the
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
     /// (`terminal_dialog_open`), a first-run question the provider shows
-    /// before it says anything may be on screen (`first_run_prompt_may_show`),
+    /// before it says anything may be on screen (`start_held`),
     /// what their last Enter opened may stand where the prompt was
     /// (`person_enter_holds_keys`), or the brief they started the agent with is
     /// still on its way (`fresh_prompt_on_its_way`). A write over their draft
@@ -870,7 +979,7 @@ impl TerminalReplay {
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
-            || self.first_run_prompt_may_show()
+            || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
     }
@@ -880,10 +989,10 @@ impl TerminalReplay {
     /// runs no hook for an interrupt, so the turn's working lease would
     /// otherwise refuse every prompt until a later turn reports. (Work that
     /// went on from an answered prompt ends once the program is `idle`; see
-    /// `provider_prompt`.) The Host does not guess the provider's state from
-    /// the key:
-    /// the projection stays `working` and semantic quiescence stays blocked,
-    /// but agent prompt admission treats the prompt as able to take input
+    /// `provider_prompt`. So does any turn of a program whose adapter says
+    /// that its rest ends one; see `unreported_end`.) The Host does not guess
+    /// the provider's state from the key: the projection stays `working` and
+    /// semantic quiescence stays blocked, but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
     /// closed a menu instead therefore only widens admission; it never makes
     /// the pane look idle. Outside a provider-reported working turn Escape
@@ -1055,9 +1164,11 @@ impl TerminalReplay {
     /// usage or rate limit, or it waits at its sign-in. Background work it
     /// started on that login meets the same stop, so its reports never move
     /// the foreground on. After any other failure that work can still run,
-    /// and it keeps the session busy.
+    /// and it keeps the session busy. Reads the observed projection, as the
+    /// fold it decides does: the confirmation of a sign-in may stand over the
+    /// limit in the published one.
     pub(super) fn stopped_on_its_login(&self) -> bool {
-        self.agent_runtime_state().is_some_and(|state| {
+        self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.is_settled_at_provider_limit()
                 || (state.is_settled_startup_gate()
                     && state.startup_gate == Some(AgentStartupGate::Login))
@@ -1081,6 +1192,7 @@ impl TerminalReplay {
     pub(super) fn remember_turn_end(&mut self, report: &AgentStateReportObservation) {
         if let Some(left) = report.work_left_by_turn() {
             self.turn_left_work = left;
+            self.may_have_left_work = false;
         }
     }
 
@@ -1136,8 +1248,16 @@ impl TerminalReplay {
                 .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running)
     }
 
+    /// Whether a report says that the person signed in at the provider's
+    /// onboarding, ahead of its start: Claude Code reports that sign-in seconds
+    /// before its session starts, with more screens to answer in between. It
+    /// shows no start.
+    pub(super) fn signs_in_before_start(&self, report: &AgentStateReportObservation) -> bool {
+        self.provider_start == ProviderStart::Unreported && self.signs_in_at_no_gate(report)
+    }
+
     /// Folds a report that `signs_in_at_no_gate`: its confirmation opens,
-    /// raised as a terminal dialog unless a provider attention stands, and
+    /// raised as a terminal dialog unless an approval or a question stands, and
     /// the submit nothing acknowledged yet was taken up.
     pub(super) fn open_sign_in_confirmation(
         &mut self,
@@ -1145,6 +1265,7 @@ impl TerminalReplay {
         now: Instant,
         arrival: ReportArrival,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        let shows_start = !self.signs_in_before_start(report);
         let previous = self.sign_in_confirmation;
         self.sign_in_confirmation = SignInConfirmation::Open;
         let projection = self
@@ -1153,16 +1274,22 @@ impl TerminalReplay {
         if arrival == ReportArrival::Delivered {
             self.remember_report_causality(report);
         }
-        if report.expected_observation.is_none() {
-            self.acknowledge_provider_report(false, true);
-        }
+        let released = report.expected_observation.is_none()
+            && self.acknowledge_provider_report(false, shows_start);
+        let projection = if released {
+            self.republish_presentation(now)?.or(projection)
+        } else {
+            projection
+        };
         Ok(projection.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
         }))
     }
 
+    /// How long the agent has been idle, while it is known to be: a turn that
+    /// may have left work running starts no idle time (`unreported_end`).
     pub(crate) fn semantic_idle_ms_at(&self, now: Instant) -> Option<u64> {
-        if !self.is_semantically_quiescent() {
+        if !self.is_semantically_quiescent() || self.may_have_left_work {
             return None;
         }
         let elapsed = now.checked_duration_since(self.agent_runtime_changed_at?)?;
@@ -1178,20 +1305,23 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // A sender's write through an admission check, a brief among them,
         // and text submitted with its Enter use the fresh attempt up,
-        // whatever the provider reported.
-        if matches!(
-            write,
-            SubmitWrite::Admitted
-                | SubmitWrite::Brief
-                | SubmitWrite::BriefResubmit
-                | SubmitWrite::OrdinaryText
-        ) {
-            self.spend_fresh_prompt();
+        // whatever the provider reported, unless its sign-in took the text.
+        match write {
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => {
+                self.spend_fresh_prompt();
+            }
+            SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
+                self.spend_fresh_prompt();
+            }
+            SubmitWrite::OrdinaryText | SubmitWrite::OrdinaryEnter => {}
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
         let pressed_at = self.enter_reached_line(write);
+        if self.submits_a_persons_line(write) {
+            self.person_line_past_start(Instant::now());
+        }
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
@@ -1206,6 +1336,7 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
+        self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();
         let provider_reports_turns = self.pending_turn_completion.is_some()
@@ -1238,11 +1369,11 @@ impl TerminalReplay {
         self.note_person_enter(pressed_at.as_ref(), write, provider_reports_turns);
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
-            if submitted == SubmittedInput::Prompt {
+            if submitted.may_be_a_prompt() {
                 self.note_prompt_queued();
             }
             let prompt = pressed_at.as_ref().and_then(PromptFrame::around);
-            self.note_program_at_submit(prompt, write, now);
+            self.note_program_at_submit(submitted, prompt, write, now);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
@@ -1267,33 +1398,45 @@ impl TerminalReplay {
     ///   may hold a recalled history entry instead, so it answers only as
     ///   the first Enter since everything earlier was acknowledged. A second
     ///   one, Up and Enter after an answer, may be that recall reaching the
-    ///   provider's prompt before the program's rest is ingested;
+    ///   provider's prompt before the program's rest is ingested, so it is
+    ///   `UncountedInDialog`;
     /// - a line with text the Host counted never answers.
     ///
     /// Text written with the Enter and anything admitted for a sender are a
     /// prompt, whatever the program reports. A program that has not drawn
     /// its dialog yet, or never reports one, leaves the stricter answer.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
-        let line_answers = match &self.unsubmitted_controller_draft {
-            ControllerDraft::Empty => true,
+        if !(write == SubmitWrite::OrdinaryEnter
+            && (self.terminal_dialog_open() || self.start_held()))
+        {
+            return SubmittedInput::Prompt;
+        }
+        match &self.unsubmitted_controller_draft {
+            ControllerDraft::Empty => SubmittedInput::DialogAnswer,
             ControllerDraft::Uncounted {
                 with_counted_text: false,
-            } => self
-                .pending_controller_input
-                .unacknowledged_submit()
-                .is_none(),
+            } => match self.pending_controller_input.unacknowledged_submit() {
+                None => SubmittedInput::DialogAnswer,
+                Some(_) => SubmittedInput::UncountedInDialog,
+            },
             ControllerDraft::Uncounted {
                 with_counted_text: true,
             }
-            | ControllerDraft::Counted(_) => false,
-        };
-        if write == SubmitWrite::OrdinaryEnter
-            && line_answers
-            && (self.terminal_dialog_open() || self.first_run_prompt_may_show())
-        {
-            SubmittedInput::DialogAnswer
-        } else {
-            SubmittedInput::Prompt
+            | ControllerDraft::Counted(_) => SubmittedInput::Prompt,
+        }
+    }
+
+    /// Whether `write` submits a line of text a person wrote. A single
+    /// character, digits, or a line with keys the Host cannot count in it may
+    /// have picked options instead.
+    fn submits_a_persons_line(&self, write: SubmitWrite) -> bool {
+        match write {
+            SubmitWrite::OrdinaryText => true,
+            SubmitWrite::OrdinaryEnter => match &self.unsubmitted_controller_draft {
+                ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
+                ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
+            },
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::BriefResubmit => false,
         }
     }
 
@@ -1308,16 +1451,20 @@ impl TerminalReplay {
     /// key after an answer, or text of more than one character, where the
     /// first may have answered and the rest reached the prompt. Text the
     /// person typed before the dialog opened stays theirs, and keys join it
-    /// as before.
+    /// as before. A question the provider asks as it starts has a rule of
+    /// its own (`start_question_takes`).
     fn key_the_dialog_takes(
         &self,
         edit: &ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Option<DialogKey> {
-        if read != ProgramStatusRead::Settled
-            || !self.unsubmitted_controller_draft.is_empty()
-            || !self.dialog_awaits_its_answer()
-        {
+        if !self.unsubmitted_controller_draft.is_empty() {
+            return None;
+        }
+        if self.start_question_takes(edit) {
+            return Some(DialogKey::MayAnswer);
+        }
+        if read != ProgramStatusRead::Settled || !self.dialog_awaits_its_answer() {
             return None;
         }
         match edit {
@@ -1342,31 +1489,79 @@ impl TerminalReplay {
     ///
     /// The provider's first report that shows it started settles the keys
     /// the person pressed before it: a report of a turn says they began the
-    /// first conversation, so the brief's attempt is used up; one at rest
-    /// says they answered what it showed before its prompt, so none of them
-    /// stands at its prompt. A report that only says it is stopped at a
-    /// startup gate shows no start.
-    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool, shows_start: bool) {
-        if shows_start && !self.provider_reported {
-            self.provider_reported = true;
-            if self.input_before_provider_report {
-                if reports_turn {
-                    self.spend_fresh_prompt();
-                } else {
-                    self.change_controller_draft(ControllerDraft::Empty);
-                    self.pending_controller_input = PendingControllerInput::None;
-                    self.person_enter = None;
-                }
+    /// first conversation (or answered a startup screen before a launch-carried
+    /// prompt ran), so the brief's attempt is used up and no pre-prompt Enter
+    /// stands over a panel; one at rest says they answered what it showed
+    /// before its prompt, so none of them stands at its prompt. A report that
+    /// only says it is stopped at a startup gate shows no start.
+    ///
+    /// Returns whether settling this report released prompts that were held
+    /// behind the person's input so the caller can republish the projection.
+    pub(super) fn acknowledge_provider_report(
+        &mut self,
+        reports_turn: bool,
+        shows_start: bool,
+    ) -> bool {
+        let held_before = self.held_agent_prompts.holds_any();
+        if shows_start && self.provider_start != ProviderStart::Ready {
+            if !reports_turn && self.startup_editor_pending() {
+                self.provider_start = ProviderStart::AwaitingEditor;
+            } else {
+                self.finish_provider_start(reports_turn);
             }
         }
         if reports_turn {
+            self.past_start_question = true;
             match self.pending_controller_input.unacknowledged_submit() {
                 Some(SubmittedInput::DialogAnswer) => self.record_controller_write(),
-                Some(SubmittedInput::Prompt) => self.line_view.turn_started(),
+                Some(SubmittedInput::UncountedInDialog | SubmittedInput::Prompt) => {
+                    self.line_view.turn_started();
+                }
                 None => {}
             }
         }
         self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
         self.person_enter_hears_provider();
+        self.release_unheld_prompts();
+        held_before && !self.held_agent_prompts.holds_any()
+    }
+
+    /// The hook may run before folder trust is answered or after the editor
+    /// appears. Require that editor again when the writer takes the keys.
+    pub(super) fn startup_editor_pending(&self) -> bool {
+        self.provider_conversation_identity
+            .as_ref()
+            .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
+            && (self.synchronized_update.is_open()
+                || !self.terminal.cursor_visible()
+                || !self
+                    .cursor_row()
+                    .is_ok_and(|row| row.at_framed_prompt_start()))
+    }
+
+    pub(super) fn follow_startup_editor(&mut self) {
+        if self.provider_start == ProviderStart::AwaitingEditor && !self.startup_editor_pending() {
+            self.finish_provider_start(false);
+        }
+    }
+
+    fn finish_provider_start(&mut self, reports_turn: bool) {
+        self.provider_start = ProviderStart::Ready;
+        if self.input_before_provider_start {
+            // What a sign-in took was submitted there, so text still unsent
+            // now is the person's own, typed at the prompt.
+            if reports_turn || self.unsubmitted_controller_draft.has_counted_text() {
+                self.spend_fresh_prompt();
+            }
+            if !reports_turn {
+                // Navigation during startup belongs to the dialog. Text typed
+                // after its answer has already spent the brief and stays put.
+                if !self.fresh_agent_prompt_consumed {
+                    self.change_controller_draft(ControllerDraft::Empty);
+                }
+                self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+            }
+            self.person_enter = None;
+        }
     }
 }

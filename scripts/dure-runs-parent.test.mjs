@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AGENT_MANAGER_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
+import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 
@@ -124,9 +124,9 @@ describe("dure runs parent", () => {
       fixtureBackend({ answer: { schemaVersion: 1, managerChoice: { topLevel: true }, agents: [] } }));
     expect(unconfirmed).toMatchObject({ ok: false, error: { code: "agent_manager_response_invalid" } });
 
-    const { report: transport } = await runsParent(["worker-1", "--no-parent"],
+    const { report: busy } = await runsParent(["worker-1", "--no-parent"],
       fixtureBackend({ refusal: "backend_busy" }));
-    expect(transport).toMatchObject({ ok: false, error: { code: "backend_transport_remote_error" } });
+    expect(busy).toMatchObject({ ok: false, error: { code: "backend_busy", remoteCode: "backend_busy" } });
   });
 
   it("refuses a manager the app's Agent list puts in another project, as the Work view offers none", async () => {
@@ -174,5 +174,122 @@ describe("dure runs parent", () => {
     const { report } = await runsParent(args, fixture);
     expect(report).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
     expect(fixture.requestBackend).not.toHaveBeenCalled();
+  });
+});
+
+describe("dure runs parent for an agent of a server", () => {
+  const placed = (entry, backendProfileId) =>
+    ({ ...entry, interactionProfile: { kind: "structured_protocol", backendProfileId } });
+  const registry = { state: "available", agents: [
+    placed(agent("agent-here", "lead-here", "dure"), "local"),
+    placed(agent("agent-two", "lead-two", "dure"), "local"),
+    placed(agent("agent-there", "lead-there", "dure-server"), "build-box"),
+    placed(agent("agent-w1", "worker", "dure-server"), "build-box"),
+    { ...agent("agent-host", "host-worker", "dure-server"),
+      runtimeBinding: { source: "ssh", hostId: "host-1", sessionId: "session-h", workspaceId: "workspace-h" } },
+  ] };
+  const server = { profile: { id: "build-box", transport: { kind: "ssh" },
+    expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+
+  /** Who was asked to record what, with this computer's backend declaring
+   * `capabilities`, or missing when there is none. */
+  async function move(args, { capabilities = [AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY],
+    here = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } }, on = server,
+    unchanged, away, unknown = false, moved = "worker" } = {}) {
+    const requestBackend = vi.fn(async (profile, { body }) => {
+      if (profile.id === away) throw new BackendTransportError("backend_transport_unreachable");
+      if (unknown) {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_manager_agent_not_found" } });
+      }
+      return { result: { schemaVersion: 1, managerChoice: body.managerChoice,
+        agents: body.agentIds.map((agentId) => ({ agentId, changed: profile.id !== unchanged })) } };
+    });
+    const opts = parseRunsOptions(["parent", moved, ...args]);
+    const report = await collectRunsCommand({ opts, resolveBackend: async () => on,
+      resolveAppBackend: async () => here, requestBackend, loadRegistry: () => registry });
+    return { report, asked: requestBackend.mock.calls.map(([profile, { body, requiredCapabilities }]) =>
+      [profile.id, requiredCapabilities, body.profileId, body.managerChoice]) };
+  }
+  const letGo = ["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { runParent: true }];
+
+  it("goes under an agent of this computer by this computer's record alone", async () => {
+    const { report, asked } = await move(["--parent", "lead-here"]);
+    expect(asked).toEqual([["local", [AGENT_MANAGER_SERVERS_CAPABILITY], "build-box", { agentId: "agent-here" }]]);
+    expect(report).toMatchObject({ ok: true, agents: [{ agentId: "agent-w1", changed: true }] });
+    expect(formatRunsCommand(report)).toContain("worker: now under lead-here");
+    // The server isn't asked, so it may be too old to record a move itself.
+    const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
+    expect((await move(["--parent", "lead-here"], { on: old })).report.ok).toBe(true);
+  });
+
+  it("is let go of here when it goes anywhere on its server", async () => {
+    const onServer = (choice) => ["build-box", [AGENT_MANAGER_CAPABILITY], undefined, choice];
+    const old = { profile: { ...server.profile, expected: { capabilities: [] } } };
+    for (const [args, choice, ok] of [
+      [["--no-parent"], { topLevel: true }, false],
+      [["--run-parent"], { runParent: true }, true],
+    ]) {
+      const { report, asked } = await move(args, { unchanged: "build-box" });
+      expect(asked).toEqual([letGo, onServer(choice)]);
+      // The server already had it there, but it was shown under one here.
+      expect(report.agents[0].changed).toBe(true);
+      // A server that is away or too old doesn't keep it under one here. One
+      // too old has no choice of its own to let go of.
+      const away = await move(args, { away: "build-box" });
+      expect(away).toMatchObject({ asked: [letGo, onServer(choice)], report: { ok: false } });
+      expect(await move(args, { on: old })).toMatchObject({ asked: [letGo], report: { ok } });
+    }
+    // Under another there, a server that doesn't record it changes nothing here.
+    const there = onServer({ agentId: "agent-there" });
+    expect((await move(["--parent", "lead-there"])).asked).toEqual([there, letGo]);
+    expect((await move(["--parent", "lead-there"], { away: "build-box" })).asked).toEqual([there]);
+  });
+
+  it("says which backend could not be asked, and doesn't call a move done that may not show", async () => {
+    const report = { ok: false, error: { code: "backend_transport_unreachable",
+      message: expect.stringMatching(/^This computer's backend: /) } };
+    expect(await move(["--parent", "lead-there"], { away: "local" })).toMatchObject({ report });
+    const here = { error: new BackendTransportError("backend_transport_unreachable") };
+    expect(await move(["--parent", "lead-there"], { here })).toMatchObject({ asked: [], report });
+  });
+
+  it("names the backend to select when the app's Agent list places the agent on another", async () => {
+    const elsewhere = (name, id) => ({ asked: [], report: { ok: false, error: { code: "agent_manager_agent_not_found",
+      message: `${name} runs on backend ${id}. Repeat the command with --backend ${id}.` } } });
+    const local = { profile: { id: "local", transport: { kind: "local" },
+      expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+    // Without --backend, before the projects of the two sides are compared.
+    expect(await move(["--parent", "lead-here"], { on: local })).toMatchObject(elsewhere("worker", "build-box"));
+    expect(await move(["--parent", "lead-here"], { moved: "lead-two" })).toMatchObject(elsewhere("lead-two", "local"));
+    // Also when the backend itself is the one to say so.
+    const { report } = await move(["--no-parent"], { on: local, unknown: true });
+    expect(report).toMatchObject(elsewhere("worker", "build-box").report);
+    const { report: mixed } = await move(["lead-two", "--parent", "lead-here"], { on: local });
+    expect(mixed.error.message).toBe("worker runs on backend build-box. " +
+      "Move the agents of each backend in a command of their own, with --backend.");
+  });
+
+  it("is moved by the backend that has it, wherever the app's Agent list places it", async () => {
+    // The list names only the SSH host; or another profile of the same server;
+    // or a local profile of another ID than the app's.
+    expect((await move(["--parent", "lead-here"], { moved: "host-worker" })).report.ok).toBe(true);
+    const second = { profile: { ...server.profile, id: "build-box-2" } };
+    expect((await move(["--parent", "lead-there"], { on: second })).report.ok).toBe(true);
+    const dev = { profile: { id: "build-box", transport: { kind: "local" },
+      expected: { capabilities: [AGENT_MANAGER_CAPABILITY] } } };
+    expect((await move(["--parent", "lead-there"], { on: dev })).report.ok).toBe(true);
+    expect((await move(["--no-parent"], { on: dev, unknown: true })).report.error.message)
+      .toContain("Select the backend that runs it with --backend.");
+  });
+
+  it("moves on its server as before where this computer has no such record", async () => {
+    const older = await move(["--no-parent"], { capabilities: [AGENT_MANAGER_CAPABILITY] });
+    expect(older.report.ok).toBe(true);
+    expect(older.asked.map(([backend]) => backend)).toEqual(["build-box"]);
+    const { report, asked } = await move(["--parent", "lead-here"], { capabilities: [AGENT_MANAGER_CAPABILITY] });
+    expect(asked).toEqual([]);
+    expect(report).toMatchObject({ ok: false, error: { code: "backend_capability_missing",
+      message: expect.stringContaining("Backend local can't record") } });
   });
 });

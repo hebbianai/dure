@@ -12,15 +12,12 @@ export function createSpacesPaneMoveScenario({ baseScenario }) {
   // The SSH inventory is illustrative; provider frames come from one owned
   // local Hmux source, as recorded by this scenario's proof limitations.
   fixture.agents.find(({ id }) => id === "agent-api-review").provider = "codex";
-  fixture.diffBadges["agent-keyboard-nav"] = structuredClone(
-    fixture.diffBadges["agent-session-recovery"],
-  );
   return {
     ...baseScenario,
     id: "spaces-pane-move",
     title: "Move a Spaces row to another Space",
     description:
-      "Move a running pane between Spaces while preserving its session, output and diff context.",
+      "Move a running pane between Spaces while preserving its session and output.",
     durationMs: 8_000,
     stillAtMs: 6_000,
     captureProof: { schemaVersion: 1, profile: "hmux-source-pane-move-v1" },

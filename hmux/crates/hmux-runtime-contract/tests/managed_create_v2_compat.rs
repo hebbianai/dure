@@ -148,3 +148,53 @@ fn shipped_v2_decoder_rejects_lifecycle_requirement_before_provider_launch() {
         "the shipped decoder must reject a removal before provider launch"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn private_input_requires_its_own_schema_and_cannot_enter_replacement_journals() {
+    use hmux_runtime_contract::ManagedCreateAdvanceRequest;
+    let original = ManagedCreateRequest::new(
+        "private-create",
+        "private-session",
+        "private-workspace",
+        "fixture",
+        PermissionMode::Default,
+        "/tmp/work",
+        vec!["fixture".into()],
+        24,
+        80,
+    )
+    .unwrap();
+    for invalid in [
+        String::new(),
+        "bad\0input".into(),
+        "x".repeat(16 * 1024 + 1),
+    ] {
+        assert!(original.clone().with_private_input(invalid).is_err());
+    }
+    let request = original
+        .clone()
+        .with_private_input("private marker".into())
+        .unwrap();
+    assert!(decode_with_pinned_v2(&request).is_err());
+    assert!(!format!("{request:?}").contains("private marker"));
+    assert!(ManagedCreateAdvanceRequest::replace_current(request.clone()).is_err());
+    let mut frame = serde_json::to_value(&request).unwrap();
+    assert_eq!(frame["schemaVersion"], 7);
+    assert_eq!(frame["privateInput"], "private marker");
+    frame.as_object_mut().unwrap().remove("privateInput");
+    assert!(
+        serde_json::from_value::<ManagedCreateRequest>(frame)
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    let mut old = serde_json::to_value(&original).unwrap();
+    old["privateInput"] = "private marker".into();
+    assert!(
+        serde_json::from_value::<ManagedCreateRequest>(old)
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+}

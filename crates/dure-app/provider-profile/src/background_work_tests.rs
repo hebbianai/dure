@@ -1146,3 +1146,341 @@ fn beside_running_keeps_what_ended_since_the_earliest_running_item_started() {
     assert!(list.items.is_empty());
     assert!(list.ended.is_empty());
 }
+
+/// A `ScheduleWakeup` call and its result, as Claude Code (2.1.353) writes
+/// them: the result gives the time the wakeup is due, and no id.
+fn wakeup(session: &mut Session, at: u64, id: &str, prompt: &str, delay_secs: u64) -> u64 {
+    let due = at + delay_secs * 1000;
+    session
+        .tool_use(
+            at,
+            id,
+            "ScheduleWakeup",
+            json!({"delaySeconds":delay_secs,"reason":"Watch the deploy","prompt":prompt}),
+        )
+        .tool_result(
+            at + 10,
+            id,
+            json!({"scheduledFor":due,"clampedDelaySeconds":delay_secs,"wasClamped":false,"endsTurnWhenAlone":false}),
+        );
+    due
+}
+
+fn pending_wakeup(session: &Session, as_of: u64) -> Option<PendingWakeup> {
+    session.write();
+    read_claude_pending_wakeup_at(&session.file, as_of, &Limits::default())
+}
+
+fn due(prompt: &str, due_unix_ms: u64) -> Option<PendingWakeup> {
+    Some(PendingWakeup {
+        prompt: prompt.into(),
+        reason: Some("Watch the deploy".into()),
+        due_unix_ms,
+    })
+}
+
+/// Claude Code keeps one wakeup: a new one replaces it, and its fire, as a
+/// terminal session records it, ends it.
+#[test]
+fn the_wakeup_last_set_is_pending_until_it_fires() {
+    let mut s = Session::new();
+    let first = wakeup(&mut s, T0, "tu-wake-1", "Check the deploy", 900);
+    assert_eq!(
+        pending_wakeup(&s, T0 + 1_000),
+        due("Check the deploy", first)
+    );
+    let second = wakeup(&mut s, T0 + 5_000, "tu-wake-2", "Check it again", 60);
+    assert_eq!(
+        pending_wakeup(&s, T0 + 6_000),
+        due("Check it again", second)
+    );
+    // A fire of another prompt, or before its time, is not its own.
+    s.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(T0 + 20_000),"content":"Claude resumed as scheduled","taskId":"35ae81e6","prompt":"Check the deploy"}));
+    assert_eq!(
+        pending_wakeup(&s, T0 + 21_000),
+        due("Check it again", second)
+    );
+    s.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(second),"content":"Claude resumed as scheduled","taskId":"2537c9d4","prompt":"Check it again"}));
+    record(
+        &mut s,
+        second,
+        json!("Check it again"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(pending_wakeup(&s, second + 1_000), None);
+    // A wakeup is not a cron job: it never counts among them.
+    wakeup(&mut s, second + 2_000, "tu-wake-3", "Check the deploy", 900);
+    assert!(scheduled(&s, None, second + 3_000).is_empty());
+}
+
+/// An SDK session records the fire only as the wakeup's own prompt.
+#[test]
+fn a_wakeup_is_over_once_its_prompt_came_back() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 60);
+    record(
+        &mut s,
+        at - 1_000,
+        json!("Check the deploy"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(pending_wakeup(&s, at), None);
+}
+
+/// `stop: true` cancels the wakeup; a refused call leaves it.
+#[test]
+fn a_stopped_loop_has_no_wakeup_and_a_refused_call_changes_nothing() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 900);
+    s.tool_use(T0 + 1_000, "tu-refused", "ScheduleWakeup", json!({"delaySeconds":60,"prompt":"Other"}))
+        .push(json!({"type":"user","timestamp":iso(T0 + 1_010),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-refused","content":"`reason` is required","is_error":true}]},"toolUseResult":"Error: `reason` is required"}));
+    assert_eq!(pending_wakeup(&s, T0 + 2_000), due("Check the deploy", at));
+    s.tool_use(T0 + 3_000, "tu-stop", "ScheduleWakeup", json!({"stop":true}))
+        .tool_result(
+            T0 + 3_010,
+            "tu-stop",
+            json!({"scheduledFor":0,"clampedDelaySeconds":0,"wasClamped":false,"stopped":true,"cancelledWakeups":1}),
+        );
+    assert_eq!(pending_wakeup(&s, T0 + 4_000), None);
+}
+
+/// A compaction carries the wakeup beside the cron jobs, so one set before
+/// the part read is still known; Esc, which cancels it, writes a carry
+/// without it.
+#[test]
+fn a_carry_says_whether_a_wakeup_is_pending() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 900);
+    for i in 0..200 {
+        s.push(json!({"type":"assistant","timestamp":iso(T0 + 100 + i),"message":{"id":format!("f{i}"),"content":[{"type":"text","text":"padding ".repeat(20)}]}}));
+    }
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 1_000),"attachment":{"type":"session_cron_carry","tasks":[],
+        "wakeup":{"prompt":"Check the deploy","scheduledFor":at,"reason":"Watch the deploy"}}}));
+    s.write();
+    let limits = Limits {
+        main_bytes: 8 * 1024,
+        ..Limits::default()
+    };
+    assert_eq!(
+        read_claude_pending_wakeup_at(&s.file, T0 + 2_000, &limits),
+        due("Check the deploy", at)
+    );
+    assert!(scheduled(&s, None, T0 + 2_000).is_empty());
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 3_000),"attachment":{"type":"session_cron_carry","tasks":[]}}));
+    assert_eq!(pending_wakeup(&s, T0 + 4_000), None);
+}
+
+/// A live session fires a wakeup once its time comes, so one whose time had
+/// passed well before is not pending: a resume dropped it, which leaves no
+/// record. One due within the early-fire room still is.
+#[test]
+fn a_wakeup_long_past_its_time_is_not_pending() {
+    let mut s = Session::new();
+    let at = wakeup(&mut s, T0, "tu-wake", "Check the deploy", 600);
+    assert_eq!(
+        pending_wakeup(&s, at + EARLY_FIRE_ROOM_MS),
+        due("Check the deploy", at)
+    );
+    assert_eq!(pending_wakeup(&s, at + EARLY_FIRE_ROOM_MS + 1), None);
+}
+
+/// A cron job's fire, and the prompt a terminal session writes after it,
+/// are the job's own, even with the wakeup's prompt.
+#[test]
+fn a_cron_job_firing_with_the_wakeups_prompt_leaves_it() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-cron", "e5a8992b", "7 * * * *", true);
+    let at = wakeup(
+        &mut s,
+        T0 + 1_000,
+        "tu-wake",
+        "Check the deploy secret-prompt",
+        60,
+    );
+    fire(&mut s, at, "e5a8992b");
+    record(
+        &mut s,
+        at,
+        json!("Check the deploy secret-prompt"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(
+        pending_wakeup(&s, at + 1_000),
+        due("Check the deploy secret-prompt", at)
+    );
+    s.push(json!({"type":"system","subtype":"scheduled_task_fire","timestamp":iso(at + 2_000),"content":"Claude resumed as scheduled","taskId":"2537c9d4","prompt":"Check the deploy secret-prompt"}));
+    record(
+        &mut s,
+        at + 2_000,
+        json!("Check the deploy secret-prompt"),
+        json!({"isMeta":true}),
+    );
+    assert_eq!(pending_wakeup(&s, at + 3_000), None);
+}
+
+/// A prompt as Claude Code (2.1.353) records it, with what started its turn.
+fn prompt(session: &mut Session, at: u64, origin: Option<&str>, more: serde_json::Value) {
+    let mut record = json!({"type":"user","timestamp":iso(at),"message":{"role":"user","content":"Check the deploy"}});
+    if let Some(origin) = origin {
+        record["turnOrigin"] = origin.into();
+    }
+    for (field, value) in more.as_object().unwrap() {
+        record[field] = value.clone();
+    }
+    session.push(record);
+}
+
+fn only_scheduled(session: &Session, limits: &Limits) -> bool {
+    session.write();
+    only_scheduled_claude_turns_since_at(&session.file, T0, true, limits)
+}
+
+#[test]
+fn only_prompts_the_conversation_scheduled_leave_its_turns_scheduled() {
+    let limits = Limits::default();
+    let mut s = Session::new();
+    prompt(&mut s, T0 - 1_000, Some("human"), json!({}));
+    assert!(!only_scheduled(&s, &limits), "no turn came since");
+    prompt(
+        &mut s,
+        T0 + 1_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    s.tool_use(T0 + 2_000, "tu-1", "Bash", json!({"command":"true"}))
+        .tool_result(T0 + 3_000, "tu-1", json!({}));
+    // What the turn adds of its own, and the work it left running.
+    prompt(&mut s, T0 + 4_000, None, json!({"isMeta": true}));
+    prompt(&mut s, T0 + 5_000, None, json!({"isCompactSummary": true}));
+    prompt(&mut s, T0 + 6_000, Some("task_notification"), json!({}));
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 7_000),"attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"done"}}));
+    assert!(only_scheduled(&s, &limits));
+    let without_reports =
+        |s: &Session| only_scheduled_claude_turns_since_at(&s.file, T0, false, &limits);
+    assert!(!without_reports(&s), "a task reported back");
+    let mut scheduled_alone = Session::new();
+    prompt(
+        &mut scheduled_alone,
+        T0 + 1_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    scheduled_alone.write();
+    assert!(without_reports(&scheduled_alone));
+
+    let queued = json!({"type":"attachment","timestamp":iso(T0 + 8_000),"attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":"Stop"}});
+    let interrupted = json!({"type":"user","timestamp":iso(T0 + 8_000),"interruptedMessageId":"msg-1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}});
+    let own_continue = json!({"type":"user","timestamp":iso(T0 + 8_000),"turnOrigin":"system","isMeta":true,"message":{"role":"user","content":"Your usage limit has reset."}});
+    let typed = json!({"type":"user","timestamp":iso(T0 + 8_000),"turnOrigin":"human","message":{"role":"user","content":"Go on"}});
+    // An older Claude Code names no origin.
+    let unnamed = json!({"type":"user","timestamp":iso(T0 + 8_000),"message":{"role":"user","content":"Go on"}});
+    for other in [queued, interrupted, own_continue, typed, unnamed] {
+        let mut after = Session::new();
+        after.lines.clone_from(&s.lines);
+        after.push(other.clone());
+        // A scheduled turn after it changes nothing.
+        prompt(
+            &mut after,
+            T0 + 9_000,
+            Some("scheduled"),
+            json!({"isMeta": true}),
+        );
+        assert!(!only_scheduled(&after, &limits), "{other}");
+    }
+}
+
+/// An answer as Claude Code (2.1.353) records it, with why it stopped.
+fn answer(session: &mut Session, at: u64, stop_reason: &str, more: serde_json::Value) {
+    let mut record = json!({"type":"assistant","timestamp":iso(at),"message":{"role":"assistant","stop_reason":stop_reason,"content":[{"type":"text","text":"Done"}]}});
+    for (field, value) in more.as_object().unwrap() {
+        record[field] = value.clone();
+    }
+    session.push(record);
+}
+
+#[test]
+fn only_an_answer_that_ends_its_turn_finishes_one() {
+    let mut s = Session::new();
+    let finished_at = |s: &Session| {
+        s.write();
+        last_claude_turn_finished_at(&s.file)
+    };
+    prompt(&mut s, T0, Some("human"), json!({}));
+    assert_eq!(finished_at(&s), None);
+    answer(&mut s, T0 + 1_000, "end_turn", json!({}));
+    assert_eq!(finished_at(&s), Some(T0 + 1_000));
+
+    prompt(&mut s, T0 + 2_000, Some("scheduled"), json!({}));
+    answer(&mut s, T0 + 3_000, "tool_use", json!({}));
+    answer(&mut s, T0 + 4_000, "end_turn", json!({"isSidechain": true}));
+    // A usage limit refused the rest of the turn.
+    for stop_reason in ["stop_sequence", "end_turn"] {
+        answer(
+            &mut s,
+            T0 + 5_000,
+            stop_reason,
+            json!({"isApiErrorMessage": true, "error": "rate_limit"}),
+        );
+    }
+    assert_eq!(finished_at(&s), Some(T0 + 1_000));
+}
+
+#[test]
+fn a_part_of_the_file_that_was_skipped_may_hold_any_prompt() {
+    let mut s = Session::new();
+    prompt(&mut s, T0 + 1_000, Some("human"), json!({}));
+    prompt(
+        &mut s,
+        T0 + 2_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    prompt(
+        &mut s,
+        T0 + 3_000,
+        Some("scheduled"),
+        json!({"isMeta": true}),
+    );
+    let limits = Limits {
+        main_bytes: s.lines[1].len() as u64 * 2 + 10,
+        ..Limits::default()
+    };
+    assert!(!only_scheduled(&s, &limits));
+}
+
+/// A session that ended without being asked records no end: its last message
+/// is the last time its records show the conversation going on. What a later
+/// process wrote, and a record that is no message, don't count (#2954).
+#[test]
+fn the_last_message_before_a_time_is_the_newest_prompt_answer_or_result() {
+    let mut s = Session::new();
+    let last = |s: &Session, before: u64| {
+        s.write();
+        last_claude_message_before(&s.file, before)
+    };
+    assert_eq!(last_claude_message_before(&s.file, T0), None);
+    assert_eq!(last(&s, T0), None);
+    person(&mut s, T0, "start");
+    answer(&mut s, T0 + 1_000, "end_turn", json!({}));
+    s.push(json!({"type":"system","subtype":"turn_duration","timestamp":iso(T0 + 2_000)}));
+    assert_eq!(last(&s, T0 + 60_000), Some(T0 + 1_000));
+    s.tool_result(T0 + 3_000, "tool-1", json!({}));
+    assert_eq!(last(&s, T0 + 60_000), Some(T0 + 3_000));
+    // The process that came back writes from its start on.
+    person(&mut s, T0 + 60_000, "after the restore");
+    assert_eq!(last(&s, T0 + 60_000), Some(T0 + 3_000));
+    assert_eq!(last(&s, T0 + 60_001), Some(T0 + 60_000));
+    assert_eq!(last(&s, T0), None);
+    // A message without a time, and a line that is cut off, are passed over.
+    s.push(json!({"type":"user","message":{"role":"user","content":"no time"}}));
+    s.lines.push("{\"type\":\"user\",\"timestamp\":\"".into());
+    assert_eq!(last(&s, T0 + 120_000), Some(T0 + 60_000));
+    // More than the usual span of records that are no message follows the
+    // last one: the read goes as far back as the other readers do.
+    let filler = "x".repeat(1_500_000);
+    s.push(json!({"type":"system","subtype":"note","timestamp":iso(T0 + 61_000),"content":filler}));
+    assert_eq!(last(&s, T0 + 120_000), Some(T0 + 60_000));
+    // So does a last message that is itself larger than that span.
+    person(&mut s, T0 + 62_000, &"y".repeat(1_500_000));
+    assert_eq!(last(&s, T0 + 120_000), Some(T0 + 62_000));
+}

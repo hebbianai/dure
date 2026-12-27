@@ -35,6 +35,13 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        /// Since when it rests, for one that hibernated and that nothing has
+        /// woken (#3928).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resting_since_ms: Option<i64>,
+        /// The conversation the transition resumes, if it carries one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider_conversation_ref: Option<String>,
     },
     Stable {
         schema_version: u16,
@@ -79,12 +86,26 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         target_failure: Option<AgentRuntimeTargetFailureV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         deferred_target: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        /// Since when it rests, for one that hibernated and that nothing has
+        /// woken (#3928).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resting_since_ms: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider_conversation_ref: Option<String>,
+        /// The change the Agent keeps for its rest, or the one that ended
+        /// without applying (#3902). The backend's own change carries it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at_rest: Option<Box<AgentRuntimeAtRestProjectionV1>>,
     },
     Stable {
         schema_version: u16,
         projection_context:
             Box<crate::agent_runtime_projection_context::AgentRuntimeProjectionContextV1>,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
+        /// The change the Agent keeps for its rest, or the one that ended
+        /// without applying (#3902).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at_rest: Option<Box<AgentRuntimeAtRestProjectionV1>>,
     },
 }
 
@@ -99,14 +120,17 @@ pub(crate) async fn inspect(
         return Err("agent_runtime_inspect_request_invalid".into());
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    inspect_locked(state, body.agent_id).await
+    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    inspect_observed(state, body.agent_id, observed).await
 }
 
-async fn inspect_locked(
+async fn inspect_observed(
     state: &ServiceState,
     agent_id: AgentIdV1,
+    observed: crate::agent_runtime_projection::AgentRuntimeObservedV1,
 ) -> Result<AgentRuntimeInspectObservationV1, String> {
-    match crate::agent_runtime_projection::read_locked(state, &agent_id).await? {
+    let resting_since_ms = observed.resting_since_ms();
+    match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Unmanaged => {
             Ok(AgentRuntimeInspectObservationV1::Unmanaged {
                 schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
@@ -134,6 +158,7 @@ async fn inspect_locked(
         } => Ok(AgentRuntimeInspectObservationV1::Transitioning {
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             agent_id,
+            resting_since_ms,
             operation_id: transition.intent.operation_id,
             stage: transition.state,
             journal_revision: transition.journal_revision,
@@ -141,6 +166,11 @@ async fn inspect_locked(
             target_execution_profile: transition.intent.target_execution_profile,
             target_failure: transition.target_failure,
             deferred_target: transition.deferred_target,
+            provider_conversation_ref: transition
+                .intent
+                .provider_conversation_ref
+                .as_option()
+                .map(str::to_owned),
         }),
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
             selection,
@@ -160,14 +190,28 @@ pub(crate) async fn inspect_projection(
         return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    inspect_projection_locked(state, body.agent_id).await
+    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    project_inspection(
+        state,
+        inspect_observed(state, body.agent_id, observed).await?,
+    )
+    .await
 }
 
+/// The projection a change answers with once it ran, from a single read.
 pub(super) async fn inspect_projection_locked(
     state: &ServiceState,
     agent_id: AgentIdV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, String> {
-    match inspect_locked(state, agent_id).await? {
+    let observed = crate::agent_runtime_projection::read_locked(state, &agent_id).await?;
+    project_inspection(state, inspect_observed(state, agent_id, observed).await?).await
+}
+
+async fn project_inspection(
+    state: &ServiceState,
+    inspection: AgentRuntimeInspectObservationV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, String> {
+    match inspection {
         AgentRuntimeInspectObservationV1::Unmanaged {
             schema_version,
             agent_id,
@@ -205,12 +249,15 @@ pub(super) async fn inspect_projection_locked(
             target_execution_profile,
             target_failure,
             deferred_target,
+            resting_since_ms,
+            provider_conversation_ref,
         } => {
             let projection_context = Box::new(
                 crate::agent_runtime_projection_context::read_agent(state, &agent_id).await?,
             );
             Ok(AgentRuntimeProjectionInspectObservationV1::Transitioning {
                 schema_version,
+                at_rest: at_rest::projected(state, &agent_id).await?,
                 agent_id,
                 projection_context,
                 operation_id,
@@ -220,6 +267,8 @@ pub(super) async fn inspect_projection_locked(
                 target_execution_profile,
                 target_failure,
                 deferred_target,
+                resting_since_ms,
+                provider_conversation_ref,
             })
         }
         AgentRuntimeInspectObservationV1::Stable {
@@ -232,9 +281,11 @@ pub(super) async fn inspect_projection_locked(
                     state,
                     &receipt.agent_id,
                     &receipt.provider_id,
+                    &receipt.authority,
                 )
                 .await?,
             ),
+            at_rest: at_rest::projected(state, &receipt.agent_id).await?,
             receipt,
         }),
     }

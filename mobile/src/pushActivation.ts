@@ -5,7 +5,8 @@
  * (`agentSeatKey` on the computer), so opening it is a tap on that row: the
  * same row, through the same open path, as the list or a Needs you card.
  * Two computers can list an agent under the same key, so the row is the one
- * from the computer the alert came from.
+ * from the computer the alert came from. What a tap does with what is found
+ * here is `alertTaps.ts`.
  */
 
 import type {
@@ -15,6 +16,7 @@ import type {
 import { agentKey, heldAgentKey, type ListingInput, type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import type { Unsent } from "./personalKept";
 
 /** Rust `PushActivation`: the agent a tapped alert names. */
 export interface PushActivation {
@@ -24,6 +26,7 @@ export interface PushActivation {
 	 */
 	readonly hub: string;
 	readonly sessionId: string;
+	readonly openWork?: boolean;
 	/**
 	 * Allow once or Deny, pressed on the alert while approvals need Face ID:
 	 * the app opened so its approval sheet can ask.
@@ -34,6 +37,12 @@ export interface PushActivation {
 		readonly terminalEpoch: string;
 		/** What the alert said (`saidTheWhole`). */
 		readonly shown: string;
+	};
+	/** The conversation a message's alert is about, which the tap opens. */
+	readonly talk?: {
+		readonly conversation: string;
+		/** The answer typed on the alert that did not get there. */
+		readonly unsent?: Unsent;
 	};
 }
 
@@ -49,22 +58,43 @@ export interface AlertActions {
 	readonly more: string;
 	/** What the phone says when an answer from an alert did not land. */
 	readonly failed: string;
+	/** A turn failed, as distinct from an answer that could not be sent. */
+	readonly turnFailed: string;
 	/** A finished turn's reply action, its send button and placeholder. */
 	readonly reply: string;
 	readonly send: string;
 	readonly placeholder: string;
 	/** What the phone says when a reply from an alert did not land. */
 	readonly replyFailed: string;
+	/** The same for an answer to an agent's message. */
+	readonly answerFailed: string;
 	/** The line naming the server a relayed notice came from, `{server}`
 	 * where its name goes: the extension puts it in. */
 	readonly via: string;
+	readonly summaryOne: string;
+	readonly summaryMany: string;
+	readonly stoppedAgents: string;
+	/** The title of a message from a command on a server, `{server}` where
+	 * its name goes: the extension puts it in. */
+	readonly serverCommandTitle: string;
 }
 
-/** The alert actions under these settings, in the app's language. */
-export function alertActions(settings: {
+interface AlertSettings {
 	readonly approvalBiometric: boolean;
 	readonly alertDetails: boolean;
-}): AlertActions {
+}
+
+/** Refresh the native mirror when settings or language change. Older shells
+ * without this command keep their existing alert behavior. */
+export async function syncAlertActions(settings: AlertSettings, write: (actions: AlertActions) => Promise<void>): Promise<void> {
+	try {
+		await write(alertActions(settings));
+	} catch {
+		return;
+	}
+}
+
+function alertActions(settings: AlertSettings): AlertActions {
 	return {
 		ownerCheck: settings.approvalBiometric,
 		details: settings.alertDetails,
@@ -72,11 +102,17 @@ export function alertActions(settings: {
 		deny: t("home.needsYou.deny"),
 		more: t("notifications.push.approvalMore"),
 		failed: t("notifications.push.answer.failed"),
+		turnFailed: t("notifications.push.turnFailed"),
 		reply: t("home.needsYou.reply"),
 		send: t("chat.composer.send"),
 		placeholder: t("chat.composer.placeholder"),
 		replyFailed: t("notifications.push.reply.failed"),
+		answerFailed: t("notifications.push.message.failed"),
 		via: t("notifications.push.messageVia"),
+		summaryOne: t("notifications.push.summaryOne"),
+		summaryMany: t("notifications.push.summaryMany"),
+		stoppedAgents: t("notifications.push.stoppedAgents"),
+		serverCommandTitle: t("notifications.push.serverCommandTitle"),
 	};
 }
 
@@ -111,7 +147,7 @@ function alertedAgent(
 }
 
 /**
- * The Needs you card an alert's action answers: that agent, waiting on that
+ * The request an alert's action answers: that agent, waiting on that
  * very approval of that very process. None once it was answered or replaced,
  * so a late press never answers a newer request.
  */

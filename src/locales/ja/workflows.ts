@@ -16,7 +16,6 @@ export const workflows: Record<string, string> = {
 	"workflows.delegation.sessionGenerationMultiplePanes": "選択したセッション世代が複数のエージェントペインに接続されています。",
 	"workflows.delegation.selectedAgentNotDurableTarget": "選択した既存のエージェントは永続タスクの対象ではありません。",
 	"workflows.delegation.selectedAgentNotSinglePane": "選択した既存のエージェントを単一のペインとして特定できません。",
-	"workflows.delegation.completeRequestNotFound": "完了する委任リクエストが見つかりませんでした。",
 	"workflows.delegation.bindingGenerationInvalid": "委任バインディングの世代が正しくありません。",
 	"workflows.delegation.recoveryStoreUnavailable": "委任の復旧ストレージを使用できません。",
 	"workflows.delegation.receiptNoAttachableWorker": "委任レシートに接続可能なワーカーセッションがありません。",

@@ -12,9 +12,18 @@ export interface AgentChatDraftIdentity {
 	readonly interactionSessionId: string;
 }
 
+/** The Work message a draft edits, as its Agent was last to be given it. */
+export interface ChatDraftWorkMessage {
+	readonly clientMessageId: string;
+	readonly input: string;
+}
+
 export interface AgentChatDraft {
 	readonly text: string;
 	readonly attachments: DroppedFilePayload[];
+	/** The draft is this message, taken back from the queue: sending it
+	 * answers to the same Work conversation (`workMessageDraft`). */
+	readonly workMessage?: ChatDraftWorkMessage;
 }
 
 export interface PreparedAgentChatDraftTarget {

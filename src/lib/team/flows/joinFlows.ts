@@ -8,6 +8,7 @@
 // host sends. The rest of the flows' source composes this half with its own
 // (workspaces, members, hosting).
 import { readTeamError } from "@/lib/team/client/contract";
+import { moment } from "@/lib/team/client/wireReaders";
 import type {
 	TeamFlowsActions,
 	TeamInviteRole,
@@ -100,8 +101,6 @@ const record = (value: unknown): Doc | undefined =>
 		: undefined;
 const text = (value: unknown): value is string =>
 	typeof value === "string" && value.length > 0;
-const count = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const ROLES: readonly TeamInviteRole[] = ["member", "owner", "viewer"];
 const role = (value: unknown): TeamInviteRole | undefined =>
 	ROLES.find((each) => each === value);
@@ -122,7 +121,7 @@ function readInvite(value: unknown): TeamOpenInvite | undefined {
 		!text(doc.key) ||
 		!inviteRole ||
 		!conversations ||
-		!count(doc.expiresAtMs)
+		!moment(doc.expiresAtMs)
 	)
 		return undefined;
 	return {
@@ -145,7 +144,7 @@ function readWaiting(value: unknown): TeamWaitingJoin | undefined {
 		!text(doc.handle) ||
 		!joinRole ||
 		!stage ||
-		!count(doc.expiresAtMs)
+		!moment(doc.expiresAtMs)
 	)
 		return undefined;
 	const looksLike = each(doc.looksLike, (item) => {
@@ -221,7 +220,7 @@ function readPreview(value: unknown): { invite: TeamLinkPreview } | undefined {
 		!doc ||
 		!text(doc.organizationName) ||
 		!text(doc.inviterName) ||
-		!count(doc.expiresAtMs)
+		!moment(doc.expiresAtMs)
 	)
 		return undefined;
 	return {
@@ -341,7 +340,7 @@ export function createJoinFlows(
 				() => calls.invite(organization, draft.role, draft.conversations),
 				(value) => {
 					const doc = record(value);
-					return doc && text(doc.link) && count(doc.expiresAtMs)
+					return doc && text(doc.link) && moment(doc.expiresAtMs)
 						? { link: doc.link, expiresAtMs: doc.expiresAtMs }
 						: undefined;
 				},

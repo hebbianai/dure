@@ -8,27 +8,37 @@
 //! selection would otherwise run at the defaults instead of the settings the
 //! conversation last used. Both providers record those settings on each turn.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeTransitionIntentV1, AgentSpawnEffortSelectionV1,
-    AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentExecutionProfileV1, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, ProviderIdV1,
 };
+use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
-    ProviderSessionSettings, TranscriptRoots, read_session_settings_roots,
+    LimitMessage, ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
+    read_limit_message_roots, read_session_model_roots, read_session_settings_roots,
 };
 
-/// The selection a native successor launches with. An explicit target
-/// selection is installed as requested; an inherited one adopts the settings
-/// of the conversation's latest recorded turn, read from the history that the
-/// successor resumes in `provider_home`.
+use super::ServiceState;
+
+/// The selection a native successor launches with. A target selection with a
+/// model or effort of its own is installed as requested; one that inherits
+/// them, also where only the permission mode changes, adopts the settings of
+/// the conversation's latest recorded turn, read from the history that the
+/// successor resumes in `provider_home`: those written since Dure last
+/// relaunched it with a selection of its own, when `relaunched_at_ms` names
+/// that time ([`relaunched_at_ms`]).
 pub(super) async fn successor_launch_selection(
     intent: &AgentRuntimeTransitionIntentV1,
     provider_home: Option<PathBuf>,
+    relaunched_at_ms: Option<u64>,
 ) -> AgentRuntimeLaunchSelectionV1 {
     let inherited = intent.effective_launch_selection();
-    let (None, Some(conversation), Some(home)) = (
-        &intent.target_launch_selection,
+    let (true, Some(conversation), Some(home)) = (
+        intent.inherits_model_and_effort(),
         intent.provider_conversation_ref.as_option(),
         provider_home,
     ) else {
@@ -43,6 +53,7 @@ pub(super) async fn successor_launch_selection(
             &TranscriptRoots::in_state_directory(&home),
             &provider,
             &conversation,
+            relaunched_at_ms,
         )
     })
     .await
@@ -52,20 +63,107 @@ pub(super) async fn successor_launch_selection(
     carry_session_settings(&intent.source.provider_id, inherited, observed)
 }
 
+/// Starts a Claude conversation that has no transcript under its own ID.
+/// Claude names a conversation at its start and writes it with the first
+/// message. Ended before that, or once Claude has deleted the old transcript,
+/// `--resume` finds nothing and exits, every time (#4047). Claude refuses
+/// `--session-id` for a conversation it does find, so a file missed here can't
+/// be replaced. The new session is told when its messages are gone
+/// ([`super::successor_prompt`]).
+pub(super) async fn start_unwritten_conversation(
+    transition: &AgentRuntimeTransitionRecordV1,
+    provider_home: Option<PathBuf>,
+    arguments: &mut [String],
+) {
+    let Some(flag) = transition
+        .intent
+        .provider_conversation_ref
+        .as_option()
+        .and_then(|conversation| {
+            arguments
+                .windows(2)
+                .position(|pair| pair[0] == "--resume" && pair[1] == conversation)
+        })
+    else {
+        return;
+    };
+    // The journal's last step before the start is the source's stop, or a
+    // later wake. A later try of the same start may find what its first try
+    // wrote, and must launch the same command: Hmux takes another one for a
+    // new session.
+    if unwritten_before(&transition.intent, provider_home, transition.updated_at_ms).await {
+        tracing::info!(
+            agent_id = %transition.intent.source.agent_id,
+            "a Claude conversation without a transcript starts under its own ID"
+        );
+        arguments[flag] = "--session-id".to_owned();
+    }
+}
+
+/// Whether `intent` starts a Claude conversation of which nothing written
+/// before `at_ms` is left. A move to another account never does: there, a
+/// missing file means the conversation didn't come along.
+pub(super) async fn unwritten_before(
+    intent: &AgentRuntimeTransitionIntentV1,
+    provider_home: Option<PathBuf>,
+    at_ms: i64,
+) -> bool {
+    let (Some(conversation), Some(provider_home)) =
+        (intent.provider_conversation_ref.as_option(), provider_home)
+    else {
+        return false;
+    };
+    if intent.source.provider_id.as_str() != "claude" || intent.moves_account() {
+        return false;
+    }
+    let conversation = conversation.to_owned();
+    tokio::task::spawn_blocking(move || no_transcript_before(&provider_home, &conversation, at_ms))
+        .await
+        .unwrap_or(false)
+}
+
+fn no_transcript_before(provider_home: &Path, conversation: &str, at_ms: i64) -> bool {
+    if [provider_home, &provider_home.join("projects")]
+        .into_iter()
+        .any(unreadable)
+    {
+        return false;
+    }
+    // Any account's copy counts, not only this one's.
+    let own = TranscriptLocations {
+        roots: TranscriptRoots::in_state_directory(provider_home),
+        home: None,
+    };
+    [own, TranscriptLocations::from_environment()]
+        .iter()
+        .filter_map(|locations| locations.file("claude", conversation).ok())
+        .all(|path| first_record_at_ms(&path).is_some_and(|at| at >= at_ms))
+}
+
+/// Whether `folder` is there but can't be listed, as one that isn't permitted
+/// or a link to nowhere, such as a disk that isn't mounted.
+fn unreadable(folder: &Path) -> bool {
+    let missing = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    std::fs::read_dir(folder).is_err_and(|error| {
+        !(missing(error) && std::fs::symlink_metadata(folder).is_err_and(missing))
+    })
+}
+
+fn first_record_at_ms(path: &std::path::Path) -> Option<i64> {
+    bounded_prefix(path, 256 * 1024)?.lines().find_map(|line| {
+        let record: serde_json::Value = serde_json::from_str(line).ok()?;
+        let at = chrono::DateTime::parse_from_rfc3339(record.get("timestamp")?.as_str()?).ok()?;
+        Some(at.timestamp_millis())
+    })
+}
+
 fn carry_session_settings(
     provider_id: &ProviderIdV1,
     inherited: AgentRuntimeLaunchSelectionV1,
     observed: ProviderSessionSettings,
 ) -> AgentRuntimeLaunchSelectionV1 {
-    let model = observed
-        .model
-        .as_deref()
-        .and_then(|model| AgentSpawnModelSelectionV1::parse(model).ok())
-        .or(inherited.model);
-    let observed_effort = observed
-        .effort
-        .as_deref()
-        .and_then(|effort| AgentSpawnEffortSelectionV1::parse(effort).ok());
+    let (observed_model, observed_effort) = recorded_selection(&observed);
+    let model = observed_model.or(inherited.model);
     // A selection that already runs at the recorded level, such as Claude's
     // `ultracode` at `xhigh`, is kept with what it adds beyond that level.
     let effort = match (inherited.effort, observed_effort) {
@@ -84,6 +182,121 @@ fn carry_session_settings(
     }
 }
 
+/// When Dure last relaunched the conversation with a selection of its own,
+/// the person's pick or the one it moved back to (#2662): the change that
+/// made `source`, or the latest before it, back through the changes that
+/// carried their model and effort over from the records, as one that
+/// changes only the permission mode does. The conversation runs that
+/// selection since, whatever its records from before say. `None` where no
+/// change did, or where the walk reaches an operation the journal doesn't
+/// hold, such as a rehost. Each step goes one revision back, so it ends.
+pub(super) async fn relaunched_at_ms(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+) -> Option<u64> {
+    let mut selection = source.clone();
+    loop {
+        let operation = selection.selected_by_operation_id.as_ref()?;
+        let change = state
+            .store
+            .agent_runtime_transition(operation)
+            .await
+            .ok()
+            .flatten()?;
+        if !change.intent.inherits_model_and_effort() {
+            return u64::try_from(selection.updated_at_ms).ok();
+        }
+        if change.intent.source.revision >= selection.revision {
+            return None;
+        }
+        selection = change.intent.source;
+    }
+}
+
+/// The folder in which the provider keeps the state of this account.
+pub(super) async fn provider_home(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    execution_profile: &AgentExecutionProfileV1,
+) -> Option<PathBuf> {
+    let resolved = state
+        .credential_profiles
+        .resolve_bound(provider_id, execution_profile)
+        .await
+        .ok()?;
+    crate::provider_credential_profile::provider_state_directory(provider_id, resolved.as_ref())
+}
+
+/// The model `conversation` runs on `source`'s account (#2662): the one
+/// Claude's limit message since its latest turn names, as that turn ran out
+/// of its window (it counts only through a window the account reports for
+/// that name, so another name leaves the model unknown), else that turn's,
+/// which an inheriting successor launches with too, or else the selection's.
+/// Only records since Dure last relaunched it with a selection of its own
+/// count ([`relaunched_at_ms`]). `None` where none names one, and after a
+/// `/model` since, until the next turn records the change: the successor
+/// still launches with the earlier turn's model then, but a limit can't be
+/// judged by a model the person has just moved off.
+pub(super) async fn running_model(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> Option<String> {
+    let selected = source.model.as_ref().map(|model| model.as_str().to_owned());
+    let Some(conversation) = conversation else {
+        return selected;
+    };
+    match recorded_since_relaunch(state, source, conversation, read_session_model_roots).await {
+        Some(SessionModel::Recorded(model))
+            if AgentSpawnModelSelectionV1::parse(&model).is_ok() =>
+        {
+            Some(model)
+        }
+        Some(SessionModel::LimitHit(model)) => Some(model),
+        Some(SessionModel::ChangedSince) => None,
+        _ => selected,
+    }
+}
+
+/// Claude's message that a usage limit stopped `conversation`'s latest turn
+/// on `source`'s account, where nothing ran since, by the records since Dure
+/// last relaunched it, as [`running_model`] reads them (#2662).
+pub(crate) async fn limit_message(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<LimitMessage> {
+    recorded_since_relaunch(state, source, conversation, read_limit_message_roots)
+        .await
+        .flatten()
+}
+
+/// What `read` finds in `conversation`'s records on `source`'s account,
+/// counting only those since Dure last relaunched it ([`relaunched_at_ms`]).
+/// `None` where they cannot be read.
+async fn recorded_since_relaunch<T: Send + 'static>(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+    read: fn(&TranscriptRoots, &str, &str, Option<u64>) -> Result<T, String>,
+) -> Option<T> {
+    let home = provider_home(state, &source.provider_id, &source.execution_profile).await?;
+    let relaunched_at_ms = relaunched_at_ms(state, source).await;
+    let provider = source.provider_id.as_str().to_owned();
+    let conversation = conversation.to_owned();
+    tokio::task::spawn_blocking(move || {
+        read(
+            &TranscriptRoots::in_state_directory(&home),
+            &provider,
+            &conversation,
+            relaunched_at_ms,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,8 +304,8 @@ mod tests {
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
         AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
         AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-        AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, OperationIdV1,
-        ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
+        AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentSpawnEffortSelectionV1,
+        OperationIdV1, ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
     };
 
     const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000287";
@@ -169,6 +382,8 @@ mod tests {
             workspace_move: None,
             requested_at_ms: 2,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         };
         intent.validate().unwrap();
         intent
@@ -196,10 +411,140 @@ mod tests {
         for launched in [selection(None, None), selection(Some("opus"), Some("high"))] {
             let intent = account_switch("claude", launched);
             assert_eq!(
-                successor_launch_selection(&intent, Some(home.path().into())).await,
+                successor_launch_selection(&intent, Some(home.path().into()), None).await,
                 selection(Some("claude-sonnet-5-5"), Some("low"))
             );
         }
+    }
+
+    /// Turns from before Dure relaunched the conversation with a selection of
+    /// its own ran another one: a switch after launches with that selection,
+    /// and with a turn's settings again once one is written since (#2662).
+    #[tokio::test]
+    async fn account_switch_after_a_relaunch_skips_the_turns_before_it() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects/project");
+        std::fs::create_dir_all(&project).unwrap();
+        let at = "2026-12-26T07:00:00.000Z";
+        std::fs::write(
+            project.join(format!("{CONVERSATION}.jsonl")),
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "assistant", "timestamp": at,
+                    "requestedModel": "claude-sonnet-5-5", "effort": "low",
+                    "message": {"model": "claude-sonnet-5-5", "content": "ok"}})
+            ),
+        )
+        .unwrap();
+        let turn_ms = u64::try_from(
+            chrono::DateTime::parse_from_rfc3339(at)
+                .unwrap()
+                .timestamp_millis(),
+        )
+        .unwrap();
+        let intent = account_switch("claude", selection(Some("opus"), Some("high")));
+        let launch = |relaunched_at_ms| {
+            successor_launch_selection(&intent, Some(home.path().into()), Some(relaunched_at_ms))
+        };
+        assert_eq!(
+            launch(turn_ms + 1).await,
+            selection(Some("opus"), Some("high"))
+        );
+        assert_eq!(
+            launch(turn_ms).await,
+            selection(Some("claude-sonnet-5-5"), Some("low"))
+        );
+    }
+
+    #[tokio::test]
+    async fn another_permission_mode_keeps_an_in_session_model_and_effort_change() {
+        let home = tempfile::tempdir().unwrap();
+        write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
+        let launched = selection(Some("opus"), Some("high"));
+        let mut intent = account_switch("claude", launched.clone());
+        intent.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let mut asked = |model, permission_mode| {
+            intent.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+                permission_mode: Some(permission_mode),
+                ..selection(model, Some("high"))
+            });
+            intent.clone()
+        };
+        let mode = ProviderPermissionModeV1::AutoEdit;
+        let changed = asked(Some("opus"), mode.clone());
+        assert_eq!(
+            successor_launch_selection(&changed, Some(home.path().into()), None).await,
+            AgentRuntimeLaunchSelectionV1 {
+                permission_mode: Some(mode.clone()),
+                ..selection(Some("claude-sonnet-5-5"), Some("low"))
+            }
+        );
+        // A model picked with it is the one that starts.
+        let picked = asked(Some("haiku"), mode);
+        assert_eq!(
+            successor_launch_selection(&picked, Some(home.path().into()), None).await,
+            picked.effective_launch_selection()
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_claude_conversation_never_written_starts_under_its_own_id() {
+        let home = tempfile::tempdir().unwrap();
+        let mut same_account = account_switch("claude", selection(None, None));
+        same_account.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let mut codex = account_switch("codex", selection(None, None));
+        codex.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let moved = account_switch("claude", selection(None, None));
+        let mut stopped_at_ms = 4;
+        let flag = async |intent: &AgentRuntimeTransitionIntentV1, stopped_at_ms: i64| {
+            let mut transition = AgentRuntimeTransitionRecordV1::admitted(account_switch(
+                "claude",
+                selection(None, None),
+            ))
+            .unwrap();
+            transition.intent = intent.clone();
+            transition.updated_at_ms = stopped_at_ms;
+            let mut arguments = ["--settings", "{}", "--resume", CONVERSATION].map(str::to_owned);
+            start_unwritten_conversation(&transition, Some(home.path().into()), &mut arguments)
+                .await;
+            assert_eq!(arguments[3], CONVERSATION);
+            arguments[2].clone()
+        };
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--session-id");
+        assert_eq!(flag(&moved, stopped_at_ms).await, "--resume");
+        assert_eq!(flag(&codex, stopped_at_ms).await, "--resume");
+        write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--resume");
+        // What the first try of this start wrote changes nothing for its next
+        // try. What came before the source stopped, though after the start
+        // was asked for, is the conversation.
+        std::fs::write(
+            home.path()
+                .join(format!("projects/project/{CONVERSATION}.jsonl")),
+            "{\"type\":\"mode\"}\n{\"timestamp\":\"1970-01-01T00:00:00.005Z\"}\n",
+        )
+        .unwrap();
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--session-id");
+        stopped_at_ms = 6;
+        assert_eq!(flag(&same_account, stopped_at_ms).await, "--resume");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_projects_folder_that_cannot_be_read_never_reads_as_empty() {
+        use std::os::unix::fs::symlink;
+        let mut intent = account_switch("claude", selection(None, None));
+        intent.target_execution_profile = AgentExecutionProfileV1::ProviderDefault;
+        let root = tempfile::tempdir().unwrap();
+        let unwritten =
+            async |home: &str| unwritten_before(&intent, Some(root.path().join(home)), 4).await;
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        assert!(unwritten("home").await);
+        assert!(unwritten("not-made-yet").await);
+        symlink(root.path().join("gone"), root.path().join("home/projects")).unwrap();
+        assert!(!unwritten("home").await);
+        symlink(root.path().join("gone"), root.path().join("linked-home")).unwrap();
+        assert!(!unwritten("linked-home").await);
     }
 
     #[tokio::test]
@@ -207,19 +552,19 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut intent = account_switch("claude", selection(Some("opus"), Some("high")));
         assert_eq!(
-            successor_launch_selection(&intent, Some(home.path().into())).await,
+            successor_launch_selection(&intent, Some(home.path().into()), None).await,
             selection(Some("opus"), Some("high"))
         );
         write_claude_turn(home.path(), "claude-sonnet-5-5", "low");
         intent.target_launch_selection = Some(selection(None, Some("medium")));
         assert_eq!(
-            successor_launch_selection(&intent, Some(home.path().into())).await,
+            successor_launch_selection(&intent, Some(home.path().into()), None).await,
             selection(None, Some("medium"))
         );
         // A provider whose turns record no settings keeps its selection.
         let other = account_switch("kimi", selection(Some("kimi-k2"), None));
         assert_eq!(
-            successor_launch_selection(&other, Some(home.path().into())).await,
+            successor_launch_selection(&other, Some(home.path().into()), None).await,
             selection(Some("kimi-k2"), None)
         );
     }

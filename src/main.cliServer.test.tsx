@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	createRoot: vi.fn(() => ({ render: vi.fn() })),
 	startCliServer: vi.fn(() => Promise.resolve(vi.fn())),
+	installAppRestartParticipant: vi.fn(() => Promise.resolve(vi.fn())),
+	startSpaceWindowActions: vi.fn(() => Promise.resolve(vi.fn())),
 }));
 
 vi.mock("@/lib/platform/reactDomClient", () => ({
@@ -30,14 +32,29 @@ vi.mock("./qa", () => ({ installQa: vi.fn() }));
 vi.mock("./qa/hmuxWindowFocusRoots", () => ({
 	HmuxWindowFocusQaRoot: () => null,
 }));
-vi.mock("./qa/designModeProbe", () => ({
-	maybeRunDesignModeProbe: vi.fn(),
+vi.mock("./qa/qaProbeRegistry", () => ({
+	dispatchQaUrlProbes: vi.fn(),
+}));
+vi.mock("./qa/noticeShowcase", () => ({
+	installNoticeShowcase: vi.fn(),
 }));
 vi.mock("@/lib/cli/cliServer", () => ({
 	startCliServer: mocks.startCliServer,
 }));
 vi.mock("@/lib/team/teamWindowServices", () => ({
 	attachTeamWindowServices: vi.fn(() => () => {}),
+}));
+vi.mock("./components/quickMessage/QuickMessageRoot", () => ({
+	QuickMessageRoot: () => null,
+}));
+vi.mock("@/lib/workspace/window/appRestart", () => ({
+	installAppRestartParticipant: mocks.installAppRestartParticipant,
+}));
+vi.mock("@/lib/workspace/window/spaceWindowActions", () => ({
+	startSpaceWindowActions: mocks.startSpaceWindowActions,
+}));
+vi.mock("./components/workspace/PopoutWindow", () => ({
+	PopoutWindowRoot: () => null,
 }));
 
 describe("WebView entry services", () => {
@@ -46,6 +63,11 @@ describe("WebView entry services", () => {
 		vi.clearAllMocks();
 		document.body.innerHTML = '<div id="root"></div>';
 	});
+
+	// The entry starts its lazy imports and does not wait for them. One still
+	// loading when this file ends fails the whole run with an error no test
+	// owns (#3900), so each test waits until they have all loaded.
+	afterEach(() => vi.dynamicImportSettled());
 
 	it.each([
 		["the normal app", "/"],
@@ -56,5 +78,32 @@ describe("WebView entry services", () => {
 		await import("./main");
 
 		expect(mocks.startCliServer).toHaveBeenCalledOnce();
+		expect(mocks.startSpaceWindowActions).not.toHaveBeenCalled();
+	});
+
+	it("listens for what other windows ask only in the window of a Space that is in its own window", async () => {
+		window.history.replaceState(null, "", "/?popout=held");
+
+		await import("./main");
+
+		expect(mocks.startSpaceWindowActions).toHaveBeenCalledExactlyOnceWith("held");
+		expect(mocks.startCliServer).toHaveBeenCalledOnce();
+	});
+
+	it("starts none of a full window's services in the quick message box", async () => {
+		window.history.replaceState(null, "", "/?quickMessage=1");
+		const { removeRetiredInteractionInboxProjection } = await import("@/lib/persistence/persistStorage");
+		const { installWindowPerformanceReporter } = await import(
+			"@/lib/workspace/performance/windowPerformanceReporter"
+		);
+		const { installQa } = await import("./qa");
+
+		await import("./main");
+
+		expect(mocks.startCliServer).not.toHaveBeenCalled();
+		expect(mocks.installAppRestartParticipant).not.toHaveBeenCalled();
+		expect(removeRetiredInteractionInboxProjection).not.toHaveBeenCalled();
+		expect(installWindowPerformanceReporter).not.toHaveBeenCalled();
+		expect(installQa).not.toHaveBeenCalled();
 	});
 });

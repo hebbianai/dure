@@ -1,4 +1,4 @@
-//! 폰이 붙는 TLS 리스너.
+//! The TLS steps of a phone's connection, which the relay carries.
 //!
 //! HTTP 가 아니다. 붙은 뒤에는 길이 접두 프레임이 흐르고, 그건 이 저장소가
 //! 이미 어디서나 쓰는 형식이다 — 터미널은 스트림이고, 요청/응답으로 감싸면
@@ -31,7 +31,7 @@ use super::identity::{self, DeviceToken, HubCertificate};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubRequest};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::Arc;
 
 // 오가는 문서의 모양과 그 상한은 `dure-hub-protocol` 이 소유한다. 폰이 같은
@@ -173,14 +173,14 @@ pub fn write_ack<S: Write>(stream: &mut S, device: &DeviceToken) -> std::io::Res
     stream.flush()
 }
 
+pub use rustls::ServerConfig;
+
 /// rustls 서버 설정. 이 기계의 인증서를 내민다.
 ///
 /// 클라이언트 인증서를 요구하지 않는다. 기기 증명은 TLS 안에서 토큰으로 하고,
 /// 그편이 폰에 인증서를 발급하고 갱신하는 것보다 단순하다 — TLS 는 여기서
 /// **기계의 신원과 도청 방지**를 맡고, 누가 붙었는지는 토큰이 맡는다.
-pub fn server_config(
-    certificate: &HubCertificate,
-) -> Result<Arc<rustls::ServerConfig>, rustls::Error> {
+pub fn server_config(certificate: &HubCertificate) -> Result<Arc<ServerConfig>, rustls::Error> {
     let chain = vec![rustls::pki_types::CertificateDer::from(
         certificate.der.clone(),
     )];
@@ -190,22 +190,15 @@ pub fn server_config(
     // The provider is named rather than taken from the process: a host decides
     // its other TLS clients' provider for itself, and this config must not
     // depend on that choice, or on two providers being compiled into it.
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(chain, key)?;
+    let config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)?;
+    // Even a resumed connection must finish TLS before a phone may write.
+    // In particular a give must never be accepted as replayable early data.
+    assert_eq!(config.max_early_data_size, 0);
     Ok(Arc::new(config))
-}
-
-/// 리스너를 연다. 어느 주소에 붙일지는 호출부가 정한다.
-///
-/// `127.0.0.1` 이 아니라 고른 인터페이스에 붙는 것이 이 리스너의 존재 이유다 —
-/// 폰이 다른 기계에서 온다. 어떤 주소를 광고할지는 이미 화면이 고르고 있다
-/// (`mobile_pairing::network_choices`).
-pub fn bind(address: &str, port: u16) -> std::io::Result<TcpListener> {
-    TcpListener::bind((address, port))
 }
 
 /// One phone's connection, from this hub's side, once TLS wraps it.
@@ -343,7 +336,7 @@ mod tests {
 
         assert_eq!(
             read_hello(&mut pipe, &devices).unwrap_err(),
-            HandshakeError::Malformed("본문을 다 읽지 못했습니다")
+            HandshakeError::Malformed("The document did not arrive whole")
         );
     }
 

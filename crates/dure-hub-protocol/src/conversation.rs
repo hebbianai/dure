@@ -91,6 +91,7 @@
 
 use crate::agent_chat::AgentChatNoticeRemote;
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -464,6 +465,12 @@ pub enum ConversationRefusal {
     /// The desktop could not reach the session or answer at all (the session
     /// exited, for example).
     Unavailable,
+    /// This phone has attached as many prompt pictures as this computer takes
+    /// for now; nothing was read or saved. Ask again later.
+    RateLimited,
+    /// The person has not allowed this phone to answer for them yet, which they
+    /// do in the app on the computer; nothing was written.
+    PhoneNotAllowed,
     #[serde(other)]
     Unknown,
 }
@@ -822,6 +829,12 @@ pub struct HubAgentPromptResult {
     /// A sentence for a person. The screen branches on `state` and `code`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// With `rate_limited`: how long until this phone may send a prompt with
+    /// pictures again. A wait and not a moment, so the two clocks need not
+    /// agree. Absent otherwise and from older desktops; an older phone
+    /// ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 impl HubAgentPromptResult {
@@ -834,6 +847,16 @@ impl HubAgentPromptResult {
             terminal_epoch: Some(terminal_epoch.into()),
             code: None,
             detail: None,
+            retry_after_ms: None,
+        }
+    }
+
+    /// Refused as `rate_limited`, until `wait` from now.
+    #[must_use]
+    pub fn rate_limited(wait: std::time::Duration, detail: impl Into<String>) -> Self {
+        Self {
+            retry_after_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            ..Self::refused(ConversationRefusal::RateLimited, detail)
         }
     }
 
@@ -846,6 +869,7 @@ impl HubAgentPromptResult {
             terminal_epoch: None,
             code: Some(code),
             detail: Some(detail.into()),
+            retry_after_ms: None,
         }
     }
 
@@ -858,6 +882,7 @@ impl HubAgentPromptResult {
             terminal_epoch: None,
             code: None,
             detail: Some(detail.into()),
+            retry_after_ms: None,
         }
     }
 }
@@ -1177,9 +1202,7 @@ pub fn encode_image(result: &HubConversationImageResult) -> Result<Vec<u8>, Fram
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_image<R: Read>(
-    reader: &mut R,
-) -> Result<HubConversationImageResult, ConversationError> {
+pub fn read_image<R: Read>(reader: &mut R) -> Result<HubConversationImageResult, DocumentError> {
     read_versioned(reader, MAX_IMAGE_RESULT_BYTES)
 }
 
@@ -1189,7 +1212,7 @@ pub fn read_image<R: Read>(
 /// When the frame is broken, the version differs or the document is unreadable.
 pub fn read_transcript<R: Read>(
     reader: &mut R,
-) -> Result<HubConversationTranscriptResult, ConversationError> {
+) -> Result<HubConversationTranscriptResult, DocumentError> {
     read_versioned(reader, MAX_TRANSCRIPT_BYTES)
 }
 
@@ -1197,7 +1220,7 @@ pub fn read_transcript<R: Read>(
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, ConversationError> {
+pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, DocumentError> {
     read_versioned(reader, MAX_PROMPT_RESULT_BYTES)
 }
 
@@ -1207,75 +1230,23 @@ pub fn read_prompt<R: Read>(reader: &mut R) -> Result<HubAgentPromptResult, Conv
 /// When the frame is broken, the version differs or the document is unreadable.
 pub fn read_watch_event<R: Read>(
     reader: &mut R,
-) -> Result<HubConversationWatchEvent, ConversationError> {
+) -> Result<HubConversationWatchEvent, DocumentError> {
     read_versioned(reader, MAX_WATCH_EVENT_BYTES)
 }
 
 pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
     reader: &mut R,
     limit: usize,
-) -> Result<T, ConversationError> {
-    read_versioned_as(
-        reader,
-        limit,
-        "hub_conversation_version",
-        HUB_CONVERSATION_VERSION,
-        "Could not read the conversation answer",
-    )
+) -> Result<T, DocumentError> {
+    DOCUMENT.read(reader, limit)
 }
 
-/// Read one answer document whose version sits in `version_field`. Another
-/// version is refused by name, before the strict read, so a document from
-/// another version says "update one side" rather than "malformed".
-pub(crate) fn read_versioned_as<T: serde::de::DeserializeOwned, R: Read>(
-    reader: &mut R,
-    limit: usize,
-    version_field: &str,
-    expected: u16,
-    unreadable: &'static str,
-) -> Result<T, ConversationError> {
-    let payload = frame::read_bytes(reader, limit)?;
-    let probe: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&payload)
-        .map_err(|_| ConversationError::Frame(FrameError::Malformed(unreadable)))?;
-    let found = probe
-        .get(version_field)
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|version| u16::try_from(version).ok())
-        .ok_or(ConversationError::Frame(FrameError::Malformed(
-            "Missing version",
-        )))?;
-    if found != expected {
-        return Err(ConversationError::UnsupportedVersion { found });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| ConversationError::Frame(FrameError::Malformed(unreadable)))
-}
-
-#[derive(Debug)]
-pub enum ConversationError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for ConversationError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for ConversationError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "This computer speaks conversation answer version {found}. Update one side"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ConversationError {}
+const DOCUMENT: Document = Document {
+    name: "conversation answer",
+    field: "hub_conversation_version",
+    version: HUB_CONVERSATION_VERSION,
+    unreadable: "Could not read the conversation answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -1711,6 +1682,117 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limited_prompt_round_trips_and_unknown_codes_stay_readable() {
+        let limited = HubAgentPromptResult::rate_limited(
+            std::time::Duration::from_secs(10),
+            "Try again in 10 seconds",
+        );
+        let wire = serde_json::to_value(&limited).expect("to value");
+        assert_eq!(wire["code"], "rate_limited");
+        assert_eq!(wire["retry_after_ms"], 10_000);
+        let framed = encode_prompt(&limited).expect("encode");
+        assert_eq!(read_prompt(&mut framed.as_slice()).expect("read"), limited);
+
+        // An older phone reads a refusal code it does not know as `Unknown`.
+        let future = serde_json::json!({
+            "hub_conversation_version": HUB_CONVERSATION_VERSION,
+            "state": "refused",
+            "code": "a_later_code",
+            "detail": "Try later",
+        });
+        let framed = frame::encode(&future, MAX_PROMPT_RESULT_BYTES).expect("encode");
+        let read = read_prompt(&mut framed.as_slice()).expect("read");
+        assert_eq!(read.code, Some(ConversationRefusal::Unknown));
+    }
+
+    /// `testdata/phone-hub-parity-v1.json`: the new facts of #2323, #2170 and
+    /// #2340 as a computer sends them, and the same answers from a computer
+    /// that predates them, which leaves all of them out.
+    #[test]
+    fn the_shared_parity_sample_reads_both_ways() {
+        use crate::agent_chat::HubAgentChatTimelineResult;
+        use crate::catalog::HubCatalog;
+
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/phone-hub-parity-v1.json")).unwrap();
+        let read = |side: &str| {
+            let of = |name: &str| sample[side][name].clone();
+            let prompt: HubAgentPromptResult = serde_json::from_value(of("prompt")).unwrap();
+            let catalog: HubCatalog = serde_json::from_value(of("catalog")).unwrap();
+            let timeline: HubAgentChatTimelineResult =
+                serde_json::from_value(of("timeline")).unwrap();
+            // What this build sends is the sample itself.
+            assert_eq!(serde_json::to_value(&prompt).unwrap(), of("prompt"));
+            assert_eq!(serde_json::to_value(&timeline).unwrap(), of("timeline"));
+            let limit = catalog.sessions[0]
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.limit_resets_at_ms);
+            let notices: Vec<bool> = timeline
+                .timeline
+                .unwrap()
+                .queued
+                .iter()
+                .map(|queued| queued.notice.is_some())
+                .collect();
+            (prompt.code, prompt.retry_after_ms, limit, notices)
+        };
+        assert_eq!(
+            read("current"),
+            (
+                Some(ConversationRefusal::RateLimited),
+                Some(10_000),
+                Some(1_700_000_900_000),
+                vec![false, true]
+            )
+        );
+        assert_eq!(
+            read("older"),
+            (
+                Some(ConversationRefusal::Unavailable),
+                None,
+                None,
+                vec![false, false]
+            )
+        );
+    }
+
+    /// Only `rate_limited` says how long to wait: every other answer leaves
+    /// the field out, as an older desktop does for all of them.
+    #[test]
+    fn only_a_rate_limited_prompt_carries_a_wait() {
+        use ConversationRefusal::*;
+        let mut answers = vec![
+            HubAgentPromptResult::written("terminal-1", "7"),
+            HubAgentPromptResult::unknown("The answer was lost"),
+        ];
+        for code in [
+            SessionNotFound,
+            RemoteUnsupported,
+            UnsupportedRuntime,
+            ConversationUnknown,
+            TranscriptUnavailable,
+            NotIdle,
+            AttentionPending,
+            IdentityChanged,
+            InputDraftPending,
+            InvalidRequest,
+            AttentionChanged,
+            ProbeTimeout,
+            Unavailable,
+            Unknown,
+        ] {
+            answers.push(HubAgentPromptResult::refused(code, "Not now"));
+        }
+        for answer in answers {
+            let wire = serde_json::to_value(&answer).expect("to value");
+            assert!(wire.get("retry_after_ms").is_none(), "{wire}");
+            let older: HubAgentPromptResult = serde_json::from_value(wire).expect("reads older");
+            assert_eq!(older.retry_after_ms, None);
+        }
+    }
+
+    #[test]
     fn a_prompt_is_checked_with_the_limit_named() {
         assert_eq!(
             normalize_agent_prompt("Run the tests\n\tthen report"),
@@ -1949,7 +2031,7 @@ mod tests {
         .expect("encode");
         assert!(matches!(
             read_prompt(&mut unversioned.as_slice()),
-            Err(ConversationError::Frame(FrameError::Malformed(
+            Err(DocumentError::Frame(FrameError::Malformed(
                 "Missing version"
             )))
         ));
@@ -1957,7 +2039,7 @@ mod tests {
         broken.extend_from_slice(b"{\"hub");
         assert!(matches!(
             read_prompt(&mut broken.as_slice()),
-            Err(ConversationError::Frame(FrameError::Malformed(
+            Err(DocumentError::Frame(FrameError::Malformed(
                 "Could not read the conversation answer"
             )))
         ));
@@ -2345,7 +2427,7 @@ mod tests {
         ] {
             assert!(matches!(
                 error,
-                Some(ConversationError::UnsupportedVersion { .. })
+                Some(DocumentError::UnsupportedVersion { .. })
             ));
         }
     }

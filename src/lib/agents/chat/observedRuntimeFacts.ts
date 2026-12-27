@@ -1,7 +1,9 @@
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import { sessionHeldUntil } from "@/lib/agents/chat/lifecycleRowPresentation";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
-import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { cloudContactLost, observedProviderExit as readProviderExit } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { remoteCloudSession } from "../../../../cli/lib/contracts/remote-cloud.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 
 export interface ObservedSessionInit {
@@ -10,6 +12,49 @@ export interface ObservedSessionInit {
 }
 
 const EMPTY: ObservedSessionInit = { model: null, permissionMode: null };
+
+/** A session_ready after a lost connection only makes the client available
+ * again. Read back across process restarts to the latest turn boundary. */
+function latestTurnBoundary(page: AgentTimelinePageV1) {
+	for (let at = page.rows.length - 1; at >= 0; at--) {
+		const { body } = page.rows[at].item;
+		if (body.type === "message" && body.role === "user") return "prompt";
+		if (body.type !== "lifecycle") continue;
+		if (cloudContactLost(body)) return "contact_lost";
+		if (body.state.startsWith("turn_")) return body.state;
+	}
+}
+
+/** An exit can end the local client while the cloud turn still runs. */
+export function observedCloudTurnUnconfirmed(page: AgentTimelinePageV1): boolean {
+	return (page.place?.kind === "cloud" && !!page.activeTurn) ||
+		remoteCloudSession(page.place, page)?.status === "unconfirmed" ||
+		latestTurnBoundary(page) === "contact_lost";
+}
+
+/** A tool can outlive its turn. As in the transcript, each call's latest
+ * snapshot wins, including a result that arrived in a later turn. */
+function hasRunningTool(page: AgentTimelinePageV1): boolean {
+	const running = new Set<string>();
+	for (const { item: { body } } of page.rows) {
+		if (body.type !== "tool") continue;
+		if (body.state === "running") running.add(body.toolCallId);
+		else running.delete(body.toolCallId);
+	}
+	return running.size > 0;
+}
+
+/** A completion counter can still name an earlier success after a cut-off
+ * turn. A running tool leaves the answer open: it can finish without a
+ * change in the activity feed, so the list can check again later. */
+export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | undefined {
+	if (page.activeTurn || page.latestFailure || page.pendingRequests.length ||
+		page.queuedInputs?.inputs.length || page.goal?.status === "active") return false;
+	const remote = remoteCloudSession(page.place, page);
+	if (remote && remote.status !== "result") return false;
+	if (latestTurnBoundary(page) !== "turn_completed") return false;
+	return hasRunningTool(page) ? undefined : true;
+}
 
 /** Shared sidebar activity from durable rows and the current live projection.
  * Loading an older page cannot make the latest observed activity go backwards.
@@ -25,9 +70,11 @@ export function observedConversationActivity(page: AgentTimelinePageV1): {
 	for (const row of page.rows) {
 		const body = row.item.body;
 		if (
-			body.type === "provider_evidence" || body.type === "history_boundary" ||
+			body.type === "provider_evidence" ||
+			body.type === "history_boundary" ||
 			(body.type === "lifecycle" && !body.state.startsWith("turn_"))
-		) continue;
+		)
+			continue;
 		at = Math.max(at ?? 0, row.item.createdAtMs);
 		if (
 			row.item.body.type === "message" &&
@@ -51,31 +98,24 @@ export interface ObservedProviderExit {
 	readonly itemId: string;
 	/** How it ended (`exit 143`), or null for a clean exit. */
 	readonly reason: string | null;
+	/** Until when its backend starts nothing for it, when it holds it
+	 * (`sessionHeldUntil`). */
+	readonly heldUntilMs?: number;
 }
 
-/** Whether the provider behind this conversation has exited, read from the
- * timeline the conversation already shows: of its `session_ready` and
- * `session_exited` rows, the newest is the exit. A relaunched provider writes
- * `session_ready` after it, which ends the episode. Undefined while the page
- * holds neither. */
+/** The shared exit observation with this client's backend restart hold. */
 export function observedProviderExit(
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
 ): ObservedProviderExit | undefined {
-	if (!page) return undefined;
-	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
-		const item = page.rows[index]?.item;
-		const body = item?.body;
-		if (
-			!item ||
-			body?.type !== "lifecycle" ||
-			(body.state !== "session_ready" && body.state !== "session_exited")
-		)
-			continue;
-		return body.state === "session_exited"
-			? { itemId: item.itemId, reason: sessionExitReason(body.detail) }
-			: undefined;
-	}
-	return undefined;
+	const exit = readProviderExit(page);
+	if (!exit) return undefined;
+	const createdAtMs = page?.rows.find((row) => row.item.itemId === exit.itemId)
+		?.item.createdAtMs;
+	const heldUntilMs =
+		createdAtMs === undefined
+			? undefined
+			: sessionHeldUntil(exit.reason, createdAtMs);
+	return { ...exit, ...(heldUntilMs !== undefined && { heldUntilMs }) };
 }
 
 /** What the running provider session reported about itself at initialization
@@ -99,7 +139,8 @@ export function observedSessionInit(
 		}
 		const value = body.value as Record<string, unknown>;
 		return {
-			model: typeof value.model === "string" && value.model ? value.model : null,
+			model:
+				typeof value.model === "string" && value.model ? value.model : null,
 			permissionMode:
 				typeof value.permissionMode === "string" && value.permissionMode
 					? value.permissionMode
@@ -107,6 +148,70 @@ export function observedSessionInit(
 		};
 	}
 	return EMPTY;
+}
+
+/** A model and effort a Chat's runtime reports (#2718). */
+interface TurnSettingsValues {
+	readonly model: string | null;
+	readonly effort: string | null;
+}
+
+/** What a Chat's runtime reports of its model and effort (#2718): what it
+ * runs, null where the page holds no report of it, and the newest turn that
+ * started with values it had not said it runs, with whether a report of what
+ * it ran came after it. */
+export interface ObservedTurnSettings extends TurnSettingsValues {
+	readonly started?: TurnSettingsValues & { readonly ended: boolean };
+}
+
+/** What a Chat's runtime says of its model and effort: a Codex thread's, as
+ * its thread started or resumed and as its rollout recorded each turn, and
+ * the values each turn started with that it hadn't said it runs. Only a
+ * runtime that takes a pick of its model and effort from its next turn,
+ * without a restart, reports them. The newest reports win, of the session the
+ * page shows last: null when that session began or ended after them, or for a
+ * runtime that reports none; undefined when the page holds neither reports
+ * nor a session's start or end, which a turn longer than the page pushes out. */
+export function observedTurnSettings(
+	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+): ObservedTurnSettings | null | undefined {
+	if (!page) return undefined;
+	let ran: TurnSettingsValues | undefined;
+	let started: ObservedTurnSettings["started"];
+	let bounded = false;
+	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
+		const body = page.rows[index]?.item.body;
+		if (
+			body?.type === "lifecycle" &&
+			(body.state === "session_ready" || body.state === "session_exited")
+		) {
+			bounded = true;
+			break;
+		}
+		if (
+			body?.type !== "provider_evidence" ||
+			body.kind !== "turn_settings" ||
+			typeof body.value !== "object" ||
+			body.value === null
+		) {
+			continue;
+		}
+		const { phase, model, effort } = body.value as Record<string, unknown>;
+		const values = {
+			model: typeof model === "string" && model ? model : null,
+			effort: typeof effort === "string" && effort ? effort : null,
+		};
+		if (phase === "ran") ran ??= values;
+		else if (phase === "started")
+			started ??= { ...values, ended: ran !== undefined };
+		if (ran && started) break;
+	}
+	if (!ran && !started) return bounded ? null : undefined;
+	return {
+		model: ran?.model ?? null,
+		effort: ran?.effort ?? null,
+		...(started ? { started } : {}),
+	};
 }
 
 /** The provider-reported conversation title (codex thread name; a Claude
@@ -192,7 +297,10 @@ export function observedProviderCommands(
 		return commands.flatMap((entry): ObservedProviderCommandV1[] => {
 			if (typeof entry !== "object" || entry === null) return [];
 			const value = entry as Record<string, unknown>;
-			if (typeof value.name !== "string" || !PROVIDER_COMMAND_NAME.test(value.name)) {
+			if (
+				typeof value.name !== "string" ||
+				!PROVIDER_COMMAND_NAME.test(value.name)
+			) {
 				return [];
 			}
 			return [
@@ -209,7 +317,8 @@ export function observedProviderCommands(
 					aliases: Array.isArray(value.aliases)
 						? value.aliases.filter(
 								(alias): alias is string =>
-									typeof alias === "string" && PROVIDER_COMMAND_NAME.test(alias),
+									typeof alias === "string" &&
+									PROVIDER_COMMAND_NAME.test(alias),
 							)
 						: [],
 				},

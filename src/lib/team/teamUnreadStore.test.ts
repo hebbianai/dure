@@ -4,6 +4,7 @@ import type {
 	TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
+import { conversationKey } from "@/lib/team/teamModel";
 import { publishTeamUnread, useTeamUnread } from "@/lib/team/teamUnreadStore";
 
 /** A team client store that holds `state` and tells its listeners. */
@@ -60,34 +61,76 @@ const holding = (unread: number, mutedUntilMs?: number): TeamClientState => ({
 });
 
 afterEach(() => {
-	useTeamUnread.setState({ count: 0 });
+	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 	vi.useRealTimers();
 });
 
 describe("publishTeamUnread", () => {
+	it("publishes a move between local conversations even when the total stays the same", () => {
+		const personal = (id: string, unread: number, lastSeq = 2): TeamClientState => ({
+			workspaces: new Map([["here", withAnswer(
+				emptyWorkspace({ id: "here", principal: "me", personal: true }),
+				{ answer: "conversations", items: [{
+					conversation: { id, kind: "dm", visibility: "private", lastSeq },
+					unread, mentions: 0, lastReadSeq: lastSeq - unread,
+				}] },
+				{ read: "conversations", replace: true },
+			)]]),
+			read: true,
+		});
+		const held = storeHolding(personal("first", 2));
+		const stop = publishTeamUnread(held.store);
+		const before = useTeamUnread.getState();
+		held.set(personal("first", 2));
+		expect(useTeamUnread.getState()).toBe(before);
+		held.set(personal("second", 2));
+		const key = conversationKey("here", "second");
+		expect(useTeamUnread.getState().personal).toEqual(new Map([[key, { unread: 2, lastSeq: 2 }]]));
+		held.set(personal("second", 2, 3));
+		expect(useTeamUnread.getState().personal?.get(key)).toEqual({ unread: 2, lastSeq: 3 });
+		held.set(personal("second", 0, 3));
+		expect(useTeamUnread.getState()).toEqual(useTeamUnread.getInitialState());
+		stop();
+	});
+
 	it("keeps the count on what the store holds, and leaves nothing counted once stopped", () => {
 		const held = storeHolding(holding(2));
 		const stop = publishTeamUnread(held.store);
-		expect(useTeamUnread.getState().count).toBe(2);
+		expect(useTeamUnread.getState().channels).toBe(2);
 		held.set(holding(5));
-		expect(useTeamUnread.getState().count).toBe(5);
+		expect(useTeamUnread.getState().channels).toBe(5);
 		stop();
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		expect(held.listeners.size).toBe(0);
 	});
 });
 
 describe("publishTeamUnread when a mute ends", () => {
+	it("waits for an end that is further away than one timer reaches", () => {
+		vi.useFakeTimers();
+		const days = 24 * 60 * 60_000;
+		const held = storeHolding(holding(3, Date.now() + 30 * days));
+		const counted = vi.spyOn(held.store, "getState");
+		const stop = publishTeamUnread(held.store);
+		vi.advanceTimersByTime(1_000);
+		expect(counted).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(30 * days - 1_001);
+		expect(useTeamUnread.getState().channels).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(useTeamUnread.getState().channels).toBe(3);
+		stop();
+	});
+
 	it("counts again at the end of the mute, with nothing else changing", () => {
 		vi.useFakeTimers();
 		const end = Date.now() + 60_000;
 		const held = storeHolding(holding(3, end));
 		const stop = publishTeamUnread(held.store);
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		vi.advanceTimersByTime(59_999);
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		vi.advanceTimersByTime(1);
-		expect(useTeamUnread.getState().count).toBe(3);
+		expect(useTeamUnread.getState().channels).toBe(3);
 		stop();
 	});
 });

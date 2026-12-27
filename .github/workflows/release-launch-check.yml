@@ -56,7 +56,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read # the urgent label
+      pull-requests: read # the switch label
     uses: ./.github/workflows/hosted-macos-turn.yml
 
   launch:

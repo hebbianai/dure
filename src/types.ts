@@ -15,6 +15,7 @@ import type {
 } from "@/lib/agents/providerContracts";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 
 /** provider 매니페스트는 데이터라 자기 모듈에 산다(god-file 라쳇).
  *  기존 임포터(`import { PROVIDERS } from "@/types"`)를 위해 여기서 재-export한다. */
@@ -178,17 +179,19 @@ export interface Project {
   kind: "local" | "ssh";
   sshHostId?: string;
   isRepo: boolean;
+  /** Its repository's identity on every computer (`repositoryKeyFromOrigin`).
+   * Absent without a usable `origin`, or until its computer is read. */
+  repositoryKey?: string;
 }
 
 /** The observer presentation a native Terminal pane shows. Chat is not a view
  * of the terminal: it is the backend-owned runtime the Agent moves into. */
 export type NativeAgentViewV1 = "terminal" | "conversation";
 
-/** A native Terminal Agent's request to move into Chat at its next idle turn
- * boundary. The backend remains the only authority on idleness: a preserving
- * transition is refused while the source works, so this only records when the
- * next attempt may run. The baseline is the last runtime observation that was
- * seen busy (or refused the move); only a later idle observation retries. */
+/** A move into Chat this app kept for a busy Terminal Agent, before the
+ * Agent's backend kept it (#3902). Nothing writes one any more: a saved one
+ * is handed to the backend once and deleted (`agentRuntimeAtRestHandOver`).
+ * It goes in 0.3.72. */
 export interface PendingChatHandoverV1 {
   schemaVersion: 1;
   requestId: string;
@@ -215,10 +218,13 @@ export interface DeferredCredentialSwitchIntentV1 {
   sourceCredentialId: string | null;
   sourceCreateIdempotencyKey: string | null;
   sourceCredentialGeneration: number | null;
-  /** Backend selection to preserve when completing a revisioned account action. */
+  /** Only on an intent this app saved for a backend-run agent before its
+   * backend kept such changes (#3902), with the two fields below. Nothing
+   * writes them any more: that intent is handed to the backend once and
+   * deleted (`agentRuntimeAtRestHandOver`). They go in 0.3.72. */
   sourceSelectionRevision?: number;
-  /** Settings and account edits share the same durable replacement boundary. */
   targetLaunchSelection?: DureAgentRuntimeLaunchSelectionV1;
+  shareConversations?: true;
   sourceTerminalEpoch: string;
   baselineRuntimeRevision: string;
   baselineTurnCompletedCount: string;
@@ -246,19 +252,30 @@ export interface Agent {
    * level. It wins over the Run parent for display; delivery still follows
    * the Run. Absent until a person chooses. */
   managerChoice?: AgentManagerChoiceV1;
+  /** Its Run parent is told nothing of it, so its requests are the
+   * person's at once. */
+  leadNotTold?: true;
   /** Immutable launch/worktree slug. User-visible rename uses displayName. */
   name: string;
-  /** IDE-owned label only; never changes worktree, branch, or runtime identity. */
+  /** The name somebody gave the agent, as this app shows it; never changes
+   * worktree, branch, or runtime identity. Its backend keeps it for every
+   * client (`agentNameSync.ts`). */
   displayName?: string;
+  /** What the Agent's backend last said it is called, null when nobody named
+   * it. While that differs from what this app shows, the name given here is on
+   * its way there. Absent: the backend has not said. */
+  nameHeld?: string | null;
   /** The title quick dispatch made up for the agent. While `displayName` is
    * this one, Dure wrote it, not a person (`agentNameGiven.ts`). Absent where
    * none was suggested, and for one stored before Dure recorded it. */
   suggestedName?: string;
   /** Whether the Run that started this Agent was given `name` (`dure run
-   * --name`, a lead naming its worker), as its backend's Run catalog says
-   * (`agentRunNameRuntime.ts`). A given name titles the Agent ahead of its
+   * --name`, a lead naming its worker), as its backend says
+   * (`agentNameSync.ts`). A given name titles the Agent ahead of its
    * runtime's title. Absent until read, and for Agents no Run started. */
   nameSupplied?: boolean;
+  /** Label of the schedule revision that launched this Run, when known. */
+  scheduleName?: string;
   /** The person muted this agent's notifications on the desktop and paired
    * phones (`agentNotificationMute.ts`). Absent means not muted. */
   notificationsMuted?: true;
@@ -289,10 +306,19 @@ export interface Agent {
    * credentialId, this preserves the exact credential generation required by
    * a journaled runtime replacement. */
   executionProfile?: import("@/lib/agents/chat/agentConversationContract").AgentExecutionProfileV1;
+  /** When the Agent was made: the start of the Run that made it, as its
+   * backend recorded it, or the moment this app made it. Until the Agent has
+   * words for the person, the Work list puts its row by this time. Absent on
+   * records made before it was kept; they keep the order they had. */
+  startedAtMs?: number;
   /** 첫 세션이 이미 시작된 적 있는지 — 재부착 시 resumeCmd 사용 여부 결정 */
   started?: boolean;
   /** 첫 스폰에 한 번만 쓸 명령 오버라이드 (포크 등) — 스폰 후 제거됨 */
   pendingCmd?: string;
+  /** The conversation this Agent was forked from. An SSH fork's first start
+   * names it, because that create builds the provider command on the Host's
+   * side and never reads `pendingCmd`. */
+  forkedFromConversationId?: string;
   /** 새 프로세스를 만들 때마다 재적용되는 명시적 terminal env override. */
   terminalEnv?: TerminalEnvironment;
   /** 이 pane에서 쓸 계정. undefined면 전역 활성 계정을 따르고,
@@ -310,9 +336,14 @@ export interface Agent {
   /** 마지막 신원 관측의 결과. 확정 실패를 삼키지 않고 남겨, 계정 전환이 왜
    * 막혔는지 UI가 설명할 수 있게 한다 (hebbian-frontend-qgwg). */
   conversationIdentity?: import("@/lib/sessions/managed/conversationIdentityReadiness").ConversationIdentityReadiness;
-  /** Managed-only credential replacement deferred to a Host-proven turn end. */
+  /** The change this agent's backend keeps for the agent's rest, or the one
+   * that ended without applying, as last read from its runtime projection
+   * (#3902). The backend owns it: only the runtime projector writes this. */
+  atRest?: AgentRuntimeAtRestV1;
+  /** The account switch this app runs itself for a terminal agent with no
+   * backend switch, deferred to a Host-proven turn end. */
   pendingCredentialSwitch?: DeferredCredentialSwitchIntentV1;
-  /** Terminal → Chat move waiting for the next idle turn boundary. */
+  /** Saved before #3902 only; goes in 0.3.72 (`PendingChatHandoverV1`). */
   pendingChatHandover?: PendingChatHandoverV1;
   /** Last observer view chosen in this Agent's Terminal pane. */
   nativeView?: NativeAgentViewV1;

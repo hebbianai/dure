@@ -40,9 +40,12 @@ interface HostReading {
 	readonly turn_completed_count?: string;
 	readonly startup_gate?: string;
 	readonly input_reason?: string;
+	readonly background_work?: boolean;
+	readonly scheduled_only?: boolean;
 	readonly held_prompts?: {
 		readonly count: string;
 		readonly since_unix_ms: string;
+		readonly opened_by_enter?: boolean;
 	};
 }
 
@@ -56,7 +59,7 @@ interface Shows {
 }
 
 interface Due {
-	readonly kind: "approval" | "question" | "signIn" | "turnFinished";
+	readonly kind: "approval" | "failure" | "question" | "signIn" | "turnFinished";
 	readonly id: string;
 }
 
@@ -126,17 +129,22 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 					heldPrompts: {
 						count: Number(reading.held_prompts.count),
 						sinceUnixMs: Number(reading.held_prompts.since_unix_ms),
+						openedByEnter: reading.held_prompts.opened_by_enter,
 						senders: [],
 					},
 				}
 			: {}),
 		...(reading.startup_gate ? { startupGate: reading.startup_gate } : {}),
 		...(reading.input_reason ? { inputReason: reading.input_reason } : {}),
+		// The wire leaves both out while false.
+		...(reading.background_work ? { backgroundWork: true } : {}),
+		...(reading.scheduled_only ? { scheduledOnly: true } : {}),
 	});
 }
 
 const DUE_KIND: Readonly<Record<AttentionEpisodeKind, Due["kind"]>> = {
 	approval: "approval",
+	failure: "failure",
 	input: "question",
 	signIn: "signIn",
 	done: "turnFinished",

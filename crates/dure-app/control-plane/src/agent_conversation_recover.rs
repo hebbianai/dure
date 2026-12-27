@@ -4,7 +4,7 @@ use dure_app::{
 use serde::Deserialize;
 
 use crate::ServiceState;
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
+use crate::agent_conversation_api::{AgentConversationApiErrorV1, OwnLoginFailureV1};
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -43,15 +43,23 @@ pub(super) async fn recover(
         .resolve(&selection.provider_id)
         .ok_or(AgentConversationApiErrorV1::RuntimeUnavailable)?;
 
-    runtime
-        .attach_existing(&selection, &expected)
-        .await
-        .map_err(recovery_runtime_error)?;
+    if let Err(error) = runtime.resume_existing(&selection, &expected).await {
+        crate::agent_runtime_recovery::keep_refusal(state, &expected, &error).await;
+        if error.kind.is_login_failure() {
+            // A manual Resume can turn a park into a timed login check
+            // without registering a runtime or changing the binding.
+            state.goal_wakeup.notify_one();
+        }
+        return Err(recovery_runtime_error(error));
+    }
+    state.stable_runtime_requests.resumed(&expected.agent_id);
     let (current_selection, current_binding) =
         stable_structured_authority(state, &expected.agent_id).await?;
     if current_selection != selection {
         return Err(AgentConversationApiErrorV1::Conflict);
     }
+    // What started the Agent stays unsaid (#3249): the person's Resume asks for
+    // this, and so does the app by itself for an open Chat, in the same words.
     Ok(current_binding)
 }
 
@@ -89,13 +97,29 @@ fn recovery_runtime_error(error: StructuredProviderRuntimeErrorV1) -> AgentConve
         StructuredProviderRuntimeErrorKindV1::RequestInvalid => {
             AgentConversationApiErrorV1::RequestInvalid
         }
-        StructuredProviderRuntimeErrorKindV1::CredentialStale
-        | StructuredProviderRuntimeErrorKindV1::SourceBusy
+        // The runtime's codes for these two kinds are a closed set, which
+        // `agent-login-failures.mjs` lists or maps for the clients' words.
+        StructuredProviderRuntimeErrorKindV1::CredentialStale => {
+            AgentConversationApiErrorV1::OwnLogin {
+                failure: OwnLoginFailureV1::Stale,
+                reason_code: error.code,
+                reason_check: None,
+            }
+        }
+        // A login that can't be used because a check of its account's
+        // folder failed names that check too.
+        StructuredProviderRuntimeErrorKindV1::CredentialUnavailable => {
+            AgentConversationApiErrorV1::OwnLogin {
+                failure: OwnLoginFailureV1::Unavailable,
+                reason_check: crate::agent_runtime_recovery::refused_check(&error),
+                reason_code: error.code,
+            }
+        }
+        StructuredProviderRuntimeErrorKindV1::SourceBusy
         | StructuredProviderRuntimeErrorKindV1::RuntimeConflict => {
             AgentConversationApiErrorV1::Conflict
         }
         StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable
-        | StructuredProviderRuntimeErrorKindV1::CredentialUnavailable
         | StructuredProviderRuntimeErrorKindV1::ExplicitRecoveryRequired => {
             AgentConversationApiErrorV1::RuntimeUnavailable
         }
@@ -105,6 +129,118 @@ fn recovery_runtime_error(error: StructuredProviderRuntimeErrorV1) -> AgentConve
             AgentConversationApiErrorV1::ProviderFailed(
                 crate::agent_conversation::AgentProviderCommandErrorV1::new(error.code, detail),
             )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BackendFailureDispositionV1 as Disposition;
+    use StructuredProviderRuntimeErrorKindV1 as Kind;
+    use serde_json::json;
+
+    /// A Resume refused for the session's own login answers with the code
+    /// and disposition it always had, so older clients read what they read
+    /// before, and names the runtime's code beside it (#2662). The codes are
+    /// the runtime's closed set: the clients' list and Claude's own.
+    #[test]
+    fn a_login_the_runtime_refused_is_named_beside_the_code_it_had() {
+        let stale = [
+            "managed_provider_credential_stale",
+            "codex_app_server_credential_stale",
+            "claude_conversation_credential_stale",
+        ];
+        let unavailable = [
+            "managed_provider_credential_unavailable",
+            "codex_app_server_credential_unavailable",
+            "claude_conversation_credential_unavailable",
+        ];
+        for (kind, reasons, code, disposition) in [
+            (
+                Kind::CredentialStale,
+                stale,
+                "agent_conversation_conflict",
+                Disposition::StaleGeneration,
+            ),
+            (
+                Kind::CredentialUnavailable,
+                unavailable,
+                "agent_conversation_runtime_unavailable",
+                Disposition::RetrySame,
+            ),
+        ] {
+            for reason in reasons {
+                assert!(reason.len() <= 64 && reason.is_ascii(), "{reason}");
+                let refused = crate::agent_conversation_api_error(recovery_runtime_error(
+                    StructuredProviderRuntimeErrorV1::new(kind, reason),
+                ));
+                assert_eq!(refused.code, code);
+                assert_eq!(refused.message, code);
+                assert_eq!(refused.disposition, disposition);
+                assert_eq!(refused.details, Some(json!({ "reasonCode": reason })));
+            }
+        }
+    }
+
+    /// A login that can't be used because a check of its account's folder
+    /// failed names that check beside the code, only from the closed list
+    /// and never the rest of the detail; a login registered again names
+    /// none (#2662).
+    #[test]
+    fn a_failed_check_of_the_account_folder_is_named_beside_the_code() {
+        let detail = "codex account acc-1 could not be prepared for launch: provider_account_login_untrusted: This account's sign-in is not a private file of this user";
+        let refused = |kind, detail: &str| {
+            crate::agent_conversation_api_error(recovery_runtime_error(
+                StructuredProviderRuntimeErrorV1::new(
+                    kind,
+                    "managed_provider_credential_unavailable",
+                )
+                .with_detail(Some(detail.to_owned())),
+            ))
+        };
+        let linked = refused(Kind::CredentialUnavailable, detail);
+        assert_eq!(linked.code, "agent_conversation_runtime_unavailable");
+        assert_eq!(linked.message, "agent_conversation_runtime_unavailable");
+        assert_eq!(
+            linked.details,
+            Some(json!({
+                "reasonCode": "managed_provider_credential_unavailable",
+                "reasonCheck": "provider_account_login_untrusted",
+            }))
+        );
+        for (kind, detail) in [
+            (
+                Kind::CredentialUnavailable,
+                "codex account acc-1 could not be prepared for launch: provider_profile_prepare_failed",
+            ),
+            (Kind::CredentialStale, detail),
+        ] {
+            let details = refused(kind, detail).details.unwrap();
+            assert!(details.get("reasonCheck").is_none(), "{details}");
+        }
+    }
+
+    /// Any other refusal names no reason, as before.
+    #[test]
+    fn other_refusals_name_no_reason() {
+        for (kind, code) in [
+            (Kind::SourceBusy, "agent_conversation_conflict"),
+            (Kind::RuntimeConflict, "agent_conversation_conflict"),
+            (
+                Kind::RuntimeUnavailable,
+                "agent_conversation_runtime_unavailable",
+            ),
+            (
+                Kind::ExplicitRecoveryRequired,
+                "agent_conversation_runtime_unavailable",
+            ),
+        ] {
+            let refused = crate::agent_conversation_api_error(recovery_runtime_error(
+                StructuredProviderRuntimeErrorV1::new(kind, "refused"),
+            ));
+            assert_eq!(refused.code, code);
+            assert_eq!(refused.details, None);
         }
     }
 }

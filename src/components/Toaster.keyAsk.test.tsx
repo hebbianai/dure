@@ -5,13 +5,34 @@ import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { Toaster } from "@/components/Toaster";
 import { t } from "@/lib/i18n";
 import type { SshKeyAsk } from "@/lib/ipc";
+import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
+import type { PairedDevice } from "@/lib/ipc/system";
 import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
+import { openUpdateCard, resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	asks: vi.fn(async (): Promise<SshKeyAsk[]> => []),
 	askHosts: vi.fn(async (_hosts: unknown) => undefined),
+	folders: vi.fn((): readonly FolderQuestion[] => []),
+	phones: vi.fn((_asking: boolean): PairedDevice[] => []),
+	folderNames: vi.fn(async (_names: unknown) => undefined),
+}));
+vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/dureFolderQuestions")>()),
+	nameFolderQuestions: mocks.folderNames,
+}));
+vi.mock("@/lib/agents/folderQuestions", async (original) => ({
+	...(await original<typeof import("@/lib/agents/folderQuestions")>()),
+	useFolderQuestions: mocks.folders,
+}));
+vi.mock("@/components/settings/usePhonesToAllow", () => ({
+	usePhonesToAllow: (asking: boolean) => ({
+		phones: mocks.phones(asking),
+		failed: async () => {},
+		answered: async () => {},
+	}),
 }));
 vi.mock("@/lib/ipc/telemetry", () => ({
 	telemetryState: vi.fn(async () => ({ effective: "pending", choice: null })),
@@ -55,6 +76,9 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	forgetSshKeyCardState();
+	resetUpdateNotices();
+	mocks.folders.mockReturnValue([]);
+	mocks.phones.mockReturnValue([]);
 	useStore.setState({ sshHosts: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
 
@@ -102,6 +126,30 @@ describe("Toaster key ask card", () => {
 		await vi.waitFor(() => expect(mocks.askHosts).toHaveBeenCalledWith([]));
 	});
 
+	it("names the folders that wait for the person's own phones, and none once none do", async () => {
+		mocks.folderNames.mockClear();
+		mocks.folders.mockReturnValue([
+			{
+				operationId: "run-1",
+				folder: "/work/outside",
+				provider: "claude",
+				account: null,
+				agentName: "review",
+				askedBy: { agentId: "agent-gone" },
+				askedAtMs: 1,
+				accountGone: false,
+				schedule: null,
+			},
+		]);
+		const view = render(<Toaster brief={false} />);
+		expect(mocks.folderNames.mock.calls).toEqual([
+			[[{ operationId: "run-1", provider: "Claude Code", askedBy: "agent-gone" }]],
+		]);
+		mocks.folders.mockReturnValue([]);
+		view.rerender(<Toaster brief={false} />);
+		expect(mocks.folderNames).toHaveBeenLastCalledWith([]);
+	});
+
 	it("takes the corner before the usage-data question while a key waits", async () => {
 		mocks.asks.mockResolvedValue([waiting(host.id)]);
 		render(<Toaster brief={false} />);
@@ -111,6 +159,61 @@ describe("Toaster key ask card", () => {
 		// The question's state has loaded by now; it waits its turn.
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(screen.queryByText(t("settings.privacy.notice.title"))).toBeNull();
+	});
+
+	it("lets nothing that can wait cover what an agent waits on", async () => {
+		mocks.asks.mockResolvedValue([]);
+		mocks.folders.mockReturnValue([
+			{
+				operationId: "run-1",
+				folder: "/work/outside",
+				provider: "claude",
+				account: null,
+				agentName: "review",
+				askedBy: null,
+				askedAtMs: 1,
+				accountGone: false,
+				schedule: null,
+			},
+		]);
+		upsertUpdateNotice({
+			sourceRef: "tooling.fixture",
+			revision: "1",
+			title: "Tooling maintenance",
+			description: "Review tooling",
+			impact: "No restart",
+			primaryAction: { label: "Open Settings", progressLabel: "Opening", completion: "retain", run: vi.fn() },
+		});
+		openUpdateCard();
+		const { rerender } = render(<Toaster brief={false} />);
+		const path = screen.getByText((_, element) => element?.tagName === "CODE");
+		expect(path.textContent).toBe("/work/outside");
+		expect(screen.queryByRole("heading", { name: "Tooling maintenance" })).toBeNull();
+		// Answered: the notice that waited comes back.
+		mocks.folders.mockReturnValue([]);
+		rerender(<Toaster brief={false} />);
+		expect(await screen.findByRole("heading", { name: "Tooling maintenance" })).toBeTruthy();
+		// A server's key comes before it too.
+		cleanup();
+		mocks.asks.mockResolvedValue([waiting(host.id)]);
+		render(<Toaster brief={false} />);
+		expect(await screen.findByRole("region", { name: t("ssh.keyAsk.title") })).toBeTruthy();
+		expect(screen.queryByRole("heading", { name: "Tooling maintenance" })).toBeNull();
+	});
+
+	it("asks about a phone after what an agent waits on, and before what can wait", async () => {
+		mocks.asks.mockResolvedValue([]);
+		mocks.phones.mockReturnValue([{ device_id: "device_1", label: "Phone", answers_allowed: false }]);
+		const phone = { name: t("settings.mobile.answers.title", { phone: "Phone" }) };
+		const { unmount } = render(<Toaster brief={false} />);
+		expect(await screen.findByRole("region", phone)).toBeTruthy();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(screen.queryByText(t("settings.privacy.notice.title"))).toBeNull();
+		unmount();
+		mocks.asks.mockResolvedValue([waiting(host.id)]);
+		render(<Toaster brief={false} />);
+		expect(await screen.findByRole("region", { name: t("ssh.keyAsk.title") })).toBeTruthy();
+		expect(screen.queryByRole("region", phone)).toBeNull();
 	});
 
 	it("stands only for a Host the app lists", async () => {

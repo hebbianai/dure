@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -8,13 +9,18 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClaudeUsageSnapshot, CodexUsageSnapshot } from "@/lib/ipc";
-import type {
-	ClaudeAccountRateLimit,
-	CodexAccountUsage,
-} from "@/lib/usage/usageAccounts";
+import { providerLoginCmd } from "@/lib/agents/providers";
+import type { AccountLoginUsage } from "@/lib/ipc";
+import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
+import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
+import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
-import type { AccountProfile } from "@/types";
+import {
+	type CodexCheck,
+	codexLogin,
+	servedLogin,
+} from "@/test/loginUsageFixture";
+import { type AccountProfile, PROVIDERS } from "@/types";
 
 const usageRecentMock = vi.fn();
 const usageRefreshMock = vi.fn();
@@ -22,8 +28,7 @@ const checkBehindMock = vi.fn();
 const collectorStatusMock = vi.fn();
 const collectorInstallMock = vi.fn();
 const accountLoginIdentityMock = vi.fn();
-const getDockviewMock = vi.fn();
-const openCommandTerminalOnMock = vi.fn();
+const openStartSignIn = vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} }));
 const createAccountDirMock = vi.fn();
 const accountPreflightMock = vi.fn();
 
@@ -45,21 +50,12 @@ vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 		accountPreflightMock(...args),
 }));
 
-vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/workspace/dock/dockRegistry")
-	>()),
-	getDockview: (...args: unknown[]) => getDockviewMock(...args),
+vi.mock("@/lib/work/startSignIn", () => ({
+	openStartSignIn: (action: unknown) => openStartSignIn(action),
 }));
-vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/workspace/dock/openCommandTerminal")
-	>()),
-	openCommandTerminalOn: (...args: unknown[]) =>
-		openCommandTerminalOnMock(...args),
-}));
+vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
 
-import { ClaudeUsageDetail } from "@/components/usage/ProviderUsageDetail";
+import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
 import { t } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
@@ -69,6 +65,7 @@ import { useStore } from "@/store";
 /** provider별 팝오버 트리거의 접근성 이름 (PROVIDERS 라벨 기준). */
 const CLAUDE_METER = "Claude Code 사용량 상세 보기";
 const CODEX_METER = "Codex 사용량 상세 보기";
+const ANTIGRAVITY_METER = t("usage.meter.viewDetails", { provider: "Antigravity" });
 
 function meterRing(label: string): HTMLElement {
 	const ring = screen
@@ -96,46 +93,62 @@ function provider(over: Partial<ProviderUsage> = {}): ProviderUsage {
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 		...over,
 	};
 }
 
+/** The default Claude login's 5-hour and weekly windows as its statusLine
+ * read them, `capturedAt` seconds ago by default now: the report serves
+ * Claude's limits per login, never on the provider's usage. */
+interface ClaudeReading {
+	usedPercent?: number;
+	resetsAt?: number;
+	usedPercentWeekly?: number;
+	weeklyResetsAt?: number;
+	capturedAt?: number;
+}
+
+function defaultClaudeLogin(reading: ClaudeReading): AccountLoginUsage[] {
+	const { usedPercent, usedPercentWeekly } = reading;
+	if (usedPercent == null && usedPercentWeekly == null) return [];
+	return [
+		servedLogin(null, {
+			capturedAt: reading.capturedAt ?? Math.floor(Date.now() / 1000),
+			source: "statusLine",
+			fiveHour:
+				usedPercent == null
+					? null
+					: { usedPercent, resetsAt: reading.resetsAt ?? null },
+			weekly:
+				usedPercentWeekly == null
+					? null
+					: {
+							usedPercent: usedPercentWeekly,
+							resetsAt: reading.weeklyResetsAt ?? null,
+						},
+		}),
+	];
+}
+
 function mockUsage(
-	claude: Partial<ProviderUsage>,
+	claude: ClaudeReading,
 	codex: Partial<ProviderUsage> = {},
 	accounts: {
-		claudeAccounts?: ClaudeAccountRateLimit[];
+		claudeLogins?: AccountLoginUsage[];
 		codexAccounts?: CodexAccountUsage[];
-		codexSnapshots?: CodexUsageSnapshot[];
-		claudeSnapshots?: ClaudeUsageSnapshot[];
+		codexChecks?: CodexCheck[];
+		antigravityLogins?: AccountLoginUsage[];
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
-		claude: provider(claude),
+		claude: provider(),
 		codex: provider(codex),
-		claudeAccounts: accounts.claudeAccounts ?? [],
+		claudeLogins: accounts.claudeLogins ?? defaultClaudeLogin(claude),
 		codexAccounts: accounts.codexAccounts ?? [],
-		codexAccountSnapshots: accounts.codexSnapshots ?? [],
-		claudeAccountSnapshots: accounts.claudeSnapshots ?? [],
+		codexLogins: (accounts.codexChecks ?? []).map(codexLogin),
+		antigravityLogins: accounts.antigravityLogins ?? [],
 	});
-}
-
-function claudeLimit(
-	profileKey: string,
-	usedPercent: number | null,
-	over: Partial<ClaudeAccountRateLimit> = {},
-): ClaudeAccountRateLimit {
-	return {
-		profileKey,
-		usedPercent,
-		usedPercentWeekly: null,
-		resetsAt: null,
-		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
-		...over,
-	};
 }
 
 /** 계정 목록·활성 지정을 시드한다 — dir은 `/accounts/<name>` 규칙을 따른다. */
@@ -172,8 +185,7 @@ afterEach(() => {
 		activeAccounts: {},
 		uiPrefs: {
 			...useStore.getState().uiPrefs,
-			showClaudeUsage: true,
-			showCodexUsage: true,
+			hiddenUsageProviders: [],
 		},
 	});
 });
@@ -186,8 +198,6 @@ describe("UsageBadge", () => {
 		"adds a %s account from its usage popover",
 		async (providerId, meter) => {
 			mockUsage({});
-			const dockview = {};
-			getDockviewMock.mockReturnValue(dockview);
 			seedAccounts([{ id: "existing", provider: providerId, name: "work" }], {
 				[providerId]: "existing",
 			});
@@ -210,13 +220,10 @@ describe("UsageBadge", () => {
 				within(dialog).getByRole("button", { name: t("common.add") }),
 			);
 			await waitFor(() =>
-				expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-					dockview,
-					expect.objectContaining({
-						closeOnSuccess: true,
-						command: expect.any(String),
-					}),
-				),
+				expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+					kind: "command",
+					command: expect.stringContaining("/accounts/new-work"),
+				}),
 			);
 			expect(accountPreflightMock).toHaveBeenCalledWith(providerId);
 			expect(createAccountDirMock).toHaveBeenCalledWith(providerId, "new-work");
@@ -229,9 +236,17 @@ describe("UsageBadge", () => {
 					}),
 				]),
 			);
-			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			expect(document.activeElement).not.toBe(trigger);
+			// Its sign-in runs over the accounts, which stay to show the login.
+			const signIn = await screen.findByRole("dialog", {
+				name: t("common.loginWithName", { provider: PROVIDERS[providerId].label, name: "new-work" }),
+			});
+			const close = { name: t("common.close") };
+			fireEvent.click(within(signIn).getByRole("button", close));
+			await waitFor(() => expect(signIn.isConnected).toBe(false));
+			fireEvent.click(
+				within(await screen.findByRole("dialog")).getByRole("button", close),
+			);
+			await waitFor(() => expect(document.activeElement).toBe(trigger));
 		},
 	);
 
@@ -283,6 +298,89 @@ describe("UsageBadge", () => {
 		},
 	);
 
+	it("keeps the accounts dialog open when the provider's last account is removed in it", async () => {
+		mockUsage({});
+		seedAccounts([{ id: "acc-ag", provider: "antigravity", name: "agy-work" }]);
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(ANTIGRAVITY_METER));
+		// Settings → Stats & Usage has nothing about Antigravity to open.
+		expect(
+			screen.queryByRole("button", { name: t("usage.action.statsUsage") }),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("settings.accounts.add") }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		act(() => useStore.setState({ accounts: [] }));
+		expect(
+			document.querySelector(`[aria-label="${ANTIGRAVITY_METER}"]`),
+		).toBeNull();
+		expect(screen.getByRole("dialog")).toBe(dialog);
+	});
+
+	it("says what a refresh did when this computer's backend checks the accounts", async () => {
+		mockUsage({ usedPercent: 10 }, { usedPercent: 20 });
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		const refresh = (await screen.findByRole("button", {
+			name: "새로고침",
+		})) as HTMLButtonElement;
+		const now = Math.floor(Date.now() / 1000);
+		// The backend's readings, from its last check a minute ago, or from
+		// before it checked them.
+		const readings = (checked: boolean) => {
+			const checkedAt = now - 60;
+			const reports = {
+				claude: provider(),
+				codex: provider(),
+				claudeLogins: checked
+					? [
+							servedLogin(null, {
+								capturedAt: checkedAt,
+								source: "check",
+								fiveHour: { usedPercent: 10, resetsAt: null },
+								lastCheck: { checkedAt, error: null },
+							}),
+						]
+					: [],
+			};
+			return { fiveHours: reports, twentyFourHours: reports };
+		};
+		const notChecked = t("usage.source.backendNotCheckedYet");
+		const showsLast = t("usage.source.backendShowsLastCheck");
+		const answered = async (outcome: unknown, checked = true) => {
+			usageRefreshMock.mockResolvedValueOnce({
+				...readings(checked),
+				refresh: outcome,
+			});
+			fireEvent.click(refresh);
+			expect(refresh.disabled).toBe(true);
+			await waitFor(() => expect(refresh.disabled).toBe(false));
+		};
+
+		// It could not be asked to check now, and hasn't checked them yet.
+		await answered({ outcome: "showedLast" }, false);
+		expect(screen.getByRole("status").textContent).toBe(notChecked);
+		expect(screen.queryByRole("alert")).toBeNull();
+		// As it goes on checking them, the readings are its last check's.
+		usageRefreshMock.mockResolvedValueOnce(readings(true));
+		await act(() => refreshProviderUsage("claude", []));
+		expect(screen.getByRole("status").textContent).toBe(showsLast);
+
+		// It checked and could not reach the provider, or had not finished.
+		await answered({ outcome: "unreachable" });
+		expect(screen.getByRole("alert").textContent).toBe(
+			t("usage.source.refreshFailedKeepLast"),
+		);
+		expect(screen.queryByRole("status")).toBeNull();
+
+		// It checked: the readings say how.
+		await answered({ outcome: "checked" });
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(usageRefreshMock).toHaveBeenCalledTimes(4);
+	});
+
 	it.each([
 		["codex", CODEX_METER],
 		["claude", CLAUDE_METER],
@@ -315,8 +413,9 @@ describe("UsageBadge", () => {
 			);
 			expect((refresh as HTMLButtonElement).disabled).toBe(false);
 			const updated = {
-				claude: provider({ usedPercent: 33 }),
+				claude: provider(),
 				codex: provider({ usedPercent: 44 }),
+				claudeLogins: defaultClaudeLogin({ usedPercent: 33 }),
 			};
 			usageRefreshMock.mockResolvedValueOnce({
 				fiveHours: updated,
@@ -358,8 +457,9 @@ describe("UsageBadge", () => {
 			const refresh = screen.getByRole("button", { name: "새로고침" });
 			expect(refresh.getAttribute("aria-busy")).toBe("true");
 			const updated = {
-				claude: provider({ usedPercent: 33 }),
+				claude: provider(),
 				codex: provider({ usedPercent: 44 }),
+				claudeLogins: defaultClaudeLogin({ usedPercent: 33 }),
 			};
 			finish({ fiveHours: updated, twentyFourHours: updated });
 			await waitFor(() =>
@@ -397,7 +497,7 @@ describe("UsageBadge", () => {
 		mockUsage({
 			usedPercent: 23.4,
 			resetsAt: now + 3600,
-			usedPercentCapturedAt: now - 120,
+			capturedAt: now - 120,
 		});
 		render(<UsageBadge />);
 		await screen.findByLabelText(CLAUDE_METER);
@@ -421,9 +521,12 @@ describe("UsageBadge", () => {
 		expect(screen.getByText("85%")).toBeTruthy();
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("warning");
 		expect(meterRing(CODEX_METER).dataset.level).toBe("danger");
+		// The time until the reset, as the reader's language says it.
+		const reset = usageDurationLabel("2h") ?? "";
+		expect(reset).not.toBe("");
 		expect(
 			screen
-				.queryAllByText(/2h/)
+				.queryAllByText(new RegExp(reset))
 				.every((element) => element.classList.contains("sr-only")),
 		).toBe(true);
 		expect(
@@ -433,7 +536,7 @@ describe("UsageBadge", () => {
 		expect(
 			screen.getByLabelText(CLAUDE_METER).querySelector(".sr-only")
 				?.textContent,
-		).toContain("2h");
+		).toContain(reset);
 	});
 
 	it("compact ring의 빈 트랙은 패널 배경과 구분되는 테마 전경 중간톤을 쓴다", async () => {
@@ -512,7 +615,7 @@ describe("UsageBadge", () => {
 		useStore.setState({
 			uiPrefs: {
 				...useStore.getState().uiPrefs,
-				showCodexUsage: false,
+				hiddenUsageProviders: ["codex"],
 			},
 		});
 		const { container } = render(<UsageBadge />);
@@ -522,6 +625,67 @@ describe("UsageBadge", () => {
 		expect(
 			container.querySelector('[data-slot="usage-provider-divider"]'),
 		).toBeNull();
+	});
+
+	it("draws a ring for each provider with a login whose use is read", async () => {
+		const now = Math.floor(Date.now() / 1000);
+		const quota = (group: string, window: string, usedPercent: number) => ({
+			group,
+			window,
+			usedPercent,
+			resetsAt: now + 7_200,
+		});
+		mockUsage({ usedPercent: 10 }, { usedPercent: 20 }, {
+			antigravityLogins: [
+				servedLogin("acc-ag", {
+					capturedAt: now - 60,
+					groupWindows: [
+						quota("Gemini Models", "5h", 35),
+						quota("Claude and GPT models", "weekly", 64),
+					],
+				}),
+			],
+		});
+		const rings = () =>
+			screen
+				.getAllByRole("button")
+				.map((button) => button.getAttribute("aria-label"));
+		seedAccounts([
+			{ id: "acc-cl", provider: "claude", name: "claude-work" },
+			{ id: "acc-cx", provider: "codex", name: "codex-work" },
+		]);
+		const { unmount } = render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(rings()).toEqual([CLAUDE_METER, CODEX_METER]);
+		unmount();
+
+		seedAccounts(
+			[
+				{ id: "acc-cl", provider: "claude", name: "claude-work" },
+				{ id: "acc-cx", provider: "codex", name: "codex-work" },
+				{ id: "acc-ag", provider: "antigravity", name: "agy-work" },
+			],
+			{ antigravity: "acc-ag" },
+		);
+		render(<UsageBadge />);
+		await screen.findByLabelText(ANTIGRAVITY_METER);
+		expect(rings()).toEqual([CLAUDE_METER, CODEX_METER, ANTIGRAVITY_METER]);
+		// Its fullest quota, and each one once it is opened.
+		expect(meterRing(ANTIGRAVITY_METER).dataset.pct).toBe("64");
+		fireEvent.click(screen.getByLabelText(ANTIGRAVITY_METER));
+		await waitFor(() =>
+			expect(
+				[
+					...document.querySelectorAll(
+						'[data-slot="antigravity-usage-popover"] [data-slot="antigravity-model-limit"]',
+					),
+				].map((row) => row.textContent),
+			).toEqual([
+				expect.stringMatching(/Gemini Models.*35%$/),
+				expect.stringMatching(/Claude and GPT models.*64%$/),
+			]),
+		);
+		expect(checkBehindMock).toHaveBeenCalledWith("antigravity");
 	});
 
 	// 사용자 요청(2026-07-29): codex를 누르면 codex dropdown, claude를 누르면 claude dropdown.
@@ -627,7 +791,7 @@ describe("UsageBadge", () => {
 		mockUsage({
 			usedPercentWeekly: 42,
 			weeklyResetsAt: now + 5 * 86400,
-			usedPercentCapturedAt: now - 300,
+			capturedAt: now - 300,
 		});
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
@@ -739,8 +903,6 @@ describe("UsageBadge", () => {
 					plan: null,
 				}),
 		);
-		const dockview = {};
-		getDockviewMock.mockReturnValue(dockview);
 		seedAccounts(
 			[{ id: "acc-logged-out", provider: "codex", name: "logged-out" }],
 			{ codex: "acc-logged-out" },
@@ -750,58 +912,60 @@ describe("UsageBadge", () => {
 		await openAccountMenu("Codex");
 
 		const login = await screen.findByRole("menuitem", {
-			name: "로그인 · logged-out",
+			name: "Codex 로그인 · logged-out",
 		});
+		login.focus();
 		fireEvent.click(login);
-		expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-			dockview,
-			expect.objectContaining({
-				title: "로그인 · logged-out",
-				command:
-					"env CODEX_HOME='/accounts/logged-out' CODEX_SQLITE_HOME=\"$HOME/.codex\" codex login",
-				closeOnSuccess: true,
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: providerLoginCmd("codex", {
+				id: "acc-logged-out", provider: "codex", name: "logged-out", dir: "/accounts/logged-out",
 			}),
+		});
+		// The menu closes; the dialog it opened stays.
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		const signIn = screen.getByRole("dialog", { name: "Codex 로그인 · logged-out" });
+		// The item went with its menu, so the keyboard goes back to the menu's button.
+		fireEvent.click(within(signIn).getByRole("button", { name: t("common.close") }));
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute("aria-haspopup")).toBe("menu"),
 		);
 	});
 
-	it("opens usage-detail account login with success-only auto-close", async () => {
+	it("opens usage-detail account login over the detail", async () => {
 		accountLoginIdentityMock.mockResolvedValue({
 			status: "unauthenticated",
 			email: null,
 			plan: null,
 		});
-		const dockview = {};
-		getDockviewMock.mockReturnValue(dockview);
 		seedAccounts([
 			{ id: "detail-login", provider: "claude", name: "detail-login" },
 		]);
 		render(
-			<ClaudeUsageDetail
-				u5={{
-					claude: provider(),
-					codex: provider(),
-					claudeAccounts: [],
-					codexAccounts: [],
-					codexAccountSnapshots: [],
+			<ProviderUsageDetail
+				provider="claude"
+				reports={{
+					u5: {
+						claude: provider(),
+						codex: provider(),
+						codexAccounts: [],
+						codexLogins: [],
+					},
+					u24: null,
+					nowSec: Date.now() / 1000,
+					collector: null,
 				}}
-				u24={null}
-				nowSec={Date.now() / 1000}
-				collector={null}
-				installing={false}
-				onInstall={vi.fn()}
+				install={{ installing: false, onInstall: vi.fn() }}
 			/>,
 		);
 		fireEvent.click(
-			await screen.findByRole("button", { name: "로그인 · detail-login" }),
+			await screen.findByRole("button", { name: "Claude Code 로그인 · detail-login" }),
 		);
-		expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-			dockview,
-			expect.objectContaining({
-				command:
-					"env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
-				closeOnSuccess: true,
-			}),
-		);
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: "env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
+		});
+		expect(screen.getByRole("dialog", { name: "Claude Code 로그인 · detail-login" })).toBeTruthy();
 	});
 
 	it("lists the active Claude account's model weekly window in the usage detail", async () => {
@@ -810,31 +974,31 @@ describe("UsageBadge", () => {
 			claude: "detail-check",
 		});
 		render(
-			<ClaudeUsageDetail
-				u5={{
-					claude: provider(),
-					codex: provider(),
-					claudeAccounts: [],
-					codexAccounts: [],
-					codexAccountSnapshots: [],
-					claudeAccountSnapshots: [
-						{
-							credentialId: "detail-check",
-							capturedAt: now - 120,
-							attemptedAt: now - 60,
-							error: "claude_usage_rate_limited",
-							windows: [
-								{ id: "seven_day", kind: "weekly", model: null, usedPercent: 44, resetsAt: now + 2 * 86400 },
-								{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
-							],
-						},
-					],
+			<ProviderUsageDetail
+				provider="claude"
+				reports={{
+					u5: {
+						claude: provider(),
+						codex: provider(),
+						codexAccounts: [],
+						codexLogins: [],
+						claudeLogins: [
+							servedLogin("detail-check", {
+								capturedAt: now - 120,
+								source: "check",
+								weekly: { usedPercent: 44, resetsAt: now + 2 * 86400 },
+								modelWeekly: [
+									{ model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
+								],
+								lastCheck: { checkedAt: now - 60, error: "claude_usage_rate_limited" },
+							}),
+						],
+					},
+					u24: null,
+					nowSec: now,
+					collector: "installed",
 				}}
-				u24={null}
-				nowSec={now}
-				collector="installed"
-				installing={false}
-				onInstall={vi.fn()}
+				install={{ installing: false, onInstall: vi.fn() }}
 			/>,
 		);
 		const row = document.querySelector('[data-slot="claude-model-limit"]');
@@ -852,30 +1016,28 @@ describe("UsageBadge", () => {
 		const now = Math.floor(Date.now() / 1000);
 		const capturedAt = now - 4 * 86400;
 		render(
-			<ClaudeUsageDetail
-				u5={{
-					claude: provider(),
-					codex: provider(),
-					claudeAccounts: [],
-					codexAccounts: [],
-					codexAccountSnapshots: [],
-					claudeAccountSnapshots: [
-						{
-							credentialId: null,
-							capturedAt,
-							attemptedAt: now - 60,
-							error: "claude_usage_login_expired",
-							windows: [
-								{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: now - 3600 },
-							],
-						},
-					],
+			<ProviderUsageDetail
+				provider="claude"
+				reports={{
+					u5: {
+						claude: provider(),
+						codex: provider(),
+						codexAccounts: [],
+						codexLogins: [],
+						claudeLogins: [
+							servedLogin(null, {
+								capturedAt,
+								source: "check",
+								resetWindows: [{ kind: "weekly", resetAt: now - 3600 }],
+								lastCheck: { checkedAt: now - 60, error: "claude_usage_login_expired" },
+							}),
+						],
+					},
+					u24: null,
+					nowSec: now,
+					collector: "installed",
 				}}
-				u24={null}
-				nowSec={now}
-				collector="installed"
-				installing={false}
-				onInstall={vi.fn()}
+				install={{ installing: false, onInstall: vi.fn() }}
 			/>,
 		);
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
@@ -907,18 +1069,16 @@ describe("UsageBadge", () => {
 			{},
 			{},
 			{
-				claudeAccounts: [
-					claudeLimit("claude-a", 22, {
-						usedPercentWeekly: 35,
-						resetsAt: now + 5400,
-						weeklyResetsAt: now + 86400,
-						usedPercentCapturedAt: now - 60,
+				claudeLogins: [
+					servedLogin("acc-a", {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 22, resetsAt: now + 5400 },
+						weekly: { usedPercent: 35, resetsAt: now + 86400 },
 					}),
-					claudeLimit("claude-b", 81, {
-						usedPercentWeekly: 90,
-						resetsAt: now + 1800,
-						weeklyResetsAt: now + 43200,
-						usedPercentCapturedAt: now - 7200,
+					servedLogin("acc-b", {
+						capturedAt: now - 7200,
+						fiveHour: { usedPercent: 81, resetsAt: now + 1800 },
+						weekly: { usedPercent: 90, resetsAt: now + 43200 },
 					}),
 				],
 			},
@@ -960,34 +1120,27 @@ describe("UsageBadge", () => {
 
 	it("shows each Claude account's own model weekly window from the account usage check", async () => {
 		const now = Math.floor(Date.now() / 1000);
-		const check = (
-			credentialId: string,
-			weekly: number,
-			fable: number,
-		): ClaudeUsageSnapshot => ({
-			credentialId,
+		const checkLogin = (weekly: number, fable: number) => ({
 			capturedAt: now - 60,
-			attemptedAt: now - 60,
-			error: null,
-			windows: [
-				{ id: "five_hour", kind: "fiveHour", model: null, usedPercent: 12, resetsAt: now + 3600 },
-				{ id: "seven_day", kind: "weekly", model: null, usedPercent: weekly, resetsAt: now + 3 * 86400 },
-				{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: fable, resetsAt: now + 86400 + 7200 },
+			source: "check" as const,
+			lastCheck: { checkedAt: now - 60, error: null },
+			fiveHour: { usedPercent: 12, resetsAt: now + 3600 },
+			weekly: { usedPercent: weekly, resetsAt: now + 3 * 86400 },
+			modelWeekly: [
+				{ model: "Fable 5.1", usedPercent: fable, resetsAt: now + 86400 + 7200 },
 			],
 		});
 		mockUsage(
 			{},
 			{},
 			{
-				// The active account's statusLine reading is older than its check.
-		// Names differ from other tests: login identities are cached by dir.
-				claudeAccounts: [
-					claudeLimit("check-a", 70, {
-						resetsAt: now + 1800,
-						usedPercentCapturedAt: now - 3600,
-					}),
+				// Each account's check is newer than any statusLine reading, so
+				// the report serves its windows.
+				// Names differ from other tests: login identities are cached by dir.
+				claudeLogins: [
+					servedLogin("acc-a", checkLogin(30, 100)),
+					servedLogin("acc-b", checkLogin(20, 10)),
 				],
-				claudeSnapshots: [check("acc-a", 30, 100), check("acc-b", 20, 10)],
 			},
 		);
 		seedAccounts(
@@ -1017,7 +1170,7 @@ describe("UsageBadge", () => {
 		expect(modelLimits[0]?.textContent).toContain("100%");
 		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 재설정");
 		expect(
-			view.getByText(t("usage.source.accountCheckCaptured", { ago: "1분" })),
+			view.getByText(t("usage.source.checkedAgo", { ago: "1분" })),
 		).toBeTruthy();
 
 		fireEvent.pointerDown(
@@ -1027,6 +1180,10 @@ describe("UsageBadge", () => {
 		const other = await screen.findByRole("menuitemradio", {
 			name: "Claude Code check-b",
 		});
+		const menuContent = other.closest('[data-slot="dropdown-menu-content"]');
+		expect(menuContent?.className).toContain("bg-glass-pane");
+		expect(menuContent?.className).toContain("backdrop-blur-none");
+		expect(menuContent?.className).not.toContain("backdrop-blur-[15px]");
 		const otherModel = other.querySelector(
 			'[data-slot="account-menu-separate-limit"]',
 		);
@@ -1040,19 +1197,19 @@ describe("UsageBadge", () => {
 		const capturedAt = now - 4 * 86400;
 		const weeklyResetAt = now - 3600;
 		mockUsage({}, {}, {
-			claudeSnapshots: [
-				{
-					credentialId: "acc-idle",
+			// The server's weekly_all row is the weekly window it already
+			// reported, so no window of its own reset.
+			claudeLogins: [
+				servedLogin("acc-idle", {
 					capturedAt,
-					attemptedAt: now - 120,
-					error: "claude_usage_login_expired",
-					windows: [
-						{ id: "five_hour", kind: "fiveHour", model: null, usedPercent: 40, resetsAt: capturedAt + 3600 },
-						{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: weeklyResetAt },
-						{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: weeklyResetAt },
-						{ id: "weekly_all", kind: "other", model: null, usedPercent: 12, resetsAt: weeklyResetAt },
+					source: "check",
+					resetWindows: [
+						{ kind: "fiveHour", resetAt: capturedAt + 3600 },
+						{ kind: "weekly", resetAt: weeklyResetAt },
+						{ kind: "modelWeekly", name: "Fable 5.1", resetAt: weeklyResetAt },
 					],
-				},
+					lastCheck: { checkedAt: now - 120, error: "claude_usage_login_expired" },
+				}),
 			],
 		});
 		// Names differ from other tests: login identities are cached by dir.
@@ -1111,7 +1268,7 @@ describe("UsageBadge", () => {
 				},
 			],
 		}));
-		mockUsage({}, {}, { codexSnapshots: snapshots });
+		mockUsage({}, {}, { codexChecks: snapshots });
 		seedAccounts(
 			[
 				{ id: "acc-a", provider: "codex", name: "codex-a" },
@@ -1147,7 +1304,7 @@ describe("UsageBadge", () => {
 			{},
 			{ usedPercent: 67 },
 			{
-				codexSnapshots: [
+				codexChecks: [
 					{
 						credentialId: "acc-a",
 						capturedAt: now - 60,
@@ -1240,12 +1397,18 @@ describe("UsageBadge", () => {
 	it("활성 Claude 계정을 바꾸면 그 계정의 실측 한도가 표시된다", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		mockUsage(
-			{ usedPercent: 63 },
+			{},
 			{},
 			{
-				claudeAccounts: [
-					claudeLimit("default", 7, { resetsAt: now + 3600 }),
-					claudeLimit("claude-work", 61, { resetsAt: now + 3600 }),
+				claudeLogins: [
+					servedLogin(null, {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 7, resetsAt: now + 3600 },
+					}),
+					servedLogin("acc-cl", {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 61, resetsAt: now + 3600 },
+					}),
 				],
 			},
 		);
@@ -1271,9 +1434,16 @@ describe("UsageBadge", () => {
 	it("수집 이력이 없는 Claude 계정은 다른 계정 %를 빌려오지 않는다", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		mockUsage(
-			{ usedPercent: 63 },
 			{},
-			{ claudeAccounts: [claudeLimit("default", 7, { resetsAt: now + 3600 })] },
+			{},
+			{
+				claudeLogins: [
+					servedLogin(null, {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 7, resetsAt: now + 3600 },
+					}),
+				],
+			},
 		);
 		seedAccounts([{ id: "acc-cl", provider: "claude", name: "claude-work" }], {
 			claude: "acc-cl",

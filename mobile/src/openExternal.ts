@@ -1,3 +1,6 @@
+import { publicDocsUrl } from "@/lib/platform/publicDocs";
+import type { ResolvedLanguage } from "./settingsPreferences";
+
 /**
  * Links the app hands to the system browser.
  *
@@ -20,6 +23,11 @@ export const HELP_URL = "https://dureai.dev/";
  * no support address exists anywhere in the repo.
  */
 export const FEEDBACK_ISSUES_URL = "https://github.com/hebbianai/hebbian-releases/issues/new";
+
+/** The privacy policy in the app's language. Google Play requires a link to it inside the app. */
+export function privacyPolicyUrl(language: ResolvedLanguage): string {
+  return publicDocsUrl(language, "privacy-and-telemetry");
+}
 
 /** Dure's App Store page, as the public README links it. iOS opens it in the App Store. */
 export const APP_STORE_URL = "https://apps.apple.com/app/id6813029287";

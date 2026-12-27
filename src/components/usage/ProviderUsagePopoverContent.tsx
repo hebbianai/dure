@@ -21,6 +21,7 @@ import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
+import { isUsageScope } from "@/lib/usage/usageScope";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -30,6 +31,10 @@ export interface UsageRefreshAction {
 	busy: boolean;
 	disabled: boolean;
 	failed: boolean;
+	/** The refresh showed the last check of this computer's backend, which
+	 * checks these accounts and could not be asked to now; `checked` says
+	 * whether it has checked them yet. The readings say when. */
+	showedLast: { checked: boolean } | null;
 	onRefresh: () => void;
 	/** The popover opened and shows the readings: check them again when
 	 * they are behind the account usage check's schedule. */
@@ -109,6 +114,15 @@ export function ProviderUsagePopoverContent({
 						{t("usage.source.refreshFailedKeepLast")}
 					</p>
 				)}
+				{refresh?.showedLast && (
+					<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
+						{t(
+							refresh.showedLast.checked
+								? "usage.source.backendShowsLastCheck"
+								: "usage.source.backendNotCheckedYet",
+						)}
+					</p>
+				)}
 				<UsageDivider />
 				<ProviderUsageReadout provider={provider} view={view} />
 			</div>
@@ -136,13 +150,16 @@ export function ProviderUsagePopoverContent({
 					onClick={() => openSettingsPage("accounts")}
 				/>
 			</Popover.Close>
-			<Popover.Close asChild>
-				<UsageActionRow
-					label={t("usage.action.statsUsage")}
-					detail={<ExternalLink className="size-3 text-muted-foreground" />}
-					onClick={() => openSettingsPage("usage")}
-				/>
-			</Popover.Close>
+			{/* Only where that page has something about this provider. */}
+			{isUsageScope(provider) && (
+				<Popover.Close asChild>
+					<UsageActionRow
+						label={t("usage.action.statsUsage")}
+						detail={<ExternalLink className="size-3 text-muted-foreground" />}
+						onClick={() => openSettingsPage("usage")}
+					/>
+				</Popover.Close>
+			)}
 			{view.offerCollectorInstall && install && (
 				<CollectorInstallAction {...install} />
 			)}

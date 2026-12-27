@@ -7,6 +7,7 @@
 //! uses too. Domain merge and retry policy stays in each web client, while the
 //! daemonless CLI keeps its independent one-shot transport.
 
+mod alone;
 mod one_machine;
 mod operation_capability;
 mod profile_fit;
@@ -69,10 +70,32 @@ struct CachedConnection {
     only_key: Option<PinnedKey>,
 }
 
+/// Which of a profile's kept connections a request goes over. Each serves one request
+/// at a time, and a watch waits at the backend for something to happen: it has one of its
+/// own, so that no other request has to connect anew beside it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Line {
+    Requests,
+    Watch,
+}
+
+impl Line {
+    const ALL: [Self; 2] = [Self::Requests, Self::Watch];
+
+    fn of(operation: &str) -> Self {
+        match operation {
+            "team.personal_watch" => Self::Watch,
+            _ => Self::Requests,
+        }
+    }
+}
+
+type ConnectionCell = Arc<Mutex<Option<CachedConnection>>>;
+
 pub struct DureBackendTransportState {
     queue_slots: Arc<Semaphore>,
     queue_bytes: Arc<Semaphore>,
-    connections: StdMutex<BTreeMap<String, Arc<Mutex<Option<CachedConnection>>>>>,
+    connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
     proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
@@ -100,7 +123,8 @@ fn local_liveness_failure(
     matches!(&selected.profile.transport, ProfileTransport::Local { .. })
         && matches!(
             error.code.as_str(),
-            "backend_transport_timeout"
+            BACKEND_NOT_CONNECTED
+                | "backend_transport_timeout"
                 | "backend_transport_unavailable"
                 | "backend_transport_eof"
         )
@@ -130,9 +154,49 @@ struct SupportedOperation<'a> {
     durable_observation: bool,
     /// The person's mark on the turn input it carries, if any.
     input_origin: Option<AgentInputOriginV1>,
+    /// Asked right before each time the backend gets it. None: it always is wanted.
+    wanted: Option<&'a Wanted>,
+}
+
+/// Whether whoever asked for a request still wants it: a phone's ends with its pairing.
+pub(crate) type Wanted = dyn Fn() -> bool + Send + Sync;
+
+/// How often it is asked while a connection is made for the request.
+const WANTED_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Answers once the request is not wanted any more.
+async fn given_up(wanted: &Wanted) {
+    while wanted() {
+        tokio::time::sleep(WANTED_INTERVAL).await;
+    }
+}
+
+fn not_wanted() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_not_wanted",
+        "whoever asked for the backend request gave it up",
+    )
 }
 
 impl<'a> SupportedOperation<'a> {
+    fn required(
+        self,
+        selected: &SelectedProfile,
+        body: &Value,
+    ) -> Result<Vec<&'static str>, DureBackendTransportError> {
+        let mut required = required_capabilities(
+            selected,
+            declared_form(self.capability, &selected.profile.expected.capabilities),
+        )?;
+        // Account choice extends the start operation. The backend checks both.
+        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
+            let choice = launch_account_capability(body);
+            required_capabilities(selected, choice)?;
+            required.push(choice);
+        }
+        Ok(required)
+    }
+
     fn parse(name: &'a str, body: &Value) -> Result<Self, DureBackendTransportError> {
         let capability = operation_body_capability(name, body).ok_or_else(|| {
             DureBackendTransportError::new(
@@ -145,6 +209,7 @@ impl<'a> SupportedOperation<'a> {
             capability,
             durable_observation: is_durable_agent_observation(name),
             input_origin: None,
+            wanted: None,
         })
     }
 }
@@ -190,7 +255,8 @@ impl DureBackendTransportState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             profile_ids
                 .iter()
-                .filter_map(|profile_id| connections.remove(profile_id))
+                .flat_map(|profile_id| Line::ALL.map(|line| (profile_id.clone(), line)))
+                .filter_map(|kept| connections.remove(&kept))
                 .collect::<Vec<_>>()
         };
         for cell in cells {
@@ -216,31 +282,33 @@ impl DureBackendTransportState {
                 "the backend transport state is unavailable",
             )
         })?;
-        connections.retain(|profile_id, _| retained_profile_ids.contains(profile_id));
+        connections.retain(|(profile_id, _), _| retained_profile_ids.contains(profile_id));
         Ok(())
     }
 
     fn connection_cell(
         &self,
         profile_id: &str,
-    ) -> Result<Arc<Mutex<Option<CachedConnection>>>, DureBackendTransportError> {
+        line: Line,
+    ) -> Result<ConnectionCell, DureBackendTransportError> {
         let mut connections = self.connections.lock().map_err(|_| {
             DureBackendTransportError::new(
                 "backend_transport_state_unavailable",
                 "the backend transport state is unavailable",
             )
         })?;
-        if let Some(connection) = connections.get(profile_id) {
+        let kept = (profile_id.to_owned(), line);
+        if let Some(connection) = connections.get(&kept) {
             return Ok(Arc::clone(connection));
         }
-        if connections.len() >= MAX_PROFILES {
+        if connections.len() >= MAX_PROFILES * Line::ALL.len() {
             return Err(DureBackendTransportError::new(
                 "backend_transport_profile_capacity",
                 "the backend connection profile capacity is exhausted",
             ));
         }
         let connection = Arc::new(Mutex::new(None));
-        connections.insert(profile_id.into(), Arc::clone(&connection));
+        connections.insert(kept, Arc::clone(&connection));
         Ok(connection)
     }
 
@@ -256,12 +324,34 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
+        self.request_result_while(profile_id, operation, body, input_origin, None)
+            .await
+    }
+
+    /// [`Self::request_result`] for as long as `wanted` says so: waiting for the
+    /// backend, or for a connection to it, takes a while.
+    pub(crate) async fn request_result_while(
+        &self,
+        profile_id: &str,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+        wanted: Option<&Wanted>,
+    ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request(&app_root()?, &route, operation, body, input_origin)
-            .await
-            .map(|response| response.result)
+        let mut guarded = Wiped::request(operation, body);
+        self.request_while(
+            &app_root()?,
+            &route,
+            operation,
+            guarded.take(),
+            input_origin,
+            wanted,
+        )
+        .await
+        .map(|response| response.result)
     }
 
     /// One conversation subscription on a profile's selected backend for a
@@ -287,7 +377,7 @@ impl DureBackendTransportState {
 
     /// One request on `route`. `input_origin` marks turn input as the
     /// person's own, which reaches a backend that reads the mark.
-    async fn request(
+    pub(crate) async fn request(
         &self,
         root: &Path,
         route: &DureBackendRouteV1,
@@ -295,9 +385,25 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        self.request_while(root, route, operation, body, input_origin, None)
+            .await
+    }
+
+    async fn request_while(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+        wanted: Option<&Wanted>,
+    ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        let guarded = Wiped::request(operation, body);
+        let body = &guarded.0;
         let operation = SupportedOperation {
             input_origin,
-            ..SupportedOperation::parse(operation, &body)?
+            wanted,
+            ..SupportedOperation::parse(operation, body)?
         };
         if !body.is_object() {
             return Err(DureBackendTransportError::new(
@@ -310,7 +416,9 @@ impl DureBackendTransportState {
             .await
             .map_err(coordinator_error)?;
         let mut selected = route_authority::select(root, &self.config, route)?;
-        let mut recovered = false;
+        // A single-use submission retains its identity across local recovery.
+        let alone_id = served_alone(operation.name).then(request_id).transpose()?;
+        let mut prior_failure = None;
         let follows_selected_generation =
             operation.durable_observation && matches!(route, DureBackendRouteV1::Selected { .. });
         loop {
@@ -321,19 +429,25 @@ impl DureBackendTransportState {
                     .map_err(coordinator_error)?;
             }
             selected = route_authority::select(root, &self.config, route)?;
-            match self
-                .request_selected(
+            let answer = if let Some(id) = &alone_id {
+                self.request_alone(root, route, &selected, operation, body, id)
+                    .await
+            } else {
+                self.request_selected(
                     root,
                     route,
                     &selected,
                     operation,
-                    &body,
+                    body,
                     follows_selected_generation,
                 )
                 .await
-            {
+            };
+            match answer {
                 Ok(result) => return Ok(result),
-                Err(error) if !recovered && local_liveness_failure(&selected, &error) => {
+                Err(error)
+                    if prior_failure.is_none() && local_liveness_failure(&selected, &error) =>
+                {
                     let Some(ticket) = self.recovery.begin_recovery(&selected.profile) else {
                         return Err(error);
                     };
@@ -342,7 +456,10 @@ impl DureBackendTransportState {
                         .await
                         .map_err(coordinator_error)?;
                     selected = route_authority::select(root, &self.config, route)?;
-                    recovered = true;
+                    prior_failure = Some(error);
+                }
+                Err(error) if alone_id.is_some() => {
+                    return Err(error.isolated_failure(prior_failure));
                 }
                 Err(error) => return Err(error),
             }
@@ -359,10 +476,7 @@ impl DureBackendTransportState {
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let input_origin = declared_input_origin(selected, operation.input_origin);
-        let mut required_capabilities = required_capabilities(
-            selected,
-            declared_form(operation.capability, &selected.profile.expected.capabilities),
-        )?;
+        let mut required_capabilities = operation.required(selected, body)?;
         if input_origin.is_some() {
             required_capabilities.push(AGENT_PERSON_INPUT_CAPABILITY_V1);
         }
@@ -376,11 +490,10 @@ impl DureBackendTransportState {
             input_origin,
         )?;
         let request_kib = request_source.len().div_ceil(1024) as u32;
-        let profile_key = selected.profile.id.clone();
         self.prune_connection_cells(&selected.catalog_profile_ids)?;
         self.proven
             .keep_only(selected, &selected.catalog_profile_ids);
-        let connection = self.connection_cell(&profile_key)?;
+        let connection = self.connection_cell(&selected.profile.id, Line::of(operation.name))?;
         let deadline = Instant::now() + selected.profile.deadline();
         let queue_slot = timeout_at(deadline, Arc::clone(&self.queue_slots).acquire_owned())
             .await
@@ -394,8 +507,8 @@ impl DureBackendTransportState {
         .map_err(|_| queue_timeout("the backend request byte queue exceeded its deadline"))?
         .map_err(|_| queue_unavailable())?;
         // persistent_v1 serves one request at a time on each connection. Keep
-        // one reusable connection per profile, but give an overlapping caller
-        // its own exchange under the same global count and byte permits.
+        // one reusable connection per profile and `Line`, but give an overlapping
+        // caller its own exchange under the same global count and byte permits.
         let (mut cached, reusable) = match connection.try_lock_owned() {
             Ok(cached) => (cached, true),
             Err(_) => (Arc::new(Mutex::new(None)).lock_owned().await, false),
@@ -410,6 +523,8 @@ impl DureBackendTransportState {
         let mut connected_before = false;
         let mut not_proved = false;
         for attempt in 0..=2 {
+            // One over SSH is there before it has signed in, and what it is handed
+            // waits in it until then.
             let fresh = cached.is_none();
             if fresh {
                 // Only the first new connection is held to one key
@@ -436,12 +551,31 @@ impl DureBackendTransportState {
                     only_key,
                 });
             }
-            let response = cached
+            if operation.wanted.is_some_and(|wanted| !wanted()) {
+                if fresh {
+                    // The next one would find it there and take it for signed in.
+                    retire_connection(&mut cached).await;
+                }
+                return Err(not_wanted());
+            }
+            let exchange = cached
                 .as_mut()
                 .expect("connection was initialized")
                 .connection
-                .exchange(&request_source, deadline)
-                .await;
+                .exchange(&request_source, deadline);
+            let response = match operation.wanted.filter(|_| fresh) {
+                None => Some(exchange.await),
+                Some(wanted) => tokio::select! {
+                    biased;
+                    () = given_up(wanted) => None,
+                    response = exchange => Some(response),
+                },
+            };
+            let Some(response) = response else {
+                // What still waits in it goes with it.
+                retire_connection(&mut cached).await;
+                return Err(not_wanted());
+            };
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
@@ -552,7 +686,11 @@ impl DureBackendTransportState {
             .connections
             .lock()
             .ok()
-            .and_then(|connections| connections.get(profile_id).cloned());
+            .and_then(|connections| {
+                connections
+                    .get(&(profile_id.to_owned(), Line::Requests))
+                    .cloned()
+            });
         match connection {
             Some(connection) => connection.lock().await.is_some(),
             None => false,
@@ -611,10 +749,13 @@ pub(crate) fn knows_profile(profile_id: &str) -> bool {
 /// credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
-    let root = app_root()?;
-    let catalog = read_catalog(&root)?;
-    let (links, unread) = host_links::host_links_or_none(&root);
-    if let Some(error) = unread {
+    listed_profiles(&app_root()?)
+}
+
+fn listed_profiles(root: &Path) -> Result<Value, DureBackendTransportError> {
+    let catalog = read_catalog(root)?;
+    let (links, unread) = host_links::profile_links(root, &catalog.profiles);
+    if let Some(error) = &unread {
         eprintln!(
             "[backend] Listed profiles without Host links ({}): {}",
             error.code, error.message
@@ -625,7 +766,10 @@ pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
         "profiles": catalog
             .profiles
             .iter()
-            .map(|profile| ProfileSummary::of(profile, &links))
+            .map(|profile| ProfileSummary {
+                host_link_unread: unread.is_some() && host_links::linked_by_file(profile),
+                ..ProfileSummary::of(profile, &links)
+            })
             .collect::<Vec<_>>(),
     }))
 }
@@ -638,6 +782,11 @@ struct ProfileSummary<'a> {
     kind: &'static str,
     /// As a route to the profile names it, with its linked Host.
     target: route_authority::DureBackendPresentationTargetV1,
+    /// `target` may lack a linked Host only because the links could not be
+    /// read (#4302). Left out otherwise, and ignored by a reader that
+    /// doesn't know it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    host_link_unread: bool,
     /// The update another computer made to its backend that `dure backend
     /// repin --if-updated` followed for the generation it pins now (#1995).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -657,6 +806,7 @@ impl<'a> ProfileSummary<'a> {
                 ProfileTransport::Ssh { .. } => "ssh",
             },
             target: route_authority::target_for(profile, link.map(|link| link.host_id.as_str())),
+            host_link_unread: false,
             last_automatic_repin: link
                 .and_then(|link| link.automatic_repin_of(&profile.expected.generation)),
             fit: profile_fit::profile_fit(&profile.expected),
@@ -770,6 +920,7 @@ mod tests {
             "phone_hub.alert",
             "phone_hub.alert_rules",
             "phone_hub.alert_told",
+            "phone_hub.phone_answers",
             "phone_hub.notify",
             "phone_hub.notice_receipt",
             "phone_hub.start_over",
@@ -879,7 +1030,8 @@ mod tests {
         let missing = summary["missingCapabilities"].as_array().unwrap();
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
-        assert_eq!(summary.as_object().unwrap().len(), 6);
+        assert_eq!(summary["takesFolderAnswers"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 7);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
@@ -936,6 +1088,36 @@ mod tests {
                 .unwrap();
         assert!(stale.get("lastAutomaticRepin").is_none());
         assert_eq!(stale["target"]["appHostId"], "ssh-build");
+    }
+
+    /// The list tells a computer without a catalog from one whose catalog
+    /// can't be read, and says which profiles may have a Host link it could
+    /// not read; only those carry the field (#4302).
+    #[test]
+    fn the_profile_list_says_what_it_could_not_read() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let refused = || listed_profiles(root).unwrap_err().code;
+        assert_eq!(refused(), "backend_transport_profile_unavailable");
+        let catalog = root.join("backend-profiles.json");
+        std::os::unix::fs::symlink(root.join("elsewhere"), &catalog).unwrap();
+        assert_eq!(refused(), "backend_transport_profile_unreadable");
+        std::fs::remove_file(&catalog).unwrap();
+
+        write_catalog_profiles(
+            root,
+            vec![local_profile(&root.join("backend.sock")), remote_profile("remote-a", false)],
+        );
+        let unread = || {
+            let list = listed_profiles(root).unwrap();
+            assert_eq!(list["schemaVersion"], 1);
+            let profiles = list["profiles"].as_array().unwrap();
+            profiles.iter().map(|one| one.get("hostLinkUnread").cloned()).collect::<Vec<_>>()
+        };
+        assert_eq!(unread(), [None, None]);
+        let links = root.join(host_links::HOST_LINKS_FILE);
+        std::os::unix::fs::symlink(root.join("elsewhere"), links).unwrap();
+        assert_eq!(unread(), [None, Some(json!(true))]);
     }
 
     /// `backend.ping` needs nothing beyond the connection itself, so a profile
@@ -1133,7 +1315,6 @@ mod tests {
             Some("agent_conversation.read.v7")
         );
         assert_eq!(SUBSCRIBE_CAPABILITY, "agent_conversation.subscribe.v7");
-        assert_eq!(operation_capability("agent_conversation.create"), None);
         assert_eq!(operation_capability("agent_conversation.subscribe"), None);
     }
 
@@ -1228,6 +1409,19 @@ mod tests {
                 None,
             )
             .await;
+        // One that nobody wants any more reaches no backend, and leaves the connection
+        // as it is for the next.
+        let unwanted = state
+            .request_while(
+                root,
+                &first_route,
+                "client_view.authority.read",
+                request_body(),
+                None,
+                Some(&|| false),
+            )
+            .await;
+        assert_eq!(unwanted.unwrap_err().code, "backend_transport_not_wanted");
         let second = state
             .request(
                 root,

@@ -5,7 +5,7 @@ const { startChatAlertCatchUp } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/team/chatAlertCatchUp", () => ({ startChatAlertCatchUp }));
 vi.mock("@/lib/team/chatViews", () => ({
-	listenChatViews: () => () => {},
+	followWindowChatViews: () => () => {},
 	windowChatViews: { shows: () => false },
 }));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({

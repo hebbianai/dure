@@ -5,6 +5,7 @@
 
 import { CLIENT_HOST_COMMANDS } from "./app-ssh-hosts.mjs";
 import { CLIENT_PROJECT_BACKEND_HELP } from "./client-project-backend.mjs";
+import { CLIENT_WORK_COMMANDS } from "./client-work.mjs";
 import { formatCommandRows, groupRow, rowsNamed } from "./command-help.mjs";
 
 /** What every client command does: one request to the running app. */
@@ -194,7 +195,10 @@ The receipt confirms pane placement, not file loading; missing/unreadable files 
 focused in front of the person. It takes no Space; presenting again replaces the file in the same
 window, and presenting the same file again reloads it. Its header names the presenting Agent.
 Use it when the person should look at an image, video, document or report now; the receipt's
-window.label and window.file confirm the window and file, not file loading.`,
+window.label and window.file confirm the window and file, not file loading.
+Open file needs a Dure app on this computer, with --window or without. An agent on a server has
+none: link the file in the answer instead, as [/path/report.csv](/path/report.csv), and the person
+opens it from Chat.`,
     },
     {
       about: ["create"],
@@ -220,8 +224,10 @@ liveness and idle time in a Space, mounted or not, use dure spaces show <space-i
     {
       about: ["state"],
       text: `Status detached: the pane is mounted but shows no terminal now, because it is too small (it
-shows a status card), hidden behind another tab, Space or window, or open in its large window.
+shows a status card), hidden behind another tab or window, or open in its large window.
 That says nothing about its session; dure ls does. The listed actions need no terminal.
+A Space behind another view lets go of its terminals after a while; state and act bring back
+the terminal of the pane they name.
 diagnostics.connection (--json) has the connection's last state, reason and time, or null.`,
     },
     {
@@ -243,7 +249,6 @@ Use exact source and destination Space IDs from client observe. Repeating the sa
 recovery as the UI Refresh and Resume session controls, including closed-source recovery.
 When a terminal offers reconnect, pane act retries the same session attachment without restarting its provider.
 A pending result acknowledges the request; read pane state again to confirm attachment.
-When Chat offers resend_last_message, pane act invokes the same retained-message recovery as its button.
 Inspect pane state first; reuse the same --idempotency-key after an uncertain action response.
 Only an explicit error.execution=not_started refusal permits a new key after the stated recovery.
 For pane_not_found, reopen the existing pane and confirm pane state first; the previous key keeps its refusal.
@@ -287,6 +292,7 @@ export const CLIENT_COMMANDS = Object.freeze({
   notes: [CLIENT_NOTE],
   groups: {
     space: CLIENT_SPACE_COMMANDS,
+    work: Object.freeze({ ...CLIENT_WORK_COMMANDS, notes: [...CLIENT_WORK_COMMANDS.notes, CLIENT_NOTE] }),
     unopened: CLIENT_UNOPENED_COMMANDS,
     project: CLIENT_PROJECT_COMMANDS,
     host: Object.freeze({ ...CLIENT_HOST_COMMANDS, notes: [...CLIENT_HOST_COMMANDS.notes, CLIENT_NOTE] }),

@@ -157,21 +157,6 @@ pub(crate) fn prepare_windows_managed_provider_command(
             ));
         }
     };
-    if provider_id == "codex" {
-        let home = dirs::home_dir().ok_or_else(|| {
-            "codex_workspace_trust_unavailable: home directory is unavailable".to_string()
-        })?;
-        match crate::codex_trust::ensure_workspace_trusted(&home, cwd)? {
-            crate::codex_trust::CodexWorkspaceTrust::Added
-            | crate::codex_trust::CodexWorkspaceTrust::AlreadyTrusted => {}
-            crate::codex_trust::CodexWorkspaceTrust::ExistingUntrusted => {
-                return Err(
-                    "codex_workspace_explicitly_untrusted: trust the workspace before starting Codex Chat"
-                        .to_string(),
-                );
-            }
-        }
-    }
     Ok(match native_managed_command(&plan, &resolved) {
         Some(command) => (command, initial_prompt_accepted),
         None => (windows_command_line(requested_command), false),

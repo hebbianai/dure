@@ -15,9 +15,11 @@ use crate::{
     agent_conversation_api_error, child_result_notices, execution_result, request_execution,
 };
 use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
-use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use dure_phone_hub::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
 use dure_phone_hub::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
+use dure_phone_hub::permission::{Asks, ENDED};
+use dure_phone_hub::watched_rows::Rest;
 use serde_json::Value;
 use std::future::Future;
 use std::sync::{Arc, Weak};
@@ -75,6 +77,72 @@ impl BackendChats {
         }
     }
 
+    /// One request of a phone's: `work`, admitted as a client's over the socket
+    /// is, with one of the phones' slots and the deadline `operation` has, no
+    /// later than `within`. One that writes stops here when the phone's
+    /// permission ended.
+    pub(super) fn run<W>(
+        &self,
+        operation: &str,
+        within: Duration,
+        asks: Asks<'_>,
+        work: impl FnOnce(Arc<ServiceState>) -> W,
+    ) -> Result<Value, BackendFailure>
+    where
+        W: Future<Output = Result<Value, BackendDispatchError>> + Send + 'static,
+    {
+        self.run_full(operation, within, asks, work)
+            .map_err(failure)
+    }
+
+    /// The same admission, retaining Run's refusal details and retry disposition.
+    pub(super) fn run_full<W>(
+        &self,
+        operation: &str,
+        within: Duration,
+        asks: Asks<'_>,
+        work: impl FnOnce(Arc<ServiceState>) -> W,
+    ) -> Result<Value, BackendDispatchError>
+    where
+        W: Future<Output = Result<Value, BackendDispatchError>> + Send + 'static,
+    {
+        let (backend, permit) = self.admit(operation)?;
+        let policy =
+            request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
+                .within(within);
+        let work = Box::pin(work(backend));
+        if !asks.may_go_on() {
+            return Err(BackendDispatchError::terminal("phone_not_paired").with_message(ENDED));
+        }
+        let started = std::time::Instant::now();
+        let outcome = self.runtime.block_on(request_execution::execute(
+            policy,
+            permit,
+            std::future::pending(),
+            work,
+        ));
+        execution_result(operation, started.elapsed(), outcome)
+    }
+
+    pub(super) fn admit(
+        &self,
+        operation: &str,
+    ) -> Result<(Arc<ServiceState>, tokio::sync::OwnedSemaphorePermit), BackendDispatchError> {
+        let backend = self.backend.upgrade().ok_or_else(|| {
+            BackendDispatchError::retry_same("recovering", "This computer's backend is closing")
+        })?;
+        let permit = backend.admit_request(operation, &self.slots)?;
+        Ok((backend, permit))
+    }
+
+    /// Changes told by `follow`, which runs until it ends or nobody listens.
+    pub(super) fn told<F>(&self, follow: impl FnOnce(ChangeTeller) -> F) -> ChatChanges
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        ChatChanges::told(|tell| Forwarding(self.runtime.spawn(follow(tell))))
+    }
+
     /// Wait for `work` for `within`. `None` when it did not end in time.
     pub(super) fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
         self.runtime
@@ -90,34 +158,68 @@ impl BackendChats {
     }
 }
 
-/// Whether the Agent is on the chat runtime. One that was stopped takes no
-/// message, and one in a terminal is listed by its session.
-async fn on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
+/// Whether a direct chat request may reach this Agent, including one that is
+/// dormant and wakes on the next message.
+async fn reachable_on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
     Ok(match chat_runtime(&backend.store, agent_id).await? {
-        Some(ChatRuntime::Running(_) | ChatRuntime::Changing(_)) => true,
+        Some(
+            ChatRuntime::Running(_)
+            | ChatRuntime::Changing(_)
+            | ChatRuntime::RepairRequired(_)
+            | ChatRuntime::Dormant { .. },
+        ) => true,
         Some(ChatRuntime::Stopped(_)) | None => false,
     })
 }
 
+/// The chat agents the phone lists. One that was stopped is not among them,
+/// nor one a schedule started that sleeps, so sleeping scheduled runs do not
+/// flood the mobile Work list (#3595). Any other that rests is, and says since
+/// when (#3928): a message wakes it.
 async fn all(backend: &ServiceState) -> ListedChats {
     let Ok(possible) = backend.store.possible_chat_agents().await else {
         return unread();
     };
     let mut listed = ListedChats::default();
+    let mut resting = Vec::new();
     for agent in possible {
-        match on_chat(backend, &agent.agent_id).await {
-            Ok(true) => listed.agents.push(chat_agent(agent)),
-            Ok(false) => {}
+        match chat_runtime(&backend.store, &agent.agent_id).await {
+            Ok(Some(
+                ChatRuntime::Running(_) | ChatRuntime::Changing(_) | ChatRuntime::RepairRequired(_),
+            )) => listed.agents.push(chat_agent(agent)),
+            Ok(Some(ChatRuntime::Dormant {
+                resting_since_ms: Some(since_ms),
+                after_failure,
+                ..
+            })) => resting.push(ChatAgent {
+                rest: u64::try_from(since_ms).ok().map(|since_ms| Rest {
+                    since_ms,
+                    after_failure,
+                }),
+                ..chat_agent(agent)
+            }),
+            Ok(Some(ChatRuntime::Stopped(_) | ChatRuntime::Dormant { .. }) | None) => {}
             // The others are still listed, and the phone is told that this
             // list may be short.
             Err(_) => listed.unread = Some(UNREADABLE.to_string()),
         }
     }
+    if resting.is_empty() {
+        return listed;
+    }
+    match backend.store.scheduled_agents().await {
+        Ok(scheduled) => listed.agents.extend(resting.into_iter().filter(|agent| {
+            !scheduled
+                .iter()
+                .any(|scheduled| scheduled.as_str() == agent.agent_id)
+        })),
+        Err(_) => listed.unread = Some(UNREADABLE.to_string()),
+    }
     listed
 }
 
 async fn one(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<Option<ChatAgent>, String> {
-    if !on_chat(backend, agent_id).await? {
+    if !reachable_on_chat(backend, agent_id).await? {
         return Ok(None);
     }
     let agent = backend.store.agent(agent_id).await;
@@ -138,6 +240,7 @@ fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
         backend_profile_id: LOCAL_PROFILE.to_string(),
         provider_id: agent.provider_id.as_str().to_string(),
         name: Some(agent.display_name),
+        rest: None,
     }
 }
 
@@ -168,31 +271,19 @@ impl ChatBackend for BackendChats {
         body: Value,
         within: Duration,
         origin: Option<dure_app::AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
-        let backend = self.backend()?;
-        let permit = backend
-            .admit_request(operation, &self.slots)
-            .map_err(failure)?;
-        let policy =
-            request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
-                .within(within);
-        let operation = operation.to_string();
-        let work = Box::pin(async move {
-            // The phone reads Dure's notices typed (#2012, #1799); an older
-            // phone draws each as the message it was. Its own sends are the
-            // person's (#2239), which the hub says.
-            child_result_notices::serve(&backend, &operation, &body, ReadForm::V9, origin)
+        let asked = operation.to_string();
+        self.run(operation, within, asks, |backend| async move {
+            // The phone reads Dure's notices typed (#2012, #1799, #2790),
+            // each kind it doesn't know by its summary; an older phone draws
+            // each as the message it was. Its own sends are the person's
+            // (#2239), which the hub says.
+            child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)
-        });
-        let outcome = self.runtime.block_on(request_execution::execute(
-            policy,
-            permit,
-            std::future::pending(),
-            work,
-        ));
-        execution_result(outcome).map_err(failure)
+        })
     }
 
     fn subscribe(
@@ -206,10 +297,8 @@ impl ChatBackend for BackendChats {
             .wait(within, backend.agent_conversations.subscribe(&body))
             .ok_or_else(BackendFailure::deadline_exceeded)?
             .map_err(|error| failure(agent_conversation_api_error(error)))?;
-        Ok(ChatChanges::told(|tell| {
-            Forwarding(self.runtime.spawn(async move {
-                while subscription.next().await.is_some() && tell.changed() {}
-            }))
+        Ok(self.told(|tell| async move {
+            while subscription.next().await.is_some() && tell.changed() {}
         }))
     }
 }
@@ -223,7 +312,7 @@ impl Drop for Forwarding {
     }
 }
 
-fn failure(error: BackendDispatchError) -> BackendFailure {
+pub(super) fn failure(error: BackendDispatchError) -> BackendFailure {
     BackendFailure {
         code: error.code,
         message: error.message,

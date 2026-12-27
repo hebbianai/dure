@@ -28,7 +28,8 @@ export function fileTargetFromPane(pane: {
   return pane.component === "fileviewer" ? fileTargetFromParams(pane.params) : undefined;
 }
 
-/** This key is persisted; session reconnection does not change document identity. */
+/** This key is persisted; session reconnection does not change document identity.
+ * With a folder's path it is the scope of every file inside. */
 export function fileDraftKey(target: FileTarget): string {
-  return `${target.source}:${target.hostId ?? ""}:${target.path}`;
+  return `${target.source}:${target.source === "ssh" ? (target.hostId ?? "") : ""}:${target.path}`;
 }

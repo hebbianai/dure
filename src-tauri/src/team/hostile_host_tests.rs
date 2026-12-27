@@ -208,7 +208,7 @@ fn a_direct_message_served_as_a_channel_line_is_not_shown() {
     let zoe = harbor.zoes().joined().principal.clone();
     let open = Command::OpenDm {
         with: zoe,
-        via: harbor.plans.clone(),
+        via: Some(harbor.plans.clone()),
     };
     let (opened, _) = harbor
         .ada
@@ -372,6 +372,8 @@ fn a_channel_the_host_calls_a_direct_conversation_is_not_listed_nor_written_in()
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: fresh_client_id().unwrap(),
+            ask: None,
+            answers: None,
             signed: None,
         };
         let wrote = zoe.send_change(&harbor.zoes(), command, None, None, now_ms());
@@ -747,7 +749,7 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
     );
     let open = Command::OpenDm {
         with: kais.joined().principal.clone(),
-        via: harbor.plans.clone(),
+        via: Some(harbor.plans.clone()),
     };
     let (opened, _) = harbor
         .ada
@@ -782,6 +784,8 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
     });
     let page = Answer::Messages(MessagePage {
         messages: vec![words.clone()],
+        receipts: Vec::new(),
+        progress: None,
         more: false,
         following: None,
     });
@@ -872,6 +876,8 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: fresh_client_id().unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let wrote = zoe.send_change(&kept, command, None, None, now_ms());

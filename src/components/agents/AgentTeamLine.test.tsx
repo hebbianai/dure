@@ -16,6 +16,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
@@ -28,6 +29,21 @@ const navigation = vi.hoisted(() => ({
 const windows = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
 vi.mock("@/lib/agents/nextUpNavigation", () => navigation);
 vi.mock("@/lib/workspace/window/windows", () => windows);
+// The person's conversations as the direct list read them: none.
+vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	directConversations: () => ({
+		getState: () => ({
+			rows: [],
+			unread: 0,
+			asking: 0,
+			sources: [{ profile: "local", state: "ready" }],
+			more: false,
+		}),
+		subscribe: () => () => undefined,
+		workspaceOf: () => undefined,
+	}),
+}));
 
 import { AgentTeamLine } from "./AgentTeamLine";
 
@@ -172,6 +188,45 @@ describe("AgentTeamLine", () => {
 		expect(helper.textContent).toContain(activityLabel("input"));
 		// Its row names the Space selecting it leads to.
 		expect(helper.textContent).toContain("Review");
+	});
+
+	it("lists a worker whose provider exited on its own, though no message of the person's waits for it, as the agent's own conversation keeps its notice (#3407)", async () => {
+		useStore.setState({
+			hmuxSessionMetadata: hmuxSessionMetadataFixture({
+				sessionId: "s-worker",
+				failure: {
+					correlationId: "failure_1",
+					sessionId: "s-worker",
+					workspaceId: "workspace-1",
+					terminalEpoch: "terminal-1",
+					code: "provider_exited",
+					phase: "provider_runtime",
+					summary: "Managed provider exited with status 1.",
+					exitKind: "provider_error",
+					exitCode: 1,
+					occurredUnixMs: "1700000000000",
+					retryPosture: "never",
+				},
+			}),
+		});
+		seed({
+			displayStates: {
+				coordinator: "working",
+				lead: "working",
+				reviewer: "waiting",
+				worker: "exited",
+				helper: "input",
+			},
+		});
+		render(<AgentTeamLine agentId="coordinator" />);
+		expect(line().textContent).toBe(managedText(4, 2, 1));
+		// Further down, the worker that exited stands beside the helper that asks.
+		const rows = await unfold();
+		expect(rows).toHaveLength(4);
+		const worker = rows.find(
+			(row) => row.textContent?.includes("Agent worker") && !row.textContent.includes("Agent helper"),
+		);
+		expect(worker?.textContent).toContain("Agent lead ›");
 	});
 
 	it("brings a selected agent forward", async () => {

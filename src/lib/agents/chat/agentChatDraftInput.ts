@@ -159,6 +159,7 @@ export function appendAgentChatDraft(
 	const agent = revalidateAgentChatDraftTarget(target, pane);
 	if (attachments.length) assertChatDraftTakesFiles(agent);
 	useStore.getState().updateChatDraft(target.identity, (current) => ({
+		...current,
 		text: parseAgentChatInput(
 			current.text ? `${current.text}\n\n${text}` : text,
 		),

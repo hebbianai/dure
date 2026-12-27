@@ -41,10 +41,13 @@ async fn stopped_close_successors_remain_visible_and_replay_without_launching_ag
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let mut predecessor_id = close_id;
     for attempt in 0..2 {
@@ -178,10 +181,13 @@ async fn removed_close_is_observed_as_removal_and_refuses_an_in_place_restart() 
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     for attempt in 0..2 {
         let refused =

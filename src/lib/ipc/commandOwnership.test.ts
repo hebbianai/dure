@@ -14,18 +14,14 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
+import { forEachChild, parseSource } from "../../../scripts/lib/typescript-source.mjs";
 
 const here = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
 
 function commandsIn(source: string, fileName: string): string[] {
-	const sourceFile = ts.createSourceFile(
-		fileName,
-		source,
-		ts.ScriptTarget.Latest,
-		true,
-	);
+	const sourceFile = parseSource(fileName, source);
 	const commands: string[] = [];
 	const visit = (node: ts.Node) => {
 		if (
@@ -37,7 +33,7 @@ function commandsIn(source: string, fileName: string): string[] {
 		) {
 			commands.push(node.arguments[0].text);
 		}
-		ts.forEachChild(node, visit);
+		forEachChild(node, visit);
 	};
 	visit(sourceFile);
 	return commands;

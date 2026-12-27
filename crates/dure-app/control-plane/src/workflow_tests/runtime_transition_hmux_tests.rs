@@ -2,13 +2,17 @@ use super::*;
 use real_hmux::RealHmux;
 
 mod delegate_checkout_tests;
-mod native_account_recovery_tests;
+pub(super) mod native_account_recovery_tests;
+mod native_at_rest_chat_tests;
+mod native_at_rest_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
 mod native_conversation_resume_tests;
 mod native_deferred_tests;
+mod native_ended_agent_tests;
 mod native_publication_tests;
 mod native_run_rehost_tests;
+mod native_shared_conversation_tests;
 mod native_stop_conversation_tests;
 mod native_unanswering_source_tests;
 mod phone_hub_native_tests;
@@ -16,6 +20,56 @@ mod project_move_smoke;
 mod state_reporter;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000000001";
+
+/// Runs `codex` Agents as Chats through the managed runtime, over the
+/// app-server protocol fixture and the control-plane driver the isolated
+/// runner builds.
+fn install_chat_runtime(
+    state: &mut ServiceState,
+    hmux: &RealHmux,
+) -> Arc<crate::managed_structured_runtime::ManagedStructuredRuntimeManager<SqliteDomainStore>> {
+    use crate::managed_structured_runtime::{
+        ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
+        ManagedStructuredRuntimeManager,
+    };
+    let pinned = |name: &str| {
+        PathBuf::from(std::env::var_os(name).expect("the isolated runner must pin its executables"))
+            .canonicalize()
+            .unwrap()
+    };
+    // Production uses a short socket alias; this isolated root is already short.
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        &state.descriptor.generation,
+        ManagedProviderExecutable::new(
+            ManagedProviderKind::Codex,
+            pinned("DURE_CODEX_APP_SERVER_FIXTURE_BIN"),
+        ),
+        pinned("DURE_QA_CONTROL_PLANE_BIN"),
+        &state.hmux_identity.runtime_executable_path,
+        &hmux.discovery,
+        &hmux.root,
+        &hmux.root,
+    )
+    .unwrap();
+    let manager = Arc::new(ManagedStructuredRuntimeManager::new(
+        configuration,
+        Arc::clone(&state.credential_profiles),
+        Arc::new(crate::agent_conversation::AgentConversationService::new(
+            Arc::clone(&state.store),
+        )),
+        Arc::clone(&state.agent_conversation_runtimes),
+        Arc::clone(&state.store),
+    ));
+    let mut runtimes =
+        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(ProviderIdV1::new("codex").unwrap(), manager.clone())
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    manager
+}
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-runtime-transition"]
@@ -85,14 +139,17 @@ async fn an_ended_conversation_goes_on_in_the_same_agent_and_a_running_one_is_le
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: true,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     // Idle at its prompt, where a plain switch would stop and replace it.
     state_reporter::report(
@@ -186,10 +243,13 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(target),
+        target_provider_id: None,
     };
     let report = |activity, attention, completed| {
         state_reporter::report(&hmux, &source, activity, attention, completed);
@@ -244,9 +304,10 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
     let retained = agent_runtime_transition_apply::apply(&state, "draft-switch", body.clone())
         .await
         .unwrap_err();
+    assert_eq!(retained.code, "agent_runtime_source_busy", "{retained:?}");
     assert_eq!(
-        retained.code, "agent_runtime_source_retained",
-        "{retained:?}"
+        retained.details,
+        Some(json!({ "reasonCode": "controller_input_pending" }))
     );
     assert!(hmux.session(&source).same_generation(&original));
     assert_eq!(hmux.requests().len(), 1);
@@ -306,10 +367,13 @@ async fn no_op_replay_does_not_restart_a_closed_runtime() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: None,
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let original = agent_runtime_transition_apply::apply(&state, "native-noop", body.clone())
         .await
@@ -400,10 +464,13 @@ async fn stopped_close_successor(corrected_target: bool) {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let mut predecessor = close.intent.operation_id.clone();
     for attempt in 0..2 {
@@ -430,6 +497,7 @@ async fn stopped_close_successor(corrected_target: bool) {
             transition.intent.operation_id.as_str()
         );
         assert_eq!(observation["stage"], "repair_required");
+        assert_eq!(observation["providerConversationRef"], CONVERSATION);
         assert_eq!(
             agent_runtime_transition_apply::apply(&state, &key, body.clone())
                 .await
@@ -474,6 +542,7 @@ async fn stopped_close_successor(corrected_target: bool) {
         expected_source_revision: Some(2),
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
         only_if_ended: false,
+        share_conversations: false,
         ..body.clone()
     };
     assert_eq!(
@@ -560,6 +629,14 @@ async fn stopped_close_successor(corrected_target: bool) {
     hmux.stop(&replacement);
 }
 
+/// The answer that each replay from now on gives. What started the Agent is
+/// written on a task of its own, so the answer itself may come before that note.
+async fn answer_to_replay(state: &ServiceState, agent_id: &AgentIdV1, mut answer: Value) -> Value {
+    let (cause, at_ms) = last_start(state, agent_id).await;
+    answer["projectionContext"]["lastStart"] = json!({ "cause": cause, "atMs": at_ms });
+    answer
+}
+
 async fn inspect(state: &ServiceState, agent_id: &AgentIdV1) -> Value {
     serde_json::to_value(
         agent_runtime_transition_apply::inspect(
@@ -586,6 +663,24 @@ async fn launch_conversation(
     conversation: Option<&str>,
 ) -> WorkflowSessionGenerationV1 {
     launch_provider(state, hmux, key, "codex", conversation).await
+}
+
+/// The conversation `continue_into_a_held_conversation` continues into.
+const CONTINUED: &str = "019f0000-0000-7000-8000-000000002880";
+
+/// Another session, `holder`, takes `CONTINUED`. Then `source`, which runs
+/// `CONVERSATION`, continues into it (Claude's `/clear`) and ends its turn,
+/// idle: its Host accepts the continuation and the writer claim stays with
+/// the holder, so Hmux refuses any other create of it while the holder runs.
+async fn continue_into_a_held_conversation(
+    state: &ServiceState,
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    holder: &str,
+) -> WorkflowSessionGenerationV1 {
+    let holder = launch_conversation(state, hmux, holder, Some(CONTINUED)).await;
+    state_reporter::report_continued(hmux, source, CONVERSATION, CONTINUED);
+    holder
 }
 
 /// Launch `provider`'s fixture, `<provider>-fixture` in the Hmux root,

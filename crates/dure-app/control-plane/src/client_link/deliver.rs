@@ -23,10 +23,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
-    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1, ClientLinkScopeV1,
-    ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1,
-    DomainStore,
+    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
+    ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1,
+    ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
+    ClientOutboxRecipientV1, DomainStore,
 };
 use tokio::time::Instant;
 
@@ -35,8 +35,8 @@ use super::link::Gate;
 use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, waiting_patterns};
 use super::reach::{account_of, profile_ids};
 use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, Resting, remote_notice};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
 use agent_orchestration::domain::InteractionSender;
@@ -117,6 +117,15 @@ impl Held {
         }
     }
 
+    /// What a message names its recipient here by, until that is found.
+    pub(crate) fn named_message(&self) -> Option<String> {
+        let entry = self.entry.as_deref()?;
+        (self.recipient.is_none()
+            && self.relayed_to().is_none()
+            && matches!(entry.content, ClientOutboxContentV1::Message { .. }))
+        .then(|| entry.recipient.key())
+    }
+
     /// The lane it waits in, once its recipient is found.
     pub(crate) fn lane(&self) -> Option<Lane> {
         self.recipient.as_ref().map(|agent| Lane {
@@ -162,6 +171,12 @@ pub(crate) enum Decision {
         recipient: Option<Lane>,
         until: Instant,
     },
+    /// Held as `Wait` is, because the backend its lane is on couldn't take
+    /// it: a link holds a relay only so long for that.
+    Untaken {
+        recipient: Option<Lane>,
+        until: Instant,
+    },
     /// The consent it was read under changed: nothing more is delivered
     /// under it.
     Stop,
@@ -170,6 +185,12 @@ pub(crate) enum Decision {
 /// Who an entry's recipient is here.
 enum Recipient {
     Agent(AgentIdV1),
+    /// An agent that may be launching. An entry for it waits in its lane, and
+    /// is looked up again: by then its name may go to another agent.
+    Launching(AgentIdV1),
+    /// An agent whose removal isn't finished, and can still be refused. An
+    /// entry for it waits in the same way.
+    Leaving(AgentIdV1),
     /// No agent here the consent opens up by that name or ID, that runs or
     /// can resume; or a name several share. For a child's result: no Run
     /// recorded here that it fits, or a parent that can't receive again.
@@ -237,7 +258,11 @@ pub(crate) async fn decide(
     let recipient = match &held.recipient {
         Some(recipient) => recipient.clone(),
         None => match find(state, consent, entry).await {
-            Ok(Recipient::Agent(agent_id)) => agent_id,
+            Ok(Recipient::Agent(agent_id)) => {
+                held.recipient = Some(agent_id.clone());
+                agent_id
+            }
+            Ok(Recipient::Launching(agent_id) | Recipient::Leaving(agent_id)) => agent_id,
             Ok(Recipient::NotHere) => {
                 return keep(
                     state,
@@ -250,7 +275,6 @@ pub(crate) async fn decide(
             Err(()) => return retry(None, RETRY),
         },
     };
-    held.recipient = Some(recipient.clone());
     let lane = Lane {
         kind,
         agent: recipient.clone(),
@@ -266,7 +290,15 @@ pub(crate) async fn decide(
         agent_id: recipient.clone(),
         session: None,
     };
-    let inbox = match AgentInbox::of(state, &parent).await {
+    let inbox = match AgentInbox::waking(state, &parent).await {
+        // A terminal without an inbox waits for one: the bounds below count
+        // what waits in an inbox, and typed text leaves nothing to count.
+        Ok(Some(
+            AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false, ..
+            }),
+        )) => return retry(Some(lane), RECHECK),
         Ok(Some(inbox)) => inbox,
         // It can never receive again.
         Ok(None) => {
@@ -330,6 +362,7 @@ pub(crate) async fn decide(
     if *open != generation {
         return Decision::Stop;
     }
+    let from = InteractionSender::remote(remote_sender(&consent.profile_id, &entry.sender));
     let given = inbox
         .deliver(
             state,
@@ -337,12 +370,11 @@ pub(crate) async fn decide(
                 ids: key.ids_for(&recipient, kind),
                 title,
                 markdown,
-                from: Some(InteractionSender::remote(remote_sender(
-                    &consent.profile_id,
-                    &entry.sender,
-                ))),
+                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. })
+                    .then(|| remote_notice(&from))
+                    .flatten(),
+                from: Some(from),
                 hearing: Hearing::OwnTurn,
-                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. }),
             },
         )
         .await;
@@ -399,8 +431,8 @@ async fn decided_before(
     None
 }
 
-/// Reports `held` as not delivered without trying it: its lane already has
-/// as many held as one may, or a newer result of the same Run is held.
+/// Reports `held` as not delivered: the backend its lane is on couldn't take
+/// it for too long, or a newer result of the same Run is held.
 pub(crate) async fn refuse(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
@@ -519,8 +551,14 @@ async fn recorded_parent(
 
 /// The agent the remote names, as this computer finds it: an exact Agent ID
 /// first, then the one agent with that name, only among agents that run or
-/// can resume, and only those the consent opens up. `Err` when the store
-/// can't be read now.
+/// can resume, and only those the consent opens up. With none of those, the
+/// one with that name that may be launching, then the one being removed.
+/// When no agent the consent opens up has that name, the beginning of an
+/// Agent ID, as `dure` text shows one (#2924), reaches the one agent the
+/// consent opens up that it fits, whether it runs, may be launching or is
+/// being removed; one that fits several reaches nobody, as one that fits
+/// none does.
+/// `Err` when the store can't be read now.
 async fn resolve(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
@@ -536,28 +574,73 @@ async fn resolve(
         // no agent here.
         ClientOutboxRecipientV1::Relay(_) => return Ok(Recipient::NotHere),
     };
-    if let Ok(agent_id) = AgentIdV1::new(named.clone())
-        && let Recipient::Agent(agent_id) = reachable_in_scope(state, consent, agent_id).await?
-    {
-        return Ok(Recipient::Agent(agent_id));
-    }
-    let named = state.store.agents_named(named).await.map_err(|_| ())?;
-    // A full page: more may share the name, which names none of them.
-    if named.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
-        return Ok(Recipient::NotHere);
-    }
-    let mut found = Vec::new();
-    for record in named {
-        if let Recipient::Agent(agent_id) =
-            reachable_in_scope(state, consent, record.agent_id).await?
-        {
-            found.push(agent_id);
+    if let Ok(agent_id) = AgentIdV1::new(named.clone()) {
+        match reachable_in_scope(state, consent, agent_id).await? {
+            Recipient::NotHere => {}
+            found => return Ok(found),
         }
     }
-    Ok(match found.as_slice() {
-        [agent_id] => Recipient::Agent(agent_id.clone()),
-        _ => Recipient::NotHere,
-    })
+    let named_here = state.store.agents_named(named).await.map_err(|_| ())?;
+    let Some(mut fits) = in_scope(state, consent, named_here).await? else {
+        return Ok(Recipient::NotHere);
+    };
+    if fits.iter().all(Vec::is_empty)
+        && let Some(beginning) = agent_id_beginning(named)
+    {
+        let begun = state
+            .store
+            .agents_with_id_beginning(&beginning)
+            .await
+            .map_err(|_| ())?;
+        fits = match in_scope(state, consent, begun).await? {
+            Some(fits) if fits.iter().map(Vec::len).sum::<usize>() <= 1 => fits,
+            _ => return Ok(Recipient::NotHere),
+        };
+    }
+    let [found, launching, leaving] = fits;
+    Ok(
+        match (found.as_slice(), launching.as_slice(), leaving.as_slice()) {
+            ([agent_id], _, _) => Recipient::Agent(agent_id.clone()),
+            ([], [agent_id], _) => Recipient::Launching(agent_id.clone()),
+            ([], [], [agent_id]) => Recipient::Leaving(agent_id.clone()),
+            _ => Recipient::NotHere,
+        },
+    )
+}
+
+/// The agents among `records` the consent opens up: those that run or can
+/// resume, those that may be launching and those being removed. `None` for
+/// a full page, where more may fit, which then names none of them.
+async fn in_scope(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    records: Vec<AgentRecordV1>,
+) -> Result<Option<[Vec<AgentIdV1>; 3]>, ()> {
+    if records.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+        return Ok(None);
+    }
+    let mut fits: [Vec<AgentIdV1>; 3] = Default::default();
+    for record in records {
+        match reachable_in_scope(state, consent, record.agent_id).await? {
+            Recipient::Agent(agent_id) => fits[0].push(agent_id),
+            Recipient::Launching(agent_id) => fits[1].push(agent_id),
+            Recipient::Leaving(agent_id) => fits[2].push(agent_id),
+            Recipient::NotHere => {}
+        }
+    }
+    Ok(Some(fits))
+}
+
+/// The start of the Agent IDs a typed beginning stands for: 6 to 31 hex
+/// characters of the random part of an `agent-` ID, with or without
+/// `agent-`, as `dure` text shows one (#2924). A whole random part is a whole
+/// ID, which only the exact lookup finds.
+fn agent_id_beginning(text: &str) -> Option<String> {
+    let part = text.strip_prefix("agent-").unwrap_or(text);
+    let hex = part
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    ((6..32).contains(&part.len()) && hex).then(|| format!("agent-{part}"))
 }
 
 /// `agent_id`, while it runs or can resume and the consent opens it up: an
@@ -598,7 +681,7 @@ async fn introduced(
     Ok(false)
 }
 
-/// `agent_id`, while it runs or can resume.
+/// `agent_id`, while it runs, can resume, or may yet do so.
 async fn reachable(state: &ServiceState, agent_id: AgentIdV1) -> Result<Recipient, ()> {
     // An agent that never was here, or was removed, is told at once.
     if state
@@ -610,20 +693,17 @@ async fn reachable(state: &ServiceState, agent_id: AgentIdV1) -> Result<Recipien
     {
         return Ok(Recipient::NotHere);
     }
-    let observed = {
-        let _guard = state.agent_operations.acquire(&agent_id).await;
-        read_locked(state, &agent_id).await.map_err(|_| ())?
-    };
-    let reachable = match observed {
+    let (observed, busy) = read_unwaited(state, &agent_id).await.map_err(|_| ())?;
+    Ok(match observed {
+        removed if removed.is_removed() => Recipient::NotHere,
         AgentRuntimeObservedV1::Stable { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
-            true
+            Recipient::Agent(agent_id)
         }
-        AgentRuntimeObservedV1::Closed { owner, .. } => owner.admits_successor(),
-        AgentRuntimeObservedV1::Unmanaged => false,
-    };
-    Ok(if reachable {
-        Recipient::Agent(agent_id)
-    } else {
-        Recipient::NotHere
+        AgentRuntimeObservedV1::Closed { owner, .. } if owner.admits_successor() => {
+            Recipient::Agent(agent_id)
+        }
+        AgentRuntimeObservedV1::Closed { .. } => Recipient::Leaving(agent_id),
+        AgentRuntimeObservedV1::Unmanaged if busy => Recipient::Launching(agent_id),
+        AgentRuntimeObservedV1::Unmanaged => Recipient::NotHere,
     })
 }

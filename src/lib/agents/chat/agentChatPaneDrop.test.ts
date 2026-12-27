@@ -2,13 +2,26 @@
 
 import type { Options } from "@tauri-apps/api/event";
 import { createDockview, type DockviewApi } from "dockview-react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { handleCliAgentInput } from "@/lib/cli/cliAgentInput";
 import type { CliRequest } from "@/lib/hmux/remote/remoteHmuxShellCliRequest";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
-import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+	onDesktopPrewarmRequest,
+	requestDesktopPrewarm,
+} from "@/lib/workspace/desktop/desktopPrewarm";
 import { movePanelsToDesktop } from "@/lib/workspace/dock";
+import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { movePanelToDesktopDrop } from "@/lib/workspace/pane/paneDropCoordinator";
 import {
 	requestAgentSessionCredentialCommand,
@@ -52,10 +65,21 @@ const native = await vi.hoisted(async () => {
 		credentialEffects: [] as Array<Record<string, unknown>>,
 		beforeSourceCommand: null as null | (() => void),
 		beforeDesktopReady: null as null | (() => void),
-		missingSample: false,
+		/** Whether an answer is lost: all of them, or the ones it picks. */
+		missingSample: false as boolean | ((answer: { sample: object }) => boolean),
+		/** The window whose answers are lost while `missingSample` says so. */
+		missingFrom: "win-100-2",
 		lostAction: "",
 		failFlush: false,
 		beforeDrop: null as null | (() => void),
+		/** The windows that have closed (`closeWindow`). */
+		closed: new Set<string>(),
+		/** The window that answers this action closes instead of answering. */
+		closesOn: "",
+		/** The window the pane is dropped into. */
+		targetLabel: "win-100-2",
+		/** The windows that are not shown what the others save. */
+		behind: new Set<string>(),
 		beforeAppend: null as null | (() => void),
 		afterSample: null as null | (() => void),
 	};
@@ -70,18 +94,23 @@ vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 		return { kind: "completed", conversationId: "same-conversation" };
 	},
 }));
-vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
-	applyDeferredCredentialSwitchNow: async (agentId: string) => {
+// The change that waits for the Agent's rest, whoever keeps it (#3902).
+vi.mock("@/lib/agents/agentRuntimeAtRestActions", () => ({
+	applyWaitingChangeNow: async ({ agentId }: { agentId: string }) => {
 		native.credentialEffects.push({
 			action: "apply_pending",
 			agentId,
 			window: native.context.getStore(),
 		});
 	},
-	cancelDeferredCredentialSwitch: (agentId: string) => {
+	removeFromWaitingChange: async (
+		{ agentId }: { agentId: string },
+		part: string,
+	) => {
 		native.credentialEffects.push({
 			action: "cancel_pending",
 			agentId,
+			...(part === "account" ? {} : { part }),
 			window: native.context.getStore(),
 		});
 		return true;
@@ -107,9 +136,16 @@ vi.mock("@/store", async (original) => {
 			getState: () => current().getState(),
 			setState: (...args: Parameters<typeof useStore.setState>) =>
 				current().setState(...args),
+			subscribe: (...args: Parameters<typeof useStore.subscribe>) =>
+				current().subscribe(...args),
 		},
 		durableAppStorage: {
 			...actual.durableAppStorage,
+			// What the windows saved: the layouts they share.
+			query: async <R>(_name: string, read: (saved: never) => R) =>
+				read({ state: { layouts: native.layouts } } as never),
+			read: async <R>(_name: string, read: (saved: never) => R) =>
+				read({ state: { layouts: native.layouts } } as never),
 			flush: async () => {
 				if (
 					native.failFlush &&
@@ -176,7 +212,9 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 		label: native.context.getStore() ?? "main",
 	}),
 	getAllWebviewWindows: async () =>
-		[...native.windows.keys()].map((label) => ({ label })),
+		[...native.windows.keys()]
+			.filter((label) => !native.closed.has(label))
+			.map((label) => ({ label })),
 }));
 vi.mock("@/lib/platform/tauriBridge", async (original) => ({
 	...(await original<typeof import("@/lib/platform/tauriBridge")>()),
@@ -214,9 +252,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 		if (event === "cli:request") native.cliRequests.push(payload);
 		if (event === "dure://pane-owner/response") native.afterSample?.();
 		if (
-			native.missingSample &&
 			event === "dure://pane-owner/response" &&
-			native.context.getStore() === "win-100-2"
+			native.context.getStore() === native.missingFrom &&
+			(typeof native.missingSample === "function"
+				? native.missingSample(payload)
+				: native.missingSample)
 		)
 			return;
 		if (event.endsWith("/source-command")) {
@@ -226,12 +266,22 @@ vi.mock("@tauri-apps/api/event", () => ({
 				native.context.run(target.label, () => native.beforeDrop?.());
 			if (payload.action === "append_draft")
 				native.context.run(target.label, () => native.beforeAppend?.());
+			// A window that has closed takes no command and sends none.
+			if (
+				native.closed.has(target.label) ||
+				native.closed.has(native.context.getStore() ?? "main")
+			)
+				return;
 		}
 		if (event.endsWith("/source-command-result")) {
 			const command = native.commands.find(
 				(candidate) => candidate.generation === payload.generation,
 			);
 			if (command?.action === native.lostAction) return;
+			if (command?.action && command.action === native.closesOn) {
+				closeWindow(native.context.getStore() ?? "main");
+				return;
+			}
 		}
 		// Tauri delivers targeted events to Any subscriptions in every WebView too.
 		for (const scope of ["*", target.label])
@@ -242,7 +292,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/workspace/layout/layoutPushChannel", () => ({
 	publishLayoutPush: () => {
 		for (const [label, window] of native.windows)
-			native.context.run(label, () => {
+			if (!native.behind.has(label))
+				native.context.run(label, () => {
 				window.store.setState({ layouts: native.layouts });
 				for (const [desktopId, api] of window.docks)
 					if (native.layouts[desktopId])
@@ -312,7 +363,14 @@ function windowFixture(label: string, desktopId: string): FixtureWindow {
 		],
 		spaces: [
 			{ id: "source", name: "Source" },
-			{ id: "target", name: "Target" },
+			native.targetLabel === "win-popout-target"
+				? {
+						id: "target",
+						name: "Target",
+						kind: "popout" as const,
+						originSpaceId: "source",
+					}
+				: { id: "target", name: "Target" },
 		],
 		activeSpaceId: desktopId,
 		projects: [],
@@ -358,13 +416,17 @@ beforeEach(async () => {
 	native.beforeDesktopReady = null;
 	native.layouts = {};
 	native.missingSample = false;
+	native.missingFrom = "win-100-2";
 	native.lostAction = "";
 	native.failFlush = false;
 	native.beforeDrop = null;
+	native.closed.clear();
+	native.closesOn = "";
+	native.behind.clear();
 	native.beforeAppend = null;
 	native.afterSample = null;
 	const source = windowFixture("main", "source");
-	const target = windowFixture("win-100-2", "target");
+	const target = windowFixture(native.targetLabel, "target");
 	source.docks
 		.get("source")!
 		.addPanel({ id: panelId, component: "agent", title: "Chat", params: { agentRef: { agentId: identity.agentId } } });
@@ -410,14 +472,14 @@ function performDrop(
 	position?: import("@/lib/workspace/pane/panePlacement").PanelPosition,
 	paneId = panelId,
 ) {
-	return native.context.run("win-100-2", () =>
+	return native.context.run(native.targetLabel, () =>
 		movePanelToDesktopDrop(
 			{ panelId: paneId, fromDesktopId: "source" },
 			"target",
 			position ?? {
 				direction: "right",
 				referenceGroup: native.windows
-					.get("win-100-2")!
+					.get(native.targetLabel)!
 					.docks.get("target")!
 					.getPanel("term:reference")!.group,
 			},
@@ -428,7 +490,7 @@ function source() {
 	return native.windows.get("main")!;
 }
 function target() {
-	return native.windows.get("win-100-2")!;
+	return native.windows.get(native.targetLabel)!;
 }
 
 function replaceSourcePane(
@@ -1128,6 +1190,178 @@ it("retains a moved snapshot through persistence-acknowledgement failure and fin
 	}
 });
 
+/** A window closes: it is no longer listed, and the windows hear of it. */
+function closeWindow(label: string) {
+	native.closed.add(label);
+	for (const heard of [
+		...(native.listeners.get("*:tauri://destroyed") ?? []),
+	])
+		heard({ payload: undefined });
+}
+
+it("a pane dropped into a window that closed before it confirmed the draft keeps its draft here", async () => {
+	native.beforeSourceCommand = () => {
+		if (native.commands[native.commands.length - 1]?.step === "commit")
+			closeWindow("win-100-2");
+	};
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect((await performDrop()).movedPanelIds).toEqual([]);
+		// The pane is in a Space this window can show: its words wait for it
+		// here, and no move is left to settle.
+		const after = source().store.getState();
+		expect(after.chatDraftMoves).toEqual({});
+		expect(after.chatDrafts[identity.agentId][key]).toEqual({
+			text: "한글 드래그 초안\n ",
+			attachments: [image],
+		});
+		expect(source().docks.get("source")!.getPanel(panelId)).toBeUndefined();
+		after.updateChatDraft(identity, (draft) => ({ ...draft, text: "계속" }));
+	} finally {
+		log.mockRestore();
+	}
+});
+
+it.each([
+	["before it took the pane", "stayed"],
+	["once it had taken the pane and saved that, without an answer", "left"],
+] as const)(
+	"a pane dropped into a window that closed %s ends its move at once",
+	async (_when, pane) => {
+		if (pane === "stayed") native.beforeDrop = () => closeWindow("win-100-2");
+		else native.closesOn = "drop_chat_pane";
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			expect((await performDrop()).movedPanelIds).toEqual([]);
+			// Either way the pane is in a Space this window can show, so its
+			// words stay here with nothing to settle.
+			const after = source().store.getState();
+			expect(after.chatDraftMoves).toEqual({});
+			expect(after.chatDrafts[identity.agentId][key]).toEqual({
+				text: "한글 드래그 초안\n ",
+				attachments: [image],
+			});
+			expect(
+				Boolean(source().docks.get("source")!.getPanel(panelId)),
+			).toBe(pane === "stayed");
+			expect(
+				panelsFromLayout(native.layouts[pane === "stayed" ? "source" : "target"])
+					.map((panel) => panel.id),
+			).toContain(panelId);
+			after.updateChatDraft(identity, (draft) => ({ ...draft, text: "계속" }));
+		} finally {
+			log.mockRestore();
+		}
+	},
+);
+
+it.each([
+	["waits here for the pane", "same"],
+	["is dropped when the chat has gone on to another conversation", "other"],
+] as const)(
+	"a draft whose pane stayed in a Space this window can show %s once the window it came from closed",
+	async (_what, chat) => {
+		// The window the pane is dragged from closes as it asks for the drop.
+		native.beforeDrop = () => closeWindow("main");
+		vi.useFakeTimers();
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const dropped = performDrop().catch(() => undefined);
+		try {
+			await vi.waitFor(() => expect(native.closed.has("main")).toBe(true));
+			await vi.advanceTimersByTimeAsync(1_000);
+			const { transfer, role } =
+				target().store.getState().chatDraftMoves[identity.agentId];
+			expect(role).toBe("destination");
+			if (chat === "other") {
+				const agent = target().store.getState().agents[0];
+				target().store.setState({
+					agents: [
+						{
+							...agent,
+							interactionProfile: {
+								schemaVersion: 1,
+								kind: "structured_protocol",
+								backendProfileId: identity.backendProfileId,
+								interactionSessionId: "next-conversation",
+							},
+						},
+					],
+				});
+			}
+			// "Check move", pressed in the window the draft was sent to.
+			let status: string | undefined;
+			void native.context
+				.run("win-100-2", () =>
+					recoverAgentChatDraftMove({ transfer, intent: "finish" }),
+				)
+				.then((receipt) => {
+					status = receipt.status;
+				});
+			// A save that shows late still counts, for as long as a commit waits.
+			await vi.advanceTimersByTimeAsync(9_000);
+			expect(status).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1_100);
+			const after = target().store.getState();
+			expect(after.chatDraftMoves).toEqual({});
+			expect(
+				panelsFromLayout(native.layouts.source).map((panel) => panel.id),
+			).toContain(panelId);
+			if (chat === "other") {
+				// No composer here would show words written for the old
+				// conversation, and held, they would refuse the pane later.
+				expect(status).toBe("aborted");
+				expect(after.chatDrafts).toEqual({});
+				return;
+			}
+			// The copy here is the only one left, and this window can show the
+			// Space the pane stayed in: the words wait here for it.
+			expect(status).toBe("committed");
+			expect(after.chatDrafts[identity.agentId][key]).toEqual({
+				text: "한글 드래그 초안\n ",
+				attachments: [image],
+			});
+			after.updateChatDraft(identity, (draft) => ({ ...draft, text: "계속" }));
+		} finally {
+			await vi.advanceTimersByTimeAsync(240_001);
+			await dropped;
+			log.mockRestore();
+		}
+	},
+);
+
+describe("into a popout window", () => {
+	beforeAll(() => {
+		native.targetLabel = "win-popout-target";
+	});
+	afterAll(() => {
+		native.targetLabel = "win-100-2";
+	});
+
+	it("a pane dropped into a popout window that closed once it had saved the drop takes its draft out of this window", async () => {
+		// The popout window takes the pane, saves that and closes without an
+		// answer. This window has not been shown that save.
+		native.closesOn = "drop_chat_pane";
+		native.behind.add("main");
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			expect((await performDrop()).movedPanelIds).toEqual([]);
+			expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
+			expect(
+				panelsFromLayout(native.layouts.target).map((panel) => panel.id),
+			).toContain(panelId);
+			// What was saved says where the pane is, not what this window
+			// shows. A popout Space lives in a window of its own: this window
+			// cannot show the pane, so it keeps no words for it and no move to
+			// settle.
+			const after = source().store.getState();
+			expect(after.chatDraftMoves[identity.agentId].role).toBe("departed");
+			expect(after.chatDrafts[identity.agentId]).toBeUndefined();
+		} finally {
+			log.mockRestore();
+		}
+	});
+});
+
 function admitColdWorkspace() {
 	for (const window of native.windows.values())
 		window.store.setState((state) => ({
@@ -1177,7 +1411,8 @@ it("does not let local prewarming bypass an unanswered peer window", async () =>
 		movePanelsToDesktop([{ panelId, fromDesktopId: "source" }], "cold"),
 	);
 	try {
-		await vi.advanceTimersByTimeAsync(1_501);
+		// The peer gets the time a loading window needs, once.
+		await vi.advanceTimersByTimeAsync(37_000);
 		expect((await pending).movedPanelIds).toEqual([]);
 		expect(admitted).toHaveBeenCalledOnce();
 		expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
@@ -1192,6 +1427,153 @@ it("does not let local prewarming bypass an unanswered peer window", async () =>
 	}
 });
 
+/** A move started in the main window while `missingSample` says who is silent. */
+function moveWhileAWindowLoads(to: string) {
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const pending = native.context.run("main", () =>
+		movePanelsToDesktop([{ panelId, fromDesktopId: "source" }], to),
+	);
+	return {
+		pending,
+		/** Its page listens two and a half seconds later (#3635). */
+		async loaded() {
+			await vi.advanceTimersByTimeAsync(2_500);
+			native.missingSample = false;
+			await vi.advanceTimersByTimeAsync(5_000);
+			return (await pending).movedPanelIds;
+		},
+		async end() {
+			await vi.advanceTimersByTimeAsync(70_000);
+			await pending;
+			log.mockRestore();
+		},
+	};
+}
+it("waits for a peer window that is still loading, and then moves", async () => {
+	const admitted = admitColdWorkspace();
+	native.missingSample = true;
+	const move = moveWhileAWindowLoads("cold");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(admitted).toHaveBeenCalledOnce();
+		expect(source().docks.get("cold")!.getPanel(panelId)).toBeDefined();
+	} finally {
+		await move.end();
+	}
+});
+it("waits for a peer that starts to load while a cold Space is warmed", async () => {
+	const admitted = admitColdWorkspace();
+	// It answers the first question and not the one after the Space is warm.
+	stops.push(
+		onDesktopPrewarmRequest(() => {
+			native.missingSample = true;
+		}),
+	);
+	const move = moveWhileAWindowLoads("cold");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(admitted).toHaveBeenCalledOnce();
+	} finally {
+		await move.end();
+	}
+});
+it("does not move a pane into a Space that was removed while a window was asked", async () => {
+	const admitted = admitColdWorkspace();
+	native.context.run("main", () => requestDesktopPrewarm("cold"));
+	expect(admitted).toHaveBeenCalledOnce();
+	native.missingSample = true;
+	const move = moveWhileAWindowLoads("cold");
+	try {
+		await vi.advanceTimersByTimeAsync(1_500);
+		source().store.setState((state) => ({
+			spaces: state.spaces.filter((space) => space.id !== "cold"),
+		}));
+		expect(await move.loaded()).toEqual([]);
+		expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
+		expect(source().docks.get("cold")!.getPanel(panelId)).toBeUndefined();
+	} finally {
+		await move.end();
+	}
+});
+it("waits for the window that shows the Space when it is slow to answer, and warms no second copy", async () => {
+	const warmed = vi.fn();
+	stops.push(onDesktopPrewarmRequest(warmed));
+	native.missingSample = true;
+	const before = source().store.getState().chatDrafts[identity.agentId];
+	const move = moveWhileAWindowLoads("target");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(warmed).not.toHaveBeenCalled();
+		expect(target().store.getState().chatDrafts[identity.agentId]).toEqual(
+			before,
+		);
+		expect(target().docks.get("target")!.getPanel(panelId)).toBeDefined();
+	} finally {
+		await move.end();
+	}
+});
+/** A third window, which shows neither the pane nor the Spaces of the move. */
+async function openThirdWindow() {
+	const third = windowFixture("win-100-3", "third");
+	await native.context.run("win-100-3", async () => {
+		third.store.setState({ layouts: source().store.getState().layouts });
+		stops.push(await installMountedPaneWindowReporter());
+	});
+}
+it("moves a draft to another window while a third window is still loading", async () => {
+	await openThirdWindow();
+	// The third window says where the Space is shown, and is slow to say which
+	// panes it shows: the move waits for it there.
+	native.missingFrom = "win-100-3";
+	native.missingSample = (answer) => "mounts" in answer.sample;
+	const before = source().store.getState().chatDrafts[identity.agentId];
+	const move = moveWhileAWindowLoads("target");
+	try {
+		expect(await move.loaded()).toEqual([panelId]);
+		expect(target().store.getState().chatDrafts[identity.agentId]).toEqual(
+			before,
+		);
+		expect(
+			source().store.getState().chatDrafts[identity.agentId],
+		).toBeUndefined();
+		expect(target().docks.get("target")!.getPanel(panelId)).toBeDefined();
+	} finally {
+		await move.end();
+	}
+});
+it("a drop gives up at once when a window does not say which panes it shows", async () => {
+	// A drop keeps the half second: where it lands was read before it asks.
+	await openThirdWindow();
+	native.beforeSourceCommand = () => {
+		native.missingFrom = "win-100-3";
+		native.missingSample = true;
+	};
+	vi.useFakeTimers();
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	let settled = false;
+	const pending = performDrop()
+		.then(
+			(receipt) => receipt.movedPanelIds,
+			(error: unknown) => String(error),
+		)
+		.finally(() => {
+			settled = true;
+		});
+	try {
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(settled).toBe(true);
+		expect(await pending).not.toEqual([panelId]);
+		expect(source().docks.get("source")!.getPanel(panelId)).toBeDefined();
+		expect(
+			source().store.getState().chatDrafts[identity.agentId][key].text,
+		).toBe("한글 드래그 초안\n ");
+	} finally {
+		await vi.advanceTimersByTimeAsync(250_000);
+		await pending;
+		log.mockRestore();
+	}
+});
 it("preserves a reference-pane placement used by recent-session moves", async () => {
 	const api = target().docks.get("target")!;
 	api.addPanel({

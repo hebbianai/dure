@@ -14,7 +14,6 @@ import {
 	type Agent,
 	type AgentActivity,
 	type Space,
-	type DetectedWorktree,
 	PROVIDERS,
 	type Project,
 	type Provider,
@@ -43,7 +42,6 @@ export interface NativeSearchCatalogInput {
 	livePanels?: readonly NativeSearchPanelSnapshot[];
 	projects: readonly Project[];
 	agents: readonly Agent[];
-	detected: Readonly<Record<string, readonly DetectedWorktree[]>>;
 	sshHosts: readonly SshHostConfig[];
 	agentActivity: Readonly<Record<string, AgentActivity>>;
 	agentDisplayStates: Readonly<Record<string, AgentDisplayState>>;
@@ -65,7 +63,6 @@ interface WorktreeCandidate {
 	branch: string;
 	project: Project;
 	agent?: Agent;
-	external?: DetectedWorktree;
 }
 
 function recordOf(value: unknown): Record<string, unknown> {
@@ -116,7 +113,7 @@ function allPanelSnapshots(
 }
 
 function worktreeCandidates(
-	input: Pick<NativeSearchCatalogInput, "projects" | "agents" | "detected">,
+	input: Pick<NativeSearchCatalogInput, "projects" | "agents">,
 ): WorktreeCandidate[] {
 	const projectById = new Map(
 		input.projects.map((project) => [project.id, project]),
@@ -141,17 +138,6 @@ function worktreeCandidates(
 		}
 	}
 	for (const project of input.projects) {
-		for (const detected of input.detected[project.id] ?? []) {
-			const key = locationKey(project, detected.path);
-			if (byLocation.has(key)) continue;
-			byLocation.set(key, {
-				id: key,
-				path: detected.path,
-				branch: detected.branch,
-				project,
-				external: detected,
-			});
-		}
 		const rootKey = locationKey(project, project.path);
 		if (!byLocation.has(rootKey)) {
 			byLocation.set(rootKey, {
@@ -274,12 +260,6 @@ export function buildNativeSearchCatalog(
 		const panel = worktree.agent
 			? panelByAgentId.get(worktree.agent.id)
 			: undefined;
-		const externalProviders = worktree.external
-			? [
-					worktree.external.codexSessions > 0 ? "Codex" : undefined,
-					worktree.external.claudeSessions > 0 ? "Claude" : undefined,
-				]
-			: [];
 		items.push({
 			id: `worktree:${worktree.id}`,
 			kind: "worktree",
@@ -290,13 +270,7 @@ export function buildNativeSearchCatalog(
 				host?.name,
 				worktree.path,
 			]),
-			keywords: [
-				worktree.project.path,
-				worktree.agent?.name ?? "",
-				...externalProviders.filter(
-					(provider): provider is string => !!provider,
-				),
-			],
+			keywords: [worktree.project.path, worktree.agent?.name ?? ""],
 			status: worktree.agent ? agentStatus(input, worktree.agent.id) : undefined,
 			action:
 				worktree.agent && panel
@@ -353,7 +327,7 @@ export function buildNativeSearchCatalog(
 }
 
 export function nativeSearchFileContexts(
-	input: Pick<NativeSearchCatalogInput, "projects" | "agents" | "detected">,
+	input: Pick<NativeSearchCatalogInput, "projects" | "agents">,
 ): NativeSearchFileContext[] {
 	const contexts: NativeSearchFileContext[] = [];
 	const seen = new Set<string>();

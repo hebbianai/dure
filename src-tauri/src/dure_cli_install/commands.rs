@@ -54,6 +54,11 @@ pub(crate) fn resolve_control_plane_companion(
     }
     #[cfg(not(target_os = "macos"))]
     let _ = resource_dir;
+    installed_companion(channel, home)
+}
+
+#[cfg(unix)]
+pub(crate) fn installed_companion(channel: &str, home: &Path) -> Result<PathBuf, String> {
     let payload = resolve_channel_dure_payload(channel, home)?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
     let directory = payload
@@ -103,6 +108,7 @@ fn companion_in(directory: &Path) -> Result<PathBuf, String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -118,12 +124,10 @@ mod tests {
         let bin = root.join("versions").join(version).join("bin");
         fs::create_dir_all(&bin).unwrap();
         let companion = bin.join("dure-control-plane");
-        fs::write(
+        write_fixture_executable(
             &companion,
             format!("#!/bin/sh\n/usr/bin/printf '%s' '{version}'\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&companion, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         symlink(format!("versions/{version}"), root.join("current")).unwrap();
         companion
     }
@@ -207,8 +211,7 @@ mod tests {
         );
         assert_eq!(startup_bundle("dev-fixture", resources.path()), None);
         let bundled_companion = bundled_bin.join("dure-control-plane");
-        fs::write(&bundled_companion, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&bundled_companion, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&bundled_companion, "#!/bin/sh\nexit 0\n");
         assert!(
             resolve_control_plane_companion("stable", home.path(), resources.path())
                 .unwrap_err()
@@ -221,8 +224,7 @@ mod tests {
         symlink("versions/0.1.0+package", root.join("current")).unwrap();
         for name in ["dure", "dure-control-plane"] {
             let executable = bin.join(name);
-            fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+            write_fixture_executable(&executable, "#!/bin/sh\nexit 0\n");
         }
         assert_eq!(
             resolve_control_plane_companion("stable", home.path(), resources.path()).unwrap(),
@@ -240,8 +242,7 @@ mod tests {
         symlink("versions/fixture", root.join("current")).unwrap();
         for name in ["dure", "dure-control-plane"] {
             let executable = bin.join(name);
-            fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+            write_fixture_executable(&executable, "#!/bin/sh\nexit 0\n");
         }
         let companion = bin.join("dure-control-plane");
         assert_eq!(

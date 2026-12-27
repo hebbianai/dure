@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use crate::fixture_executable::write_fixture_executable;
 
 #[test]
 #[ignore = "requires a second real runtime build and the isolated process guardian"]
@@ -27,14 +27,12 @@ fn failed_upgrade_reports_its_saved_operation_and_retries_the_same_launch() {
     let runtime = upgrade::replacement_runtime();
     let launcher = root.join("selected-runtime");
     let quoted_runtime = format!("'{}'", runtime.to_str().unwrap().replace('\'', "'\\''"));
-    fs::write(
+    write_fixture_executable(
         &launcher,
         format!(
             "#!/bin/sh\nif [ \"$2\" = hmux-build-info ]; then exec {quoted_runtime} \"$@\"; fi\ncat >/dev/null\nexit 73\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let operation_id = "reported-upgrade-failure";
     let failed = Command::new(hmux_executable())
         .arg("--discovery-root")
@@ -62,11 +60,10 @@ fn failed_upgrade_reports_its_saved_operation_and_retries_the_same_launch() {
 
     // Restore this fixture's exact selected build. Retry uses the saved launch,
     // without the original source, new runtime hints or another confirmation.
-    fs::write(
+    write_fixture_executable(
         &launcher,
         format!("#!/bin/sh\nexec {quoted_runtime} \"$@\"\n"),
-    )
-    .unwrap();
+    );
     let replay = Command::new(hmux_executable())
         .arg("--discovery-root")
         .arg(&discovery)

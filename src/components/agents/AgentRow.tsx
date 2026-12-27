@@ -1,5 +1,4 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
-import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
@@ -12,6 +11,7 @@ import type {
 	AgentRowStatus,
 	TerminalWaitReason,
 } from "@/lib/agents/agentRowModel";
+import { restingText } from "@/lib/agents/restingWords";
 import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -29,6 +29,8 @@ const STATUS_LABEL: Record<
 	error: () => activityLabel("error"),
 	unexpected_exit: () => t("agents.row.unexpectedExit"),
 	sign_in_exit: () => t("agents.row.signInExit"),
+	start_failed: () => t("work.conversations.notStarted"),
+	folder_trust: () => t("work.conversations.folderWaits"),
 	result: () => t("agents.row.result"),
 };
 
@@ -43,13 +45,15 @@ function agentRowStatusLabel(status: AgentRowStatus): string {
 
 /** What an agent's recovery does by itself, in the words every list of
  * agents uses: when it continues after its usage limit resets, that it is
- * switching account, or that a limit nothing continues stopped it and when
+ * switching account, that it rests and for how long, or that a limit nothing continues stopped it and when
  * that resets; undefined when the note says none. */
 export function agentRecoveryText(
 	note: AgentRecoveryNote,
 	nowMs?: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
+	if (note.restingSinceMs !== undefined)
+		return restingText(note.restingSinceMs, nowMs);
 	if (note.limitResetsAtMs !== undefined) {
 		return t("agents.row.limitReached", {
 			time: clockTimeLabel(note.limitResetsAtMs, currentLang(), nowMs),
@@ -94,6 +98,15 @@ const TERMINAL_WAIT_TEXT: Readonly<
 	auth: {
 		named: "agents.row.terminalWait.auth",
 		unnamed: "agents.row.terminalWait.authUnnamed",
+	},
+	// Only Claude asks it, so the sentence names it itself.
+	code_mode: {
+		named: "agents.row.terminalWait.codeMode",
+		unnamed: "agents.row.terminalWait.codeMode",
+	},
+	start: {
+		named: "agents.row.terminalWait.start",
+		unnamed: "agents.row.terminalWait.start",
 	},
 };
 
@@ -178,11 +191,11 @@ export function agentRowManagedText(managed: AgentRowManagedSummary): string {
 export type AgentRowVariant = "list" | "compact" | "card" | "line";
 
 /** The variants that lay a row out over several lines. */
-export type AgentListRowVariant = Exclude<AgentRowVariant, "line">;
+type AgentListRowVariant = Exclude<AgentRowVariant, "line">;
 
 /** A list row that holds the agents it manages, as a tree does: whether it
  * shows them, and the person opening or closing it. */
-export interface AgentRowManagedFold {
+interface AgentRowManagedFold {
 	readonly open: boolean;
 	readonly onOpenChange: (open: boolean) => void;
 }
@@ -247,7 +260,7 @@ export function AgentRow({
 		!(row.status.kind === "error" && row.limitResetsAtMs !== undefined)
 			? agentRowStatusLabel(row.status)
 			: (agentRecoveryText(row, now) ??
-				(variant === "card" && row.dot.state
+				(variant === "card" && row.dot.state && !row.dot.unnamed
 					? activityLabel(row.dot.state)
 					: undefined)),
 		row.sinceMs === undefined ? undefined : formatRelativeAge(row.sinceMs, now),
@@ -267,7 +280,13 @@ export function AgentRow({
 				onSelect(row.agentId, event);
 			}
 		: undefined;
-	const dot = <ActivityDot activity={row.dot.state} unread={row.dot.unread} />;
+	const dot = (
+		<ActivityDot
+			activity={row.dot.state}
+			unread={row.dot.unread}
+			decorative={row.dot.unnamed}
+		/>
+	);
 
 	if (variant === "line") {
 		const trailing = [meta, managed].filter(Boolean).join(" · ");
@@ -339,7 +358,6 @@ export function AgentRow({
 					>
 						{name ?? row.title}
 					</span>
-					<AgentDiffBadge agentId={row.agentId} />
 				</span>
 				{meta && (
 					<span className="truncate text-meta leading-4 text-muted-foreground">
@@ -356,7 +374,9 @@ export function AgentRow({
 						<span
 							className={cn(
 								"min-w-0 [overflow-wrap:anywhere]",
-								ACTIVITY_CLAMP[variant],
+								// Dure's own words for the wait: a narrow card shows all.
+								!(card && row.activity?.kind === "terminal_wait") &&
+									ACTIVITY_CLAMP[variant],
 							)}
 						>
 							{activity.text}

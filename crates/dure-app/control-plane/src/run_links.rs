@@ -10,13 +10,16 @@ use std::sync::Mutex;
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1,
-    AgentSpawnJournalStore, AgentSpawnParentClientV1, AgentSpawnPreviewRequestV1, OperationIdV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnParentClientV1,
+    AgentSpawnPreviewRequestV1, OperationIdV1,
 };
 
 use crate::agent_final_response::AgentInterface;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from, read_unwaited};
+use crate::agent_spawn_parents::session_lead;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeLifecycle, HmuxSessionInspection};
+use crate::host_pass::HostAbsences;
 use crate::{BackendDispatchError, ServiceState};
 
 const LISTING_PAGE: u32 = 256;
@@ -30,6 +33,8 @@ pub(crate) struct RunLink {
     pub(crate) project_id: String,
     pub(crate) parent: LinkedParent,
     pub(crate) created_at_ms: i64,
+    /// Whether the child's first prompt had failed when its Run was learned.
+    pub(crate) prompt_failed: bool,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
@@ -65,6 +70,11 @@ struct Known {
     index: BTreeMap<OperationIdV1, usize>,
     /// Listed Runs whose receipt names no parent.
     unlinked: BTreeSet<OperationIdV1>,
+    /// The Runs whose parent has nothing more to hear for now, as the last
+    /// pass of the child-result delivery found them.
+    settled: BTreeSet<OperationIdV1>,
+    /// Last scanned `(count, max_updated_at_ms)` of launched spawn receipts.
+    watermark: Option<(i64, i64)>,
 }
 
 impl RunLinks {
@@ -77,6 +87,14 @@ impl RunLinks {
     /// Learns every parent-linked Run not yet known.
     pub(crate) async fn refresh(&self, state: &ServiceState) -> Result<(), BackendDispatchError> {
         let unavailable = |_| BackendDispatchError::from("run_links_unavailable");
+        let watermark = state
+            .store
+            .launched_agent_spawn_watermark()
+            .await
+            .map_err(unavailable)?;
+        if self.known().watermark == Some(watermark) {
+            return Ok(());
+        }
         let mut after = None;
         for _ in 0..MAX_LISTING_PAGES {
             let page = state
@@ -113,6 +131,7 @@ impl RunLinks {
                             project_id: request.project_id.as_str().to_owned(),
                             parent,
                             created_at_ms: receipt.created_at_ms,
+                            prompt_failed: receipt.state != AgentSpawnJournalStateV1::Succeeded,
                             ended_on: None,
                         });
                     }
@@ -127,6 +146,7 @@ impl RunLinks {
             }
             after = page.last().cloned();
         }
+        self.known().watermark = Some(watermark);
         Ok(())
     }
 
@@ -145,6 +165,18 @@ impl RunLinks {
         if let Some(&at) = known.index.get(operation_id) {
             known.links[at].ended_on = ended_on;
         }
+    }
+
+    /// Keeps which Runs' parents have nothing more to hear for now.
+    pub(crate) fn record_settled(&self, settled: BTreeSet<OperationIdV1>) {
+        self.known().settled = settled;
+    }
+
+    /// Whether the Run's parent has nothing more to hear for now: its child
+    /// works on nothing, and the parent was told of the last thing it did or
+    /// asked not to be. No for a Run the delivery hasn't looked at yet.
+    pub(crate) fn is_settled(&self, operation_id: &OperationIdV1) -> bool {
+        self.known().settled.contains(operation_id)
     }
 
     /// The Runs started in these projects.
@@ -170,9 +202,10 @@ pub(crate) enum ChildRuntime {
         operation_id: OperationIdV1,
         interface: AgentInterface,
     },
-    /// Removed, or never run by this backend.
+    /// Never run by this backend.
     Gone,
-    /// Closing, or between runtimes.
+    /// Launching, closing or between runtimes, or a terminal that may be
+    /// restarting.
     Changing,
 }
 
@@ -198,11 +231,12 @@ pub(crate) async fn child_runtime(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<ChildRuntime, BackendDispatchError> {
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await?
-    };
-    Ok(match observed {
+    let (observed, busy) = read_unwaited(state, agent_id).await?;
+    Ok(observed_child(observed, busy))
+}
+
+pub(crate) fn observed_child(observed: AgentRuntimeObservedV1, busy: bool) -> ChildRuntime {
+    match observed {
         AgentRuntimeObservedV1::Closed { close, .. }
             if close.state == AgentRuntimeCloseStateV1::Stopped =>
         {
@@ -211,14 +245,12 @@ pub(crate) async fn child_runtime(
                 interface: AgentInterface::of(&close.intent.source_authority),
             }
         }
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => {
-            ChildRuntime::Gone
-        }
-        AgentRuntimeObservedV1::Unmanaged => ChildRuntime::Gone,
+        AgentRuntimeObservedV1::Unmanaged if !busy => ChildRuntime::Gone,
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
         } => match *authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } if busy => ChildRuntime::Changing,
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
                 ChildRuntime::Terminal(selection, authority)
             }
@@ -226,10 +258,10 @@ pub(crate) async fn child_runtime(
                 ChildRuntime::Chat(binding)
             }
         },
-        AgentRuntimeObservedV1::Closed { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
-            ChildRuntime::Changing
-        }
-    })
+        AgentRuntimeObservedV1::Unmanaged
+        | AgentRuntimeObservedV1::Closed { .. }
+        | AgentRuntimeObservedV1::Transitioning { .. } => ChildRuntime::Changing,
+    }
 }
 
 /// Whether a terminal child's Host says it exited.
@@ -242,16 +274,123 @@ pub(crate) fn terminal_exited(inspection: &HmuxSessionInspection) -> bool {
 }
 
 /// Whether a Run's child has ended, from its own state: stopped through Dure,
-/// removed, or its terminal exited by its Host's word. `terminal` is the
-/// Host's inspection of a terminal child; without it a terminal child still
-/// runs.
+/// removed, its exact Host generation archived as gone (`not_found` or
+/// `exited`, #2180), or its terminal exited by its Host's word. `terminal` is
+/// the Host's inspection of a terminal child; without it (and without a
+/// current absence for that generation) a terminal child still runs.
 pub(crate) fn child_ended(
     runtime: &ChildRuntime,
     terminal: Option<&HmuxSessionInspection>,
+    absences: &HostAbsences,
 ) -> bool {
     match runtime {
         ChildRuntime::Stopped { .. } | ChildRuntime::Gone => true,
-        ChildRuntime::Terminal(..) => terminal.is_some_and(terminal_exited),
+        ChildRuntime::Terminal(_, authority) => {
+            absences.archives(authority) || terminal.is_some_and(terminal_exited)
+        }
         ChildRuntime::Chat(_) | ChildRuntime::Changing => false,
+    }
+}
+
+/// Whether an Agent that `agent_id` started may yet report to it. One that
+/// rests reported before. An error when the records can't say.
+pub(crate) async fn waits_for_a_child(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<bool, BackendDispatchError> {
+    state.run_links.refresh(state).await?;
+    for run in state.run_links.since(0).0 {
+        if state.run_links.is_settled(&run.operation_id) {
+            continue;
+        }
+        let started_here = match &run.parent {
+            LinkedParent::Here(ChildParent::Agent { agent_id: lead, .. }) => lead == agent_id,
+            LinkedParent::Here(ChildParent::Session(session)) => {
+                session_lead(&state.store, session, &run.agent_id)
+                    .await?
+                    .as_ref()
+                    == Some(agent_id)
+            }
+            LinkedParent::Client(_) => false,
+        };
+        if !started_here {
+            continue;
+        }
+        let rests = matches!(
+            read_from(&state.store, &run.agent_id).await,
+            Ok(AgentRuntimeObservedV1::Transitioning { transition, source_close: None })
+                if transition.is_dormant()
+        );
+        if !rests {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_app::{
+        AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        AgentExecutionProfileV1, AgentInteractionProfileV1, AgentRuntimeSelectionV1, ProviderIdV1,
+        ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
+    };
+
+    use super::*;
+
+    fn terminal_runtime(
+        binding_generation: i64,
+        terminal_epoch: &str,
+    ) -> (ChildRuntime, AgentCheckpointBindingAuthorityV1) {
+        let agent_id = AgentIdV1::new("agent-child-1").unwrap();
+        let selection = AgentRuntimeSelectionV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        };
+        let authority = AgentCheckpointBindingAuthorityV1 {
+            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding: SessionBindingRecordV1 {
+                agent_id,
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: "session-1".into(),
+                provider_conversation_id: None,
+                credential_reference_id: None,
+                binding_generation,
+                bound_at_ms: 1,
+            },
+            runtime_workspace_id: "workspace-1".into(),
+            runner_principal: "runner-1".into(),
+            runner_instance: "instance-1".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-1".into(),
+            terminal_epoch: terminal_epoch.into(),
+            updated_at_ms: 1,
+        };
+        (
+            ChildRuntime::Terminal(Box::new(selection), authority.clone()),
+            authority,
+        )
+    }
+
+    #[test]
+    fn an_archived_host_absence_counts_as_child_ended_until_resumed_on_a_new_generation() {
+        let absences = HostAbsences::default();
+        let (first_runtime, first_authority) = terminal_runtime(1, "terminal-1");
+        assert!(!child_ended(&first_runtime, None, &absences));
+
+        absences.record(&first_authority);
+        assert!(child_ended(&first_runtime, None, &absences));
+
+        let (resumed_runtime, _) = terminal_runtime(2, "terminal-2");
+        assert!(!child_ended(&resumed_runtime, None, &absences));
     }
 }

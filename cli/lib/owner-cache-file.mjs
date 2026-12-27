@@ -78,3 +78,25 @@ export function writeOwnerCacheJson(pathname, value, maximumBytes) {
     }
   }
 }
+
+/** After a successful write, retire only matching private entries in that
+ * namespace. Concurrent cleanup or a failed unlink cannot undo the write. */
+export function pruneOwnerCacheFiles(written, matches, beforeMs) {
+  const directory = path.dirname(written);
+  let names;
+  try {
+    names = fs.readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!matches(name)) continue;
+    const file = path.join(directory, name);
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && ownerOnly(stat) && stat.mtimeMs < beforeMs) fs.unlinkSync(file);
+    } catch {
+      // Another writer may have removed this entry already.
+    }
+  }
+}

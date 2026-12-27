@@ -29,8 +29,9 @@ use target_wait::{TargetFacts, TargetStep};
 
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1,
-    AgentNativeTurnFailureV1, AgentRecoveryAttemptV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
+    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentQueuedTurnStore,
+    AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
     AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
     AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
     AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
@@ -41,6 +42,10 @@ use dure_app::{
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_stop_boundary::KeptCause;
+use crate::agent_runtime_transition_apply::source_background_work::{
+    dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
+};
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
 use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
@@ -48,23 +53,29 @@ use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_t
 
 /// The one prompt a native Agent receives after its conversation moved to
 /// another account: why it moved, which account and organization it left and
-/// which it runs on now, then what the move ended. Fixed text around the
-/// person's names for the accounts and the provider's for the organizations,
-/// each on one quoted line, so it never carries other provider output.
-fn native_continuation(cause: Option<AccountRecoveryCauseV1>, moved: &AccountMoveV1) -> String {
-    let stopped = match cause {
-        Some(AccountRecoveryCauseV1::SignedOut) => {
-            "Your previous turn stopped because this account's sign-in expired."
-        }
-        Some(AccountRecoveryCauseV1::Limit) | None => {
-            "Your previous turn stopped at a usage limit."
-        }
-    };
-    format!(
-        "{stopped} Dure moved this conversation from {} to {}; continue where you left off. \
-        {NATIVE_MOVE_ENDED}",
-        moved.from, moved.to
-    )
+/// which it runs on now, then what the move ended, naming the wakeup it
+/// dropped (#2662). Fixed text around the person's names for the accounts
+/// and the provider's for the organizations, each on one quoted line, and
+/// the wakeup's own call, so it never carries other provider output.
+fn native_continuation(
+    cause: Option<AccountRecoveryCauseV1>,
+    moved: &AccountMoveV1,
+    dropped: Option<String>,
+    shares_parent_account: bool,
+) -> String {
+    let mut prompt = format!(
+        "{} Dure moved this conversation from {} to {}; continue where you left off. \
+        {ACCOUNT_MOVE_ENDED}{}",
+        dure_app::turn_stopped_by(cause),
+        moved.from,
+        moved.to,
+        dropped.unwrap_or_default()
+    );
+    if shares_parent_account {
+        prompt.push(' ');
+        prompt.push_str(dure_app_sqlite::SqliteDomainStore::PARENT_ACCOUNT_NOTICE);
+    }
+    prompt
 }
 
 /// The two sides of an account move, as a person reads them.
@@ -159,7 +170,7 @@ pub(crate) async fn agent_recovery_moves(
 const MAX_MOVED_NAME_CHARS: usize = 80;
 
 /// A name on one line, without quotes of its own, so a sentence can quote it.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     name.chars()
         .map(|character| match character {
             '"' => '\'',
@@ -195,19 +206,9 @@ async fn moved_account(
     login: &AgentExecutionProfileV1,
     observed_at_ms: i64,
 ) -> Result<MovedAccountV1, &'static str> {
-    let policy = state
-        .store
-        .provider_recovery_policy(provider_id)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => "default".to_owned(),
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
-            .iter()
-            .flat_map(|policy| &policy.accounts)
-            .find(|account| &account.profile.reference_id == reference_id)
-            .map_or_else(|| reference_id.clone(), |account| account.name.clone()),
-    };
+    let name = account_name(state, provider_id, login)
+        .await?
+        .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
     Ok(MovedAccountV1 {
         name,
         organization: state
@@ -217,12 +218,47 @@ async fn moved_account(
     })
 }
 
+pub(crate) async fn account_name(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<Option<String>, &'static str> {
+    if let AgentExecutionProfileV1::CredentialReference {
+        credential_generation: Some(generation),
+        ..
+    } = login
+        && let Some(named) = state
+            .store
+            .provider_account_names(provider_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .into_iter()
+            .find(|entry| &entry.credential_generation == generation)
+    {
+        return Ok(Some(named.name));
+    }
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let name = match login {
+        AgentExecutionProfileV1::ProviderDefault => None,
+        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
+            .iter()
+            .flat_map(|policy| &policy.accounts)
+            .find(|account| &account.profile.reference_id == reference_id)
+            .map(|account| account.name.clone()),
+    };
+    Ok(name)
+}
+
 /// What a move to another account ends, so the resumed conversation neither
 /// waits for work that stopped nor assumes a setting that did not carry. The
 /// account profiles share the provider's session records, so the paths the
 /// conversation was given stay valid. Claude Code brings scheduled prompts
 /// back on resume but not a pending wakeup (#1387).
-pub(crate) const NATIVE_MOVE_ENDED: &str = "The move started a new session: what the previous \
+pub(crate) const ACCOUNT_MOVE_ENDED: &str = "The move started a new session: what the previous \
     one still ran in the background (background commands, subagents, workflows) ended with it, \
     and so did a wakeup it had set for itself; settings switched on for that session alone are \
     off. Its files, including transcripts, stay readable at the paths you were given; check what \
@@ -296,7 +332,75 @@ async fn policy_allows(
         .is_some_and(|policy| record.permitted_by(policy)))
 }
 
+/// Whether recovery would move the Agent to another account at a usage limit
+/// it stops at from `at_ms` on: its provider's policy switches accounts, and
+/// nothing keeps the Agent on its own (`AgentRecoveryHoldV1::kept`). Which
+/// account, and whether one has room, only an attempt finds out. `None` when
+/// the store cannot answer.
+pub(crate) async fn moves_at_a_limit(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    provider_id: &ProviderIdV1,
+    at_ms: i64,
+) -> Option<bool> {
+    let policy = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .ok()?;
+    if !policy.is_some_and(|policy| policy.enabled && policy.active_at(at_ms)) {
+        return Some(false);
+    }
+    let kept = state.store.agent_recovery_kept(agent_id).await.ok()?;
+    Some(kept.is_none())
+}
+
+pub(crate) fn switch_body(
+    agent_id: &AgentIdV1,
+    interaction: dure_app::AgentInteractionProfileV1,
+    revision: i64,
+    target: AgentExecutionProfileV1,
+) -> AgentRuntimeTransitionApplyBodyV1 {
+    AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: interaction,
+        expected_source_revision: Some(revision),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(target),
+        target_launch_selection: None,
+        target_provider_id: None,
+    }
+}
+
 const REPAIR_REQUIRED: &str = "agent_runtime_repair_required";
+
+/// A fresh login-wide reading can supersede an earlier sign-out or
+/// limit report. Reconcile it before either launch or recovery ranks logins.
+pub(crate) async fn observe_pool(
+    state: &ServiceState,
+    policy: &dure_app::ProviderRecoveryPolicyV1,
+    source: &AgentExecutionProfileV1,
+    model: Option<&str>,
+    observed_at_ms: i64,
+) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
+    let pool = state
+        .credential_profiles
+        .observe_recovery_pool(source, model, None, policy, observed_at_ms)
+        .await;
+    for usage in &pool.usage {
+        state
+            .store
+            .observe_provider_recovery_usage(usage)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?;
+    }
+    Ok(pool)
+}
 
 /// Before a target's first apply, read what this host observes about the pool:
 /// the app's latest usage feeds the usage owner, and logins known signed out,
@@ -324,26 +428,24 @@ async fn check_target(
         .await
         .map_err(|_| "agent_recovery_store_failed")?
         .and_then(|selection| selection.model);
-    let pool = state
-        .credential_profiles
-        .observe_recovery_pool(
-            record.provider_id(),
-            &record.source_login(),
-            model.as_ref().map(|model| model.as_str()),
-            &policy,
-            observed_at_ms,
-        )
-        .await;
-    for usage in &pool.usage {
-        state
-            .store
-            .observe_provider_recovery_usage(usage)
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?;
-    }
+    let pool = observe_pool(
+        state,
+        &policy,
+        &record.source_login(),
+        model.as_ref().map(|model| model.as_str()),
+        observed_at_ms,
+    )
+    .await?;
+    let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
     let mut record = state
         .store
-        .reselect_agent_recovery_target(record.attempt_id(), &pool.set_aside, None, observed_at_ms)
+        .reselect_agent_recovery_target(
+            record.attempt_id(),
+            &pool.set_aside,
+            None,
+            observed_at_ms,
+            last_turn_finished_at_ms,
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     while let Some(target) = record.target().filter(|_| record.stopped().is_none()) {
@@ -369,6 +471,7 @@ async fn set_aside_target(
     record: &AgentRecoveryAttemptV1,
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
     let set_aside = AgentRecoverySetAsideV1 {
         unusable: record
             .target()
@@ -383,6 +486,7 @@ async fn set_aside_target(
             &set_aside,
             Some(code),
             now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
+            last_turn_finished_at_ms,
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")
@@ -402,6 +506,13 @@ fn failure_every_account_meets(transition: &AgentRuntimeTransitionRecordV1) -> O
     }
 }
 
+/// Whether a stop kept the source for the login the switch goes to, which
+/// the provider says can't be used where the conversation runs (#2662).
+fn kept_for_target_login(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.state == AgentRuntimeTransitionStateV1::SourceRetained
+        && transition.retained_login == Some(dure_app::AgentRuntimeRetainedLoginV1::Target)
+}
+
 /// Whether an apply refused before admission because the target's login
 /// itself is unavailable or changed since it was chosen.
 fn login_refused_before_admission(code: &str) -> bool {
@@ -418,11 +529,14 @@ fn login_refused_before_admission(code: &str) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MayStartV1 {
     Yes,
+    /// The provider exited and no queued input authorizes a start.
+    OnNextStart,
     /// The failure is no longer current, or the policy no longer covers the
     /// attempt: a person, a new turn or another failure took over.
     Superseded,
-    /// The failure's own terminal runs a turn, whose end decides.
-    AfterTheTurn,
+    /// The failure's own terminal or Chat runs a turn, whose end decides, or
+    /// its terminal shows a dialog, whose answer does.
+    Undecided,
 }
 
 /// `after_failed_target` means an earlier target of this attempt failed to
@@ -442,7 +556,8 @@ async fn may_start(
             // A Host that timed out decides nothing: the attempt stays
             // unfinished and the next wake asks again. Any other answer that
             // is not this Host generation means the failure is not current.
-            let Some((selection, _, inspection)) = stable_native(state, &record.agent_id).await?
+            let Some((selection, authority, inspection)) =
+                stable_native(state, &record.agent_id).await?
             else {
                 return Ok(MayStartV1::Superseded);
             };
@@ -456,11 +571,23 @@ async fn may_start(
             if selection.revision != record.source_selection_revision {
                 return Ok(MayStartV1::Superseded);
             }
-            return Ok(native_may_start(
-                &inspection,
-                &record.provider_id,
-                &record.native_failure,
-            ));
+            let may_start =
+                native_may_start(&inspection, &record.provider_id, &record.native_failure);
+            if may_start == MayStartV1::Superseded
+                && record.target.is_none()
+                && record.resume_at_ms.is_some()
+                && rests_after_scheduled_turns(
+                    state,
+                    &selection,
+                    &authority,
+                    &inspection,
+                    &record.native_failure,
+                )
+                .await
+            {
+                return Ok(MayStartV1::Yes);
+            }
+            return Ok(may_start);
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
@@ -471,25 +598,81 @@ async fn may_start(
             interaction_session_id: record.source.interaction_session_id.clone(),
             direction: AgentTimelineReadDirectionV1::Tail,
             cursor: None,
-            limit: 1,
+            limit: crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS,
         })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let current = matches!(read, AgentTimelineReadV1::Page { page }
+    let same_conversation = matches!(&read, AgentTimelineReadV1::Page { page }
         if page.binding.interaction_session_id == record.source.interaction_session_id
             && page.binding.agent_id == record.source.agent_id
             && page.binding.provider_id == record.source.provider_id
             && page.binding.execution_profile == record.source.execution_profile
             && page.binding.timeline_epoch == record.source.timeline_epoch
             && page.binding.provider_conversation_ref == record.source.provider_conversation_ref
-            && page.latest_failure.as_ref() == Some(&record.failure)
-            && page.active_turn.is_none() && page.pending_requests.is_empty()
             && page.goal.as_ref().map(|goal| goal.revision) == record.goal_revision);
-    Ok(if current {
-        MayStartV1::Yes
-    } else {
-        MayStartV1::Superseded
-    })
+    let AgentTimelineReadV1::Page { page } = &read else {
+        return Ok(MayStartV1::Superseded);
+    };
+    if !same_conversation {
+        return Ok(MayStartV1::Superseded);
+    }
+    let resting = page.active_turn.is_none() && page.pending_requests.is_empty();
+    if !resting || page.latest_failure.as_ref() != Some(&record.failure) {
+        // A turn Claude began by itself ends the wait only once it has ended
+        // and its records don't say that the conversation scheduled it.
+        if !state
+            .store
+            .agent_recovery_wait_unwritten(&record.attempt_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+        {
+            return Ok(MayStartV1::Superseded);
+        }
+        // Without its provider that turn never ends, and an attempt that held
+        // it would keep the conversation from being relaunched.
+        if !resting
+            && state
+                .agent_conversation_runtimes
+                .resolve(&page.binding)
+                .is_ok()
+        {
+            return Ok(MayStartV1::Undecided);
+        }
+        if !resting
+            || crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+                .provider_exit
+                .is_some()
+            || !chat_ran_only_scheduled_turns(state, record).await?
+        {
+            return Ok(MayStartV1::Superseded);
+        }
+    }
+    // A saved failed turn is not queued work. In particular, the old
+    // conversation may outlive the process its owner replaced elsewhere.
+    // An unavailable runtime alone proves no exit: wait for its observation
+    // or attachment instead of launching another process on that inference.
+    if !after_failed_target
+        && !state
+            .store
+            .has_queued_agent_turns(&record.source.interaction_session_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+    {
+        if crate::agent_conversation_outcome::ConversationOutcome::from_page(page)
+            .provider_exit
+            .is_some()
+        {
+            return Ok(MayStartV1::OnNextStart);
+        }
+        if state
+            .agent_conversation_runtimes
+            .resolve(&page.binding)
+            .is_err()
+        {
+            return Err("agent_recovery_host_unavailable");
+        }
+    }
+    Ok(MayStartV1::Yes)
 }
 
 /// What a native terminal's Host says of the failure an attempt recorded.
@@ -498,7 +681,10 @@ async fn may_start(
 /// cron prompt up and drops it, which reads as a turn until its Host shows
 /// the same stop again (#2466). So the turn's end decides: that stop lets the
 /// attempt go on, while a finished turn or another failure supersedes it, as
-/// does anything shown in another terminal.
+/// does anything shown in another terminal. Nor does a dialog the Host waits
+/// on there: the confirmation of a sign-in stands over the failure, which is
+/// shown again once the person answers it. A wait for the reset also outlives
+/// finished turns the conversation scheduled (`rests_after_scheduled_turns`).
 fn native_may_start(
     inspection: &HmuxSessionInspection,
     provider_id: &ProviderIdV1,
@@ -506,11 +692,69 @@ fn native_may_start(
 ) -> MayStartV1 {
     if shows_failure(inspection, provider_id, failure) {
         MayStartV1::Yes
-    } else if inspection.terminal_epoch == failure.terminal_epoch && inspection.is_agent_working() {
-        MayStartV1::AfterTheTurn
+    } else if inspection.terminal_epoch == failure.terminal_epoch
+        && (inspection.host_input_reason()
+            == Some(hmux_session_protocol::AgentInputReason::TerminalDialog)
+            || (inspection.is_agent_working() && !inspection.is_agent_at_rest()))
+    {
+        // Work a turn left in the background holds the attempt too.
+        MayStartV1::Undecided
     } else {
         MayStartV1::Superseded
     }
+}
+
+/// Whether the failure's own terminal rests, with nothing asked and nothing
+/// typed, after turns that only prompts the conversation scheduled started. A
+/// cron job that fires between the reset and the continuation runs a real turn
+/// (#2487), which neither resumes the interrupted task nor says that a person
+/// took over. The Host shows such a turn as it does a person's, so the
+/// provider's own records tell them apart.
+async fn rests_after_scheduled_turns(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    if inspection.terminal_epoch != failure.terminal_epoch
+        || !inspection.is_agent_at_rest()
+        || inspection.controller_input_pending != Some(false)
+    {
+        return false;
+    }
+    let (Some(conversation), Ok(since)) = (
+        agent_runtime_transition_apply::native_source_conversation(authority, inspection),
+        u64::try_from(failure.observed_at_ms),
+    ) else {
+        return false;
+    };
+    only_scheduled_turns_since(state, selection, &conversation, since, true).await
+}
+
+/// `rests_after_scheduled_turns` for a Chat, whose timeline shows a turn that
+/// Claude began by itself without what began it: a prompt the conversation
+/// scheduled, or a background task that reported back. After a report Claude
+/// may have gone on with the failed turn, which a Chat would send again whole.
+async fn chat_ran_only_scheduled_turns(
+    state: &ServiceState,
+    record: &AgentRecoveryRecordV1,
+) -> Result<bool, &'static str> {
+    let (Some(conversation), Ok(since)) = (
+        record.source.provider_conversation_ref.as_deref(),
+        u64::try_from(record.failure.created_at_ms),
+    ) else {
+        return Ok(false);
+    };
+    let Some(selection) = state
+        .store
+        .agent_runtime_selection(&record.source.agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    else {
+        return Ok(false);
+    };
+    Ok(only_scheduled_turns_since(state, &selection, conversation, since, false).await)
 }
 
 /// The reset a same-account continuation waits for, while it is still ahead.
@@ -532,12 +776,31 @@ pub(crate) async fn advance(
     }
     // Recovery and manual runtime changes use the same per-Agent order.
     let _agent_guard = state.agent_operations.acquire(agent_id).await;
+    // What a person chose for this Agent's rest goes before what recovery
+    // would do by itself (#3902). Recovery then reads the runtime it left.
+    crate::agent_runtime_transition_apply::try_at_rest_locked(
+        state,
+        agent_id,
+        crate::agent_runtime_transition_apply::Look::AtRest,
+    )
+    .await;
     let before = state
         .store
         .latest_agent_recovery(agent_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let result = advance_locked(state, agent_id).await;
+    let resumes_attempt = owns_unfinished_attempt(state, agent_id).await?;
+    let mut result = advance_locked(state, agent_id).await;
+    // A pass that ends the attempt it resumed, because something newer
+    // superseded it, leaves the Agent to that. A newer failure, such as one of
+    // a turn Claude ran on its own (#2790), needs an attempt of its own, and
+    // nothing wakes the Agent again for it.
+    if resumes_attempt
+        && matches!(result, Ok(AgentRecoveryHoldV1::Released))
+        && !owns_unfinished_attempt(state, agent_id).await?
+    {
+        result = advance_locked(state, agent_id).await;
+    }
     if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
         state.native_recovery_watches.settle(agent_id);
     }
@@ -561,22 +824,35 @@ async fn advance_locked(
     agent_id: &AgentIdV1,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    let (native, group_limit) =
+    let (native, last_turn_finished_at_ms, group_limit) =
         match observe_native_failure(state, agent_id, observed_at_ms).await? {
-            NativeObservationV1::Failure { failure, group } => (Some(failure), group),
-            NativeObservationV1::Nothing => (None, None),
+            NativeObservationV1::Failure {
+                failure,
+                last_turn_finished_at_ms,
+                group,
+            } => (Some(failure), last_turn_finished_at_ms, group),
+            NativeObservationV1::Nothing => (None, None, None),
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
                 if !owns_unfinished_attempt(state, agent_id).await? {
                     return Ok(AgentRecoveryHoldV1::Released);
                 }
-                (None, None)
+                (None, None, None)
             }
         };
     let prepared = state
         .store
-        .prepare_agent_recovery(agent_id, observed_at_ms, native.as_ref())
+        .prepare_agent_recovery(
+            agent_id,
+            observed_at_ms,
+            native
+                .as_ref()
+                .map(|failure| AgentNativeFailureObservationV1 {
+                    failure,
+                    last_turn_finished_at_ms,
+                }),
+        )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     if let (Some(failure), Some(group)) = (&native, group_limit) {
@@ -600,6 +876,23 @@ async fn advance_locked(
         let after_failed_target = matches!(current, AgentRuntimeObservedV1::Transitioning { .. });
         let owns_runtime = match current {
             AgentRuntimeObservedV1::Stable { selection, .. } => {
+                // A pick the Chat took from its next turn kept the runtime a
+                // wait for the reset holds (#2718). A terminal's selection
+                // never changes in place.
+                let selection = if record.target().is_none()
+                    && matches!(record, AgentRecoveryAttemptV1::Conversation(_))
+                {
+                    state
+                        .store
+                        .agent_runtime_selection_before_in_place(
+                            &selection,
+                            record.source_selection_revision(),
+                        )
+                        .await
+                        .map_err(|_| "agent_recovery_store_failed")?
+                } else {
+                    *selection
+                };
                 (selection.revision == record.source_selection_revision()
                     && selection.interaction_profile == record.source_interaction_profile()
                     && &selection.execution_profile == record.source_execution_profile())
@@ -619,6 +912,18 @@ async fn advance_locked(
             .agent_runtime_transition(&operation_id)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
+        // The deferred journal owns only the next explicit start. Even if
+        // this process stopped before settling its attempt, recovery must
+        // never wake it or resend the old failure, now or after that start.
+        // A stop that kept the source left no target to start: it fails
+        // below, as its first pass does.
+        if transition.as_ref().is_some_and(|transition| {
+            transition.deferred_target.is_some()
+                && transition.state != AgentRuntimeTransitionStateV1::SourceRetained
+        }) {
+            return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
+        }
+        let mut on_next_start = false;
         match transition.as_ref().map(|transition| transition.state) {
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => {
                 if let Some(code) = transition.as_ref().and_then(failure_every_account_meets) {
@@ -632,15 +937,22 @@ async fn advance_locked(
                 record = set_aside_target(state, &record, REPAIR_REQUIRED).await?;
                 continue;
             }
+            // The stop kept the source, read again after its journal was
+            // written but before this attempt stopped: why, from the journal,
+            // as the first pass acts on the stop's refusal (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed {
-                        code: REPAIR_REQUIRED.into(),
-                    },
-                )
-                .await;
+                let code = transition
+                    .as_ref()
+                    .and_then(|transition| transition.retained_reason.clone())
+                    .filter(|reason| KeptCause::of(reason).is_none())
+                    .unwrap_or_else(|| {
+                        crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
+                    });
+                if transition.as_ref().is_some_and(kept_for_target_login) {
+                    record = set_aside_target(state, &record, &code).await?;
+                    continue;
+                }
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
             Some(AgentRuntimeTransitionStateV1::Superseded) => {
                 return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
@@ -649,9 +961,9 @@ async fn advance_locked(
                 MayStartV1::Superseded => {
                     return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
                 }
-                // Nothing switches or types under a running turn: the attempt
-                // keeps what it holds until the turn ends.
-                MayStartV1::AfterTheTurn => {
+                // Nothing switches or types under a running turn or an open
+                // dialog: the attempt keeps what it holds until that ends.
+                MayStartV1::Undecided => {
                     return Ok(reset_ahead(&record, observed_at_ms)
                         .map_or(AgentRecoveryHoldV1::Owned, AgentRecoveryHoldV1::WaitsUntil));
                 }
@@ -660,7 +972,8 @@ async fn advance_locked(
                 MayStartV1::Yes if record.resume_at_ms().is_some() => {}
                 // With every login set aside before any apply, the store may
                 // have turned the switch into a wait for the reported reset.
-                MayStartV1::Yes => {
+                allowed @ (MayStartV1::Yes | MayStartV1::OnNextStart) => {
+                    on_next_start = allowed == MayStartV1::OnNextStart;
                     record = check_target(state, record).await?;
                     if record.stopped().is_some() {
                         continue;
@@ -668,6 +981,9 @@ async fn advance_locked(
                 }
             },
             _ => {}
+        }
+        if on_next_start && record.target().is_none() {
+            return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
         }
         if let (None, Some(_)) = (record.target(), record.resume_at_ms()) {
             // The same runtime continues; only the provider's reset is awaited.
@@ -686,22 +1002,27 @@ async fn advance_locked(
         };
         // The conversation stays in the runtime mode it failed in. Preserve
         // stops a native source only at its exact settled failure.
-        let applied = agent_runtime_transition_apply::apply_locked(
+        let body = switch_body(
+            agent_id,
+            record.source_interaction_profile(),
+            record.source_selection_revision(),
+            target.execution_profile(),
+        );
+        // Keep the large transition future off the recovery caller's stack.
+        let applied = Box::pin(agent_runtime_transition_apply::apply_recovery_locked(
             state,
             &record.runtime_attempt_id(),
-            AgentRuntimeTransitionApplyBodyV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                target_interaction_profile: record.source_interaction_profile(),
-                expected_source_revision: Some(record.source_selection_revision()),
-                expected_operation_id: None,
-                source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
-                only_if_ended: false,
-                target_execution_profile: Some(target.execution_profile()),
-                target_launch_selection: None,
-            },
-        )
+            body,
+            on_next_start,
+        ))
         .await;
+        if on_next_start
+            && applied
+                .as_ref()
+                .is_err_and(|error| error.code == "agent_runtime_target_deferred")
+        {
+            return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
+        }
         // The target check may have chosen another target since this pass
         // began, and with it another operation.
         let operation_id = record
@@ -715,6 +1036,7 @@ async fn advance_locked(
             .agent_runtime_transition(&operation_id)
             .await
             .map_err(|_| "agent_recovery_store_failed")?;
+        let target_kept = transition.as_ref().is_some_and(kept_for_target_login);
         match transition.map(|transition| transition.state) {
             // The target failed after the source stopped: the next pass
             // reads why from its journal, as a replay does.
@@ -723,21 +1045,28 @@ async fn advance_locked(
                 record = set_aside_target(state, &record, &error.code).await?;
                 continue;
             }
+            // The login it switches to kept the source, so another account
+            // may still take the conversation (#2662).
+            Some(AgentRuntimeTransitionStateV1::SourceRetained) if target_kept => {
+                let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
+                    .unwrap_or(&error.code)
+                    .to_owned();
+                record = set_aside_target(state, &record, &code).await?;
+                continue;
+            }
             // Any other refusal, such as the source's, is not the
             // account's fault either.
             _ => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed { code: error.code },
-                )
-                .await;
+                let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
+                    .unwrap_or(&error.code)
+                    .to_owned();
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
         }
     };
     let record = match record {
         AgentRecoveryAttemptV1::Native(native) => {
-            return continue_native(state, &native, &operation_id).await;
+            return Box::pin(continue_native(state, &native, &operation_id)).await;
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
@@ -813,6 +1142,32 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
+/// When the conversation of a native attempt's terminal last finished a turn;
+/// see `AgentNativeFailureObservationV1`. Read as an account is selected again,
+/// since the pass that does so may have seen no failure when it began.
+async fn native_turn_finished_at(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+) -> Result<Option<i64>, &'static str> {
+    if !matches!(record, AgentRecoveryAttemptV1::Native(_)) {
+        return Ok(None);
+    }
+    let Some((selection, authority, inspection)) = stable_native(state, record.agent_id()).await?
+    else {
+        return Ok(None);
+    };
+    let conversation = match &inspection {
+        Ok(inspection) => {
+            agent_runtime_transition_apply::native_source_conversation(&authority, inspection)
+        }
+        Err(_) => authority.binding.provider_conversation_id.clone(),
+    };
+    Ok(match conversation {
+        Some(conversation) => last_turn_finished_at(state, &selection, &conversation).await,
+        None => None,
+    })
+}
+
 /// What the owner observes of a native terminal Agent's Host now.
 enum NativeObservationV1 {
     /// No failure the owner acts on, or a Host that could not answer.
@@ -824,6 +1179,8 @@ enum NativeObservationV1 {
     /// when a usage reading made an error with no reason a group's limit.
     Failure {
         failure: AgentNativeTurnFailureV1,
+        /// See `AgentNativeFailureObservationV1`.
+        last_turn_finished_at_ms: Option<i64>,
         group: Option<GroupLimitReadV1>,
     },
 }
@@ -842,7 +1199,7 @@ fn reads_quota_groups(provider_id: &ProviderIdV1) -> bool {
 
 /// Whether one of the Agent's attempts still owns work, read without a
 /// write: unstopped, before its turn is admitted or its prompt delivered.
-async fn owns_unfinished_attempt(
+pub(crate) async fn owns_unfinished_attempt(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<bool, &'static str> {
@@ -897,10 +1254,15 @@ async fn observe_native_failure(
     if policy.is_none() && !reads_quota_groups {
         return Ok(NativeObservationV1::Nothing);
     }
+    // Claude shows its limit in a dialog no hook reports (#2662). Only a
+    // move answers it, so it is read only with recovery on.
+    let reads_limit_dialog = policy.is_some()
+        && dure_provider_profile::transcript::writes_limit_messages(selection.provider_id.as_str());
+    let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
     // reads as newer at the next pass.
-    let (stamp, reading) = if reads_quota_groups {
+    let (stamp, reading) = if reads_usage {
         (
             state
                 .credential_profiles
@@ -920,7 +1282,7 @@ async fn observe_native_failure(
     // An episode a reading decided for good, or on the account's latest
     // reading, needs no look at its Host: the pass forgets the decision as
     // soon as it sees the episode end.
-    if reads_quota_groups
+    if reads_usage
         && state.native_limits.unchanged(
             agent_id,
             reading
@@ -932,17 +1294,17 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Unchanged);
     }
     // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((_, _, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
     };
     let Some(attention_id) = inspection.attention_id() else {
         return Ok(NativeObservationV1::Nothing);
     };
-    let (reason, group) = match inspection.settled_turn_failure() {
-        Some(reason) => (reason, None),
+    let (reason, group, at_dialog) = match inspection.settled_turn_failure() {
+        Some(reason) => (reason, None, false),
         None if reads_quota_groups && inspection.settled_untyped_error() => {
             match group_limit(reading.as_ref(), model, observed_at_ms) {
-                Ok(used_up) => (AgentTurnFailureReasonV1::UsageLimit, Some(used_up)),
+                Ok(used_up) => (AgentTurnFailureReasonV1::UsageLimit, Some(used_up), false),
                 Err(decision) => {
                     state.native_limits.decide(
                         agent_id,
@@ -955,8 +1317,46 @@ async fn observe_native_failure(
                 }
             }
         }
+        None if reads_limit_dialog && inspection.terminal_dialog() == Some(attention_id) => {
+            let unread_since = state.native_limits.unread_since(
+                agent_id,
+                &inspection.terminal_epoch,
+                attention_id,
+            );
+            let read = limit_dialog(
+                state,
+                &source,
+                &authority,
+                &inspection,
+                reading.as_ref(),
+                observed_at_ms,
+                unread_since,
+            )
+            .await;
+            if let Err(decision) = read {
+                state.native_limits.decide(
+                    agent_id,
+                    &inspection.terminal_epoch,
+                    attention_id,
+                    decision,
+                    stamp,
+                );
+                return Ok(NativeObservationV1::Nothing);
+            }
+            // The attempt owns the episode now.
+            state.native_limits.forget(agent_id);
+            (AgentTurnFailureReasonV1::UsageLimit, None, true)
+        }
         None => return Ok(NativeObservationV1::Nothing),
     };
+    // An agent still at its first sign-in has no conversation to move, so a
+    // person's sign-in is its only way on: an attempt would only fail (#4102).
+    if reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::SignedOut)
+        && agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
+            .is_none()
+    {
+        return Ok(NativeObservationV1::Nothing);
+    }
     let Some(policy) = policy else {
         // Recovery is off: nothing continues the agent, so its limit is
         // shown until the group runs again, or a newer reading says when.
@@ -974,16 +1374,28 @@ async fn observe_native_failure(
         }
         return Ok(NativeObservationV1::Nothing);
     };
-    // Only a continuation after a limit's reset needs the Host's completed
-    // turns and the login's reset, which the Host does not report but the
+    // Only a continuation after a limit's reset needs the completed turns
+    // and the login's reset, which the Host does not report but the
     // login's recorded limit windows do; other observations keep their
     // stored shape. A signed-out login has no reset to wait for. A group's
     // limit always keeps the reset that made it one.
-    let continues_after_reset = policy.continue_after_reset
+    // Claude's limit dialog holds its terminal's keys, so nothing is typed
+    // there: with no account to move to, the person answers it.
+    let continues_after_reset = !at_dialog
+        && policy.continue_after_reset
         && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit);
     let turn_completed_count = continues_after_reset
         .then(|| inspection.turn_completed_count())
         .flatten();
+    let conversation = continues_after_reset
+        .then(|| {
+            agent_runtime_transition_apply::native_source_conversation(&authority, &inspection)
+        })
+        .flatten();
+    let last_turn_finished_at_ms = match conversation {
+        Some(conversation) => last_turn_finished_at(state, &source, &conversation).await,
+        None => None,
+    };
     let limit_resets_at_ms = match &group {
         Some(used_up) => Some(used_up.resets_at_ms),
         None if continues_after_reset => {
@@ -1019,11 +1431,64 @@ async fn observe_native_failure(
             limit_resets_at_ms,
             source_credential_generation,
         },
+        last_turn_finished_at_ms,
         group: group.map(|used_up| GroupLimitReadV1 {
             read_at_ms: used_up.captured_at_ms,
             stamp,
         }),
     })
+}
+
+/// How long after its first look recovery still looks for Claude's limit
+/// message at a dialog that showed without one.
+const LIMIT_MESSAGE_WAIT_MS: i64 = 10_000;
+
+/// Whether the dialog Claude shows, which the Host knows only as a dialog,
+/// is its limit's (#2662): Claude's limit message is the conversation's
+/// latest word since its latest turn, and the account's latest reading says
+/// a window that keeps the model it runs waiting is used up, as the switch
+/// that moves it reads it. Claude writes its message apart from the dialog,
+/// so a look that finds none, or cannot read the records, decides nothing
+/// yet: only a look at least [`LIMIT_MESSAGE_WAIT_MS`] after the first one
+/// (`unread_since`) that still finds none makes the dialog never a limit. One
+/// the reading does not find used up waits for a newer reading.
+async fn limit_dialog(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+    reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
+    observed_at_ms: i64,
+    unread_since: Option<i64>,
+) -> Result<(), LimitDecisionV1> {
+    let first_looked_at_ms = unread_since.unwrap_or(observed_at_ms);
+    let unread = if observed_at_ms.saturating_sub(first_looked_at_ms) >= LIMIT_MESSAGE_WAIT_MS {
+        LimitDecisionV1::NeverALimit
+    } else {
+        LimitDecisionV1::Unread { first_looked_at_ms }
+    };
+    let conversation =
+        agent_runtime_transition_apply::native_source_conversation(authority, inspection)
+            .ok_or(unread)?;
+    agent_runtime_transition_apply::limit_message(state, source, &conversation)
+        .await
+        .ok_or(unread)?;
+    let reading = reading.ok_or(LimitDecisionV1::Undecided { read_at_ms: None })?;
+    if agent_runtime_transition_apply::native::reading_keeps_waiting(
+        state,
+        reading,
+        source,
+        Some(&conversation),
+        observed_at_ms,
+    )
+    .await
+    {
+        Ok(())
+    } else {
+        Err(LimitDecisionV1::Undecided {
+            read_at_ms: reading.usage.captured_at_ms,
+        })
+    }
 }
 
 /// What the account's latest usage reading says of an error with no reason
@@ -1038,7 +1503,7 @@ fn group_limit(
     observed_at_ms: i64,
 ) -> Result<crate::provider_login_observation::UsedUpGroupV1, LimitDecisionV1> {
     if model.and_then(dure_app::quota_family_word).is_none() {
-        return Err(LimitDecisionV1::NoGroup);
+        return Err(LimitDecisionV1::NeverALimit);
     }
     let Some(reading) = reading else {
         return Err(LimitDecisionV1::Undecided { read_at_ms: None });
@@ -1093,7 +1558,8 @@ fn note_group_limit(
 /// same episode, settled on the same typed reason. A provider that reports
 /// its quotas per group of models settles a group's limit on an error with
 /// no reason, which a usage reading made a usage limit, so for its usage
-/// limit the same episode's error with no reason counts too.
+/// limit the same episode's error with no reason counts too. So does the
+/// same episode's dialog for a limit recovery read from Claude's dialog.
 fn shows_failure(
     inspection: &HmuxSessionInspection,
     provider_id: &ProviderIdV1,
@@ -1102,7 +1568,22 @@ fn shows_failure(
     inspection.terminal_epoch == failure.terminal_epoch
         && inspection.attention_id() == Some(failure.attention_id.as_str())
         && (inspection.settled_turn_failure() == Some(failure.reason)
-            || settles_group_limit(inspection, provider_id, failure))
+            || settles_group_limit(inspection, provider_id, failure)
+            || shows_limit_dialog(inspection, provider_id, failure))
+}
+
+/// The Host waits on the dialog Claude shows at its limit (#2662), for a
+/// usage limit with no reset to wait for: a dialog holds the terminal's
+/// keys, so recovery only moves such an agent, and never types there.
+fn shows_limit_dialog(
+    inspection: &HmuxSessionInspection,
+    provider_id: &ProviderIdV1,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    failure.reason == AgentTurnFailureReasonV1::UsageLimit
+        && failure.limit_resets_at_ms.is_none()
+        && dure_provider_profile::transcript::writes_limit_messages(provider_id.as_str())
+        && inspection.terminal_dialog().is_some()
 }
 
 /// The Host shows the error with no reason a group's limit ends a turn on,
@@ -1120,9 +1601,10 @@ fn settles_group_limit(
 /// Sends the conversation its one continuation prompt: on the runtime the
 /// committed account switch selected once it is idle, or after the reset on
 /// the unchanged source while it still shows the recorded failure, which
-/// ended its turn. The prompt is claimed before it is written: a refusal that
-/// proves nothing was written releases it for the next wake, and a prompt
-/// that may have been written is never written again.
+/// ended its turn, or rests after turns the conversation scheduled. The
+/// prompt is claimed before it is written: a refusal that proves nothing was
+/// written releases it for the next wake, and a prompt that may have been
+/// written is never written again.
 async fn continue_native(
     state: &ServiceState,
     record: &AgentNativeRecoveryRecordV1,
@@ -1207,28 +1689,42 @@ async fn continue_native(
             }
             TargetStep::Stop(reason) => return stop(state, &attempt, reason).await,
         }
-    } else if !inspection.as_ref().is_some_and(|inspection| {
-        inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
-            && (inspection.settled_turn_failure().is_some()
-                || settles_group_limit(inspection, &record.provider_id, &record.native_failure))
-    }) {
-        // The source answered `may_start` in this pass, so after a reset the
-        // next wake decides again.
-        return Ok(AgentRecoveryHoldV1::Owned);
+    } else {
+        let failure = &record.native_failure;
+        let stands = match &inspection {
+            Some(inspection) => {
+                shows_failure(inspection, &record.provider_id, failure)
+                    || rests_after_scheduled_turns(
+                        state, &selection, &authority, inspection, failure,
+                    )
+                    .await
+            }
+            None => false,
+        };
+        if !stands {
+            // The source answered `may_start` in this pass, so after a reset
+            // the next wake decides again.
+            return Ok(AgentRecoveryHoldV1::Owned);
+        }
     }
     let Some(provider_conversation_id) = conversation else {
         return Ok(AgentRecoveryHoldV1::Owned);
     };
-    let session = WorkflowSessionGenerationV1 {
-        session_id: authority.binding.session_id,
-        workspace_id: authority.runtime_workspace_id,
-        provider_id: selection.provider_id,
-        runner_principal: authority.runner_principal,
-        runner_instance: authority.runner_instance,
-        channel_epoch: authority.channel_epoch,
-        host_instance_id: authority.host_instance_id,
-        terminal_epoch: authority.terminal_epoch,
+    // Claude Code drops a pending wakeup as it resumes the conversation on
+    // the account it moved to; the old account's records name it, as of the
+    // failure that moved it (#2662).
+    let wakeup = if record.target.is_some() && !after_reset {
+        let source = AgentRuntimeSelectionV1 {
+            execution_profile: record.source_execution_profile.clone(),
+            ..selection.clone()
+        };
+        let as_of = u64::try_from(record.native_failure.observed_at_ms).unwrap_or_default();
+        dropped_wakeup(state, &source, &provider_conversation_id, as_of).await
+    } else {
+        None
     };
+    let session =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&authority, &selection.provider_id);
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
     let claimed = state
         .store
@@ -1264,10 +1760,17 @@ async fn continue_native(
                     to: moved_account(state, &record.provider_id, &target.execution_profile(), now)
                         .await?,
                 };
-                native_continuation(attempt.cause(), &moved)
+                let dropped = wakeup
+                    .map(|wakeup| wakeup_notice(&wakeup, u64::try_from(now).unwrap_or_default()));
+                let shared = state
+                    .store
+                    .shares_parent_account(&record.agent_id, &target.profile)
+                    .await;
+                native_continuation(attempt.cause(), &moved, dropped, shared)
             }
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
+        start_wait: None,
     };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {
@@ -1300,6 +1803,57 @@ async fn continue_native(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_agent_sharing_its_leads_login_hears_why_once() {
+        let moved = AccountMoveV1 {
+            from: MovedAccountV1 {
+                name: "full".into(),
+                organization: None,
+            },
+            to: MovedAccountV1 {
+                name: "shared".into(),
+                organization: None,
+            },
+        };
+        let cause = Some(AccountRecoveryCauseV1::Limit);
+        let plain = native_continuation(cause, &moved, None, false);
+        let shared = native_continuation(cause, &moved, None, true);
+        assert!(!plain.contains("lead"));
+        assert_eq!(
+            shared,
+            format!(
+                "{plain} Dure used the lead’s account because no other eligible account was known to have room."
+            )
+        );
+    }
+
+    /// Recovery's move continues the turn with the wakeup Claude Code dropped
+    /// on resume, once, and adds nothing when none was pending (#2662).
+    #[test]
+    fn a_moved_conversation_is_told_the_wakeup_it_dropped() {
+        let account = |name: &str| MovedAccountV1 {
+            name: name.into(),
+            organization: None,
+        };
+        let moved = AccountMoveV1 {
+            from: account("work"),
+            to: account("spare"),
+        };
+        let cause = Some(AccountRecoveryCauseV1::Limit);
+        let plain = native_continuation(cause, &moved, None, false);
+        assert!(plain.ends_with(ACCOUNT_MOVE_ENDED), "{plain}");
+        let wakeup = dure_provider_profile::background_work::PendingWakeup {
+            prompt: "check the deploy".into(),
+            reason: None,
+            due_unix_ms: 600_000,
+        };
+        let dropped = wakeup_notice(&wakeup, 0);
+        let told = native_continuation(cause, &moved, Some(dropped.clone()), false);
+        assert_eq!(told, plain + &dropped);
+        assert_eq!(told.matches("did not carry over").count(), 1);
+        assert!(told.contains("check the deploy"), "{told}");
+    }
 
     /// A Host that settled on `turn_failure` (none: an error with no reason)
     /// as episode `attention`.
@@ -1354,7 +1908,10 @@ mod tests {
             "terminal_epoch": terminal_epoch,
             "output_seq": "9",
             "health": "healthy",
-            "capabilities": [hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
+            "capabilities": [
+                hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
+            ],
             "controllerInputPending": false,
             "agentRuntimeState": state,
         }))
@@ -1424,7 +1981,7 @@ mod tests {
         let may_start = |host: HmuxSessionInspection| native_may_start(&host, &codex, &limit);
         assert_eq!(
             may_start(running_turn("terminal-1", true)),
-            MayStartV1::AfterTheTurn
+            MayStartV1::Undecided
         );
         assert_eq!(
             may_start(settled("attention-3", Some("usage_limit"))),
@@ -1442,5 +1999,51 @@ mod tests {
             may_start(running_turn("terminal-2", true)),
             MayStartV1::Superseded
         );
+        // The Host publishes what a turn left in the background as work of
+        // its own: work that runs holds the attempt, while a turn that left
+        // only scheduled prompts is over.
+        let left = |scheduled_only: bool| {
+            observed(
+                "terminal-1",
+                serde_json::json!({
+                    "activity": "working",
+                    "attention": "none",
+                    "attention_id": null,
+                    "background_work": true,
+                    "scheduled_only": scheduled_only,
+                }),
+            )
+        };
+        assert_eq!(may_start(left(false)), MayStartV1::Undecided);
+        assert_eq!(may_start(left(true)), MayStartV1::Superseded);
+    }
+
+    /// The Host raises the confirmation of a sign-in over the failure it
+    /// stands on, and shows that failure again once it is answered. So the
+    /// dialog decides nothing, while a question the provider asks does.
+    #[test]
+    fn a_dialog_in_the_failures_terminal_leaves_the_attempt_to_its_answer() {
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let limit = recorded(AgentTurnFailureReasonV1::UsageLimit);
+        let waiting = |terminal_epoch: &str, input_reason: Option<&str>| {
+            let mut state = serde_json::json!({
+                "activity": "waiting",
+                "attention": "input_required",
+                "attention_id": "attention-4",
+            });
+            if let Some(reason) = input_reason {
+                state["input_reason"] = reason.into();
+            }
+            native_may_start(&observed(terminal_epoch, state), &codex, &limit)
+        };
+        assert_eq!(
+            waiting("terminal-1", Some("terminal_dialog")),
+            MayStartV1::Undecided
+        );
+        assert_eq!(
+            waiting("terminal-2", Some("terminal_dialog")),
+            MayStartV1::Superseded
+        );
+        assert_eq!(waiting("terminal-1", None), MayStartV1::Superseded);
     }
 }

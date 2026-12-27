@@ -6,6 +6,8 @@ mod agent_registry;
 #[cfg(windows)]
 mod app_channel;
 #[cfg(windows)]
+mod app_update;
+#[cfg(windows)]
 mod worktree_release;
 #[cfg(windows)]
 mod app_home;
@@ -20,11 +22,13 @@ mod durable_window_exit;
 #[cfg(windows)]
 mod durable_writes;
 #[cfg(windows)]
+mod file_drafts;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 #[allow(
     dead_code,
-    reason = "the team commands check its record; the Windows shell opens no full window of its own yet (#1470)"
+    reason = "the Windows shell records main for the quick message commands; it gates no other command by window yet (#1470)"
 )]
 mod full_window;
 #[cfg(windows)]
@@ -58,10 +62,14 @@ mod managed_create_resolution;
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
 #[cfg(windows)]
+mod menu_bar;
+#[cfg(windows)]
 mod native_title_bar;
 #[cfg(windows)]
 #[path = "provider_preflight_windows.rs"]
 mod provider_preflight;
+#[cfg(windows)]
+mod quick_message;
 #[cfg(windows)]
 mod resources;
 #[cfg(windows)]
@@ -72,6 +80,8 @@ mod remote_git_checkout_helper;
 mod remote_platform;
 #[cfg(windows)]
 mod remote_path;
+#[cfg(windows)]
+mod remote_save;
 #[cfg(windows)]
 mod secrets;
 #[cfg(windows)]
@@ -105,6 +115,14 @@ mod structured_terminal_access;
 mod team;
 #[cfg(windows)]
 mod traffic_lights;
+#[cfg(windows)]
+mod webview_recovery;
+#[cfg(windows)]
+#[allow(
+    dead_code,
+    reason = "the quick message box keeps the main window's storage; the Windows shell sets no development storage"
+)]
+mod webview_storage;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

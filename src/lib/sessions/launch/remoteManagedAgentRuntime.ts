@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
 import {
@@ -109,17 +110,20 @@ export async function advanceRemoteManagedAgentRuntime(
 			"remote managed onboarding received an invalid explicit conversation id",
 		);
 	}
-	const selectedAccount = agentAccount(agent);
+	// A login a remote backend registered is that Host's own: this computer's
+	// account with a folder of that name is another login, and is never copied
+	// over it.
+	const serverLogins = binding.backendProfileId !== undefined;
+	const selectedAccount = agentAccount(agent, serverLogins);
 	const credentialId =
 		binding.credentialId ?? agent.credentialId ?? selectedAccount?.id;
 	const account = credentialId
-		? useStore
-				.getState()
-				.accounts.find(
-					(candidate) =>
-						candidate.id === credentialId &&
-						candidate.provider === agent.provider,
-				)
+		? loginAccount(
+				agent.provider,
+				credentialId,
+				useStore.getState().accounts,
+				serverLogins,
+			)
 		: undefined;
 	const accountProfileDirectory = account
 		? remoteAccountDir(account)
@@ -254,6 +258,10 @@ export async function advanceRemoteManagedAgentRuntime(
 			workspaceId: binding.workspaceId,
 			providerId: agent.provider,
 			...(conversationId ? { conversationId } : {}),
+			// Only the first start forks: its receipt clears the pending command.
+			...(agent.pendingCmd !== undefined && agent.forkedFromConversationId
+				? { forkSourceConversationId: agent.forkedFromConversationId }
+				: {}),
 			permissionMode: bypassApprovals ? "bypass_approvals" : "default",
 			bridgeNonce: binding.commandBridgeNonce,
 			cwd: agent.worktreePath,

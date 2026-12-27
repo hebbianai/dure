@@ -14,14 +14,17 @@ vi.mock("@/components/ssh/SshHostDialogs", () => ({
 		return <div>folder browser</div>;
 	},
 }));
-vi.mock("@/components/agents/addAgent/AddAgentBody", () => ({
-	AddAgentBody: (props: Record<string, unknown>) => {
-		mocks.form(props);
-		return <div>agent form</div>;
-	},
-}));
-
-import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
+vi.mock("@/components/work/WorkNewRecovery", () => ({ WorkNewRecovery: () => null }));
+vi.mock("@/components/work/WorkNewRunLine", () => ({ WorkNewRunLine: () => null }));
+vi.mock("@/components/work/useNewAgentName", () => ({ useNewAgentName: () => "note" }));
+vi.mock("@/components/work/useWorkNew", async () => {
+    const { useWorkNewStore } = await import("@/lib/work/workNewStore");
+    return { useWorkNew: () => ({ ...useWorkNewStore(), projects: [], hosts: [], conversations: { rows: [] }, show: vi.fn() }) };
+});
+import { WorkNewComposer } from "@/components/work/WorkNewComposer";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useComposerDrafts, draftAt } from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { SshPane } from "@/components/ssh/SshPane";
 import { setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -48,10 +51,14 @@ it("the Remote Explorer lets it leave, and is done with it then", async () => {
 	await waitFor(() => expect(screen.queryByText("folder browser")).toBeNull());
 });
 
-it("the new-agent form keeps what was filled in", async () => {
-	render(<WorktreeAgentDialog desktopId="space-a" onClose={vi.fn()} />);
-	await waitFor(() => expect(mocks.form).toHaveBeenCalled());
-	act(() => mocks.form.mock.lastCall?.[0].onBrowse("h"));
-	await screen.findByText("folder browser");
-	expect(mocks.dialog.mock.lastCall?.[0]).not.toHaveProperty("onLeave");
+it("the New box keeps its note when its remote folder browser closes", async () => {
+    useWorkNewStore.setState({ open: true, attempt: null, choices: { projectId: null, hostId: "h", provider: "codex", accountId: null, model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
+    useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "Keep this note" }));
+    render(<WorkNewComposer />);
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
+    await screen.findByText("folder browser");
+    expect(mocks.dialog.mock.lastCall?.[0]).not.toHaveProperty("onLeave");
+    act(() => mocks.dialog.mock.lastCall?.[0].onClose());
+    expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe("Keep this note");
+    expect(screen.queryByText("folder browser")).toBeNull();
 });

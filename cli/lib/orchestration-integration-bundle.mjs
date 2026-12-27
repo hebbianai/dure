@@ -44,10 +44,12 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "app-control-location.mjs",
   "app-observation.mjs",
   "client-presentation-command.mjs",
+  "client-work.mjs",
   "client-pane-close-selection.mjs",
   "client-presentation-state.mjs",
   "client-project-backend.mjs",
   "project-contract.mjs",
+  "project-root-refusal.mjs",
   "space-selection.mjs",
   "client-registry.mjs",
   "agent-registry-file.mjs",
@@ -60,6 +62,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-material.mjs",
   "backend-ssh-stdio.mjs",
   "backend-transport.mjs",
+  "backend-local-reply.mjs",
   "background-work-summary.mjs",
   "deferred-wake.mjs",
   "contracts/protocol-identity.mjs",
@@ -84,6 +87,11 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-route-command.mjs",
   "hmux-command.mjs",
   "process-interrupt.mjs",
+  "contracts/conversation-sharing-refusal.mjs",
+  "contracts/account-preparation-check.mjs",
+  "contracts/move-background-details.mjs",
+  "short-id.mjs",
+  "backend-admission.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.
@@ -124,6 +132,9 @@ try {
     provider: request.provider,
     approval: request.approval,
     transportRef: request.transportRef,
+    // The server's own Dure CLI may have installed its integration, as
+    // another build: a status there reads it by content (#3093).
+    byContent: true,
   });
   process.stdout.write(JSON.stringify({
     schemaVersion: 1,

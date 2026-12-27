@@ -1,0 +1,598 @@
+// @vitest-environment jsdom
+
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import * as ended from "@/components/work/useWorkEndedRecovery";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentChatDraftKey } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { t } from "@/lib/i18n";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
+import { useStore } from "@/store";
+import {
+	agentFixture,
+	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { claudeModelCatalog } from "@/test/providerModelCatalogFixtures";
+import { chooseSelectValue, openSelect } from "@/test/select";
+
+const mocks = vi.hoisted(() => ({
+	chatSession: vi.fn<() => AgentChatSessionView>(),
+	sendNativePrompt: vi.fn(),
+	readTranscript: vi.fn(),
+	followTranscript: vi.fn(),
+	terminalProps: vi.fn(),
+	inspectRuntime: vi.fn(),
+	changeSettings: vi.fn(),
+	catalog: vi.fn(),
+}));
+
+vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
+	useAgentChatSession: () => mocks.chatSession(),
+}));
+
+vi.mock("@/lib/ipc/dureAgentNativeInput", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureAgentNativeInput")>()),
+	sendNativeAgentPrompt: (...args: unknown[]) =>
+		mocks.sendNativePrompt(...args),
+}));
+
+vi.mock("@/lib/ipc/conversations", () => ({
+	readProviderConversationTranscript: (...args: unknown[]) =>
+		mocks.readTranscript(...args),
+	followProviderConversationTranscript: (...args: unknown[]) =>
+		mocks.followTranscript(...args),
+}));
+
+vi.mock("@/lib/agents/agentRuntimeProjectionInspection", () => ({
+	inspectAgentRuntimeProjection: (...args: unknown[]) =>
+		mocks.inspectRuntime(...args),
+}));
+
+vi.mock(
+	"@/lib/agents/agentRuntimeLaunchSelectionChange",
+	async (importOriginal) => ({
+		...(await importOriginal<
+			typeof import("@/lib/agents/agentRuntimeLaunchSelectionChange")
+		>()),
+		requestAgentLaunchSelectionChange: (...args: unknown[]) =>
+			mocks.changeSettings(...args),
+	}),
+);
+
+vi.mock("@/lib/agents/providerModelCatalogSource", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/agents/providerModelCatalogSource")
+	>()),
+	agentProviderCatalogSource: () => ({ key: "catalog", load: mocks.catalog }),
+}));
+
+vi.mock("@/components/terminal/TerminalView", () => ({
+	TerminalView: (props: {
+		sessionId: string;
+		inputDisabled?: boolean;
+		onFirstPaint?: () => void;
+	}) => {
+		mocks.terminalProps(props);
+		return (
+			<div
+				data-testid="work-terminal-view"
+				data-input-disabled={String(!!props.inputDisabled)}
+			>
+				{props.sessionId}
+				<textarea
+					data-terminal-input=""
+					aria-label={t("terminal.input.ariaLabel")}
+				/>
+			</div>
+		);
+	},
+}));
+
+import { WorkConversation } from "@/components/work/WorkConversation";
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+
+const chatty = agentFixture({
+	id: "chatty",
+	name: "chatty",
+	displayName: "Agent chatty",
+	projectId: "p-api",
+	sessionId: "s-chatty",
+	interactionProfile: {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId: "local",
+		interactionSessionId: "interaction-chatty",
+	},
+});
+
+const nativeClaude = managedAgentFixture({
+	id: "native-claude",
+	name: "native-claude",
+	displayName: "Native Claude",
+	provider: "claude",
+	projectId: "p-api",
+	sessionId: "s-native",
+	conversationId: "conv-native",
+	runtimeBinding: managedBindingFixture({
+		sessionId: "s-native",
+		workspaceId: "ws-native",
+		conversationIdentity: {
+			...stopFenceFixture({ terminalEpoch: "epoch-native" }),
+			schemaVersion: 1,
+			sessionId: "s-native",
+			workspaceId: "ws-native",
+			revision: "2",
+			observedThroughOutputSeq: "4",
+			source: "provider_event",
+			providerId: "claude",
+			conversationId: "conv-native",
+		},
+	}),
+});
+
+const workingNativeRuntime: HmuxAgentRuntimeState = {
+	terminalEpoch: "epoch-native",
+	revision: "2",
+	observedThroughOutputSeq: "4",
+	source: "provider_event",
+	lifecycle: "running",
+	activity: "working",
+	attention: "none",
+	turnCompletedCount: "1",
+	programStatus: { state: "working" },
+};
+
+function chattySession(): AgentChatSessionView {
+	const fixture = chatComposerSessionFixture("claude");
+	const page = fixture.page!;
+	return {
+		...fixture,
+		draftIdentity: {
+			agentId: "chatty",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-chatty",
+		},
+		page: {
+			...page,
+			binding: {
+				...page.binding,
+				agentId: "chatty",
+				interactionSessionId: "interaction-chatty",
+			},
+			pendingRequests: [],
+		},
+	};
+}
+
+describe("WorkConversation", () => {
+	beforeEach(() => {
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+			function (this: HTMLElement) {
+				return this.hasAttribute("data-index") ? 32 : 600;
+			},
+		);
+		mocks.chatSession.mockReset();
+		mocks.sendNativePrompt.mockReset();
+		mocks.sendNativePrompt.mockResolvedValue({
+			terminalEpoch: "epoch-native",
+			admittedRevision: "2",
+		});
+		mocks.readTranscript.mockReset();
+		mocks.readTranscript.mockResolvedValue({
+			schemaVersion: 1,
+			provider: "claude",
+			conversationId: "conv-native",
+			historyComplete: true,
+			entries: [
+				{ role: "user", text: "Check auth tests" },
+				{ role: "agent", text: "Running auth tests now." },
+			],
+		});
+		mocks.followTranscript.mockReset().mockResolvedValue(() => {});
+		mocks.terminalProps.mockReset();
+		mocks.inspectRuntime.mockReset().mockResolvedValue({
+			state: "stable",
+			interactionProfile: "native_cli",
+			routeAuthority: testDureBackendRouteAuthority("dure-local", "one", "local"),
+			sessionId: "s-native",
+			workspaceId: "ws-native",
+			selectionRevision: 4,
+			launchSelection: {
+				model: "fable",
+				effort: "high",
+				permissionMode: "auto_edit",
+			},
+		});
+		mocks.changeSettings.mockReset().mockResolvedValue({ outcome: "applied" });
+		mocks.catalog
+			.mockReset()
+			.mockResolvedValue({ models: claudeModelCatalog });
+		useStore.setState({
+			agents: [chatty, nativeClaude],
+			agentRuntimeLaunchPresentation: {},
+			chatDrafts: {},
+			hmuxSessionMetadata: {
+				[hmuxSessionMetadataKey("ws-native", "s-native")]: {
+					sessionId: "s-native",
+					workspaceId: "ws-native",
+					lifecycle: "ready",
+					terminalEpoch: "epoch-native",
+					outputSeq: "4",
+					capabilities: ["agent_prompt_while_working_v1"],
+				},
+			},
+			sessionAgentRuntimeState: { "s-native": workingNativeRuntime },
+		});
+		useAgentAttention.setState({
+			...useAgentAttention.getInitialState(),
+			displayStates: { "native-claude": "working" },
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		useComposerDrafts.setState(useComposerDrafts.getInitialState());
+		vi.restoreAllMocks();
+	});
+
+	describe("a resting terminal's first message", () => {
+		const firstMessage = { profile: "local", name: "Native Claude" };
+		const place = writeFirstPlace(firstMessage.profile, nativeClaude.id);
+		const identity = nativeAgentChatDraftIdentity(nativeClaude);
+		const placeholder = t("team.composer.placeholder", { name: firstMessage.name });
+		const show = () => {
+			useStore.setState({ sessionAgentRuntimeState: {} });
+			useAgentAttention.setState({ displayStates: { "native-claude": "exited" }, restingSince: { "native-claude": 5 } });
+			render(<TooltipProvider><WorkConversation agent={nativeClaude} firstMessage={firstMessage} /></TooltipProvider>);
+		};
+		const wake = async () => {
+			act(() => {
+				useStore.setState({ sessionAgentRuntimeState: { "s-native": workingNativeRuntime } });
+				useAgentAttention.setState({ displayStates: { "native-claude": "working" }, restingSince: {} });
+			});
+			return screen.findByPlaceholderText(t("agents.chat.composerPlaceholder"));
+		};
+
+		it.each([
+			["missing worktree", "terminal.recovery.recreateWorktree"],
+			["held conversation", "terminal.recovery.openInSessions"],
+			["signed out", "agents.chat.recovery.signIn"],
+		] as const)("offers recovery instead of a first message when blocked (%s)", async (reason, label) => {
+			const recover = vi.fn();
+			vi.spyOn(ended, "useWorkEndedRecovery").mockReturnValue({
+				signInRequired: reason === "signed out",
+				recovery: {
+					ownerKey: "agent", context: "session", intent: "resume", resume: vi.fn(), restingSinceMs: 5,
+					heldElsewhere: reason === "held conversation", openHeldSession: recover,
+					signIn: { signIn: recover },
+					worktree: reason === "missing worktree" ? {
+						path: "/repo/work", branch: "work", inspect: async () => "missing", recreate: recover,
+					} : undefined,
+				},
+			});
+			show();
+			expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+			const button = await screen.findByRole("button", { name: t(label) });
+			expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+			await act(async () => fireEvent.click(button));
+			expect(recover).toHaveBeenCalledOnce();
+		});
+
+		const withWorktree = (inspect: () => Promise<"missing">, resume = vi.fn()) =>
+			vi.spyOn(ended, "useWorkEndedRecovery").mockReturnValue({
+				signInRequired: false,
+				recovery: {
+					ownerKey: "agent", context: "session", intent: "resume", resume, restingSinceMs: 5,
+					worktree: { path: "/repo/work", branch: "work", inspect, recreate: async () => {} },
+				},
+			});
+
+		it("shows the box at once, not Resume while the worktree is looked up", async () => {
+			withWorktree(() => new Promise(() => {}));
+			show();
+			expect(await screen.findByPlaceholderText(placeholder)).toBeTruthy();
+			expect(screen.queryByRole("button", { name: t("terminal.recovery.resume") })).toBeNull();
+		});
+
+		it("says so when the agent doesn't start after its worktree was made again", async () => {
+			withWorktree(async () => "missing", vi.fn().mockRejectedValue(new Error("no start")));
+			show();
+			const again = await screen.findByRole("button", { name: t("terminal.recovery.recreateWorktree") });
+			await act(async () => fireEvent.click(again));
+			expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+			expect(screen.getByRole("button", { name: t("terminal.recovery.resume") })).toBeTruthy();
+		});
+
+		it("moves unfinished words and files once into the live composer on wake", async () => {
+			show();
+			const first = await screen.findByPlaceholderText(placeholder);
+			fireEvent.change(first, { target: { value: "Half a thought" } });
+			const file = new File(["png"], "picture.png", { type: "image/png" });
+			fireEvent.paste(first, { clipboardData: { files: [file], items: [], types: ["Files"], getData: () => "" } });
+			expect(await screen.findByText("picture.png")).toBeTruthy();
+			expect(await wake()).toHaveProperty("value", "Half a thought");
+			expect(screen.getAllByText("picture.png")).toHaveLength(1);
+			expect(useStore.getState().chatDrafts[identity.agentId][agentChatDraftKey(identity)].attachments)
+				.toEqual([{ fileName: "picture.png", dataB64: "cG5n" }]);
+			expect(useComposerDrafts.getState().drafts.has(place)).toBe(false);
+		});
+
+		it("keeps both drafts visible when the live composer already had words", async () => {
+			useStore.getState().updateChatDraft(identity, () => ({ text: "Live draft", attachments: [] }));
+			show();
+			fireEvent.change(await screen.findByPlaceholderText(placeholder), { target: { value: "First draft" } });
+			expect(await wake()).toHaveProperty("value", "Live draft");
+			expect(screen.getByDisplayValue("First draft")).toBeTruthy();
+		});
+
+		it("shows a first send refused after wake without also putting it in the live draft", async () => {
+			let refuse!: () => void;
+			vi.spyOn(directConversations(), "openWith").mockImplementation(() =>
+				new Promise((resolve) => { refuse = () => resolve({ refused: { reason: "frozen" } }); }),
+			);
+			show();
+			const first = await screen.findByPlaceholderText(placeholder);
+			fireEvent.change(first, { target: { value: "Please continue" } });
+			fireEvent.submit(first.closest("form")!);
+			const live = await wake();
+			await act(async () => refuse());
+			expect(screen.getByText(t("team.notice.frozen"))).toBeTruthy();
+			expect(screen.getByDisplayValue("Please continue")).toBeTruthy();
+			expect(live).toHaveProperty("value", "");
+		});
+
+		it("centers the first box below the transcript in the same column as the live composer", async () => {
+			show();
+			const column = (box: HTMLElement) => box.closest("form")!.parentElement!.className;
+			const first = column(await screen.findByPlaceholderText(placeholder));
+			const live = column(await wake());
+			expect(live).toContain("max-w-3xl");
+			expect(first).toBe(live);
+		});
+
+		it("keeps the full-width first box when there are no transcript rows", async () => {
+			mocks.readTranscript.mockResolvedValue({
+				schemaVersion: 1, provider: "claude", conversationId: "conv-native", historyComplete: true, entries: [],
+			});
+			show();
+			const first = await screen.findByPlaceholderText(placeholder);
+			expect(screen.queryByRole("log")).toBeNull();
+			expect(first.closest("form")!.parentElement!.className).not.toContain("max-w-3xl");
+		});
+	});
+
+	it.each(["waiting_owner", "stop_requested", "unconfirmed"] as const)(
+		"renders remote %s evidence without inferring a result",
+		(delivery) => {
+			const running = chattySession();
+			const page = running.page!;
+			page.place = { kind: "cloud" };
+			page.binding.providerId = "antigravity";
+			page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+			running.activeTurn = page.activeTurn;
+			page.rows = [
+				{
+					cursor: page.rows[0].cursor,
+					item: {
+						...page.rows[0].item,
+						...page.activeTurn,
+						body: {
+							type: "provider_evidence",
+							namespace: "antigravity",
+							kind: "cloud_delivery",
+							value: { delivery },
+						},
+					},
+				},
+			];
+			mocks.chatSession.mockReturnValue(running);
+			render(
+				<TooltipProvider>
+					<WorkConversation agent={chatty} />
+				</TooltipProvider>,
+			);
+			expect(
+				screen.getByText(t(`work.cloud.remote.${delivery}`)),
+			).toBeTruthy();
+			expect(screen.queryByText(t("work.cloud.remote.result"))).toBeNull();
+			expect(screen.queryByText(t("work.cloud.remote.canceled"))).toBeNull();
+		},
+	);
+
+	it("keeps a resting Chat child's own timeline and composer in the main column", () => {
+		const app = { ...chatty, runParent: { agentId: "lead" } };
+		useAgentAttention.setState({ displayStates: { chatty: "exited" }, restingSince: { chatty: 5 } });
+		mocks.chatSession.mockReturnValue(chattySession());
+		render(<TooltipProvider><WorkDirectConversation row={{
+			key: "local\nchatty", waits: false,
+			agent: { id: app.id, app, profile: "local", managed: true, leads: false, needsPerson: false, session: "live" },
+		}} /></TooltipProvider>);
+		expect(screen.getByRole("region", { name: t("work.conversation.label") })).toBeTruthy();
+		expect(screen.getByRole("textbox", { name: t("agents.chat.composerLabel") })).toBeTruthy();
+		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+	});
+
+	it("renders the structured Chat composer with the Work side placeholder and accessible name, shares its per-agent draft, and sends while responding", async () => {
+		const running = chattySession();
+		const send = vi.fn(async () => {});
+		running.send = send;
+		running.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		running.page = { ...running.page!, activeTurn: running.activeTurn };
+		mocks.chatSession.mockReturnValue(running);
+
+		const draftKey = agentChatDraftKey(running.draftIdentity);
+		useStore
+			.getState()
+			.updateChatDraft(running.draftIdentity, () => ({
+				text: "Also check refresh",
+				attachments: [],
+			}));
+
+		render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={chatty}
+					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					composerLabel={t("work.side.work.composerLabel")}
+				/>
+			</TooltipProvider>,
+		);
+
+		const input = screen.getByRole("textbox", {
+			name: t("work.side.work.composerLabel"),
+		}) as HTMLTextAreaElement;
+		expect(input.placeholder).toBe(t("work.side.work.composerPlaceholder"));
+		expect(input.value).toBe("Also check refresh");
+
+		// Enter queues/sends while a turn is active, through the same session send path.
+		fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => {
+			expect(send).toHaveBeenCalledWith(
+				"Also check refresh",
+				expect.any(Function),
+			);
+		});
+		expect(
+			useStore.getState().chatDrafts[running.draftIdentity.agentId]?.[draftKey]
+				?.text ?? "",
+		).toBe("");
+	});
+
+	it("sends to a working native session through its shared draft and switches to an interactive terminal in place when forceTerminal is true", async () => {
+		const nativeIdentity = nativeAgentChatDraftIdentity(nativeClaude);
+		const draftKey = agentChatDraftKey(nativeIdentity);
+		useStore
+			.getState()
+			.updateChatDraft(nativeIdentity, () => ({
+				text: "Run lint too",
+				attachments: [],
+			}));
+		const onShowTerminal = vi.fn();
+
+		const { rerender } = render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					composerLabel={t("work.side.work.composerLabel")}
+					onShowTerminal={onShowTerminal}
+				/>
+			</TooltipProvider>,
+		);
+
+		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+		const input = screen.getByRole("textbox", {
+			name: t("work.side.work.composerLabel"),
+		}) as HTMLTextAreaElement;
+		expect(input.placeholder).toBe(t("work.side.work.composerPlaceholder"));
+		expect(input.value).toBe("Run lint too");
+
+		// Send while working goes through the native prompt path and clears the shared draft.
+		fireEvent.keyDown(input, { key: "Enter" });
+		await waitFor(() => {
+			expect(mocks.sendNativePrompt).toHaveBeenCalledWith(
+				{
+					agentId: nativeClaude.id,
+					backendProfileId: "local",
+					expectedTerminalEpoch: "epoch-native",
+				},
+				"Run lint too",
+			);
+		});
+		expect(
+			useStore.getState().chatDrafts[nativeIdentity.agentId]?.[draftKey]
+				?.text ?? "",
+		).toBe("");
+
+		// Clicking "Continue in terminal" switches in place via onShowTerminal.
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		);
+		expect(onShowTerminal).toHaveBeenCalledTimes(1);
+
+		// When forceTerminal is true with a focus token, mounts the interactive
+		// terminal in place and focuses its terminal input for the dialog.
+		rerender(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					composerPlaceholder={t("work.side.work.composerPlaceholder")}
+					forceTerminal
+					focusTerminalToken={1}
+					onShowTerminal={onShowTerminal}
+				/>
+			</TooltipProvider>,
+		);
+		const terminal = screen.getByTestId("work-terminal-view");
+		expect(terminal.textContent).toContain("s-native");
+		expect(terminal.getAttribute("data-input-disabled")).toBe("false");
+		expect(document.activeElement).toBe(
+			screen.getByLabelText(t("terminal.input.ariaLabel")),
+		);
+	});
+
+	it("offers an agent without a pane its own model, effort and permissions, and says a pick restarts it before one is made (#4171)", async () => {
+		render(
+			<TooltipProvider>
+				<WorkConversation agent={nativeClaude} />
+			</TooltipProvider>,
+		);
+		expect(await screen.findByText("Running auth tests now.")).toBeTruthy();
+		const effort = await waitFor(() => {
+			const pill = screen.getByRole("combobox", {
+				name: t("agents.chat.effortLabel"),
+			});
+			expect(pill.textContent).toMatch(/high/i);
+			return pill;
+		});
+		expect(mocks.inspectRuntime).toHaveBeenCalledWith({
+			agentId: nativeClaude.id,
+			backendProfileId: "local",
+		});
+
+		openSelect(effort);
+		expect(await screen.findByText(t("agents.runtime.pickRestarts"))).toBeTruthy();
+		expect(mocks.changeSettings).not.toHaveBeenCalled();
+		await waitFor(() =>
+			expect(
+				screen
+					.getAllByRole("option")
+					.some((option) => option.dataset.value === "max"),
+			).toBe(true),
+		);
+		chooseSelectValue(effort, "max");
+		await waitFor(() => expect(mocks.changeSettings).toHaveBeenCalledOnce());
+		const [request] = mocks.changeSettings.mock.calls[0];
+		expect(request).toMatchObject({
+			agentId: nativeClaude.id,
+			backendProfileId: "local",
+		});
+		expect(
+			request.update({
+				model: "fable",
+				effort: "high",
+				permissionMode: "auto_edit",
+			}),
+		).toMatchObject({ model: "fable", effort: "max" });
+	});
+});

@@ -22,6 +22,12 @@ const REASONS: ReadonlySet<string> = new Set<TurnFailureReason>([
 	"runtime_replaced",
 ]);
 
+/** Whether the account's own limit stopped the turn, as the backend's
+ * `account_recovery_cause` reads it. */
+export function stoppedAtLimit(reason: TurnFailureReason | undefined): boolean {
+	return reason === "usage_limit" || reason === "rate_limit";
+}
+
 export function parseTurnFailureReason(
 	detail: string | null | undefined,
 ): TurnFailureReason | undefined {
@@ -30,6 +36,13 @@ export function parseTurnFailureReason(
 		: undefined;
 }
 
+/** Provider text stays verbatim. Dure's own detail is a catalog key until
+ * the desktop or phone draws the row in its language. */
+export type TurnFailureDetail = string | {
+	readonly key: string;
+	readonly vars?: Record<string, string>;
+};
+
 /** What the provider itself reported for a failed turn. The backend
  * records its class and the failed request's HTTP status as the turn's
  * cause evidence, and its words as the turn's provider error row; any part
@@ -37,7 +50,7 @@ export function parseTurnFailureReason(
 export interface TurnFailureCause {
 	readonly error: string | null;
 	readonly status: number | null;
-	readonly words: string | null;
+	readonly words: TurnFailureDetail | null;
 	/** The Claude Code version the provider required when it refused the
 	 * model for the runtime this Dure includes. */
 	readonly requiredRuntimeVersion: string | null;
@@ -57,7 +70,7 @@ export type TurnFailureRecovery =
  * provider's own words beneath it, and the recoveries it justifies. */
 export interface TurnFailurePresentation {
 	readonly copy: string;
-	readonly detail: string | null;
+	readonly detail: TurnFailureDetail | null;
 	readonly recoveries: readonly TurnFailureRecovery[];
 }
 
@@ -92,6 +105,36 @@ const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 		recoveries: [],
 	},
 };
+
+/** Only codes for Dure's own sentences have translations. For older rows
+ * and codes a newer backend added, keep the message as written. */
+export function cloudTurnFailure(code?: string | null) {
+	const vars = { name: "Codex Cloud", provider: "Codex", version: "0.179.0" };
+	switch (code) {
+		case "cloud_cli_missing":
+			return { key: "work.cloud.install", vars };
+		case "cloud_cli_old":
+			return { key: "work.cloud.update", vars };
+		case "cloud_sign_in":
+			return { key: "work.cloud.signIn", vars };
+		case "cloud_environment_unavailable":
+			return { key: "work.cloud.publish", vars };
+		case "cloud_turn_failed":
+			return { key: "agents.chat.cloudContactLost.check" };
+		case "cloud_not_resumable":
+			return { key: "work.cloud.notResumable", vars };
+		case "cloud_usage_limit":
+			return { key: REASON_COPY.usage_limit.copy };
+		case "cloud_rate_limit":
+			return { key: REASON_COPY.rate_limit.copy };
+	}
+}
+
+export function turnErrorDetail(
+	{ code, message }: { code?: string | null; message: string },
+): TurnFailureDetail {
+	return cloudTurnFailure(code) ?? message;
+}
 
 /** What a provider's own cause says about a generic provider error, first
  * match wins. A model refused for the runtime this Dure includes is Dure's to
@@ -133,11 +176,18 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	},
 ];
 
-/** The provider's words, led by the HTTP status when they don't give it. */
-function causeDetail(cause: TurnFailureCause | undefined): string | null {
+function causeDetail(
+	cause: TurnFailureCause | undefined,
+	reason: TurnFailureReason,
+	copy: string,
+): TurnFailureDetail | null {
 	if (!cause) return null;
 	const { status, words } = cause;
-	if (status === null || words?.includes(String(status))) return words;
+	// A cloud limit already reads as the failure's leading sentence.
+	if (words && typeof words !== "string") return words.key === copy ? null : words;
+	// Lead the provider's words with the status if missing. For a usage
+	// limit the sentence says why the turn was refused, so the status adds nothing.
+	if (reason === "usage_limit" || status === null || words?.includes(String(status))) return words;
 	return words ? `HTTP ${status} · ${words}` : `HTTP ${status}`;
 }
 
@@ -150,7 +200,7 @@ export function presentTurnFailure(
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
 			: undefined;
 	const { copy, recoveries } = refined ?? REASON_COPY[reason];
-	return { copy, detail: causeDetail(cause), recoveries };
+	return { copy, detail: causeDetail(cause, reason, copy), recoveries };
 }
 
 /** Store-derived current failure, independent of the displayed row window. */

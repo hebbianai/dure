@@ -104,8 +104,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for TransientAttachR
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -175,7 +175,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for LostWakeBarrierR
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         let is_startup_agent = binding.agent_id == self.startup_agent_id;
         let is_wake_scan_agent = binding.agent_id == self.wake_scan_agent_id;
         let startup_entered = Arc::clone(&self.skipped_agent_stop_entered);
@@ -192,7 +192,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for LostWakeBarrierR
                 wake_scan_entered.wait().await;
                 wake_scan_release.wait().await;
             }
-            Ok(())
+            Ok(crate::structured_provider_runtime::StructuredStop::fixture())
         })
     }
 }
@@ -461,6 +461,16 @@ async fn durable_provider_failure_quiesces_recovery_after_one_attempt() {
             .unwrap(),
         Some(binding.clone()),
     );
+    // No login failed, but only a Resume clears it while recovery still
+    // tries it on a timer: what waits for the runtime waits on a person
+    // (#2662).
+    assert_eq!(
+        state
+            .agent_conversation_runtimes
+            .reattach_failure(&binding)
+            .map(|failure| failure.waits_for),
+        Some(crate::runtime_login_failures::WaitsFor::Resume)
+    );
 
     recovery.abort();
     let _ = recovery.await;
@@ -533,6 +543,16 @@ async fn assert_credential_authority_failure_parks(
         1,
         "an unrelated recovery wake must not retry parked credential authority {case}"
     );
+    // Recovery keeps the runtime's own login it failed on, for that exact
+    // binding, with the runtime's code (#2662).
+    assert_eq!(
+        state.agent_conversation_runtimes.reattach_failure(&binding),
+        Some(crate::runtime_login_failures::ReattachFailure {
+            reason_code: "counting_structured_runtime_recovery_required".into(),
+            check: None,
+            waits_for: crate::runtime_login_failures::WaitsFor::Login,
+        })
+    );
     assert_eq!(
         state
             .store
@@ -569,7 +589,8 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
     make_fixture_mutation_authority(&mut state);
     let agent_id = AgentIdV1::new("transient-runtime-recovery").unwrap();
     let provider_id = ProviderIdV1::new("provider.transient").unwrap();
-    initialize_recovery_runtime(&state, agent_id, provider_id.clone()).await;
+    let (_, binding) = initialize_recovery_runtime(&state, agent_id, provider_id.clone()).await;
+    let runtimes_registry = Arc::clone(&state.agent_conversation_runtimes);
     let attach_count = Arc::new(AtomicUsize::new(0));
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -586,6 +607,8 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
     eventually(async || attach_count.load(Ordering::SeqCst) >= 2)
         .await
         .expect("transient runtime unavailability must retain automatic recovery");
+    // An unavailable runtime is no login that failed (#2662).
+    assert_eq!(runtimes_registry.reattach_failure(&binding), None);
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     assert_eq!(
         attach_count.load(Ordering::SeqCst),

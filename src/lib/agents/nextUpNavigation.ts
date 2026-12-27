@@ -1,12 +1,17 @@
 import type { DockviewApi } from "dockview-react";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import {
 	deriveNextUp,
 	type NextUp,
 	nextUpEntries,
 	nextUpTarget,
 } from "@/lib/agents/nextUp";
+import { showSchedules } from "@/lib/automations/showSchedules";
+import { startingAgent, useFailedStarts } from "@/lib/work/failedStartStore";
+import { openWorkRow } from "@/lib/work/openWorkRow";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
+import { withWaitingSchedules } from "@/lib/work/workNeedsPerson";
+import { readWorkNeedsPerson } from "@/lib/work/workRows";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
@@ -17,6 +22,7 @@ import {
 	type HiddenPaneRecord,
 	useHiddenPanes,
 } from "@/lib/workspace/pane/hiddenPanesStore";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { useStore } from "@/store";
 
 type AgentRevealTarget =
@@ -87,6 +93,12 @@ function currentRevealFacts(): AgentRevealFacts {
 	};
 }
 
+/** Resolve once when opening a window, without focusing or restoring a pane. */
+export function agentSourcePaneOwnerId(agentId: string): string | undefined {
+	const target = agentRevealTargets([agentId], currentRevealFacts()).get(agentId);
+	return target?.kind === "pane" ? `${target.desktopId}:${target.panelId}` : undefined;
+}
+
 /** Brings an agent forward. Bringing its pane into view is also what
  * acknowledges its unread episode. */
 export function revealAgent(agentId: string): boolean {
@@ -100,12 +112,41 @@ export function revealAgent(agentId: string): boolean {
 	return true;
 }
 
+/** Opens an agent that waits for the person, from its alert, the list of what
+ * waits or its shortcut: its row in Work, with the card that takes the answer
+ * (#3113), or with its own terminal where only that does (#4173). An agent
+ * that names no runtime of its own has only its pane, one that has not started
+ * only its row (#3532), and a schedule that waits its row in Automations. */
+export function openWaitingAgent(agentId: string): boolean {
+	const state = useStore.getState();
+	const agent = state.agents.find((candidate) => candidate.id === agentId);
+	if (agent && agentSessionWindowTarget(agent)) {
+		void openAgentInWork(agent);
+		return true;
+	}
+	if (!agent) {
+		const starts = useFailedStarts.getState();
+		const starting = startingAgent(starts, agentId);
+		if (!starting) {
+			if (!starts.schedules.has(agentId)) return false;
+			showSchedules();
+			return true;
+		}
+		void openWorkRow({ key: starting.key });
+		return true;
+	}
+	return revealAgent(agentId);
+}
+
 /** The next-up order as the stores hold it now, for readers outside React. */
 export function readNextUp(): NextUp {
 	const attention = useAgentAttention.getState();
+	const agentIds = useStore.getState().agents.map((agent) => agent.id);
 	return deriveNextUp({
-		agentIds: useStore.getState().agents.map((agent) => agent.id),
-		needsPerson: readNeedsPerson(),
+		agentIds,
+		// It leads to Work's rows, and the Dock counts it: what they wait on,
+		// and the schedules that wait.
+		needsPerson: withWaitingSchedules(readWorkNeedsPerson(), useFailedStarts.getState().schedules, agentIds),
 		displayStates: attention.displayStates,
 		turns: attention.turns,
 		readMarks: attention.readMarks,
@@ -120,11 +161,20 @@ export function hasNextUp(): boolean {
 	return nextUpEntries(readNextUp()).length > 0;
 }
 
-/** Goes to the agent after the focused one in the next-up order. False when
- * nothing is waiting, so the caller can leave the key alone. */
+/** Where the last press went, from which focus. One with no pane, such as a
+ * schedule, leaves the focus where it was. */
+let lastPress: { readonly focused: string | undefined; readonly agentId: string } | undefined;
+
+/** Goes to the agent after the focused one in the next-up order, or after the
+ * one the last press went to while the focus hasn't moved. False when nothing
+ * is waiting, so the caller can leave the key alone. */
 export function goToNextUp(): boolean {
-	const target = nextUpTarget(nextUpEntries(readNextUp()), focusedAgentId());
-	return target ? revealAgent(target.agentId) : false;
+	const entries = nextUpEntries(readNextUp());
+	const focused = focusedAgentId();
+	const last = lastPress?.focused === focused ? lastPress?.agentId : undefined;
+	const target = nextUpTarget(entries, entries.some(({ agentId }) => agentId === last) ? last : focused);
+	lastPress = target && { focused, agentId: target.agentId };
+	return target ? openWaitingAgent(target.agentId) : false;
 }
 
 function focusedAgentId(): string | undefined {

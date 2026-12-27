@@ -96,9 +96,22 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
         let other = scope.spawn(move || {
             SshExecDialer::open_halves_before(other, began + Duration::from_secs(4)).err()
         });
-        std::thread::sleep(Duration::from_millis(300));
-        to_silent.still_wanted =
-            StillWanted::new(move || began.elapsed() < Duration::from_millis(600));
+        // The other marks its attempt before it dials, so once it has dialed
+        // this one queues behind it.
+        silent.set_nonblocking(true).unwrap();
+        let _dialed = loop {
+            match silent.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(!other.is_finished(), "the other never dialed");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("the silent listener failed: {error}"),
+            }
+        };
+        // Wanted when first asked, given up from the next time on.
+        let asked = AtomicBool::new(false);
+        to_silent.still_wanted = StillWanted::new(move || !asked.swap(true, Ordering::SeqCst));
         let until = began + Duration::from_secs(20);
         let refused = SshExecDialer::open_halves_before(to_silent, until).err();
         assert_eq!(refused.unwrap().code(), "hmux_ssh_not_wanted");

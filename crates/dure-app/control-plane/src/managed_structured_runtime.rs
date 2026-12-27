@@ -4,33 +4,53 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    ProviderCredentialProfileStore, ProviderIdV1, WorkflowSessionGenerationV1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentTimelineStore, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
+    WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
-use hmux_client::{PresentationCheckpointPredecessor, ProviderStateEnvironment, SessionDescriptor};
+use hmux_client::{
+    ManagedStopOutcome, PresentationCheckpointPredecessor, ProviderStateEnvironment,
+    SessionDescriptor,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::attach_progress;
+use crate::backend_log::{
+    self,
+    event::{
+        self, AgentRef, AttachStep, AttachTarget, ChatProvider, LostProvider, ReplaceCause,
+        RuntimeRef,
+    },
+};
+use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::provider_credential_profile::{
-    ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
+    AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
-    StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1,
+    StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1, StructuredStop,
     replacement_provider_conversation_ref, runs_session_generation,
     transition_owns_structured_source,
 };
+use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
-use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
+use crate::managed_provider_connection::{
+    AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
+};
 
+mod agy_cloud;
+pub(crate) mod cloud;
+mod codex_cloud;
 mod configuration;
 mod provider;
 mod runtime;
@@ -63,15 +83,22 @@ struct ActiveManagedRuntime {
 
 #[derive(Debug)]
 struct StoppedManagedRuntime {
+    outcome: ManagedStopOutcome,
     descriptor: Option<SessionDescriptor>,
     files: RuntimeFiles,
 }
 
 type RuntimeSlot = Arc<Mutex<Option<ActiveManagedRuntime>>>;
 
+/// How long a connection attached only to stop its provider is given to
+/// store what reached it as it lets go: then it ends anyway, and the
+/// provider runs on.
+const LET_GO_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 enum ManagedLaunchOutcome {
     Ready(Box<AgentInteractionBindingV1>),
-    RetiredExact,
+    /// The runtime was retired, and why: the launch goes on with a new one.
+    RetiredExact(ReplaceCause),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +113,13 @@ enum ManagedLaunchMode {
 struct PreparedProviderCredential {
     expected_home: Option<PathBuf>,
     environment: ProviderStateEnvironment,
+}
+
+/// The login a launch runs on: one its caller prepared, or the account its
+/// binding names, found as the lookup says.
+enum LaunchCredential {
+    Prepared(PreparedProviderCredential),
+    Found(AccountLookup),
 }
 
 fn prepared_provider_credential_from_environment(
@@ -117,6 +151,7 @@ where
         + ProviderCredentialProfileStore
         + 'static,
 {
+    started_hosts: Arc<StartedHosts>,
     slots: Arc<Mutex<BTreeMap<AgentInteractionSessionIdV1, RuntimeSlot>>>,
     /// Set once this backend has begun to end, and never cleared: from
     /// then on a connection's end leaves its provider to the next backend.
@@ -126,6 +161,7 @@ where
     conversation_service: Arc<AgentConversationService<S>>,
     runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     store: Arc<S>,
+    launch_failures: Arc<LaunchFailures>,
 }
 
 impl<S> ManagedStructuredRuntimeManager<S>
@@ -144,6 +180,7 @@ where
         store: Arc<S>,
     ) -> Self {
         Self {
+            started_hosts: Arc::default(),
             slots: Arc::new(Mutex::new(BTreeMap::new())),
             ending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             configuration,
@@ -151,7 +188,27 @@ where
             conversation_service,
             runtime_registry,
             store,
+            launch_failures: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_started_hosts(mut self, hosts: Arc<StartedHosts>) -> Self {
+        self.started_hosts = hosts;
+        self
+    }
+
+    /// Counts a new runtime of `binding`'s conversation that failed to start,
+    /// and ends its session in the conversation once that holds it. True
+    /// then.
+    async fn start_failed(&self, binding: &AgentInteractionBindingV1, kind: ErrorKind) -> bool {
+        // A signed-out provider can still answer. Keep the login refusal,
+        // even when Resume follows two failed automatic starts.
+        if kind.is_login_failure() {
+            return false;
+        }
+        self.launch_failures
+            .record_failed_start(&self.conversation_service, binding)
+            .await
     }
 
     async fn open_runtime(
@@ -159,7 +216,28 @@ where
         request: StructuredProviderOpenRequestV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         self.configuration.new_session_availability()?;
-        validate_request(&request)?;
+        let (binding, lookup) = self.ensure_binding(&request).await?;
+        let settings =
+            ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
+        self.open_binding(
+            binding,
+            settings,
+            ManagedLaunchMode::Ensure,
+            None,
+            LaunchCredential::Found(lookup),
+            None,
+        )
+        .await
+    }
+
+    /// The Agent's binding, made when it has none, and how its launch finds
+    /// its account: an Agent whose launch committed keeps a forgotten
+    /// account, and a new one takes only a registered account.
+    async fn ensure_binding(
+        &self,
+        request: &StructuredProviderOpenRequestV1,
+    ) -> Result<(AgentInteractionBindingV1, AccountLookup), Error> {
+        validate_request(request)?;
         let agent = self
             .store
             .agent(&request.agent_id)
@@ -179,30 +257,23 @@ where
                 validate_existing_binding(
                     self.configuration.provider.kind.id(),
                     &binding,
-                    &request,
+                    request,
                 )?;
-                binding
+                let lookup = self.launch_lookup(&request.agent_id).await?;
+                (binding, lookup)
             }
             None => {
                 let binding =
-                    initial_binding(&agent, &request, &self.configuration.backend_generation)?;
-                self.conversation_service
+                    initial_binding(&agent, request, &self.configuration.backend_generation)?;
+                let binding = self
+                    .conversation_service
                     .create(&binding)
                     .await
-                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?;
+                (binding, AccountLookup::Registered)
             }
         };
-        let settings =
-            ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
-        self.open_binding(
-            binding,
-            settings,
-            ManagedLaunchMode::Ensure,
-            None,
-            None,
-            None,
-        )
-        .await
+        Ok(binding)
     }
 
     async fn attach_existing_runtime(
@@ -230,7 +301,7 @@ where
             settings,
             ManagedLaunchMode::RecoverExisting,
             Some(selection),
-            None,
+            LaunchCredential::Found(AccountLookup::Bound),
             None,
         )
         .await
@@ -298,6 +369,7 @@ where
                     binding,
                     &request,
                     &target_runtime,
+                    transition.intent.target_provider_id(),
                     transition.intent.requested_at_ms,
                 ) {
                     existing
@@ -375,7 +447,7 @@ where
                 settings,
                 ManagedLaunchMode::TransitionEnsure,
                 None,
-                Some(prepared_credential),
+                LaunchCredential::Prepared(prepared_credential),
                 workspace,
             )
             .await
@@ -398,6 +470,14 @@ where
         target: AgentProviderRuntimeFenceV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         let replaced_at_ms = now_ms()?.max(source.updated_at_ms);
+        // A Chat of another provider goes on here in a conversation of this
+        // one (#2857).
+        let provider = self.configuration.provider.kind.id();
+        let target_provider_id = if source.provider_id.as_str() == provider {
+            None
+        } else {
+            Some(ProviderIdV1::new(provider).map_err(|_| invalid())?)
+        };
         let replacement = AgentRuntimeReplacementV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: source.interaction_session_id.clone(),
@@ -408,6 +488,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id,
         };
         self.conversation_service
             .replace_runtime(&replacement)
@@ -419,12 +500,13 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<PreparedProviderCredential, Error> {
         let prepared = self
             .credential_profiles
-            .prepare_for_launch(provider_id, execution_profile)
+            .prepare_for_launch_found(provider_id, execution_profile, lookup)
             .await
-            .map_err(map_credential_error)?;
+            .map_err(|failure| map_credential_error(failure.error).with_detail(failure.detail))?;
         let expected_home = prepared
             .resolved()
             .map(|profile| profile.directory().to_path_buf());
@@ -434,18 +516,55 @@ where
         })
     }
 
+    async fn probe_login(
+        &self,
+        prepared: PreparedProviderCredential,
+        within: std::time::Duration,
+    ) -> Result<bool, Error> {
+        let Ok(executable) = self.configuration.provider.current() else {
+            return Ok(false);
+        };
+        crate::codex_structured_connection::confirm_target_login(
+            &executable,
+            &prepared.environment,
+            prepared.expected_home.as_deref(),
+            within,
+        )
+        .await
+    }
+
+    /// The login `binding`'s launch runs on.
+    async fn launch_credential(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        credential: &LaunchCredential,
+    ) -> Result<PreparedProviderCredential, Error> {
+        match credential {
+            LaunchCredential::Prepared(prepared) => Ok(prepared.clone()),
+            LaunchCredential::Found(lookup) => {
+                self.prepare_credential(&binding.provider_id, &binding.execution_profile, *lookup)
+                    .await
+            }
+        }
+    }
+
     async fn open_binding(
         &self,
         mut binding: AgentInteractionBindingV1,
         settings: ProviderTurnSettings,
         mut mode: ManagedLaunchMode,
         expected_selection: Option<&dure_app::AgentRuntimeSelectionV1>,
-        prepared_credential: Option<PreparedProviderCredential>,
+        mut credential: LaunchCredential,
         workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<AgentInteractionBindingV1, Error> {
         if mode == ManagedLaunchMode::RecoverExisting && !self.configuration.supports_new_sessions()
         {
             return Err(recovery_required());
+        }
+        if mode == ManagedLaunchMode::RecoverExisting
+            && self.launch_failures.held(&binding.interaction_session_id)
+        {
+            return Err(starts_failed());
         }
         loop {
             match self
@@ -454,24 +573,50 @@ where
                     &settings,
                     mode,
                     expected_selection,
-                    prepared_credential.as_ref(),
+                    &credential,
                     workspace,
                 )
                 .await?
             {
                 ManagedLaunchOutcome::Ready(binding) => return Ok(*binding),
-                ManagedLaunchOutcome::RetiredExact => {
+                ManagedLaunchOutcome::RetiredExact(cause) => {
                     if mode == ManagedLaunchMode::TransitionEnsure {
                         return Err(recovery_required());
                     }
                     if self.is_active_transition_source(&binding).await? {
                         return Err(conflict());
                     }
+                    let retired = binding.clone();
                     binding = self.rotate_failed_binding(&binding).await?;
+                    record_replaced(&retired, cause);
                     mode = ManagedLaunchMode::Ensure;
+                    // A runtime replaced after its Agent's launch committed
+                    // keeps the account the binding names; a start that
+                    // never committed is still a new Agent's.
+                    if let LaunchCredential::Found(lookup) = &mut credential {
+                        *lookup = self.launch_lookup(&binding.agent_id).await?;
+                    }
                 }
             }
         }
+    }
+
+    /// The account lookup `agent_id`'s launch takes. A conversation alone is
+    /// no launch: an Agent whose launch committed keeps a forgotten account,
+    /// while a new one, or a start that failed or was cut off before it
+    /// committed, takes only a registered account (#3202).
+    async fn launch_lookup(&self, agent_id: &AgentIdV1) -> Result<AccountLookup, Error> {
+        let committed = self
+            .store
+            .agent_runtime_selection(agent_id)
+            .await
+            .map_err(|_| unavailable())?
+            .is_some();
+        Ok(if committed {
+            AccountLookup::Bound
+        } else {
+            AccountLookup::Registered
+        })
     }
 
     async fn is_active_transition_source(
@@ -487,13 +632,48 @@ where
             .is_some_and(|transition| transition_owns_structured_source(&transition, binding)))
     }
 
+    /// The workspace a runtime of `binding` runs in, and its folder:
+    /// `target_workspace` when given, else its Agent's.
+    async fn runtime_place(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        for_stop: bool,
+        target_workspace: Option<&dure_app::WorkspaceRecordV1>,
+    ) -> Result<(String, PathBuf), Error> {
+        let workspace = agent_workspace(self.store.as_ref(), binding).await?;
+        let workspace = target_workspace.unwrap_or(&workspace);
+        workspace.validate().map_err(|_| invalid())?;
+        // A stop goes by the recorded process: a folder that is gone since
+        // doesn't keep it running. Only a launch needs the folder (#2639).
+        let cwd = match exact_directory(Path::new(&workspace.root_path)) {
+            Err(_) if for_stop && !Path::new(&workspace.root_path).exists() => {
+                PathBuf::from(&workspace.root_path)
+            }
+            cwd => cwd?,
+        };
+        if target_workspace.is_some() && cwd.to_str() != Some(workspace.root_path.as_str()) {
+            return Err(conflict());
+        }
+        Ok((workspace.workspace_id.as_str().to_owned(), cwd))
+    }
+
+    /// The slot of `binding`'s conversation, made when it has none.
+    async fn slot(&self, binding: &AgentInteractionBindingV1) -> RuntimeSlot {
+        let mut slots = self.slots.lock().await;
+        Arc::clone(
+            slots
+                .entry(binding.interaction_session_id.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(None))),
+        )
+    }
+
     async fn launch_once(
         &self,
         binding: AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
         mode: ManagedLaunchMode,
         expected_selection: Option<&dure_app::AgentRuntimeSelectionV1>,
-        prepared_credential: Option<&PreparedProviderCredential>,
+        credential: &LaunchCredential,
         target_workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<ManagedLaunchOutcome, Error> {
         if let Some(expected) = expected_selection {
@@ -507,43 +687,14 @@ where
                 return Err(conflict());
             }
         }
-        let agent = self
-            .store
-            .agent(&binding.agent_id)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(invalid)?;
-        let workspace = self
-            .store
-            .workspace(&agent.workspace_id)
-            .await
-            .map_err(|_| unavailable())?
-            .ok_or_else(invalid)?;
-        let workspace = target_workspace.unwrap_or(&workspace);
-        workspace.validate().map_err(|_| invalid())?;
-        // A stop goes by the recorded process: a folder that is gone since
-        // doesn't keep it running. Only a launch needs the folder (#2639).
-        let cwd = match exact_directory(Path::new(&workspace.root_path)) {
-            Err(_)
-                if mode == ManagedLaunchMode::RecoverExistingForStop
-                    && !Path::new(&workspace.root_path).exists() =>
-            {
-                PathBuf::from(&workspace.root_path)
-            }
-            cwd => cwd?,
-        };
-        if target_workspace.is_some() && cwd.to_str() != Some(workspace.root_path.as_str()) {
-            return Err(conflict());
-        }
-        let workspace_id = workspace.workspace_id.as_str().to_owned();
-        let slot = {
-            let mut slots = self.slots.lock().await;
-            Arc::clone(
-                slots
-                    .entry(binding.interaction_session_id.clone())
-                    .or_insert_with(|| Arc::new(Mutex::new(None))),
+        let (workspace_id, cwd) = self
+            .runtime_place(
+                &binding,
+                mode == ManagedLaunchMode::RecoverExistingForStop,
+                target_workspace,
             )
-        };
+            .await?;
+        let slot = self.slot(&binding).await;
         let mut active = slot.lock().await;
         if let Some(current) = active.as_ref() {
             if current.binding.same_runtime_authority(&binding)
@@ -557,40 +708,44 @@ where
                 }
                 let descriptor = current.descriptor.clone();
                 let files = current.files.clone();
-                stop_exact(&self.configuration, &descriptor).await?;
+                stop_lost_provider(&self.configuration, &binding, &descriptor).await?;
                 cleanup_runtime_files(&files);
                 self.runtime_registry
                     .retire(&binding.interaction_session_id, &binding.runtime)
                     .map_err(|_| unavailable())?;
                 active.take();
-                return Ok(ManagedLaunchOutcome::RetiredExact);
+                return Ok(ManagedLaunchOutcome::RetiredExact(
+                    ReplaceCause::ConnectionLost,
+                ));
             }
             return Err(conflict());
         }
         let files = runtime_files(&self.configuration, &binding)?;
         let mut started = true;
+        let create = async || {
+            let prepared = self.launch_credential(&binding, credential).await?;
+            ensure_runtime_directory(&files.directory)?;
+            let created = create_managed_connection_driver(
+                &self.configuration,
+                &binding,
+                &workspace_id,
+                &cwd,
+                &files,
+                prepared.environment.clone(),
+                settings,
+            )
+            .await
+            .map_err(|error| {
+                if expected_selection.is_some() {
+                    error.after_relaunch(&binding)
+                } else {
+                    error
+                }
+            })?;
+            Ok::<_, Error>((created, prepared))
+        };
         let (created, prepared_credential) = match mode {
-            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => {
-                let prepared = match prepared_credential {
-                    Some(prepared) => prepared.clone(),
-                    None => {
-                        self.prepare_credential(&binding.provider_id, &binding.execution_profile)
-                            .await?
-                    }
-                };
-                ensure_runtime_directory(&files.directory)?;
-                let created = create_managed_connection_driver(
-                    &self.configuration,
-                    &binding,
-                    &workspace_id,
-                    &cwd,
-                    &files,
-                    prepared.environment.clone(),
-                    settings,
-                )
-                .await?;
-                (created, prepared)
-            }
+            ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => create().await?,
             ManagedLaunchMode::RecoverExisting | ManagedLaunchMode::RecoverExistingForStop => {
                 match reconcile_existing_managed_connection_driver(
                     &self.configuration,
@@ -606,18 +761,9 @@ where
                             return Err(source_busy());
                         }
                         started = false;
-                        let prepared = match prepared_credential {
-                            Some(prepared) => prepared.clone(),
-                            None => {
-                                self.prepare_credential(
-                                    &binding.provider_id,
-                                    &binding.execution_profile,
-                                )
-                                .await?
-                            }
-                        };
+                        let prepared = self.launch_credential(&binding, credential).await?;
                         (
-                            ManagedConnectionDriverCreateOutcome::Live(descriptor),
+                            ManagedConnectionDriverCreateOutcome::Live(descriptor, None),
                             prepared,
                         )
                     }
@@ -625,28 +771,7 @@ where
                         if mode == ManagedLaunchMode::RecoverExisting
                             && self.configuration.supports_new_sessions() =>
                     {
-                        let prepared = match prepared_credential {
-                            Some(prepared) => prepared.clone(),
-                            None => {
-                                self.prepare_credential(
-                                    &binding.provider_id,
-                                    &binding.execution_profile,
-                                )
-                                .await?
-                            }
-                        };
-                        ensure_runtime_directory(&files.directory)?;
-                        let created = create_managed_connection_driver(
-                            &self.configuration,
-                            &binding,
-                            &workspace_id,
-                            &cwd,
-                            &files,
-                            prepared.environment.clone(),
-                            settings,
-                        )
-                        .await?;
-                        (created, prepared)
+                        create().await?
                     }
                     ManagedConnectionDriverExistingOutcome::ReplayPrepared => {
                         return Err(source_busy());
@@ -657,7 +782,7 @@ where
                         self.runtime_registry
                             .retire(&binding.interaction_session_id, &binding.runtime)
                             .map_err(|_| unavailable())?;
-                        return Ok(ManagedLaunchOutcome::RetiredExact);
+                        return Ok(ManagedLaunchOutcome::RetiredExact(ReplaceCause::DriverGone));
                     }
                     ManagedConnectionDriverExistingOutcome::RetrySame => {
                         return Err(recovery_pending());
@@ -666,11 +791,14 @@ where
             }
         };
         let expected_home = prepared_credential.expected_home;
-        let descriptor = match created {
-            ManagedConnectionDriverCreateOutcome::Live(descriptor) => *descriptor,
-        };
-        let attached: Result<AttachedProviderConnection, Error> = async {
+        let ManagedConnectionDriverCreateOutcome::Live(descriptor, spawned_host) = created;
+        let descriptor = *descriptor;
+        // A tokio instant, as the running provider's patience is
+        // (`running_provider_answered`).
+        let attach_began = tokio::time::Instant::now();
+        let (attached, attach_step) = attach_progress::tracked(AttachStep::Socket, async {
             wait_for_socket(&files.endpoint).await?;
+            attach_progress::reached(AttachStep::Attach);
             let attached = self
                 .configuration
                 .provider
@@ -679,11 +807,15 @@ where
                     &binding,
                     &files.endpoint,
                     &cwd,
-                    expected_home.as_deref(),
+                    AttachLogin::Serves {
+                        home: expected_home.as_deref(),
+                        running: !started,
+                    },
                     settings,
                     Arc::clone(&self.conversation_service),
                 )
                 .await?;
+            attach_progress::reached(AttachStep::Register);
             if self
                 .runtime_registry
                 .register(attached.binding.clone(), Arc::clone(&attached.commands))
@@ -692,8 +824,8 @@ where
                 attached.handler.abort();
                 return Err(conflict());
             }
-            Ok(attached)
-        }
+            Ok::<_, Error>(attached)
+        })
         .await;
         let AttachedProviderConnection {
             binding,
@@ -702,16 +834,63 @@ where
             ..
         } = match attached {
             Ok(attached) => attached,
-            Err(error) => {
+            Err(mut error) => {
+                if error.kind == ErrorKind::LaunchFailed && error.detail.is_none() {
+                    error.detail = codex_driver_detail(
+                        &self.configuration,
+                        &workspace_id,
+                        &descriptor.session_id,
+                        |session| descriptor.same_generation(session.descriptor()),
+                    );
+                }
+                backend_log::record(event::chat_attach_failed(
+                    AgentRef::of(binding.agent_id.as_str()),
+                    RuntimeRef::of(&binding.runtime.runtime_generation),
+                    ChatProvider::of(binding.provider_id.as_str()),
+                    if started {
+                        AttachTarget::New
+                    } else {
+                        AttachTarget::Running
+                    },
+                    attach_step,
+                    error.kind.into(),
+                    attach_began.elapsed(),
+                ));
                 if mode == ManagedLaunchMode::RecoverExisting
                     && error.kind == ErrorKind::LaunchFailed
                 {
+                    // A provider that was running when this backend came, and
+                    // answered, keeps running: stopping it for an attach it
+                    // refused cut its turn (#3099) and ended the commands it
+                    // started, which Dure can't read, so a quiet one may have
+                    // them too (#3100). Recovery attaches again, for a while; a
+                    // provider that ended since is replaced then, and one that
+                    // never answered (#2512) now.
+                    if !started
+                        && running_provider_answered(attach_began)
+                        && self.launch_failures.keeps_running(
+                            &binding.interaction_session_id,
+                            &binding.runtime.runtime_generation,
+                        )
+                    {
+                        return Err(attach_pending());
+                    }
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     self.runtime_registry
                         .retire(&binding.interaction_session_id, &binding.runtime)
                         .map_err(|_| unavailable())?;
-                    return Ok(ManagedLaunchOutcome::RetiredExact);
+                    // Replaying a prepared create already spent one start.
+                    // Return its failure to recovery before starting another.
+                    if started {
+                        if self.start_failed(&binding, error.kind).await {
+                            return Err(starts_failed());
+                        }
+                        return Err(error.after_relaunch(&binding));
+                    }
+                    return Ok(ManagedLaunchOutcome::RetiredExact(
+                        ReplaceCause::AttachFailed,
+                    ));
                 }
                 if matches!(
                     mode,
@@ -720,7 +899,14 @@ where
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     if mode == ManagedLaunchMode::Ensure {
-                        self.rotate_failed_binding(&binding).await?;
+                        if self.start_failed(&binding, error.kind).await {
+                            return Err(starts_failed());
+                        }
+                        let next = self.rotate_failed_binding(&binding).await?;
+                        record_replaced(&binding, ReplaceCause::NewRuntimeFailed);
+                        if expected_selection.is_some() {
+                            return Err(error.after_relaunch(&next));
+                        }
                     }
                 }
                 return Err(
@@ -730,13 +916,15 @@ where
                             ErrorKind::LaunchFailed | ErrorKind::RuntimeUnavailable
                         )
                     {
-                        recovery_required()
+                        recovery_required().with_detail(error.detail)
                     } else {
                         error
                     },
                 );
             }
         };
+        self.started_hosts
+            .chat_started(&binding, &descriptor, spawned_host);
         *active = Some(ActiveManagedRuntime {
             binding: binding.clone(),
             cwd,
@@ -749,6 +937,7 @@ where
         if started {
             Arc::clone(&bridge).provider_started();
         }
+        self.launch_failures.ready(&binding.interaction_session_id);
         self.watch_connection(Arc::clone(&slot), binding.clone(), bridge, handler);
         Ok(ManagedLaunchOutcome::Ready(Box::new(binding)))
     }
@@ -786,7 +975,7 @@ where
             // the middle of its turn (#2467).
             let detached = bridge.detached() || ending.load(std::sync::atomic::Ordering::SeqCst);
             let stopped = !detached
-                && stop_exact(&configuration, &runtime.descriptor)
+                && stop_lost_provider(&configuration, &binding, &runtime.descriptor)
                     .await
                     .is_ok();
             let _ = runtime_registry.retire(&binding.interaction_session_id, &binding.runtime);
@@ -853,10 +1042,10 @@ where
         for (session, bridge) in &attached {
             let unhandled = bridge.unhandled();
             if unhandled > 0 {
-                eprintln!(
-                    "dure-control-plane: Chat {} ended with {unhandled} incoming messages unstored",
-                    session.as_str(),
-                );
+                backend_log::record(event::messages_not_stored(
+                    event::ConversationId::of(session),
+                    event::Count(unhandled),
+                ));
             }
         }
     }
@@ -866,21 +1055,12 @@ where
         source: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         let published = self.current_owned_binding(source).await?;
-        let source = &published;
-        self.conversation_service
-            .replace_runtime(&AgentRuntimeReplacementV1 {
-                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-                interaction_session_id: source.interaction_session_id.clone(),
-                expected_binding_revision: source.binding_revision,
-                source: source.runtime.clone(),
-                source_execution_profile: source.execution_profile.clone(),
-                target: failed_binding_recovery_runtime(source),
-                target_execution_profile: source.execution_profile.clone(),
-                provider_conversation_ref: source.provider_conversation_ref.clone(),
-                replaced_at_ms: now_ms()?.max(source.updated_at_ms),
-            })
-            .await
-            .map_err(|_| unavailable())
+        rotate_binding(
+            &self.conversation_service,
+            &published,
+            failed_binding_recovery_runtime(&published),
+        )
+        .await
     }
 
     /// Attachment may allocate the exact conversation before a later operation
@@ -933,6 +1113,33 @@ where
         if current != *binding {
             return Err(conflict());
         }
+        // Validate a Codex account switch's target login before stopping the
+        // running Chat, so switching to a signed-out login retains the source
+        // instead of parking the agent in repair_required (#2816). What
+        // Codex says of that login is said to be that login's: the Chat's own
+        // fails with the same codes when the stop below needs it (#2662). A
+        // folder or record that can't be read says so in its own code.
+        if transition.intent.target_interaction_profile
+            == dure_app::AgentInteractionProfileV1::StructuredProtocol
+            && transition.intent.target_provider_id() == &binding.provider_id
+            && transition.intent.target_execution_profile != binding.execution_profile
+            && self.configuration.provider.kind == ManagedProviderKind::Codex
+        {
+            let target = self
+                .prepare_credential(
+                    &binding.provider_id,
+                    &transition.intent.target_execution_profile,
+                    AccountLookup::Registered,
+                )
+                .await
+                .map_err(|error| error.retaining_source())?;
+            self.probe_login(
+                target,
+                crate::codex_structured_connection::SWITCH_LOGIN_PROBE,
+            )
+            .await
+            .map_err(|error| error.of_target_login().retaining_source())?;
+        }
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);
         let target_files = runtime_files(&self.configuration, &target_binding)?;
@@ -941,6 +1148,7 @@ where
             .stop_binding_preserving_files(
                 binding,
                 transition.intent.source_stop_policy.requires_idle(),
+                Some(&transition.intent.target_execution_profile),
             )
             .await?;
         if resolve_presentation_predecessor(&target_files)?.is_none() {
@@ -1085,18 +1293,24 @@ where
         &self,
         binding: &AgentInteractionBindingV1,
         require_idle: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<StructuredStop, Error> {
         let stopped = self
-            .stop_binding_preserving_files(binding, require_idle)
+            .stop_binding_preserving_files(binding, require_idle, None)
             .await?;
         cleanup_runtime_files(&stopped.files);
-        Ok(true)
+        Ok(StructuredStop::new(
+            stopped.outcome,
+            stopped.descriptor.as_ref(),
+        ))
     }
 
+    /// Stops `binding`'s runtime and keeps its files. `next_login` is the
+    /// login the Chat goes on with when this stop is a switch's.
     async fn stop_binding_preserving_files(
         &self,
         binding: &AgentInteractionBindingV1,
         require_idle: bool,
+        next_login: Option<&AgentExecutionProfileV1>,
     ) -> Result<StoppedManagedRuntime, Error> {
         if !require_idle {
             return self.stop_current_binding_preserving_files(binding).await;
@@ -1110,37 +1324,35 @@ where
             None => true,
         };
         if needs_launch {
-            let probe = async {
-                let selection = self
-                    .store
-                    .agent_runtime_selection(&binding.agent_id)
-                    .await
-                    .map_err(|_| unavailable())?
-                    .ok_or_else(invalid)?;
-                self.launch_once(
+            let settings = self
+                .selected_settings(binding)
+                .await
+                .map_err(Error::retaining_source)?;
+            let probe = self
+                .launch_once(
                     binding.clone(),
-                    &ProviderTurnSettings::new(
-                        selection.permission_mode,
-                        selection.model,
-                        selection.effort,
-                    ),
+                    &settings,
                     ManagedLaunchMode::RecoverExistingForStop,
                     None,
-                    None,
+                    &LaunchCredential::Found(AccountLookup::Bound),
                     None,
                 )
-                .await
+                .await;
+            if let Err(error) = &probe
+                && let Some(home) = self.left_login_home(binding, error, next_login).await
+            {
+                return self.stop_left_login_source(binding, &settings, &home).await;
             }
-            .await
-            .map_err(source_retaining_stop_probe_error)?;
+            let probe = probe.map_err(Error::retaining_source)?;
             let launched = match probe {
                 ManagedLaunchOutcome::Ready(launched) => *launched,
-                ManagedLaunchOutcome::RetiredExact => {
+                ManagedLaunchOutcome::RetiredExact(_) => {
                     let files = runtime_files(&self.configuration, binding)?;
                     let _ = self
                         .runtime_registry
                         .retire(&binding.interaction_session_id, &binding.runtime);
                     return Ok(StoppedManagedRuntime {
+                        outcome: ManagedStopOutcome::AlreadyExited,
                         descriptor: None,
                         files,
                     });
@@ -1163,28 +1375,12 @@ where
         if !runtime.binding.same_runtime_authority(binding) {
             return Err(conflict());
         }
-        if require_idle && !runtime.bridge.begin_idle_drain().await {
-            runtime.bridge.cancel_drain();
-            return Err(error(ErrorKind::SourceBusy, "managed_provider_source_busy"));
-        }
-        // Draining reconciles provider state. The first persisted conversation
-        // can be published during that await; an admitted empty source may no
-        // longer describe what would be stopped. Preserve it for fresh admission.
-        let current = self
-            .conversation_service
-            .binding(&binding.interaction_session_id)
-            .await;
-        if !matches!(current, Ok(Some(ref current)) if current == binding) {
-            runtime.bridge.cancel_drain();
-            return Err(conflict());
-        }
-        if let Err(error) =
-            stop_selected_source_exact(&self.configuration, &runtime.descriptor).await
-        {
-            runtime.bridge.cancel_drain();
-            return Err(error);
-        }
+        let outcome = self
+            .drain_and_stop(binding, runtime.bridge.as_ref(), &runtime.descriptor)
+            .await
+            .inspect_err(|_| runtime.bridge.cancel_drain())?;
         let stopped = StoppedManagedRuntime {
+            outcome,
             descriptor: Some(runtime.descriptor.clone()),
             files: runtime.files.clone(),
         };
@@ -1203,6 +1399,192 @@ where
         Ok(stopped)
     }
 
+    /// The turn settings `binding`'s Agent has selected.
+    async fn selected_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<ProviderTurnSettings, Error> {
+        let selection = self
+            .store
+            .agent_runtime_selection(&binding.agent_id)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(invalid)?;
+        Ok(ProviderTurnSettings::new(
+            selection.permission_mode,
+            selection.model,
+            selection.effort,
+        ))
+    }
+
+    /// Stops `descriptor`, the provider `bridge` is connected to, once the
+    /// bridge has drained idle and `binding` is still its conversation's
+    /// runtime. When it doesn't stop, the caller cancels or lets go of the
+    /// drain.
+    async fn drain_and_stop(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        bridge: &dyn ManagedProviderConnection,
+        descriptor: &SessionDescriptor,
+    ) -> Result<ManagedStopOutcome, Error> {
+        if !bridge.begin_idle_drain().await {
+            return Err(source_busy());
+        }
+        // Draining reconciles provider state. The first persisted conversation
+        // can be published during that await; an admitted empty source may no
+        // longer describe what would be stopped. Preserve it for fresh admission.
+        let current = self
+            .conversation_service
+            .binding(&binding.interaction_session_id)
+            .await;
+        if !matches!(current, Ok(Some(ref current)) if current == binding) {
+            return Err(conflict());
+        }
+        stop_selected_source_exact(&self.configuration, descriptor).await
+    }
+
+    /// The folder of `binding`'s own login when a switch to `next_login`
+    /// may stop its driver without that login, which failed with `error`
+    /// (#2662). Recovery leaves such a Chat unattached for a switch to take
+    /// on (agent_runtime_recovery). Only a switch to another login may: any
+    /// other stop would start the Chat on that login again. And only while
+    /// the login's folder is in place: the provider keeps the conversation's
+    /// history there, so without it no login can continue the conversation,
+    /// and the running driver is its only live copy.
+    async fn left_login_home(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        error: &Error,
+        next_login: Option<&AgentExecutionProfileV1>,
+    ) -> Option<PathBuf> {
+        if !error.kind.is_login_failure()
+            || !next_login.is_some_and(|next| *next != binding.execution_profile)
+        {
+            return None;
+        }
+        self.credential_profiles
+            .bound_folder(&binding.provider_id, &binding.execution_profile)
+            .await
+    }
+
+    /// Stops the driver of a source whose own login failed, for a switch
+    /// that leaves that login behind (#2662). Its Hmux session names the
+    /// driver, whatever login it runs on, so this attaches without the login
+    /// ([`AttachLogin::StopsOnly`]). That connection never becomes the
+    /// Chat's runtime: it is not registered, put in the slot or watched, so
+    /// no turn or queued prompt reaches it, and the slot stays locked and
+    /// empty until this is done. A stop that doesn't happen lets go of it,
+    /// and the provider runs on, unattached, as it was. `home` is the
+    /// login's own folder.
+    async fn stop_left_login_source(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        settings: &ProviderTurnSettings,
+        home: &Path,
+    ) -> Result<StoppedManagedRuntime, Error> {
+        let slot = self.slot(binding).await;
+        let active = slot.lock().await;
+        if active.is_some() {
+            return Err(conflict());
+        }
+        let files = runtime_files(&self.configuration, binding)?;
+        let attached = self
+            .attach_only_to_stop(binding, settings, &files, home)
+            .await
+            .map_err(Error::retaining_source)?;
+        let stopped = match attached {
+            None => Ok((None, ManagedStopOutcome::AlreadyExited)),
+            Some((descriptor, attached)) => self
+                .stop_or_let_go(binding, &descriptor, attached)
+                .await
+                .map(|outcome| (Some(descriptor), outcome)),
+        };
+        drop(active);
+        self.remove_empty_slot(binding, &slot).await;
+        let (descriptor, outcome) = stopped?;
+        Ok(StoppedManagedRuntime {
+            descriptor,
+            outcome,
+            files,
+        })
+    }
+
+    /// Stops `descriptor`'s driver through a connection attached only for
+    /// that, or lets go of the connection and leaves the driver running.
+    async fn stop_or_let_go(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        descriptor: &SessionDescriptor,
+        attached: AttachedProviderConnection,
+    ) -> Result<ManagedStopOutcome, Error> {
+        let stopped = if attached.binding.same_runtime_authority(binding) {
+            self.drain_and_stop(binding, attached.connection.as_ref(), descriptor)
+                .await
+        } else {
+            Err(conflict())
+        };
+        if stopped.is_err() {
+            // OpenCode and Pi can't detach: their connection simply ends
+            // here, and no watcher stops them for it.
+            if let Some(detach) = attached.connection.detach() {
+                let _ = tokio::time::timeout(LET_GO_LIMIT, detach).await;
+            }
+            attached.handler.abort();
+        }
+        stopped
+    }
+
+    /// Attaches to `binding`'s driver only to stop it
+    /// ([`AttachLogin::StopsOnly`] on the login's folder `home`), with what
+    /// it runs on now: `None` when none runs, so nothing needs stopping.
+    async fn attach_only_to_stop(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        settings: &ProviderTurnSettings,
+        files: &RuntimeFiles,
+        home: &Path,
+    ) -> Result<Option<(SessionDescriptor, AttachedProviderConnection)>, Error> {
+        let (workspace_id, cwd) = self.runtime_place(binding, true, None).await?;
+        let descriptor = match reconcile_existing_managed_connection_driver(
+            &self.configuration,
+            &workspace_id,
+            files,
+        )
+        .await
+        {
+            ManagedConnectionDriverExistingOutcome::Existing(descriptor) => {
+                // As for a checked stop: the switch's target couldn't start.
+                if !self.configuration.supports_new_sessions() {
+                    return Err(source_busy());
+                }
+                *descriptor
+            }
+            ManagedConnectionDriverExistingOutcome::NotFound
+            | ManagedConnectionDriverExistingOutcome::Terminal => return Ok(None),
+            ManagedConnectionDriverExistingOutcome::ReplayPrepared => {
+                return Err(source_busy());
+            }
+            ManagedConnectionDriverExistingOutcome::RetrySame => {
+                return Err(recovery_pending());
+            }
+        };
+        wait_for_socket(&files.endpoint).await?;
+        let attached = self
+            .configuration
+            .provider
+            .kind
+            .attach(
+                binding,
+                &files.endpoint,
+                &cwd,
+                AttachLogin::StopsOnly { home },
+                settings,
+                Arc::clone(&self.conversation_service),
+            )
+            .await?;
+        Ok(Some((descriptor, attached)))
+    }
+
     async fn stop_current_binding_preserving_files(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -1217,8 +1599,10 @@ where
                 if !runtime.binding.same_runtime_authority(binding) {
                     return Err(conflict());
                 }
-                stop_selected_source_exact(&self.configuration, &runtime.descriptor).await?;
+                let outcome =
+                    stop_selected_source_exact(&self.configuration, &runtime.descriptor).await?;
                 let stopped = StoppedManagedRuntime {
+                    outcome,
                     descriptor: Some(runtime.descriptor.clone()),
                     files: runtime.files.clone(),
                 };
@@ -1239,7 +1623,7 @@ where
             .map_err(|_| unavailable())?
             .ok_or_else(invalid)?;
         let files = runtime_files(&self.configuration, binding)?;
-        let descriptor = match claim_managed_connection_driver_for_stop(
+        let (descriptor, outcome) = match claim_managed_connection_driver_for_stop(
             &self.configuration,
             agent.workspace_id.as_str(),
             &files,
@@ -1247,11 +1631,13 @@ where
         .await
         {
             ManagedConnectionDriverStopTargetOutcome::Existing(descriptor) => {
-                stop_selected_source_exact(&self.configuration, &descriptor).await?;
-                Some(*descriptor)
+                let outcome = stop_selected_source_exact(&self.configuration, &descriptor).await?;
+                (Some(*descriptor), outcome)
             }
             ManagedConnectionDriverStopTargetOutcome::NotFound
-            | ManagedConnectionDriverStopTargetOutcome::Terminal => None,
+            | ManagedConnectionDriverStopTargetOutcome::Terminal => {
+                (None, ManagedStopOutcome::AlreadyExited)
+            }
             ManagedConnectionDriverStopTargetOutcome::RetrySame => return Err(stop_failed()),
         };
         self.runtime_registry
@@ -1260,7 +1646,11 @@ where
         if let Some(slot) = slot.as_ref() {
             self.remove_empty_slot(binding, slot).await;
         }
-        Ok(StoppedManagedRuntime { descriptor, files })
+        Ok(StoppedManagedRuntime {
+            descriptor,
+            files,
+            outcome,
+        })
     }
 
     async fn remove_empty_slot(&self, binding: &AgentInteractionBindingV1, slot: &RuntimeSlot) {
@@ -1272,6 +1662,24 @@ where
         {
             slots.remove(&binding.interaction_session_id);
         }
+    }
+
+    pub(crate) async fn live_generation(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Generation> {
+        let slot = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .cloned()?;
+        let active = slot.try_lock().ok()?;
+        let runtime = active.as_ref()?;
+        if !runtime.binding.same_runtime_authority(binding) || !runtime.bridge.is_connected() {
+            return None;
+        }
+        Some(Generation::from_descriptor(&runtime.descriptor))
     }
 
     /// The binding of this manager's live runtime that runs in this exact
@@ -1287,6 +1695,87 @@ where
             let runtime = active.as_ref()?;
             runs_session_generation(&runtime.descriptor, session).then(|| runtime.binding.clone())
         })
+    }
+
+    /// What the provider of `binding`'s exact live runtime reports doing.
+    /// `None` when this backend hasn't attached it, as after a restart, its
+    /// slot is busy launching or stopping, or its connection is gone, which
+    /// leaves a turn it recorded unended: the idle-only stop decides.
+    async fn source_activity(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<AgentActivityEvidence> {
+        let slot = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .map(Arc::clone)?;
+        let bridge = {
+            let active = slot.try_lock().ok()?;
+            let runtime = active.as_ref()?;
+            runtime
+                .binding
+                .same_runtime_authority(binding)
+                .then(|| Arc::clone(&runtime.bridge))?
+        };
+        if !bridge.is_connected() {
+            return None;
+        }
+        bridge.activity().await
+    }
+
+    /// Whether `binding`'s exact live runtime takes a pick of its model and
+    /// effort with its next turn. `false` when this backend hasn't attached
+    /// it, or its slot is busy launching or stopping.
+    async fn takes_turn_settings(&self, binding: &AgentInteractionBindingV1) -> bool {
+        let Some(slot) = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .map(Arc::clone)
+        else {
+            return false;
+        };
+        let Ok(active) = slot.try_lock() else {
+            return false;
+        };
+        active.as_ref().is_some_and(|runtime| {
+            runtime.binding.same_runtime_authority(binding) && runtime.bridge.takes_turn_settings()
+        })
+    }
+
+    /// Starts every later turn of `binding`'s exact live runtime with
+    /// `settings`, which it then runs with: a later attach of the same
+    /// runtime expects the committed selection. Only the model and effort
+    /// change in place.
+    async fn take_turn_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        settings: &ProviderTurnSettings,
+    ) -> bool {
+        let Some(slot) = self
+            .slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .map(Arc::clone)
+        else {
+            return false;
+        };
+        let mut active = slot.lock().await;
+        let Some(runtime) = active.as_mut() else {
+            return false;
+        };
+        if !runtime.binding.same_runtime_authority(binding)
+            || runtime.settings.permission_mode != settings.permission_mode
+            || !runtime.bridge.take_turn_settings(settings)
+        {
+            return false;
+        }
+        runtime.settings = settings.clone();
+        true
     }
 
     /// The Session ID the managed create checkpoint of `binding`'s exact
@@ -1327,6 +1816,28 @@ fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
+async fn rotate_binding<S: AgentTimelineStore + 'static>(
+    service: &AgentConversationService<S>,
+    source: &AgentInteractionBindingV1,
+    target: AgentProviderRuntimeFenceV1,
+) -> Result<AgentInteractionBindingV1, Error> {
+    service
+        .replace_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: source.binding_revision,
+            source: source.runtime.clone(),
+            source_execution_profile: source.execution_profile.clone(),
+            target,
+            target_execution_profile: source.execution_profile.clone(),
+            provider_conversation_ref: source.provider_conversation_ref.clone(),
+            replaced_at_ms: now_ms()?.max(source.updated_at_ms),
+            target_provider_id: None,
+        })
+        .await
+        .map_err(|_| unavailable())
+}
+
 fn now_ms() -> Result<i64, Error> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1363,7 +1874,7 @@ fn transition_failed_structured_binding<'a>(
                 && binding.provider_id.as_str() == provider_id
                 && transition
                     .intent
-                    .provider_conversation_ref
+                    .target_conversation_plan()
                     .as_option()
                     .is_none_or(|expected| {
                         binding.provider_conversation_ref.as_deref() == Some(expected)
@@ -1416,16 +1927,10 @@ fn source_busy() -> Error {
     error(ErrorKind::SourceBusy, "managed_provider_source_busy")
 }
 
-fn source_retaining_stop_probe_error(error: Error) -> Error {
-    if error.retains_source() {
-        error
-    } else {
-        source_busy()
-    }
-}
+pub(crate) const LAUNCH_FAILED: &str = "managed_provider_launch_failed";
 
 pub(crate) fn launch_failed() -> Error {
-    error(ErrorKind::LaunchFailed, "managed_provider_launch_failed")
+    error(ErrorKind::LaunchFailed, LAUNCH_FAILED)
 }
 
 fn recovery_pending() -> Error {
@@ -1435,15 +1940,66 @@ fn recovery_pending() -> Error {
     )
 }
 
-fn recovery_required() -> Error {
+/// An attach to a provider that runs a turn failed: the provider keeps
+/// running, and recovery attaches again.
+fn attach_pending() -> Error {
     error(
-        ErrorKind::ExplicitRecoveryRequired,
-        "managed_provider_recovery_required",
+        ErrorKind::RuntimeUnavailable,
+        "managed_provider_attach_pending",
     )
+}
+
+/// The conversation's new runtimes stopped starting
+/// ([`LaunchFailures`]): none starts for a while.
+fn starts_failed() -> Error {
+    error(ErrorKind::ExplicitRecoveryRequired, STARTS_FAILED)
+}
+
+pub(crate) const RECOVERY_REQUIRED: &str = "managed_provider_recovery_required";
+
+/// Hmux refused the runtime's creation, whose exact request is repeated.
+pub(crate) const CREATE_REJECTED: &str = "managed_provider_managed_create_rejected";
+
+fn recovery_required() -> Error {
+    error(ErrorKind::ExplicitRecoveryRequired, RECOVERY_REQUIRED)
 }
 
 fn stop_failed() -> Error {
     error(ErrorKind::StopFailed, "managed_provider_stop_failed")
+}
+
+/// Notes in the backend's log that `retired`'s runtime was replaced, and why.
+/// Stops `binding`'s provider, whose connection ended while this backend
+/// ran and wasn't handed on, and logs whether it still ran (#3099): a lost
+/// connection to a running provider ends its turn and its commands. No log
+/// or rig has shown one yet; reattaching to it would need recovery to be
+/// asked from here.
+async fn stop_lost_provider(
+    configuration: &ManagedStructuredRuntimeConfiguration,
+    binding: &AgentInteractionBindingV1,
+    descriptor: &SessionDescriptor,
+) -> Result<(), Error> {
+    let found = stop_exact_found(configuration, descriptor).await;
+    backend_log::record(event::chat_connection_lost(
+        AgentRef::of(binding.agent_id.as_str()),
+        RuntimeRef::of(&binding.runtime.runtime_generation),
+        ChatProvider::of(binding.provider_id.as_str()),
+        match &found {
+            Ok(ManagedStopOutcome::Stopped) => LostProvider::Stopped,
+            Ok(ManagedStopOutcome::AlreadyExited) => LostProvider::Ended,
+            Err(_) => LostProvider::StopFailed,
+        },
+    ));
+    found.map(|_| ())
+}
+
+fn record_replaced(retired: &AgentInteractionBindingV1, cause: ReplaceCause) {
+    backend_log::record(event::chat_runtime_replaced(
+        AgentRef::of(retired.agent_id.as_str()),
+        RuntimeRef::of(&retired.runtime.runtime_generation),
+        ChatProvider::of(retired.provider_id.as_str()),
+        cause,
+    ));
 }
 
 #[cfg(test)]
@@ -1452,6 +2008,8 @@ mod tests;
 
 #[cfg(test)]
 mod allocation_tests;
+#[cfg(test)]
+mod move_availability_tests;
 
 #[cfg(test)]
 mod conformance_support;

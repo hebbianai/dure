@@ -1,7 +1,9 @@
 //! What this backend's account recovery does for its agents, as the hub's
 //! rows say it beside their state (`dure_phone_hub::watched_rows`,
 //! #1246 S4): where it moves an expired sign-in, and when the same account
-//! continues an agent after its usage limit resets. Both are the backend's
+//! continues an agent after its usage limit resets. Beside them, since when an
+//! agent rests (#3928), as `agent_runtime.resting.list` says, and whose request
+//! is still its lead's to answer (`lead_wait.rs`). All are the backend's
 //! records, not a Host's reading, read from the store as the recovery API
 //! lists them (`provider_recovery_api.rs`). The alert watch reads a
 //! sign-out's move from the same record, by the same rule and from the same
@@ -9,11 +11,14 @@
 //! ask whether this process owns recovery now.
 
 use super::chats::BackendChats;
+use super::lead_wait::wait_for_leads;
 use dure_app::{AgentRecoveryStore as _, AgentSignedOutSwitchV1};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::SignOutMove;
-use dure_phone_hub::watched_rows::Recovery;
+use dure_phone_hub::seats::SessionKey;
+use dure_phone_hub::watched_rows::{Recovery, Rest};
+use std::collections::HashMap;
 use std::time::Duration;
 
 impl AgentRecovery for BackendChats {
@@ -21,8 +26,19 @@ impl AgentRecovery for BackendChats {
         let Ok(backend) = self.backend() else {
             return Recovery::default();
         };
-        self.wait(within, recovery(&backend.store, super::alerts::now_ms()))
-            .unwrap_or_default()
+        // A list that takes long costs only itself.
+        let read = async {
+            let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
+            let leads = wait_for_leads(&backend, within / 2);
+            let recovery = recovery(&backend.store, super::alerts::now_ms());
+            let (recovery, resting, leads) = tokio::join!(recovery, resting, leads);
+            Recovery {
+                resting_sessions: resting.unwrap_or_default(),
+                wait_for_leads: leads,
+                ..recovery
+            }
+        };
+        self.wait(within, read).unwrap_or_default()
     }
 }
 
@@ -52,7 +68,16 @@ pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery
     Recovery {
         sign_out_moves,
         continues_at_ms,
+        ..Recovery::default()
     }
+}
+
+/// The terminal Sessions whose Agent rests. Empty when the store cannot be
+/// read now.
+pub(crate) async fn resting_sessions(store: &SqliteDomainStore) -> HashMap<SessionKey, Rest> {
+    crate::agent_runtime_resting::listed_sessions(store)
+        .await
+        .unwrap_or_default()
 }
 
 /// The move `switch` lists, as a row's rule reads it.

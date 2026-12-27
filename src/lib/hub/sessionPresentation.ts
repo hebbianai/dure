@@ -1,7 +1,9 @@
+import type { AgentNow } from "@/lib/work/agentNow";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
-import type { AgentHostWait } from "@/lib/agents/inputReason";
+import type { PendingQuestion } from "@/lib/agents/questionRequest";
+import { type AgentHostWait, waitsInTerminal } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
 	type HubAgentSettingKind,
@@ -22,6 +24,13 @@ export interface SessionAccountSummary {
 	readonly pending?: { readonly label?: string };
 }
 
+/** A live working turn. No start when Work cannot date it. */
+export interface WorkingTurn {
+	readonly workingSinceMs?: number;
+	readonly progressUnconfirmed?: true;
+	readonly programReport?: string;
+}
+
 /** Desktop-owned row presentation carried by the live catalog, never the
  * phone's durable placement cache. Missing observations stay missing. */
 export interface SessionPresentation
@@ -29,25 +38,26 @@ export interface SessionPresentation
 			SpacesFacetSource,
 			"desktopId" | "desktopName" | "branch" | "displayState"
 		>,
-		CatalogDisplayState {
+		CatalogDisplayState,
+		WorkingTurn {
 	readonly pinned?: boolean;
+	readonly pinOrder?: number;
 	readonly detail?: string;
 	/** Where `detail` came from (`spaceRowDetail.ts`), so the phone sets a
 	 * path in mono and a message in its UI font. A word on the wire; absent
 	 * without a detail and from older desktops. */
 	readonly detailSource?: string;
-	readonly git?: {
-		readonly ahead: number;
-		readonly behind: number;
-		readonly committed: number;
-		readonly worktree: number;
-	};
 	/** Present only when the phone may read and switch this session's account. */
 	readonly account?: SessionAccountSummary;
 	/** The approval the agent waits on, while the Host carries what its
 	 * provider asks (`pendingApproval`): the wait `displayState: "blocked"`
 	 * names, with the attention id an answer quotes. */
 	readonly approval?: PendingApproval;
+	/** The question the agent waits on, while the Host carries what its
+	 * provider asks (`pendingQuestion`). A phone's alert about it says its
+	 * first line. Absent from older desktops, and where the list would carry
+	 * too much question text. */
+	readonly question?: PendingQuestion;
 	/** The person muted this agent's notifications, here or from the phone
 	 * (`agentNotificationMute.ts`). The phone sends no local alert for it;
 	 * the desktop already sends it no push. Absent means not muted. */
@@ -79,6 +89,24 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
+	/** When the Agent's model group's usage limit resets while recovery is off
+	 * and nothing continues it by itself (`agent_recovery.waits`'s
+	 * `limitsReached`). Shown on the phone only while in the future. Absent
+	 * otherwise and from older desktops. */
+	readonly limitResetsAtMs?: number;
+	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its
+	 * backend stopped it while it was idle, and a message wakes it. Its
+	 * `displayState` still says what its session does. Absent for one that
+	 * ended or runs and from older desktops. */
+	readonly restingSinceMs?: number;
+	/** The newest direct message, in Unix milliseconds, whose turn Work confirmed.
+	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
+	readonly settledAtMs?: number;
+	/** The Agent's open approval or question is still its lead's to answer
+	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
+	 * `displayState` still says the request. Absent otherwise and from older
+	 * desktops. */
+	readonly waitsForLead?: true;
 	/** Why recovery keeps that waiting Agent on its own account instead of
 	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
 	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
@@ -99,8 +127,8 @@ export interface SessionPresentation
 	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, which
 	 * its provider never asked about (the Host's `input_required` with the
-	 * reason `terminal_dialog`). It is answered in that terminal, not with a
-	 * reply. Absent otherwise and from older desktops. */
+	 * reason `terminal_dialog`, `first_run_prompt` or `start_held`). It is
+	 * answered in that terminal, not with a reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
 	/** How many messages unsent text at the agent's prompt holds, while the
 	 * Host waits on the person for that (`input_required` with the reason
@@ -114,6 +142,9 @@ export interface SessionPresentation
 	 * know the mark, where the backend keeps none, and from older desktops:
 	 * the phone then goes by its own record. */
 	readonly read?: AgentResultRead;
+	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
+	 * Absent from older computers; an older phone ignores it. */
+	readonly removable?: boolean;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */
@@ -124,13 +155,20 @@ export type SessionAgentRelation = Pick<
 
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
+	readonly now?: AgentNow;
 	readonly detail?: string;
 	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
+	readonly pinOrder?: number;
 	readonly approval?: PendingApproval;
+	readonly question?: PendingQuestion;
 	readonly notificationsMuted?: boolean;
 	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
+	readonly limitResetsAtMs?: number;
+	readonly restingSinceMs?: number;
+	readonly settledAtMs?: number;
+	readonly waitsForLead?: boolean;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
 	/** Undefined while the Agent's backend has not listed its pins. */
@@ -138,6 +176,9 @@ type PresentationRow = SpacesFacetSource & {
 	readonly switchingAccount?: boolean;
 	readonly hostWait?: AgentHostWait;
 	readonly read?: AgentResultRead;
+	/** Whether this computer accepts `RemoveAgentV1` for this row's agent.
+	 * Absent from older computers; an older phone ignores it. */
+	readonly removable?: boolean;
 };
 
 /** Whether the phone may change each kind on the row's Agent: only where
@@ -151,19 +192,19 @@ const OFFERED_SETTINGS: {
 
 export function sessionPresentation(
 	row: PresentationRow,
-	git?: {
-		readonly ahead: number;
-		readonly behind: number;
-		readonly committed: { readonly files: number };
-		readonly worktree: { readonly files: number };
-	},
 	account?: SessionAccountSummary,
 	relation?: SessionAgentRelation,
 ): SessionPresentation {
 	return {
 		pinned: row.pinned,
+		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.displayState === "working" && row.now?.kind === "responding" && {
+			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
+			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
+			...(row.now.reported && { programReport: row.now.reported }),
+		}),
 		projectId: row.projectId,
 		projectName: row.projectName,
 		cwd: row.cwd,
@@ -173,18 +214,9 @@ export function sessionPresentation(
 		provider: row.provider,
 		detail: row.detail,
 		...(row.detail && row.detailSource ? { detailSource: row.detailSource } : {}),
-		...(git
-			? {
-					git: {
-						ahead: git.ahead,
-						behind: git.behind,
-						committed: git.committed.files,
-						worktree: git.worktree.files,
-					},
-				}
-			: {}),
 		...(account ? { account } : {}),
 		...(row.approval ? { approval: row.approval } : {}),
+		...(row.question ? { question: row.question } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),
 		...(row.titleGiven ? { titleGiven: true as const } : {}),
 		...(relation
@@ -200,11 +232,16 @@ export function sessionPresentation(
 			? { managerSessionId: relation.managerSessionId }
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
+		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
+		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
+		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
+		...(row.waitsForLead ? { waitsForLead: true as const } : {}),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
-		...(row.hostWait?.reason === "terminal_dialog"
+		// The question is a dialog in that terminal as well.
+		...(waitsInTerminal(row.hostWait)
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

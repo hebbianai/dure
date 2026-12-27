@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type {
-	AntigravityUsageSnapshot,
-	ClaudeUsageSnapshot,
-	ClaudeUsageWindow,
-	CodexUsageSnapshot,
-} from "@/lib/ipc";
+import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import {
 	claudeAccountMeter,
 	codexAccountMeter,
 	providerAccountMeter,
+	providerAccountWeeklyUse,
 	supportsProviderAccountMeter,
+	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
-import type {
-	ClaudeAccountRateLimit,
-	CodexAccountUsage,
-} from "@/lib/usage/usageAccounts";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
+import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
+import {
+	type CodexCheck,
+	codexLogin,
+	servedLogin,
+} from "@/test/loginUsageFixture";
 
 const usage = (input: number): ProviderUsage => ({
 	input,
@@ -27,7 +27,6 @@ const usage = (input: number): ProviderUsage => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 
@@ -42,77 +41,57 @@ const codexBucket = (
 });
 
 describe("account usage meters", () => {
-	const nowSec = 1_000;
-
-	it("selects the observed Claude window and reset for the exact profile", () => {
-		const accounts: ClaudeAccountRateLimit[] = [
-			{
-				profileKey: "claude-work",
-				usedPercent: null,
-				usedPercentWeekly: 42,
-				resetsAt: null,
-				weeklyResetsAt: nowSec + 7_200,
-				usedPercentCapturedAt: nowSec,
-			},
-		];
+	it("shows only the chosen account's unreset week, including the default account", () => {
+		const report = {
+			claude: usage(0),
+			codex: usage(0),
+			codexAccounts: [
+				codexBucket(null, {
+					...usage(0),
+					usedPercentWeekly: 12,
+					weeklyResetsAt: 2000,
+				}),
+				codexBucket("work", {
+					...usage(0),
+					usedPercentWeekly: 42,
+					weeklyResetsAt: 2000,
+				}),
+			],
+		};
 		expect(
-			claudeAccountMeter(
-				accounts,
-				undefined,
-				"work",
-				"/accounts/claude-work",
-				nowSec,
-			),
-		).toEqual({
-			pct: 42,
-			window: "weekly",
-			resetLabel: "2h",
-			separate: [],
-			resetWindows: [],
-			unchecked: null,
-		});
+			providerAccountWeeklyUse("codex", report, undefined, 1000),
+		).toBe(12);
 		expect(
-			claudeAccountMeter([], [], "other", "/accounts/other", nowSec),
+			providerAccountWeeklyUse("codex", report, "work", 1000),
+		).toBe(42);
+		expect(
+			providerAccountWeeklyUse("codex", report, "missing", 1000),
+		).toBeNull();
+		expect(
+			providerAccountWeeklyUse("codex", report, "work", 2000),
 		).toBeNull();
 	});
+	const nowSec = 1_000;
 
-	const window = (
-		id: string,
-		kind: ClaudeUsageWindow["kind"],
-		usedPercent: number,
-		resetsAt: number | null,
-		model: string | null = null,
-	): ClaudeUsageWindow => ({ id, kind, model, usedPercent, resetsAt });
-	const claudeCheck = (
-		credentialId: string | null,
-		capturedAt: number,
-		error: string | null = null,
-	): ClaudeUsageSnapshot => ({
-		credentialId,
-		capturedAt,
-		attemptedAt: capturedAt + 5,
-		error,
-		windows: [
-			window("five_hour", "fiveHour", 20, nowSec + 3_600),
-			window("seven_day", "weekly", 40, nowSec + 3 * 86_400),
-			window("seven_day_fable_5_1", "modelWeekly", 100, nowSec + 93_600, "Fable 5.1"),
-			window("seven_day_opus", "modelWeekly", 0, null, "Opus"),
-			window("seven_day_sonnet", "modelWeekly", 64, nowSec - 1, "Sonnet"),
-			window("seven_day_lantern", "other", 7, nowSec + 2 * 86_400),
-		],
+	const claudeReport = (
+		claudeLogins: AccountLoginUsage[],
+	): UsageRecentReport => ({
+		claude: usage(0),
+		codex: usage(0),
+		codexAccounts: [],
+		claudeLogins,
 	});
-	const statusLine = (capturedAt: number): ClaudeAccountRateLimit[] => [
-		{
-			profileKey: "claude-work",
-			usedPercent: 55,
-			usedPercentWeekly: 30,
-			resetsAt: nowSec + 1_800,
-			weeklyResetsAt: nowSec + 86_400,
-			usedPercentCapturedAt: capturedAt,
-		},
-	];
+	const codexReport = (
+		codexAccounts: CodexAccountUsage[],
+		checks: CodexCheck[],
+	): UsageRecentReport => ({
+		claude: usage(0),
+		codex: usage(0),
+		codexAccounts,
+		codexLogins: checks.map(codexLogin),
+	});
 	const fable = {
-		limitId: "seven_day_fable_5_1",
+		limitId: "model:Fable 5.1",
 		limitName: "Fable 5.1",
 		pct: 100,
 		window: "weekly",
@@ -122,7 +101,7 @@ describe("account usage meters", () => {
 	};
 	// A window Dure does not know carries no name to show.
 	const lantern = {
-		limitId: "seven_day_lantern",
+		limitId: "other:0",
 		limitName: null,
 		pct: 7,
 		window: null,
@@ -130,104 +109,115 @@ describe("account usage meters", () => {
 		weeklyPct: null,
 		weeklyResetLabel: null,
 	};
-	// Sonnet's window was in use when the check read it and has reset since.
-	const sonnetReset = {
-		id: "seven_day_sonnet",
-		general: false,
-		name: "Sonnet",
-		window: "weekly",
-		resetAt: nowSec - 1,
-	};
 
-	it("reads a Claude account's check by its ID with each model's own window in use", () => {
-		// The check is newer than the statusLine reading, so it gives the
-		// general windows. A model window at 0% is not listed; one that has
-		// reset since the capture says when, without a share.
-		const meter = claudeAccountMeter(
-			statusLine(nowSec - 600),
-			[claudeCheck("acc-b", nowSec), claudeCheck("acc-a", nowSec - 60)],
-			"acc-a",
-			"/accounts/claude-work",
-			nowSec,
-		);
-		expect(meter).toEqual({
+	it("reads the selected weekly limit from the backend login observation", () => {
+        const report = claudeReport([
+            servedLogin(null, { capturedAt: nowSec, weekly: { usedPercent: 12, resetsAt: nowSec + 100 } }),
+            servedLogin("work", { capturedAt: nowSec, weekly: { usedPercent: 42, resetsAt: nowSec + 100 } }),
+        ]);
+        expect(providerAccountWeeklyUse("claude", report, undefined, nowSec)).toBe(12);
+        expect(providerAccountWeeklyUse("claude", report, "work", nowSec)).toBe(42);
+        expect(providerAccountWeeklyUse("claude", report, "missing", nowSec)).toBeNull();
+        expect(providerAccountWeeklyUse("claude", report, "work", nowSec + 100)).toBeNull();
+    });
+	it("draws a Claude account's limits as the report serves them, by its ID alone", () => {
+		const report = claudeReport([
+			servedLogin("acc-b", {
+				capturedAt: nowSec,
+				fiveHour: { usedPercent: 90, resetsAt: nowSec + 3_600 },
+			}),
+			servedLogin("acc-a", {
+				capturedAt: nowSec - 60,
+				fiveHour: { usedPercent: 20, resetsAt: nowSec + 3_600 },
+				weekly: { usedPercent: 40, resetsAt: nowSec + 3 * 86_400 },
+				modelWeekly: [
+					{ model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 93_600 },
+					{ model: "Opus", usedPercent: 0, resetsAt: null },
+					// Reset since the report was served: no longer current use.
+					{ model: "Haiku", usedPercent: 64, resetsAt: nowSec - 1 },
+				],
+				otherWindows: [
+					{ name: "seven_day_lantern", usedPercent: 7, resetsAt: nowSec + 2 * 86_400 },
+				],
+				resetWindows: [{ kind: "modelWeekly", name: "Sonnet", resetAt: nowSec - 120 }],
+			}),
+		]);
+		// A model window at 0% is not listed; one that reset since the
+		// reading says when, without a share.
+		expect(claudeAccountMeter(report, "acc-a", nowSec)).toEqual({
 			pct: 20,
 			window: "5h",
 			resetLabel: "1h",
 			separate: [fable, lantern],
-			resetWindows: [sonnetReset],
+			resetWindows: [
+				{
+					id: "modelWeekly:Sonnet",
+					general: false,
+					name: "Sonnet",
+					window: "weekly",
+					resetAt: nowSec - 120,
+				},
+			],
 			unchecked: null,
 		});
-		// An account the check has not read and no statusLine saw has none.
+		// An account nothing describes, the default login among them, has
+		// none: it never borrows another account's.
+		expect(claudeAccountMeter(report, "acc-x", nowSec)).toBeNull();
+		expect(claudeAccountMeter(report, undefined, nowSec)).toBeNull();
 		expect(
 			claudeAccountMeter(
-				statusLine(nowSec - 600),
-				[claudeCheck("acc-b", nowSec)],
+				claudeReport([{ credentialId: "acc-a", usage: null }]),
 				"acc-a",
-				"/accounts/other",
 				nowSec,
 			),
 		).toBeNull();
 	});
 
-	it("takes a newer statusLine reading for Claude's general windows and keeps the check's model windows", () => {
-		// The statusLine read the account after the check's failed attempt,
-		// so it was used since and the check reads it again.
-		const meter = claudeAccountMeter(
-			statusLine(nowSec - 10),
-			[claudeCheck("acc-a", nowSec - 600, "claude_usage_login_expired")],
-			"acc-a",
-			"/accounts/claude-work",
-			nowSec,
-		);
-		expect(meter).toEqual({
-			pct: 55,
-			window: "5h",
-			resetLabel: "30m",
-			separate: [fable, lantern],
-			resetWindows: [sonnetReset],
-			unchecked: null,
-		});
-	});
-
 	it("says when each window reset, never a share, once an expired login's reading has passed its resets", () => {
-		const reading = (capturedAt: number | null): ClaudeUsageSnapshot => ({
-			credentialId: "acc-a",
-			capturedAt,
-			attemptedAt: nowSec - 30,
-			error: "claude_usage_login_expired",
-			windows: [
-				window("five_hour", "fiveHour", 70, nowSec - 5 * 86_400),
-				window("seven_day", "weekly", 90, nowSec - 3_600),
-				window("seven_day_fable_5_1", "modelWeekly", 100, nowSec - 3_600, "Fable 5.1"),
-				window("seven_day_opus", "modelWeekly", 0, nowSec - 3_600, "Opus"),
-				window("weekly_all", "other", 12, nowSec - 3_600),
-			],
-		});
+		const lastCheck = { checkedAt: nowSec - 30, error: "claude_usage_login_expired" };
+		const fableReset = {
+			kind: "modelWeekly" as const,
+			name: "Fable 5.1",
+			resetAt: nowSec - 3_600,
+		};
 		const meter = claudeAccountMeter(
-			undefined,
-			[reading(nowSec - 6 * 86_400)],
+			claudeReport(
+				[
+					servedLogin("acc-a", {
+						capturedAt: nowSec - 6 * 86_400,
+						source: "check",
+						resetWindows: [
+							{ kind: "fiveHour", resetAt: nowSec - 5 * 86_400 },
+							{ kind: "weekly", resetAt: nowSec - 3_600 },
+							fableReset,
+						],
+						lastCheck,
+					}),
+				],
+			),
 			"acc-a",
-			"/accounts/claude-work",
 			nowSec,
 		);
 		// No current window is left: the row names the weekly reset over
-		// the 5-hour one, and each separate window that was in use. The
-		// server's weekly_all row is the weekly window it already reported.
+		// the 5-hour one, and each separate window that was in use.
 		expect(meter).toEqual({
 			pct: null,
 			window: null,
 			resetLabel: null,
 			separate: [],
 			resetWindows: [
-				{ id: "seven_day", general: true, name: null, window: "weekly", resetAt: nowSec - 3_600 },
-				{ id: "seven_day_fable_5_1", general: false, name: "Fable 5.1", window: "weekly", resetAt: nowSec - 3_600 },
+				{ id: "weekly:1", general: true, name: null, window: "weekly", resetAt: nowSec - 3_600 },
+				{ id: "modelWeekly:Fable 5.1", general: false, name: "Fable 5.1", window: "weekly", resetAt: nowSec - 3_600 },
 			],
 			unchecked: { since: nowSec - 6 * 86_400 },
 		});
 		// A login that expired before the check ever read it.
 		expect(
-			claudeAccountMeter(undefined, [reading(null)], "acc-a", undefined, nowSec),
+			claudeAccountMeter(
+				claudeReport([servedLogin("acc-a", { capturedAt: null, lastCheck })]),
+				"acc-a",
+				nowSec,
+			),
 		).toEqual({
 			pct: null,
 			window: null,
@@ -236,39 +226,32 @@ describe("account usage meters", () => {
 			resetWindows: [],
 			unchecked: { since: null },
 		});
-		// A current general window from the statusLine leaves no general
-		// reset line, and the note keeps the newer reading's time.
+		// A newer statusLine reading gives the general windows and leaves no
+		// general reset line; the note keeps the newer reading's time.
 		const fresher = claudeAccountMeter(
-			statusLine(nowSec - 60),
-			[reading(nowSec - 6 * 86_400)],
+			claudeReport(
+				[
+					servedLogin("acc-a", {
+						capturedAt: nowSec - 60,
+						source: "statusLine",
+						fiveHour: { usedPercent: 55, resetsAt: nowSec + 1_800 },
+						resetWindows: [fableReset],
+						lastCheck,
+					}),
+				],
+			),
 			"acc-a",
-			"/accounts/claude-work",
 			nowSec,
 		);
 		expect(fresher?.pct).toBe(55);
 		expect(fresher?.resetWindows.map((reset) => reset.id)).toEqual([
-			"seven_day_fable_5_1",
+			"modelWeekly:Fable 5.1",
 		]);
 		expect(fresher?.unchecked).toEqual({ since: nowSec - 60 });
 	});
 
-	it("keeps a failed Claude check's last reading when no statusLine reading is newer", () => {
-		const meter = claudeAccountMeter(
-			undefined,
-			[claudeCheck(null, nowSec - 60, "claude_usage_rate_limited")],
-			undefined,
-			undefined,
-			nowSec,
-		);
-		expect(meter?.pct).toBe(20);
-		expect(meter?.separate.map((limit) => limit.limitId)).toEqual([
-			"seven_day_fable_5_1",
-			"seven_day_lantern",
-		]);
-	});
-
 	it("prefers the exact Codex App Server snapshot over logged limits", () => {
-		const snapshots: CodexUsageSnapshot[] = [
+		const checks: CodexCheck[] = [
 			{
 				credentialId: "acct-a",
 				capturedAt: nowSec,
@@ -286,12 +269,11 @@ describe("account usage meters", () => {
 				],
 			},
 		];
-		const meter = codexAccountMeter(
+		const report = codexReport(
 			[codexBucket("acct-a", { ...usage(10), usedPercent: 77 })],
-			snapshots,
-			"acct-a",
-			nowSec,
+			checks,
 		);
+		const meter = codexAccountMeter(report, "acct-a", nowSec);
 		expect(meter).toEqual({
 			pct: 18,
 			window: "weekly",
@@ -300,7 +282,7 @@ describe("account usage meters", () => {
 			resetWindows: [],
 			unchecked: null,
 		});
-		expect(codexAccountMeter([], snapshots, "acct-b", nowSec)).toBeNull();
+		expect(codexAccountMeter(report, "acct-b", nowSec)).toBeNull();
 	});
 
 	it("lists a Codex account's separate model limits in use", () => {
@@ -313,29 +295,82 @@ describe("account usage meters", () => {
 			weeklyResetsAt: null,
 		});
 		const meter = codexAccountMeter(
-			[],
-			[
-				{
-					credentialId: "acct-a",
-					capturedAt: nowSec,
-					attemptedAt: nowSec,
-					error: null,
-					rateLimits: [bucket("codex", 5), bucket("spark", 12), bucket("idle", 0)],
-				},
-			],
+			codexReport(
+				[],
+				[
+					{
+						credentialId: "acct-a",
+						capturedAt: nowSec,
+						attemptedAt: nowSec,
+						error: null,
+						rateLimits: [bucket("codex", 5), bucket("spark", 12), bucket("idle", 0)],
+					},
+				],
+			),
 			"acct-a",
 			nowSec,
 		);
 		expect(meter?.pct).toBe(5);
 		expect(meter?.separate).toEqual([
 			{
-				limitId: "spark",
+				limitId: "separate:0",
 				limitName: "Model spark",
 				pct: 12,
 				window: "5h",
 				resetLabel: "10m",
 				weeklyPct: null,
 				weeklyResetLabel: null,
+			},
+		]);
+	});
+
+	it("keeps the session logs' tokens under the limits the check last read", () => {
+		const login = parseLoginUsage(
+			servedLogin("cx", {
+				capturedAt: 100,
+				fiveHour: { usedPercent: 42, resetsAt: 300 },
+				weekly: { usedPercent: 55, resetsAt: 400 },
+			}).usage,
+		);
+		const merged = withCodexCheck({ ...usage(30), usedPercent: 9 }, login, 110);
+		expect(merged).toMatchObject({
+			total: 30,
+			usedPercent: 42,
+			usedPercentWeekly: 55,
+			resetsAt: 300,
+			weeklyResetsAt: 400,
+		});
+		// Without a check, or once every window it read has reset, the
+		// session logs' reading is the account's.
+		expect(withCodexCheck({ ...usage(30), usedPercent: 9 }, null, 110).usedPercent).toBe(9);
+		expect(
+			withCodexCheck({ ...usage(30), usedPercent: 9 }, login, 500).usedPercent,
+		).toBe(9);
+	});
+
+	it("does not present a logged general limit as part of a check that read only a model's", () => {
+		const login = parseLoginUsage(
+			servedLogin("cx", {
+				capturedAt: 100,
+				separateLimits: [
+					{
+						name: "Model",
+						fiveHour: { usedPercent: 12, resetsAt: 300 },
+						weekly: null,
+					},
+				],
+			}).usage,
+		);
+		const merged = withCodexCheck({ ...usage(0), usedPercent: 77 }, login, 110);
+		expect(merged.usedPercent).toBeNull();
+		expect(merged.rateLimits).toEqual([
+			{
+				limitId: "separate:0",
+				limitName: "Model",
+				usedPercent: 12,
+				usedPercentWeekly: null,
+				resetsAt: 300,
+				weeklyResetsAt: null,
 			},
 		]);
 	});
@@ -348,9 +383,8 @@ describe("account usage meters", () => {
 				{
 					claude: usage(0),
 					codex: usage(0),
-					claudeAccounts: [],
 					codexAccounts: [],
-					codexAccountSnapshots: [],
+					codexLogins: [],
 				},
 				undefined,
 				undefined,
@@ -360,34 +394,30 @@ describe("account usage meters", () => {
 	});
 
 	describe("Antigravity", () => {
-		const bucket = (
+		const quota = (
 			group: string,
 			window: string,
 			usedPercent: number,
 			resetsAt: number | null,
-		) => ({ id: `${group}-${window}`, name: "Quota", group, window, usedPercent, resetsAt });
-		const report = (snapshots: AntigravityUsageSnapshot[]) => ({
+		) => ({ group, window, usedPercent, resetsAt });
+		const report = (logins: AccountLoginUsage[]) => ({
 			claude: usage(0),
 			codex: usage(0),
-			claudeAccounts: [],
 			codexAccounts: [],
-			antigravityAccountSnapshots: snapshots,
+			antigravityLogins: logins,
 		});
-		const snapshot: AntigravityUsageSnapshot = {
-			credentialId: "acc-g",
+		const snapshot = servedLogin("acc-g", {
 			capturedAt: nowSec - 60,
-			attemptedAt: nowSec - 60,
-			error: null,
-			buckets: [
-				bucket("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
-				bucket("Gemini Models", "5h", 20, nowSec + 3_600),
-				bucket("Claude and GPT models", "weekly", 0, null),
-				bucket("Claude and GPT models", "5h", 0, null),
+			groupWindows: [
+				quota("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
+				quota("Gemini Models", "5h", 20, nowSec + 3_600),
+				quota("Claude and GPT models", "weekly", 0, null),
+				quota("Claude and GPT models", "5h", 0, null),
 				// Reset since the reading, and a window Dure does not know.
-				bucket("Old Models", "5h", 90, nowSec - 1),
-				bucket("Other Models", "monthly", 50, nowSec + 3_600),
+				quota("Old Models", "5h", 90, nowSec - 1),
+				quota("Other Models", "monthly", 50, nowSec + 3_600),
 			],
-		};
+		});
 
 		it("shows each quota of each group of models as its own limit, at 0% too", () => {
 			expect(supportsProviderAccountMeter("antigravity")).toBe(true);

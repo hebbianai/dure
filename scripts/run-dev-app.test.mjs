@@ -14,6 +14,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  finishDevLaunchFixtureRunner,
+  FIXTURE_READINESS_TIMEOUT_MS,
+} from "./lib/dev-launch-fixture-cleanup.mjs";
+import {
   appControlDirectory,
   resolveDevServer,
   worktreeDevIdentity,
@@ -25,6 +29,7 @@ import {
 } from "./lib/dev-server-profile.mjs";
 import { devParentSourceGeneration } from "./lib/dev-launch-impact.mjs";
 import {
+  boundedDevLaunchFixtureOutcome,
   createDevLaunchFixtureRegistry,
   FIXTURE_LIFECYCLE_TIMEOUT_MS,
   processGroupWitnessReadySource,
@@ -139,7 +144,7 @@ function waitFor(predicate, timeoutMs = 5_000) {
         }
       } catch {}
       if (Date.now() >= deadline) {
-        reject(new Error("fixture observation timed out"));
+        reject(new Error(`fixture observation timed out after ${timeoutMs}ms`));
         return;
       }
       setTimeout(poll, 20);
@@ -149,10 +154,12 @@ function waitFor(predicate, timeoutMs = 5_000) {
 }
 
 function spawnEntrypoint(entrypoint, env, cwd = repoRoot, spawnOptions = {}) {
+  const detached = spawnOptions.detached ?? process.platform !== "win32";
   const child = spawn(process.execPath, [entrypoint], {
     cwd,
     env: runnerEnv(env),
     stdio: ["ignore", "pipe", "pipe"],
+    detached,
     ...spawnOptions,
   });
   fixtureProcesses.registerSpawn(child);
@@ -172,7 +179,7 @@ function spawnEntrypoint(entrypoint, env, cwd = repoRoot, spawnOptions = {}) {
       resolve({ code, signal, stdout, stderr }),
     );
   });
-  return { child, completed };
+  return { child, completed, processGroupId: detached ? child.pid : undefined };
 }
 
 function spawnRunner(env, cwd = repoRoot) {
@@ -385,7 +392,10 @@ setInterval(() => {}, 1_000);
       } catch (error) {
         if (error?.code !== "ESRCH") throw error;
       }
-      await launcher.completed;
+      await boundedDevLaunchFixtureOutcome(launcher.completed, {
+        label: "detached fixture launcher exit after SIGHUP",
+        timeoutMs: 5_000,
+      });
 
       const observed = await observeDevLaunchParentAuthority({
         home: runnerHome,
@@ -668,18 +678,21 @@ if (args[0] === "--version") {
     );
     let result;
     try {
-      await waitFor(() => existsSync(appStartedPath));
+      await waitFor(() => existsSync(appStartedPath), FIXTURE_READINESS_TIMEOUT_MS);
       await waitFor(() => {
         if (!existsSync(descriptorPath)) return false;
         return JSON.parse(readFileSync(descriptorPath, "utf8")).state ===
           "ready";
-      });
+      }, FIXTURE_READINESS_TIMEOUT_MS);
       expect(existsSync(remoteStagePath)).toBe(false);
     } finally {
-      if (existsSync(appStartedPath)) {
-        writeFileSync(appStopPath, "stop\n", { mode: 0o600 });
-      }
-      result = await runner.completed;
+      result = await finishDevLaunchFixtureRunner(runner, {
+        requestStop() {
+          if (!existsSync(appStartedPath)) return false;
+          writeFileSync(appStopPath, "stop\n", { mode: 0o600 });
+          return true;
+        },
+      });
     }
     expect(result.code, result.stderr).toBe(0);
   });
@@ -743,7 +756,7 @@ if (args[0] === "--version") {
     let admission;
     let results;
     try {
-      await waitFor(() => existsSync(stageStartedPath));
+      await waitFor(() => existsSync(stageStartedPath), FIXTURE_READINESS_TIMEOUT_MS);
       admission = await Promise.race([
         ...runners.map(({ completed }, index) =>
           completed.then((result) => ({ type: "closed", index, result })),
@@ -752,16 +765,24 @@ if (args[0] === "--version") {
           () => ({ type: "duplicate" }),
         ),
       ]);
-    } finally {
       writeFileSync(releasePath, "release\n", { mode: 0o600 });
-      await waitFor(() => existsSync(appStartedPath));
+      await waitFor(() => existsSync(appStartedPath), FIXTURE_READINESS_TIMEOUT_MS);
       await waitFor(() => {
         if (!existsSync(descriptorPath)) return false;
         return JSON.parse(readFileSync(descriptorPath, "utf8")).state ===
           "ready";
-      });
-      writeFileSync(appStopPath, "stop\n", { mode: 0o600 });
-      results = await Promise.all(runners.map(({ completed }) => completed));
+      }, FIXTURE_READINESS_TIMEOUT_MS);
+    } finally {
+      writeFileSync(releasePath, "release\n", { mode: 0o600 });
+      results = await Promise.all(runners.map((runner) =>
+        finishDevLaunchFixtureRunner(runner, {
+          requestStop() {
+            if (!existsSync(appStartedPath)) return false;
+            writeFileSync(appStopPath, "stop\n", { mode: 0o600 });
+            return true;
+          },
+        })
+      ));
     }
     const owners = results.filter(({ code }) => code === 0);
     const rejectedLaunches = results.filter(({ code }) => code !== 0);

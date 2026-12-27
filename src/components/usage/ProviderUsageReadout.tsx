@@ -69,19 +69,12 @@ export function CollectorInstallAction({
 	);
 }
 
-function Metric({ label, value, mutedValue }: UsageMetricRow) {
+function Metric({ label, value }: UsageMetricRow) {
 	return (
 		<div className="flex h-7 items-center justify-between gap-3 px-2 text-xs">
 			<span className="min-w-0 truncate text-muted-foreground">{label}</span>
 			{value && (
-				<span
-					className={cn(
-						"shrink-0 tabular-nums",
-						mutedValue ? "font-normal text-muted-foreground" : "font-mono",
-					)}
-				>
-					{value}
-				</span>
+				<span className="shrink-0 font-mono tabular-nums">{value}</span>
 			)}
 		</div>
 	);

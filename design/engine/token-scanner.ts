@@ -5,7 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import type {
   CoverageError,
   DocumentedToken,
@@ -13,6 +13,7 @@ import type {
   TokenInventory,
   TokenScope,
 } from "./types.ts";
+import { forEachChild, parseSource } from "../../scripts/lib/typescript-source.mjs";
 
 const TOKEN_SOURCE = "src/index.css";
 const RUNTIME_THEME_MODULE = "src/lib/theme/themeStyle.ts";
@@ -88,13 +89,7 @@ export async function scanTokenDeclarations(
 /** Exact `--token` string literals in the runtime theme module, read as data. */
 export function scanRuntimeTokenNames(repoRoot: string): string[] {
   const file = join(repoRoot, RUNTIME_THEME_MODULE);
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.ES2022,
-    false,
-    ts.ScriptKind.TS,
-  );
+  const source = parseSource(file, readFileSync(file, "utf8"), ts.ScriptKind.TS);
   const names = new Set<string>();
   const visit = (node: ts.Node) => {
     if (
@@ -103,7 +98,7 @@ export function scanRuntimeTokenNames(repoRoot: string): string[] {
     ) {
       names.add(node.text);
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
   visit(source);
   return [...names].sort();

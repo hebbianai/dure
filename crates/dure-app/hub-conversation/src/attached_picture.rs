@@ -143,14 +143,15 @@ mod tests {
         (base, root)
     }
 
-    /// A message attaching `names` below `root/phone-1`.
+    /// A message attaching `names` below `root/phone-1`, a line each in the
+    /// order given, as a conversation from before #3634 holds them.
     fn words(root: &Path, names: &[&str]) -> String {
         let paths: Vec<String> = names
             .iter()
             .map(|name| root.join("phone-1").join(name).display().to_string())
             .collect();
-        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        dure_provider_transcript::prompt_attachments::prompt_with_attachments("Look", &paths)
+        let lines = dure_provider_transcript::prompt_attachments::earlier_reference_lines(&paths);
+        format!("Look\n\n{lines}")
     }
 
     fn outcomes(answers: &[AttachedPictureAnswer]) -> Vec<(Option<u32>, ImageOutcome)> {
@@ -173,6 +174,21 @@ mod tests {
                 (Some(0), ImageOutcome::Image),
                 (Some(2), ImageOutcome::Image),
                 (Some(3), ImageOutcome::Unavailable),
+            ]
+        );
+        assert_eq!(answers[1].answer.media_type.as_deref(), Some("image/gif"));
+        // As the writer puts them, the pictures' lines stand first: the one
+        // attached after the notes is answered at the second line.
+        let paths = ["0.png", "1-notes.txt", "2.gif"]
+            .map(|name| root.join("phone-1").join(name).display().to_string());
+        let written =
+            dure_provider_transcript::prompt_attachments::prompt_with_attachments("Look", &paths);
+        let answers = attached_pictures_answer(&written, &root, ATTACHED_PICTURES_BUDGET, u64::MAX);
+        assert_eq!(
+            outcomes(&answers),
+            [
+                (Some(0), ImageOutcome::Image),
+                (Some(1), ImageOutcome::Image)
             ]
         );
         assert_eq!(answers[1].answer.media_type.as_deref(), Some("image/gif"));

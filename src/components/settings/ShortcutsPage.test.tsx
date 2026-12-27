@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
 import { setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 afterEach(() => {
 	cleanup();
@@ -75,5 +76,34 @@ describe("ShortcutsPage", () => {
 		});
 		expect(screen.getByText("통합 검색")).toBeTruthy();
 		expect(screen.queryByText("설정 열기")).toBeNull();
+	});
+
+	it("shows Ctrl, Shift and Alt on Linux and Windows, and macOS glyphs on macOS", () => {
+		const view = render(<ShortcutsPage />);
+		const keycaps = (root: HTMLElement) =>
+			Array.from(root.querySelectorAll("kbd"), (cap) => cap.textContent);
+		const linuxCaps = keycaps(view.container);
+		expect(linuxCaps).toContain("Ctrl");
+		expect(linuxCaps).toContain("Shift");
+		expect(linuxCaps).toContain("Alt");
+		expect(linuxCaps).not.toContain("⌘");
+		expect(linuxCaps).not.toContain("⇧");
+		expect(linuxCaps).not.toContain("⌥");
+		view.unmount();
+
+		setDesktopPlatform("windows");
+		const winView = render(<ShortcutsPage />);
+		const winCaps = keycaps(winView.container);
+		expect(winCaps).toContain("Ctrl");
+		expect(winCaps).not.toContain("⌘");
+		winView.unmount();
+
+		setDesktopPlatform("macos");
+		const macView = render(<ShortcutsPage />);
+		const macCaps = keycaps(macView.container);
+		expect(macCaps).toContain("⌘");
+		expect(macCaps).toContain("⇧");
+		expect(macCaps).toContain("⌥");
+		expect(macCaps).not.toContain("Ctrl");
 	});
 });

@@ -37,6 +37,52 @@ use std::time::{Duration, Instant};
 
 const REPORT_RECEIPT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long a caller of [`ManagedAgentStateReporter`] can stand to wait for a
+/// Host that does not answer (#3588). There is no default: what waits behind
+/// the report differs with each caller, and only the caller knows it.
+///
+/// Either way a report first waits for a Host that is still starting
+/// ([`LocalSessionCatalog::wait_for_host_start`]) when it names its generation.
+///
+/// [`LocalSessionCatalog::wait_for_host_start`]: crate::LocalSessionCatalog::wait_for_host_start
+#[cfg(feature = "local-runtime")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportWait {
+    /// One try. It ends at the first step that the Host leaves unanswered for
+    /// 3 s: the grant's hello, the grant, the report's hello or its receipt.
+    /// For a caller that holds something else back meanwhile, or that can
+    /// report again itself.
+    OneTry,
+    /// Up to [`HOST_START_TIMEOUT`] in all, for the Host's start, every try and
+    /// the receipt. For a caller that reports a thing only once and holds
+    /// back no event stream and nobody's input meanwhile.
+    ///
+    /// [`HOST_START_TIMEOUT`]: crate::HOST_START_TIMEOUT
+    Patient,
+}
+
+/// When a patient report asked for at `asked`, whose Host had started by
+/// `started`, ends. A busy machine keeps a Host from answering for as long as
+/// it keeps one from starting, so both share the time the state-report broker
+/// gives them too. A Host that needed all of it to start still gets the time
+/// of one step to answer.
+///
+/// The runtime that asks the Host for each try's grant keeps deadlines of its
+/// own, so a grant still outstanding here can end the report some seconds
+/// later.
+#[cfg(feature = "local-runtime")]
+fn patient_deadline(asked: Instant, started: Instant) -> Instant {
+    (asked + crate::HOST_START_TIMEOUT).max(started + REPORT_RECEIPT_TIMEOUT)
+}
+
+/// One try at a patient managed report.
+struct ReportTry {
+    /// When the whole report ends, whatever this try is doing.
+    deadline: Instant,
+    /// The Host answered the hello, so the report may be on its way.
+    hello_answered: bool,
+}
+
 /// One externally observed agent state report delivered through an ephemeral
 /// observer attach. The vocabulary is provider-neutral: activity, attention,
 /// and turn completion. Lifecycle is Host truth and cannot be reported.
@@ -251,6 +297,7 @@ impl From<HostAgentStateReportOutcome> for AgentStateReportOutcome {
 #[derive(Clone, Debug)]
 pub struct ManagedAgentStateReporter {
     attacher: ManagedSessionAttacher,
+    wait: ReportWait,
 }
 
 #[cfg(feature = "local-runtime")]
@@ -273,9 +320,11 @@ impl ManagedAgentStateReporter {
     pub fn new(
         runtime_executable: impl Into<PathBuf>,
         runtime_working_directory: impl Into<PathBuf>,
+        wait: ReportWait,
     ) -> Self {
         Self {
             attacher: ManagedSessionAttacher::new(runtime_executable, runtime_working_directory),
+            wait,
         }
     }
 
@@ -291,19 +340,27 @@ impl ManagedAgentStateReporter {
         request: ManagedAttachRequest,
         report: AgentStateReport,
     ) -> Result<AgentStateReportOutcome, ClientError> {
-        self.report_agent_state_inner(request, report, None)
+        self.deliver(request, report, None, Instant::now())
     }
 
     /// Deliver one report only if the private broker resolves the exact source
     /// generation. The fence is checked against the broker transaction's
-    /// manifest before any report is sent.
+    /// manifest before any report is sent. While that generation is still
+    /// starting, the report waits for its Host
+    /// ([`LocalSessionCatalog::wait_for_host_start`]).
+    ///
+    /// [`LocalSessionCatalog::wait_for_host_start`]: crate::LocalSessionCatalog::wait_for_host_start
     pub fn report_agent_state_for_fence(
         &self,
         request: ManagedAttachRequest,
         report: AgentStateReport,
         expected_fence: SessionFence,
     ) -> Result<AgentStateReportOutcome, ClientError> {
-        self.report_agent_state_inner(request, report, Some(expected_fence))
+        let asked = Instant::now();
+        self.attacher
+            .catalog()?
+            .wait_for_host_start(&expected_fence)?;
+        self.deliver(request, report, Some(expected_fence), asked)
     }
 
     /// Tell this exact managed session generation which provider conversation
@@ -335,17 +392,77 @@ impl ManagedAgentStateReporter {
         self.report_agent_state_for_fence(request, AgentStateReport::identity_only(identity), fence)
     }
 
-    fn report_agent_state_inner(
+    /// The report asked for at `asked`, now that its Host has started, for as
+    /// long as this reporter's caller waits.
+    fn deliver(
         &self,
         request: ManagedAttachRequest,
         report: AgentStateReport,
         expected_fence: Option<SessionFence>,
+        asked: Instant,
+    ) -> Result<AgentStateReportOutcome, ClientError> {
+        match self.wait {
+            ReportWait::OneTry => self.try_report(request, report, expected_fence.as_ref(), None),
+            ReportWait::Patient => self.report_agent_state_until(
+                request,
+                report,
+                expected_fence,
+                patient_deadline(asked, Instant::now()),
+            ),
+        }
+    }
+
+    /// Tries again only while the Host has not answered a hello, so nothing
+    /// was delivered. Each try has a grant of its own, because the Host may
+    /// still read the abandoned hello and use that one up. A report that was
+    /// sent is never sent again; it waits for its receipt instead.
+    ///
+    /// The state-report broker (`hmux-runtime`'s `managed_agent_state_report`)
+    /// has a rule of its own, because its reports differ: the ones it sends
+    /// again carry a `causality`, by which the Host knows a repeat, so it
+    /// repeats them after a missed receipt too, and at the Host's connection
+    /// cap. Most reports here carry neither that nor a completed turn, and the
+    /// Host would apply them twice.
+    fn report_agent_state_until(
+        &self,
+        request: ManagedAttachRequest,
+        report: AgentStateReport,
+        expected_fence: Option<SessionFence>,
+        deadline: Instant,
+    ) -> Result<AgentStateReportOutcome, ClientError> {
+        let mut attempt = ReportTry {
+            deadline,
+            hello_answered: false,
+        };
+        loop {
+            match self.try_report(
+                request.clone(),
+                report.clone(),
+                expected_fence.as_ref(),
+                Some(&mut attempt),
+            ) {
+                Err(error)
+                    if !attempt.hello_answered
+                        && error.missed_deadline()
+                        && Instant::now() < attempt.deadline => {}
+                delivered => return delivered,
+            }
+        }
+    }
+
+    /// One try, with a grant of its own.
+    fn try_report(
+        &self,
+        request: ManagedAttachRequest,
+        report: AgentStateReport,
+        expected_fence: Option<&SessionFence>,
+        attempt: Option<&mut ReportTry>,
     ) -> Result<AgentStateReportOutcome, ClientError> {
         self.attacher.with_prepared_receipt(request, |receipt| {
             let proof = receipt.authorization_proof_reference().to_string();
             let session = LocalSession::from_manifest(receipt.manifest().clone())?;
-            validate_report_source_generation(&session, expected_fence.as_ref())?;
-            session.report_agent_state(report, Some(proof))
+            validate_report_source_generation(&session, expected_fence)?;
+            session.deliver_agent_state_report(report, Some(proof), attempt)
         })
     }
 }
@@ -362,8 +479,19 @@ impl LocalSession {
     /// authority, so callers must pass `None` for them.
     pub fn report_agent_state(
         &self,
+        report: AgentStateReport,
+        authorization_proof_reference: Option<String>,
+    ) -> Result<AgentStateReportOutcome, ClientError> {
+        self.deliver_agent_state_report(report, authorization_proof_reference, None)
+    }
+
+    /// `attempt` bounds the hello and the receipt by its deadline, and learns
+    /// whether the Host answered the hello. Without one, each has its default.
+    fn deliver_agent_state_report(
+        &self,
         mut report: AgentStateReport,
         authorization_proof_reference: Option<String>,
+        attempt: Option<&mut ReportTry>,
     ) -> Result<AgentStateReportOutcome, ClientError> {
         if report.progress.as_ref().is_some_and(|p| !p.is_valid())
             || (report.identity_only && report.progress.is_some())
@@ -577,10 +705,17 @@ impl LocalSession {
         if report.resolved_startup_gate.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY);
         }
-        let mut connection = self.connect_with_options(
+        let mut options =
             ConnectionOptions::new(LocalAttachRole::Observer, authorization_proof_reference)
-                .with_optional_capabilities(&optional_capabilities),
-        )?;
+                .with_optional_capabilities(&optional_capabilities);
+        let deadline = attempt.as_ref().map(|attempt| attempt.deadline);
+        if let Some(deadline) = deadline {
+            options = options.with_handshake_deadline(deadline);
+        }
+        let mut connection = self.connect_with_options(options)?;
+        if let Some(attempt) = attempt {
+            attempt.hello_answered = true;
+        }
         if !connection.supports(AGENT_STATE_REPORT_CAPABILITY) {
             return Err(ClientError::MissingCapability {
                 capability: AGENT_STATE_REPORT_CAPABILITY,
@@ -678,16 +813,19 @@ impl LocalSession {
                 turn_failure: report.turn_failure,
             }))?;
 
-        let receipt_started = Instant::now();
+        let receipt_deadline = deadline.unwrap_or_else(|| Instant::now() + REPORT_RECEIPT_TIMEOUT);
         let outcome = loop {
-            let elapsed = receipt_started.elapsed();
-            if elapsed >= REPORT_RECEIPT_TIMEOUT {
+            let remaining = receipt_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Err(ClientError::transport(
                     "hmux_agent_state_report_receipt_timeout",
                     "Hmux Host did not acknowledge the agent state report before the deadline",
                 ));
             }
-            connection.set_read_timeout(Some(REPORT_RECEIPT_TIMEOUT.saturating_sub(elapsed)))?;
+            connection.set_read_timeout(Some(remaining))?;
+            if deadline.is_some() {
+                connection.set_completion_timeout(Some(remaining));
+            }
             match connection.read_body()? {
                 FrameBody::AgentStateReportReceipt(receipt) if receipt.request_id == request_id => {
                     if !receipt_matches_fenced_identity(
@@ -751,6 +889,11 @@ fn next_report_request_id() -> String {
         REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+#[cfg(all(test, unix, feature = "local-runtime"))]
+pub(crate) mod late_host;
+#[cfg(all(test, unix, feature = "local-runtime"))]
+mod late_host_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1311,6 +1454,7 @@ mod tests {
                 }),
                 dialog_name: None,
                 always: None,
+                reason: None,
             }),
             ..failed_turn_report()
         }
@@ -1486,7 +1630,7 @@ mod tests {
                 .descriptor()
                 .clone();
         // This runtime would fail any broker run; the refusal comes first.
-        let reporter = ManagedAgentStateReporter::new("/usr/bin/false", "/");
+        let reporter = ManagedAgentStateReporter::new("/usr/bin/false", "/", ReportWait::OneTry);
 
         let result = reporter.establish_conversation_identity(&descriptor, "conversation-1");
 

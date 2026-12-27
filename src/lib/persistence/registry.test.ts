@@ -609,4 +609,62 @@ describe("client projection pane titles", () => {
 			stop();
 		}
 	});
+
+	it("writes within 100ms even during continuous rapid changes and flushes a pending change on stop", async () => {
+		vi.useFakeTimers();
+		try {
+			mocks.invoke.mockClear();
+			const agents = [runAgent("agent-burst", "initial-name", { nameSupplied: true })];
+			useStore.setState({
+				projects: [project],
+				agents,
+				sshHosts: [],
+				...savedSpace(agents),
+			});
+			const writtenTitles = () =>
+				mocks.invoke.mock.calls
+					.filter(([command]) => command === "write_agent_registry")
+					.map(
+						([, payload]) =>
+							JSON.parse(String(payload?.json)).clientPresentation.spaces[1]
+								.panes[0].title,
+					);
+			const stop = startRegistrySync();
+			// Let the initial read + initial publish settle.
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writtenTitles()).toContain("initial-name");
+			mocks.invoke.mockClear();
+
+			// Continuous updates every 40ms must NOT starve publication past 100ms.
+			usePaneTitleOverrides
+				.getState()
+				.setOverride("pane-agent-burst", "Step 1", "initial-name");
+			await vi.advanceTimersByTimeAsync(40);
+			usePaneTitleOverrides
+				.getState()
+				.setOverride("pane-agent-burst", "Step 2", "initial-name");
+			await vi.advanceTimersByTimeAsync(40);
+			usePaneTitleOverrides
+				.getState()
+				.setOverride("pane-agent-burst", "Step 3", "initial-name");
+			expect(writtenTitles()).toEqual([]);
+
+			// At 100ms from the first change (20ms more), the write fires with Step 3.
+			await vi.advanceTimersByTimeAsync(20);
+			expect(writtenTitles()).toEqual(["Step 3"]);
+
+			// A pending change queued right before stop() must flush rather than be dropped.
+			mocks.invoke.mockClear();
+			usePaneTitleOverrides
+				.getState()
+				.setOverride("pane-agent-burst", "Final Before Stop", "initial-name");
+			await vi.advanceTimersByTimeAsync(30);
+			expect(writtenTitles()).toEqual([]);
+			stop();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writtenTitles()).toEqual(["Final Before Stop"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

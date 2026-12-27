@@ -23,6 +23,7 @@ vi.mock("@/lib/hmux/identity/hmuxControlPlaneCensusObservation", () => ({
 }));
 
 import { SessionsPane } from "@/components/sessions/SessionsPane";
+import { useSessionsPaneTargetStore } from "@/lib/sessions/sessionsPaneTarget";
 import { setLang } from "@/lib/i18n";
 import { resetRecentSessionHistoryForTests } from "@/lib/sessions/recentSessionHistoryResource";
 import { DEFAULT_SESSIONS_VIEW_OPTIONS } from "@/lib/sessions/sessionsViewOptions";
@@ -233,5 +234,58 @@ describe("SessionsPane view options", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: "Expand all" }));
 		expect(await screen.findByRole("article", { name: /Repository A session/ })).toBeTruthy();
 		expect(screen.getByRole("article", { name: /Repository B session/ })).toBeTruthy();
+	});
+
+	it("reveals a held conversation by ID and clears a restrictive pane filter (#2415)", async () => {
+		const now = Date.now() / 1000;
+		const sessions = [
+			{
+				provider: "claude" as const,
+				id: "conv-other-111",
+				title: "Unrelated session",
+				mtime: now,
+				cwd: "/repo-a",
+				repositoryRoot: "/repo-a",
+				resumeCapability: "exact" as const,
+				executionLocation: "local" as const,
+				workingDirectoryAvailable: true,
+			},
+			{
+				provider: "claude" as const,
+				id: "conv-held-999",
+				title: "Held elsewhere session",
+				mtime: now - 5,
+				cwd: "/repo-b",
+				repositoryRoot: "/repo-b",
+				resumeCapability: "exact" as const,
+				executionLocation: "local" as const,
+				workingDirectoryAvailable: true,
+			},
+		];
+		mocks.listProviderConversations.mockResolvedValue(sessions);
+		useStore.getState().setUiPrefs({
+			sessionsViewOptions: {
+				...useStore.getState().uiPrefs.sessionsViewOptions,
+				paneFilter: "open_only",
+			},
+		});
+		useSessionsPaneTargetStore.getState().setTarget({
+			provider: "claude",
+			conversationId: "conv-held-999",
+			sessionId: "session-held-999",
+			workspaceId: "workspace-1",
+		});
+
+		render(<SessionsPane />);
+		expect(
+			await screen.findByRole("article", { name: /Held elsewhere session/ }),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("article", { name: /Unrelated session/ }),
+		).toBeNull();
+		expect(useStore.getState().uiPrefs.sessionsViewOptions.paneFilter).toBe(
+			"all",
+		);
+		expect(useSessionsPaneTargetStore.getState().target).toBeNull();
 	});
 });

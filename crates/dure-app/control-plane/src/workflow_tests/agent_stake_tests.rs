@@ -57,25 +57,51 @@ async fn terminal_close(state: &ServiceState, agent_id: &AgentIdV1) -> AgentRunt
 /// `dure stop --keep` does.
 pub(super) async fn stop_and_keep(state: &ServiceState, agent_id: &AgentIdV1) {
     let intent = terminal_close(state, agent_id).await;
-    let admitted = state
+    state
         .store
         .admit_agent_runtime_close(&intent)
         .await
+        .unwrap();
+    finish_stop(state, agent_id).await;
+}
+
+/// Records that the Agent's close, or the removal that [`remove`] takes up,
+/// stopped its runtime.
+pub(super) async fn finish_stop(state: &ServiceState, agent_id: &AgentIdV1) {
+    end_close(state, agent_id, AgentRuntimeCloseAdvanceV1::Stopped).await;
+}
+
+/// Records that the Agent's close, or the removal that [`remove`] takes up,
+/// was refused before it stopped anything: the Agent runs on.
+pub(super) async fn refuse_stop(state: &ServiceState, agent_id: &AgentIdV1) {
+    end_close(state, agent_id, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+}
+
+async fn end_close(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    advance: AgentRuntimeCloseAdvanceV1,
+) {
+    let close = state
+        .store
+        .effective_agent_runtime_close(agent_id)
+        .await
+        .unwrap()
         .unwrap();
     state
         .store
         .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
             schema_version: 1,
-            operation_id: intent.operation_id,
-            expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            operation_id: close.intent.operation_id,
+            expected_journal_revision: close.journal_revision,
+            advance,
             advanced_at_ms: now_ms().unwrap(),
         })
         .await
         .unwrap();
 }
 
-/// Stops the Agent for good, as removing it does.
+/// Takes up the Agent's removal. One that still runs is stopped by it next.
 pub(super) async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
     // One that was stopped and kept is removed by the close it has.
     let intent = match state

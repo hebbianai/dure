@@ -5,16 +5,31 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
-import { acquireAgentChatSession } from "@/lib/agents/chat/agentChatSessionRuntime";
-import type { AgentChatLiveText } from "@/lib/agents/chat/agentChatSessionView";
+import {
+	acquireAgentChatSession,
+	chatRuntimeWait,
+} from "@/lib/agents/chat/agentChatSessionRuntime";
+import {
+	type AgentChatLiveText,
+	hiddenChatSnapshotReader,
+	type RestoreRetainedInput,
+	type RestoreUnsentInput,
+} from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { observedConversationTitle } from "@/lib/agents/chat/observedRuntimeFacts";
+import {
+	type StructuredAgentRuntimeTiers,
+	structuredAgentWait,
+} from "@/lib/agents/structuredAgentRuntime";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { useStore } from "@/store";
 
 const DETACHED = {
 	phase: "detached",
@@ -80,10 +95,12 @@ export function useAgentChatSession(
 		(listener: () => void) => controller?.subscribe(listener) ?? (() => {}),
 		[controller],
 	);
-	const getSnapshot = useCallback(
-		() => controller?.getSettledSnapshot() ?? DETACHED,
-		[controller],
-	);
+	const visible = useWorkspaceVisible();
+	const getSnapshot = useMemo(() => {
+		if (!controller) return () => DETACHED;
+		const read = controller.getSettledSnapshot;
+		return visible ? read : hiddenChatSnapshotReader(read);
+	}, [controller, visible]);
 	const liveText = useMemo<AgentChatLiveText>(
 		() => ({
 			subscribe,
@@ -92,6 +109,13 @@ export function useAgentChatSession(
 		[controller, subscribe],
 	);
 	const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+	// What the queued prompt waits on, which the backend's activity tier
+	// says and the conversation doesn't (#3475).
+	const waitIn = (tiers: StructuredAgentRuntimeTiers) =>
+		structuredAgentWait({ id: agentId, interactionProfile: profile }, tiers);
+	const runtimeWait = useStore(
+		useShallow((state) => waitIn(state.structuredAgentRuntimeTiers)),
+	);
 
 	// Surface the provider-reported conversation title to pane headers and the
 	// Spaces navigator, which never subscribe to the conversation themselves.
@@ -103,6 +127,7 @@ export function useAgentChatSession(
 	return {
 		...snapshot,
 		liveText,
+		...(runtimeWait && { runtimeWait }),
 		draftIdentity: {
 			agentId,
 			backendProfileId: profile.backendProfileId,
@@ -130,20 +155,26 @@ export function useAgentChatSession(
 			controller
 				? controller.loadMoreQueued()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		send: (input: string, restore?: (input: string, error: unknown) => void) =>
+		send: (
+			input: string,
+			restore?: RestoreUnsentInput,
+			editOf?: string,
+		) =>
 			controller
-				? controller.send(input, restore)
+				? controller.send(input, restore, editOf)
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		resend: (input: string) =>
+		resendFailedTurn: () =>
 			controller
-				? controller.resend(input)
+				? controller.resendFailedTurn()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		retryTurn: () =>
 			controller
 				? controller.retryTurn()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		editRetryableTurn: async (restore: (input: string) => void) =>
-			controller?.editRetryableTurn(restore),
+		editRetryableTurn: async (
+			restore: RestoreRetainedInput,
+			forExit?: string,
+		) => controller?.editRetryableTurn(restore, forExit),
 		answerPending: (requestId: string, answer: unknown) =>
 			controller
 				? controller.answerPending(requestId, answer)
@@ -154,7 +185,7 @@ export function useAgentChatSession(
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		resumeProvider: () =>
 			controller
-				? controller.resumeProvider()
+				? controller.resumeProvider(chatRuntimeWait(agentId, profile))
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		dismissActionError: () => controller?.dismissActionError(),
 	};

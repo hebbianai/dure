@@ -18,6 +18,13 @@ pub(crate) async fn conversation_fixture(
     provider_id: &str,
     conversation_ref: &str,
 ) -> (TempDir, Arc<ConversationService>, AgentInteractionBindingV1) {
+    conversation_with_reference(provider_id, Some(conversation_ref)).await
+}
+
+pub(crate) async fn conversation_with_reference(
+    provider_id: &str,
+    conversation_ref: Option<&str>,
+) -> (TempDir, Arc<ConversationService>, AgentInteractionBindingV1) {
     let temporary = TempDir::new().unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
@@ -67,14 +74,14 @@ pub(crate) async fn conversation_fixture(
         agent_id,
         provider_id,
         execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        provider_conversation_ref: Some(conversation_ref.into()),
+        provider_conversation_ref: conversation_ref.map(str::to_owned),
         runtime: AgentProviderRuntimeFenceV1 {
             runtime_generation: "runtime-history".into(),
             provider_epoch: "provider-history".into(),
         },
         timeline_epoch: AgentTimelineEpochV1::new("timeline-history").unwrap(),
         binding_revision: 1,
-        history_complete: false,
+        history_complete: conversation_ref.is_none(),
         created_at_ms: 1,
         updated_at_ms: 1,
     };
@@ -233,7 +240,59 @@ pub(crate) async fn replace_runtime_during_a_turn(
             target_execution_profile: binding.execution_profile.clone(),
             provider_conversation_ref: binding.provider_conversation_ref.clone(),
             replaced_at_ms: binding.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap()
+}
+
+/// Goes on with the conversation until its first event has outlived its
+/// receipt, removes the receipts nothing asks for, and returns that event. The
+/// newest event is `KEPT_SOURCE_RECEIPTS + 1` or later.
+pub(crate) async fn outlive_the_first_receipt(
+    temporary: &TempDir,
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+) -> AgentProviderEventCommitV1 {
+    let event = |sequence| AgentProviderEventCommitV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        event: AgentProviderEventIdentityV1 {
+            runtime: binding.runtime.clone(),
+            sequence,
+        },
+        source_fingerprint: format!("source-{sequence}"),
+        mutations: Vec::new(),
+        recorded_at_ms: binding.updated_at_ms,
+    };
+    for sequence in 1..=dure_app_sqlite::KEPT_SOURCE_RECEIPTS + 1 {
+        service
+            .commit_provider_event(&event(sequence))
+            .await
+            .unwrap();
+    }
+    trim_receipts(&temporary.path().join("domain.sqlite")).await;
+    event(1)
+}
+
+/// Removes every receipt nothing asks for from the store at `path`.
+pub(crate) async fn trim_receipts(path: &std::path::Path) {
+    let store = SqliteDomainStore::open(path).await.unwrap();
+    let mut trim = dure_app_sqlite::WriteReceiptTrim::default();
+    while store.trim_write_receipts(&mut trim, 0).await.unwrap()
+        == dure_app_sqlite::WriteReceiptTrimStep::More
+    {}
+    store.close().await;
+
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let oldest: i64 =
+        sqlx::query_scalar("SELECT MIN(provider_sequence) FROM agent_timeline_source_receipts")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert!(oldest > 1, "the first event's receipt is still there");
 }

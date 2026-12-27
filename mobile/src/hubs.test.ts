@@ -13,6 +13,7 @@ import {
 } from "./hubs";
 import type { HubProbe, HubRow } from "./ipc";
 import { t } from "./i18n";
+import type { PersonalWire } from "./personalCommands";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
   return {
@@ -153,7 +154,7 @@ describe("placeLine", () => {
 });
 
 describe("hubListing", () => {
-  const probe = (overrides: Partial<HubProbe> = {}): HubProbe => ({
+  const probe = (overrides: Partial<HubProbe & PersonalWire> = {}): HubProbe & PersonalWire => ({
     id: "SHA256:aaa",
     box_label: "맥북",
     device_label: "내 폰",
@@ -180,6 +181,23 @@ describe("hubListing", () => {
   it("keeps the account the computer reached each box as", () => {
     const boxes = [{ box_id: "ssh:build", user: "dev", host_key_fingerprints: ["SHA256:key"] }];
     expect(hubListing(hub(), probe({ boxes })).boxes).toEqual(boxes);
+  });
+
+  it("keeps whether the computer serves what its agents say to the person", () => {
+    expect(hubListing(hub(), probe({ personal: true })).personal).toBe(true);
+    expect(hubListing(hub(), probe())).not.toHaveProperty("personal");
+  });
+
+  it("keeps whether the computer takes what the person chose or filled in for a question", () => {
+    expect(hubListing(hub(), probe({ personal: true, personal_answers: true })).personalAnswers).toBe(true);
+    expect(hubListing(hub(), probe({ personal: true }))).not.toHaveProperty("personalAnswers");
+  });
+
+  it("keeps the secret offer only while the hub says it serves it", () => {
+    expect(hubListing(hub(), probe({ personal: true, secret_until_v1: true }))).not.toHaveProperty("secretUntilV1");
+    expect(hubListing(hub(), probe({ personal: true, secret_v1: true, secret_until_v1: true })).secretUntilV1).toBe(true);
+    expect(hubListing(hub(), probe({ personal: true, secret_v1: true })).secretV1).toBe(true);
+    expect(hubListing(hub(), probe({ personal: true, personal_answers: true }))).not.toHaveProperty("secretV1");
   });
 
   it("keeps the newest phone feature the computer serves when this phone shows less", () => {

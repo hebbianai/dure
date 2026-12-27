@@ -265,13 +265,16 @@ fn the_most_recently_written_copy_of_a_conversation_wins() {
 /// Codex keeps its rollouts under `<CODEX_HOME>/sessions`; a profile is a
 /// `CODEX_HOME` of its own.
 #[test]
-fn a_codex_rollout_under_an_account_profile_is_found() {
+fn a_codex_rollout_is_found_in_the_default_directory_and_under_an_account_profile() {
+    assert_codex_rollout_is_found(".codex/sessions/2026/11/02");
+    assert_codex_rollout_is_found(".dure/accounts/codex-work/sessions/2026/11/02");
+}
+
+fn assert_codex_rollout_is_found(directory: &str) {
     let temporary = tempfile::tempdir().unwrap();
     let locations = locations(&temporary);
-    let conversation_id = "rollout-in-profile";
-    let directory = temporary
-        .path()
-        .join(".dure/accounts/codex-work/sessions/2026/11/02");
+    let conversation_id = "rollout";
+    let directory = temporary.path().join(directory);
     fs::create_dir_all(&directory).unwrap();
     let records = [
         serde_json::json!({ "type": "session_meta", "payload": { "id": conversation_id, "cwd": "/repo" } }),
@@ -293,6 +296,55 @@ fn a_codex_rollout_under_an_account_profile_is_found() {
         transcript.entries.last().map(|entry| entry.text.as_str()),
         Some("All green")
     );
+}
+
+/// An Antigravity account keeps its conversations in its own `.gemini` folder
+/// until it shares the person's.
+#[test]
+fn an_antigravity_conversation_under_an_account_profile_is_found() {
+    let temporary = tempfile::tempdir().unwrap();
+    let locations = locations(&temporary);
+    let conversation_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let directory = temporary
+        .path()
+        .join(".dure/accounts/antigravity-work/.gemini/antigravity-cli/brain")
+        .join(conversation_id)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&directory).unwrap();
+    let steps = [
+        serde_json::json!({ "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "content": "<USER_REQUEST>\nRun the tests\n</USER_REQUEST>" }),
+        serde_json::json!({ "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "All green" }),
+    ];
+    fs::write(
+        directory.join("transcript_full.jsonl"),
+        steps
+            .iter()
+            .map(|step| format!("{step}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+
+    assert!(
+        default_roots_only(&locations)
+            .transcript("antigravity", conversation_id)
+            .is_err(),
+        "the default state root alone misses the profile"
+    );
+    let transcript = locations
+        .transcript("antigravity", conversation_id)
+        .unwrap();
+    assert_eq!(
+        transcript
+            .entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Run the tests", "All green"]
+    );
+    let activity = locations
+        .activity("antigravity", conversation_id, ActivityPage::Newest)
+        .unwrap();
+    assert_eq!(activity.transcript, transcript);
 }
 
 /// A profile whose `projects` is the shared overlay link resolves to the

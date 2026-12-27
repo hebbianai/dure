@@ -61,8 +61,9 @@ pub(crate) async fn agent_name_suggestion(
     let (program, arguments) =
         naming_command(&provider_id, &prompt).ok_or("agent_naming_provider_unsupported")?;
     tauri::async_runtime::spawn_blocking(move || {
-        // Mirror codex_usage_collector.rs: resolve the login-shell environment,
-        // then run env-cleared with the resolved PATH/environment.
+        // As the usage readers find a program (`usage_launch.rs`): resolve the
+        // login-shell environment, then run env-cleared with the resolved
+        // PATH/environment.
         let resolved = crate::provider_preflight::resolve_login_command_environment(
             &program,
             Path::new(&cwd),

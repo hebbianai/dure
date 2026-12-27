@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, expect, it, vi } from "vitest";
+import { STILL_READ_MS } from "@/lib/browser/framePace";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { showToast } from "@/lib/toast";
 import {
@@ -502,6 +503,11 @@ it("changes Spaces without a release warning when an idle browser loses its back
 });
 
 it("shows current URLs in a focused address field until its value is edited", async () => {
+	// A still page is read about once a second (#1207). Each step moves the
+	// clock past that pause, so the next read lands however busy the runner is.
+	vi.useFakeTimers();
+	const nextRead = () =>
+		act(async () => vi.advanceTimersByTimeAsync(STILL_READ_MS + 100));
 	const f = fixture();
 	let url = "https://www.dureai.dev/";
 	let release!: () => void;
@@ -520,16 +526,22 @@ it("shows current URLs in a focused address field until its value is edited", as
 		const address = screen.getByRole("textbox", {
 			name: "panels.browser.address",
 		}) as HTMLInputElement;
-		await waitFor(() => expect(f.client.observe).toHaveBeenCalled());
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		expect(f.client.observe).toHaveBeenCalled();
 		fireEvent.focus(address);
-		await act(async () => release());
-		await waitFor(() => expect(f.api.setTitle).toHaveBeenCalledWith(url));
+		release();
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		expect(f.api.setTitle).toHaveBeenCalledWith(url);
 		expect(address.value).toBe(url);
+		// Past the first frame and its repeats: the page stands still.
+		await nextRead();
 		url = "https://www.dureai.dev/docs";
-		await waitFor(() => expect(address.value).toBe(url));
+		await nextRead();
+		expect(address.value).toBe(url);
 		fireEvent.change(address, { target: { value: "unfinished.example" } });
 		url = "https://www.dureai.dev/lab";
-		await waitFor(() => expect(f.api.setTitle).toHaveBeenCalledWith(url));
+		await nextRead();
+		expect(f.api.setTitle).toHaveBeenCalledWith(url);
 		expect(address.value).toBe("unfinished.example");
 		fireEvent.blur(address);
 		expect(address.value).toBe(url);
@@ -607,6 +619,58 @@ it("captures continuously within the display cadence without overlapping or poll
 		hook.unmount();
 		await act(async () => vi.advanceTimersByTimeAsync(200));
 		expect(starts).toHaveLength(3);
+	} finally {
+		hook.unmount();
+		visibility.mockRestore();
+	}
+});
+
+it("reads a still page about once a second, and at once when shown again or after the person's input (#1207)", async () => {
+	vi.useFakeTimers();
+	const f = fixture();
+	const starts: number[] = [];
+	f.client.frame.mockImplementation(async (selected) => {
+		starts.push(Date.now());
+		await new Promise((resolve) => setTimeout(resolve, 65));
+		return {
+			page: selected,
+			mimeType: "image/jpeg",
+			base64: "aW1hZ2U=",
+			viewport: { width: 400, height: 600, pixel_ratio: 1 },
+		};
+	});
+	const visibility = vi.spyOn(document, "visibilityState", "get");
+	visibility.mockReturnValue("visible");
+	const hook = renderHook(useProBrowserPane, { initialProps: f.props() });
+	const gaps = () => starts.slice(1).map((start, at) => start - starts[at]);
+	try {
+		// The first frame and three repeats at full rate, then a pause.
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		for (let step = 0; step < 4; step++)
+			await act(async () => vi.advanceTimersByTimeAsync(100));
+		expect(starts).toHaveLength(4);
+		await act(async () => vi.advanceTimersByTimeAsync(1100));
+		expect(starts).toHaveLength(5);
+		expect(gaps()[3]).toBeGreaterThanOrEqual(1000);
+		await act(async () => vi.advanceTimersByTimeAsync(2100));
+		expect(gaps().slice(4).every((gap) => gap >= 1000)).toBe(true);
+		// Hidden and shown again during a pause: the read goes at once.
+		const shown = starts.length;
+		await act(async () => vi.advanceTimersByTimeAsync(300));
+		expect(starts).toHaveLength(shown);
+		visibility.mockReturnValue("hidden");
+		fireEvent(document, new Event("visibilitychange"));
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		visibility.mockReturnValue("visible");
+		fireEvent(document, new Event("visibilitychange"));
+		await act(async () => vi.advanceTimersByTimeAsync(20));
+		expect(starts).toHaveLength(shown + 1);
+		// Unmounted during a pause: nothing reads again.
+		await act(async () => vi.advanceTimersByTimeAsync(300));
+		const read = starts.length;
+		hook.unmount();
+		await act(async () => vi.advanceTimersByTimeAsync(3000));
+		expect(starts).toHaveLength(read);
 	} finally {
 		hook.unmount();
 		visibility.mockRestore();

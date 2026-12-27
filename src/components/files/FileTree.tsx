@@ -20,7 +20,9 @@ import {
   type DirEntry,
   uploadSshFilesToDirectory,
 } from "@/lib/ipc";
-import { useFileTreeState, findFileHost, discardDeletedFileDrafts } from "@/components/files/useFilesPaneState";
+import { fileDraftKey } from "@/lib/files/fileTarget";
+import { removeFileDraftsUnder } from "@/lib/ipc/fileDrafts";
+import { useFileTreeState, findFileHost } from "@/components/files/useFilesPaneState";
 import { useDirectoryListing } from "@/components/files/useDirectoryListing";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -43,6 +45,7 @@ import { shareFileAtPointer } from "@/lib/platform/share";
 import { encodeDureDragPayload } from "@/lib/platform/productDragPayload";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { fileTreeContextActions } from "@/lib/files/fileTreeContextActions";
+import { revealLabel } from "@/lib/files/revealLabel";
 import {
   buildFileTreeSearchCommand,
   FILE_TREE_SEARCH_LIMIT,
@@ -267,9 +270,9 @@ function TreeNode({
                 {t("common.openInNewWindow")}
               </ContextMenuItem>
             )}
-            {contextActions.includes("reveal-in-finder") && (
+            {contextActions.includes("reveal") && (
               <ContextMenuItem onClick={() => void revealItemInDir(entry.path)}>
-                {t("sidebar.fileTree.revealInFinder")}
+                {revealLabel()}
               </ContextMenuItem>
             )}
             {contextActions.includes("share") && (
@@ -428,7 +431,8 @@ export function FileTree({
         ) {
           setFileTreeSelected(expansionKey, "");
         }
-        discardDeletedFileDrafts({ hostId: hostId ?? "", path: entry.path, isDirectory: entry.isDir });
+        void removeFileDraftsUnder(fileDraftKey({ source: "ssh", hostId, path: entry.path })).catch((error: unknown) =>
+          console.warn("[files] unsaved copies of a deleted entry stayed", error));
         setRefreshRevision((revision) => revision + 1);
         showToast(t("sidebar.fileTree.deleteRemote.success", { name: entry.name }));
       } catch (deleteError) {
@@ -664,7 +668,7 @@ export function FileTree({
               </div>
             )}
             {visibleSearchState?.error && (
-              <SshFailure error={visibleSearchState.error} className="px-2 py-2">
+              <SshFailure error={visibleSearchState.error} hostId={hostId} className="px-2 py-2">
                 <ErrorText className="px-2 py-2 break-all">
                   {visibleSearchState.error}
                 </ErrorText>
@@ -715,7 +719,7 @@ export function FileTree({
               </div>
             )}
             {error && (
-              <SshFailure error={error} onRetry={reload} className="px-2 py-2">
+              <SshFailure error={error} hostId={hostId} onRetry={reload} className="px-2 py-2">
                 <ErrorText className="px-2 py-2 break-all">{error}</ErrorText>
               </SshFailure>
             )}

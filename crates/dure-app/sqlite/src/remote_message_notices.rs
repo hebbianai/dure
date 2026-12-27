@@ -1,23 +1,134 @@
-//! Who a message from an agent on another backend is from, while it waits in
-//! a Chat's queue (#1799). A link queues the message as the agent's input,
-//! framed in this backend's words, and records its sender here; a turn that
-//! takes the input records it as Dure's notice, from this row, and the row
-//! goes once the input leaves the queue, taken or withdrawn
-//! ([`crate::agent_queue`]). Only clients read the sender: the agent's input
-//! is the framed message.
+//! Dure's notice a queued input is, while it waits in a Chat's queue: who a
+//! message from an agent on another backend is from (#1799), or the move to
+//! another account a switch's continuation is (#2790). A turn that takes the
+//! input records it as Dure's notice, from this row, and the row goes once
+//! the input leaves the queue, taken or withdrawn ([`crate::agent_queue`]).
+//! Only clients read the notice: the agent's input is the queued text.
+//!
+//! A remote message's row is its sender, as an older backend reads it; a
+//! row of any later kind is the whole notice, with its summary. A notice of
+//! a kind this version doesn't know reads as one by its summary, and is
+//! never written back.
 
 use std::collections::BTreeMap;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeSenderV1, AgentNoticeV1,
-    DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeSenderV1,
+    AgentNoticeV1, AgentTimelineItemBodyV1, AgentTimelineRowV1, DomainStoreErrorV1,
 };
 use sqlx::{Row, SqliteConnection};
 
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
-/// One row per queued input a link gave a Chat, which goes when the input
-/// leaves the queue.
+pub(crate) fn unconfirmed_fallback_sql() -> String {
+    let confirmed = crate::agent_queue::not_unconfirmed_fallback_sql(3);
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM agent_queued_turns AS queued \
+        WHERE queued.interaction_session_id = ?1 AND queued.client_message_id = ?2 \
+          AND NOT ({confirmed}))"
+    )
+}
+
+pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
+    EXISTS(SELECT 1 FROM agent_turn_effects \
+      WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed' \
+        AND COALESCE(json_extract(provider_receipt_json, '$.errorCode'), '') <> ?3) \
+    AND EXISTS(SELECT 1 FROM agent_queued_turns \
+      WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
+
+// Keep the page range on the outside of the join, with one effect key per row.
+pub(crate) const CLOUD_REFUSALS: &str = "SELECT r.client_message_id FROM agent_timeline_rows r \
+             CROSS JOIN agent_turn_effects e USING (interaction_session_id, client_message_id) \
+             WHERE r.interaction_session_id = ?1 AND r.timeline_epoch = ?2 AND r.sequence BETWEEN ?3 AND ?4 \
+               AND e.state = 'failed' AND json_extract(e.provider_receipt_json, '$.errorCode') = 'cloud_thread_busy'";
+
+/// Keep the failed attempt in the journal, but show its queued replacement
+/// once. Preserve every cursor: a history page may end before the fallback's
+/// own state row, and old clients already ignore unrecognized evidence.
+pub(crate) async fn project_replaced_steers(
+    connection: &mut SqliteConnection,
+    binding: &dure_app::AgentInteractionBindingV1,
+    mut rows: Vec<AgentTimelineRowV1>,
+) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    // A provisional cloud start is visible until refusal. Preserve its
+    // cursors but show just the replacement, as for a refused steer.
+    let mut busy = std::collections::BTreeSet::new();
+    if binding.provider_id.as_str() == "codex"
+        && let (Some(first), Some(last)) = (rows.first(), rows.last())
+    {
+        let ids = sqlx::query_scalar::<_, String>(CLOUD_REFUSALS)
+            .bind(session.as_str())
+            .bind(binding.timeline_epoch.as_str())
+            .bind(first.cursor.sequence)
+            .bind(last.cursor.sequence)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_cloud_refusals", error))?;
+        busy.extend(ids);
+    }
+    for row in &mut rows {
+        // Released clients also deduplicate notices against queue state rows.
+        // Preserve the cursor, but do not let an old erroneous copy hide the
+        // original unconfirmed notice or appear as input still waiting to send.
+        if matches!(&row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
+            && let Some(id) = &row.item.client_message_id
+            && dure_app::refused_steer_original_id(id.as_str()).is_some()
+            && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(unconfirmed_fallback_sql()))
+                .bind(session.as_str())
+                .bind(id.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("read_unconfirmed_fallback", error))?
+        {
+            row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "dure.delivery".into(),
+                kind: "unconfirmed".into(),
+                value: serde_json::json!({"queuedClientMessageId": id.as_str()}),
+            };
+            continue;
+        }
+        let Some(id) = &row.item.client_message_id else {
+            continue;
+        };
+        let replaced = match &row.item.body {
+            AgentTimelineItemBodyV1::Lifecycle {
+                state:
+                    dure_app::AgentTimelineLifecycleStateV1::TurnStarted
+                    | dure_app::AgentTimelineLifecycleStateV1::TurnCanceled,
+                ..
+            }
+            | AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::User,
+                ..
+            } => busy.contains(id.as_str()),
+            AgentTimelineItemBodyV1::Notice { notice, .. } if notice.kind.given_again() => {
+                sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
+                    .bind(session.as_str())
+                    .bind(id.as_str())
+                    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|error| map_sqlx("read_remote_message_fallback", error))?
+            }
+            _ => false,
+        };
+        if replaced {
+            row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "dure.delivery".into(),
+                kind: "refused_steer".into(),
+                value: serde_json::json!({
+                    "queuedClientMessageId": dure_app::refused_steer_queue_id(id.as_str())
+                }),
+            };
+        }
+    }
+    Ok(rows)
+}
+
+/// One row per queued input that is Dure's notice, which goes when the
+/// input leaves the queue.
 pub(crate) const CREATE_ALL: [&str; 1] = [r#"
 CREATE TABLE IF NOT EXISTS remote_message_notices (
     interaction_session_id TEXT NOT NULL
@@ -28,16 +139,19 @@ CREATE TABLE IF NOT EXISTS remote_message_notices (
 )
 "#];
 
-/// Records who the queued input `input` is from.
+/// Records the notice the queued input `input` is.
 pub(crate) async fn put_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
     input: &AgentClientMessageIdV1,
-    from: &AgentNoticeSenderV1,
+    notice: &AgentNoticeV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    from.validate()?;
-    let record = serde_json::to_string(from)
-        .map_err(|error| serialization("remote message notice", error))?;
+    notice.validate_written()?;
+    let record = match (notice.kind, &notice.sender) {
+        (AgentNoticeKindV1::RemoteMessage, Some(sender)) => serde_json::to_string(sender),
+        _ => serde_json::to_string(notice),
+    }
+    .map_err(|error| serialization("waiting notice", error))?;
     sqlx::query(
         "INSERT INTO remote_message_notices (interaction_session_id, client_message_id, \
          record_json) VALUES (?1, ?2, ?3) ON CONFLICT(interaction_session_id, \
@@ -118,8 +232,15 @@ pub(crate) async fn drop_on(
     Ok(())
 }
 
-fn notice(source: &str) -> Result<AgentNoticeV1, DomainStoreErrorV1> {
-    let from: AgentNoticeSenderV1 = serde_json::from_str(source)
-        .map_err(|error| serialization("remote message notice", error))?;
+/// The notice a row holds, as [`put_on`] writes it or as a sender.
+pub(crate) fn notice(source: &str) -> Result<AgentNoticeV1, DomainStoreErrorV1> {
+    let record: serde_json::Value =
+        serde_json::from_str(source).map_err(|error| serialization("waiting notice", error))?;
+    if record.get("kind").is_some() {
+        return serde_json::from_value(record)
+            .map_err(|error| serialization("waiting notice", error));
+    }
+    let from: AgentNoticeSenderV1 =
+        serde_json::from_value(record).map_err(|error| serialization("waiting notice", error))?;
     Ok(AgentNoticeV1::remote_message(from))
 }

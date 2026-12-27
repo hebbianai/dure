@@ -143,6 +143,8 @@ async fn admit_switch(
         workspace_move: None,
         requested_at_ms: 310,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     store.admit_agent_runtime_transition(&plan).await.unwrap();
     plan
@@ -150,6 +152,16 @@ async fn admit_switch(
 
 async fn switch(store: &SqliteDomainStore, record: &AgentRecoveryRecordV1, attempt_id: &str) {
     let plan = admit_switch(store, record, attempt_id).await;
+    replace(store, record, plan).await;
+}
+
+/// Drives the admitted `plan` that replaces the record's source runtime to
+/// its commit, as its effects would.
+async fn replace(
+    store: &SqliteDomainStore,
+    record: &AgentRecoveryRecordV1,
+    plan: AgentRuntimeTransitionIntentV1,
+) {
     let operation_id = plan.operation_id.clone();
     store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -172,6 +184,7 @@ async fn switch(store: &SqliteDomainStore, record: &AgentRecoveryRecordV1, attem
             target_execution_profile: plan.target_execution_profile.clone(),
             provider_conversation_ref: record.source.provider_conversation_ref.clone(),
             replaced_at_ms: 330,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -904,10 +917,11 @@ mod native {
     use super::*;
     use dure_app::{
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
-        AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
-        AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
-        AgentRuntimeCloseRecordV1, AgentRuntimeCloseStore, AgentSignedOutSwitchV1,
-        AgentTurnFailureReasonV1, OperationIdV1, WorkflowPromptDeliveryEvidenceV1,
+        AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+        AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRuntimeCloseAdvanceRequestV1,
+        AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1, AgentRuntimeCloseRecordV1,
+        AgentRuntimeCloseStore, AgentSignedOutSwitchV1, AgentTurnFailureReasonV1, OperationIdV1,
+        WorkflowPromptDeliveryEvidenceV1,
     };
 
     fn agent() -> AgentIdV1 {
@@ -1024,6 +1038,13 @@ mod native {
         store: &SqliteDomainStore,
         native: &AgentNativeTurnFailureV1,
     ) -> Option<AgentNativeRecoveryRecordV1> {
+        prepare_observed(store, native.into()).await
+    }
+
+    async fn prepare_observed(
+        store: &SqliteDomainStore,
+        native: AgentNativeFailureObservationV1<'_>,
+    ) -> Option<AgentNativeRecoveryRecordV1> {
         match store
             .prepare_agent_recovery(&agent(), 300, Some(native))
             .await
@@ -1062,6 +1083,8 @@ mod native {
                 workspace_move: None,
                 requested_at_ms: 250,
                 pending_scheduled_prompts: None,
+                continues_turn_stopped_by: None,
+                target_provider_id: None,
             })
             .await
             .unwrap();
@@ -1074,6 +1097,94 @@ mod native {
         .fetch_one(&store.pool)
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_recovery_avoids_a_parent_sessions_login_even_under_an_alias() {
+        use crate::agent_spawn_tests::{planned, spawn_draft};
+        use dure_app::{AgentSpawnJournalStore, AgentSpawnParentV1, AgentSpawnWorktreePolicyV1};
+
+        let root = TempDir::new().unwrap();
+        let mode = AgentInteractionProfileV1::NativeCli;
+        let store = native_store(&root.path().join("parent.sqlite"), mode, policy()).await;
+        let parent = AgentIdV1::new("lead").unwrap();
+        let accounts = policy().accounts;
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: parent.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: policy().provider_id,
+                display_name: "Lead".into(),
+                created_at_ms: 3,
+                updated_at_ms: 3,
+            })
+            .await
+            .unwrap();
+        let profile = dure_app::AgentExecutionProfileV1::CredentialReference {
+            reference_id: "alias".into(),
+            credential_generation: Some(accounts[1].profile.credential_generation.clone()),
+        };
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                agent_id: parent.clone(),
+                execution_profile: profile,
+                ..selection(mode)
+            })
+            .await
+            .unwrap();
+        let mut binding = authority();
+        binding.binding.agent_id = parent;
+        binding.binding.credential_reference_id = Some("alias".into());
+        binding.binding.session_id = "lead-session".into();
+        store
+            .upsert_agent_checkpoint_binding_authority(&binding)
+            .await
+            .unwrap();
+        let mut draft = spawn_draft(
+            "child",
+            "child",
+            false,
+            agent().as_str(),
+            AgentSpawnWorktreePolicyV1::ProjectRoot,
+        );
+        draft.request.provider_id = policy().provider_id;
+        draft.request.parent = Some(AgentSpawnParentV1 {
+            session_id: binding.binding.session_id,
+            workspace_id: binding.runtime_workspace_id,
+        });
+        let plan = dure_app::create_agent_spawn_plan_v1(draft).unwrap();
+        store
+            .append_agent_spawn_event(&planned(&plan))
+            .await
+            .unwrap();
+
+        let native = failure(AgentTurnFailureReasonV1::UsageLimit, "attention");
+        let record = prepare_native(&store, &native).await.unwrap();
+        assert_eq!(record.target, Some(accounts[2].clone()));
+        // A known opening still beats an unknown one. Once both have fresh
+        // readings, even a busier login can keep the lead separate.
+        for (index, used, expected) in [(1, 5.0, 1), (2, 80.0, 2), (2, 100.0, 1)] {
+            let now = 400 + used as i64;
+            store
+                .observe_provider_recovery_usage(&ProviderRecoveryUsageV1 {
+                    profile: accounts[index].profile.clone(),
+                    used_percent: Some(used),
+                    observed_at_ms: now,
+                })
+                .await
+                .unwrap();
+            let attempt = store
+                .reselect_agent_recovery_target(
+                    &record.attempt_id,
+                    &AgentRecoverySetAsideV1::default(),
+                    None,
+                    now,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(attempt.target(), Some(&accounts[expected]));
+        }
     }
 
     #[tokio::test]
@@ -1261,6 +1372,36 @@ mod native {
                 _ => None,
             },
         }]
+    }
+
+    /// An Agent at its first sign-in has no conversation to move, so nothing
+    /// promises a move beside the person's wait (#4102).
+    #[tokio::test]
+    async fn a_native_agent_without_a_conversation_is_promised_no_move() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("switches.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        for (generation, conversation) in [(2, None), (3, Some("conversation-1"))] {
+            store
+                .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                    binding: SessionBindingRecordV1 {
+                        binding_generation: generation,
+                        provider_conversation_id: conversation.map(str::to_owned),
+                        ..authority().binding
+                    },
+                    terminal_epoch: format!("terminal-epoch-{generation}"),
+                    updated_at_ms: 100 + generation,
+                    ..authority()
+                })
+                .await
+                .unwrap();
+            let promised = store.agent_signed_out_switches(300).await.unwrap();
+            assert_eq!(promised.len(), usize::from(conversation.is_some()));
+        }
     }
 
     /// The sign-out list promises a move before any attempt exists, names the
@@ -1782,7 +1923,7 @@ mod native {
             policy(),
         )
         .await;
-        let idle = || store.agent_runtime_native_candidates(None);
+        let idle = || store.agent_runtime_idle_candidates(None);
         assert_eq!(idle().await.unwrap(), vec![agent()]);
         let source = selection(AgentInteractionProfileV1::NativeCli);
         let close = admit_close(&store, &source, "close").await;
@@ -1965,12 +2106,42 @@ mod native {
             assert_eq!(again.stopped, Some(AgentRecoveryStopV1::Exhausted));
         }
 
-        // A turn that completed since ends the chain: the next limit waits.
+        // Nor is a turn the conversation finished before the wait ended.
+        let earlier = prepare_observed(
+            &store,
+            AgentNativeFailureObservationV1 {
+                failure: &reset_failure("attention-6", 400_000),
+                last_turn_finished_at_ms: Some(resume_at_ms),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(earlier.stopped, Some(AgentRecoveryStopV1::Exhausted));
+
+        // One it finished since ends the chain, though the Host, with a cron
+        // job still scheduled, counted none: the next limit waits.
+        let after_finished = prepare_observed(
+            &store,
+            AgentNativeFailureObservationV1 {
+                failure: &reset_failure("attention-7", 400_000),
+                last_turn_finished_at_ms: Some(resume_at_ms + 1),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_finished.stopped, None);
+        assert!(after_finished.resume_at_ms.is_some_and(|at| at > 400_000));
+        store
+            .stop_agent_recovery(&after_finished.attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+
+        // So does a turn the Host counted.
         let later = prepare_native(
             &store,
             &AgentNativeTurnFailureV1 {
                 turn_completed_count: Some(4),
-                ..reset_failure("attention-6", 400_000)
+                ..reset_failure("attention-8", 400_000)
             },
         )
         .await
@@ -2072,6 +2243,7 @@ mod native {
                     &unusable([profile.clone()]),
                     Some("agent_recovery_target_signed_out"),
                     300,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -2091,28 +2263,38 @@ mod native {
         );
         deliver(&store, &record.attempt_id).await;
         // Still limited after the wait: the next limit stops for a person.
-        let again = prepare_native(&store, &reset_failure("attention-4", 400_000))
-            .await
-            .unwrap();
-        let mut again_attempt = AgentRecoveryAttemptV1::Native(Box::new(again.clone()));
-        for profile in [&profiles[1].profile, &profiles[2].profile] {
-            again_attempt = store
-                .reselect_agent_recovery_target(
-                    &again.attempt_id,
-                    &unusable([profile.clone()]),
-                    Some("agent_recovery_target_signed_out"),
-                    300,
-                )
+        // Once the conversation finished a turn since, it waits (#3611).
+        for (attention, last_turn_finished_at_ms, waits) in [
+            ("attention-4", None, false),
+            ("attention-5", Some(resume_at_ms + 1), true),
+        ] {
+            let again = prepare_native(&store, &reset_failure(attention, 400_000))
                 .await
                 .unwrap();
+            assert!(again.target.is_some());
+            let mut again_attempt = AgentRecoveryAttemptV1::Native(Box::new(again.clone()));
+            for profile in [&profiles[1].profile, &profiles[2].profile] {
+                again_attempt = store
+                    .reselect_agent_recovery_target(
+                        &again.attempt_id,
+                        &unusable([profile.clone()]),
+                        Some("agent_recovery_target_signed_out"),
+                        300,
+                        last_turn_finished_at_ms,
+                    )
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(again_attempt.resume_at_ms().is_some(), waits);
+            assert_eq!(
+                again_attempt.stopped(),
+                (!waits)
+                    .then(|| AgentRecoveryStopV1::Failed {
+                        code: "agent_recovery_target_signed_out".into()
+                    })
+                    .as_ref()
+            );
         }
-        assert_eq!(again_attempt.resume_at_ms(), None);
-        assert_eq!(
-            again_attempt.stopped(),
-            Some(&AgentRecoveryStopV1::Failed {
-                code: "agent_recovery_target_signed_out".into()
-            })
-        );
     }
 
     /// The list names two other accounts, and neither an expired sign-in nor
@@ -2176,6 +2358,7 @@ mod native {
                 &AgentRecoverySetAsideV1::default(),
                 None,
                 300,
+                None,
             )
             .await
             .unwrap();
@@ -2188,8 +2371,7 @@ mod native {
 
     /// A login of Claude's, whose account folders the shared fixture's provider
     /// cannot name. `work` is another ID of account A's login.
-    /// `policy` for agy, whose conversation stays on the account it started
-    /// on and whose quotas are per group of models (#1925).
+    /// `policy` for agy, whose quotas are per group of models (#1925).
     fn antigravity_policy(policy: ProviderRecoveryPolicyPutV1) -> ProviderRecoveryPolicyPutV1 {
         let provider_id = ProviderIdV1::new("antigravity").unwrap();
         ProviderRecoveryPolicyPutV1 {
@@ -2241,11 +2423,11 @@ mod native {
         store
     }
 
-    /// An agy limit never gives the conversation another account, which it
-    /// cannot move to: it waits for the reset on its own account, and the
+    /// An agy limit never picks another account by itself, since no reading
+    /// ranks its accounts: it waits for the reset on its own account, and the
     /// sign-out list promises no move either.
     #[tokio::test]
-    async fn a_conversation_that_stays_on_its_account_waits_for_the_reset_there() {
+    async fn a_provider_without_an_account_pool_waits_for_the_reset_on_its_account() {
         let root = TempDir::new().unwrap();
         let store = antigravity_store(
             &root.path().join("agy-wait.sqlite"),
@@ -2271,6 +2453,7 @@ mod native {
                 &AgentRecoverySetAsideV1::default(),
                 None,
                 300,
+                None,
             )
             .await
             .unwrap();
@@ -2510,6 +2693,7 @@ mod native {
                 &unusable([claude_login("credential.account-b")]),
                 None,
                 300,
+                None,
             )
             .await
             .unwrap();
@@ -2852,7 +3036,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .await
         .unwrap();
     let reordered = store
-        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300)
+        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300, None)
         .await
         .unwrap();
     assert!(reordered.unusable_targets().is_empty());
@@ -2869,6 +3053,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
             &unusable([profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
+            None,
         )
         .await
         .unwrap();
@@ -2899,6 +3084,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
             &unusable([profiles[1].profile.clone()]),
             Some("agent_runtime_repair_required"),
             320,
+            None,
         )
         .await
         .unwrap();
@@ -2911,7 +3097,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     );
     assert_eq!(
         reopened
-            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330)
+            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330, None)
             .await
             .unwrap(),
         stopped,
@@ -2931,6 +3117,7 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             None,
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3094,6 +3281,233 @@ async fn a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice
     assert_eq!(again.stopped, Some(AgentRecoveryStopV1::Exhausted));
 }
 
+/// A Chat's pick of `effort`, committed in place on the runtime the
+/// record's wait holds (#2718).
+async fn pick_in_place(
+    store: &SqliteDomainStore,
+    record: &AgentRecoveryRecordV1,
+    key: &str,
+    effort: &str,
+    at_ms: i64,
+) {
+    let (operation_id, idempotency_key) = agent_runtime_transition_identity(key).unwrap();
+    let source = store
+        .agent_runtime_selection(&record.source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let binding = store
+        .agent_interaction_for_agent(&record.source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let pick = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id,
+        idempotency_key,
+        source,
+        provider_conversation_ref: AgentProviderConversationPlanV1::from_option(
+            binding.provider_conversation_ref.clone(),
+        )
+        .unwrap(),
+        source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+        source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+        target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        target_execution_profile: record.source.execution_profile.clone(),
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.4").unwrap()),
+            effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
+            permission_mode: None,
+        }),
+        workspace_move: None,
+        requested_at_ms: at_ms,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    let committed = store
+        .commit_agent_runtime_transition_in_place(&pick)
+        .await
+        .unwrap();
+    assert!(committed.is_committed_in_place());
+}
+
+/// Picks a Chat took from its next turn while it waited for its reset leave
+/// the wait to go on at the reset, on the runtime that took them (#2718),
+/// and the stored attempt as it was. A restart on the same account among
+/// them, as Auto asks for, still ends the wait, as any replacement did.
+#[tokio::test]
+async fn picks_taken_in_place_keep_the_wait_and_a_restart_among_them_still_ends_it() {
+    for replaced in [false, true] {
+        let root = TempDir::new().unwrap();
+        let input = start_turn().client_message_id;
+        let store = initialized_with(
+            &root.path().join("pick.sqlite"),
+            continue_policy(),
+            vec![
+                reset_evidence(1, input.as_str(), 10_000),
+                limit_failure(2, input.as_str()),
+            ],
+        )
+        .await;
+        let record = prepare(&store).await;
+        assert_eq!(
+            (record.target.as_ref(), record.stopped.as_ref()),
+            (None, None)
+        );
+        let resume_at_ms = record.resume_at_ms.unwrap();
+        pick_in_place(&store, &record, "pick-high", "high", 301).await;
+        pick_in_place(&store, &record, "pick-low", "low", 302).await;
+        if replaced {
+            // Auto can't be taken from the next turn: the runtime restarts,
+            // on the same account, and then takes one more pick in place.
+            let (operation_id, idempotency_key) =
+                agent_runtime_transition_identity("a-person-picks-auto").unwrap();
+            let source = store
+                .agent_runtime_selection(&record.source.agent_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let restart = AgentRuntimeTransitionIntentV1 {
+                schema_version: 1,
+                operation_id,
+                idempotency_key,
+                source,
+                source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                    binding: record.source.clone(),
+                },
+                source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+                provider_conversation_ref: AgentProviderConversationPlanV1::from_option(
+                    record.source.provider_conversation_ref.clone(),
+                )
+                .unwrap(),
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                target_execution_profile: record.source.execution_profile.clone(),
+                target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                    model: None,
+                    effort: None,
+                    permission_mode: None,
+                }),
+                workspace_move: None,
+                requested_at_ms: 310,
+                pending_scheduled_prompts: None,
+                continues_turn_stopped_by: None,
+                target_provider_id: None,
+            };
+            store
+                .admit_agent_runtime_transition(&restart)
+                .await
+                .unwrap();
+            replace(&store, &record, restart).await;
+            pick_in_place(&store, &record, "pick-after-restart", "high", 360).await;
+        }
+
+        let sent = store
+            .prepare_agent_recovery_turn(&record.attempt_id, resume_at_ms)
+            .await
+            .unwrap();
+        let stored = store
+            .agent_recovery(&record.attempt_id)
+            .await
+            .unwrap()
+            .and_then(AgentRecoveryAttemptV1::into_conversation)
+            .unwrap();
+        assert_eq!(stored.source_selection_revision, 1, "replaced: {replaced}");
+        if replaced {
+            assert_eq!(
+                store
+                    .agent_interaction_for_agent(&record.source.agent_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .execution_profile,
+                record.source.execution_profile,
+                "the same account, so only the restart ends the wait"
+            );
+            assert!(sent.is_none());
+            assert_eq!(stored.stopped, Some(AgentRecoveryStopV1::Superseded));
+            continue;
+        }
+        let sent = sent.expect("the wait goes on at the reset");
+        assert_eq!(sent.intent.input, start_turn().input);
+        assert_eq!(
+            sent.intent.runtime,
+            runtime(1),
+            "on the runtime that took the picks"
+        );
+        assert_eq!(stored.stopped, None);
+    }
+}
+
+#[tokio::test]
+async fn a_turn_claude_ran_on_its_own_that_the_limit_refused_is_told_to_continue() {
+    // A prompt's turn fails at the limit and its attempt waits for the
+    // reset. Before then, Claude's own turn, reading what its background
+    // work returned, is refused too, with nothing of its own to send again
+    // (#2790).
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("own-turn.sqlite");
+    let input = start_turn().client_message_id;
+    let store = initialized_with(
+        &path,
+        continue_policy(),
+        vec![
+            reset_evidence(1, input.as_str(), 10_000),
+            limit_failure(2, input.as_str()),
+        ],
+    )
+    .await;
+    let prompts = prepare(&store).await;
+    let own = "provider-turn-result-1";
+    store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![reset_evidence(3, own, 20_000), limit_failure(4, own)],
+        ))
+        .await
+        .unwrap();
+
+    // The prompt's attempt is resumed, but its turn is not sent: its failure
+    // is no longer where the conversation stopped, so the control plane
+    // stops it as superseded.
+    assert_eq!(prepare(&store).await, prompts);
+    assert!(
+        store
+            .prepare_agent_recovery_turn(&prompts.attempt_id, prompts.resume_at_ms.unwrap())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .stop_agent_recovery(&prompts.attempt_id, &AgentRecoveryStopV1::Superseded)
+        .await
+        .unwrap();
+    // The newer stop is where the conversation stopped: it continues from
+    // there, after its own reset.
+    let continued = prepare(&store).await;
+    assert_ne!(continued.attempt_id, prompts.attempt_id);
+    assert_eq!(
+        continued.input,
+        "Your previous turn stopped at a usage limit. Continue where you left off."
+    );
+    assert!(!continued.is_goal_continuation);
+    assert_eq!(continued.target, None);
+    assert_eq!(continued.stopped, None);
+    let resume_at_ms = continued.resume_at_ms.unwrap();
+    assert!((80_000..=200_000).contains(&resume_at_ms), "{resume_at_ms}");
+    let sent = store
+        .prepare_agent_recovery_turn(&continued.attempt_id, resume_at_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, continued.input);
+    assert_eq!(
+        sent.intent.runtime,
+        runtime(1),
+        "the same account continues"
+    );
+}
+
 #[tokio::test]
 async fn a_limit_without_a_reported_reset_or_the_switch_off_stops_as_exhausted() {
     for (policy, with_reset) in [
@@ -3149,6 +3563,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_recovery_target_signed_out"),
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3209,6 +3624,7 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
             Some("agent_runtime_repair_required"),
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3241,6 +3657,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
             },
             None,
             300,
+            None,
         )
         .await
         .unwrap();
@@ -3252,6 +3669,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
             &unusable([profiles[2].profile.clone()]),
             None,
             300,
+            None,
         )
         .await
         .unwrap();

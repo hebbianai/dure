@@ -2,14 +2,12 @@
 // target selection.
 
 mod agent_state_report;
-#[cfg(feature = "terminal-state-stream")]
 mod brief_resubmit;
 mod broker;
 mod connection_accept;
 mod connection_end;
 mod connection_shutdown;
 mod discovery_root_lifetime;
-#[cfg(feature = "terminal-state-stream")]
 mod held_fresh_prompt;
 mod host;
 mod host_resource_budget;
@@ -25,7 +23,7 @@ mod managed_create_reconcile;
 mod managed_provider_launch_gate;
 mod managed_rehost;
 mod managed_starting_generation;
-mod managed_conversation_continuation;
+mod managed_conversation_writer;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
@@ -44,9 +42,7 @@ mod runtime_identity;
 mod server;
 mod subscriber_delivery;
 mod subscriber_queue;
-#[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
-#[cfg(feature = "terminal-state-stream")]
 mod viewport_projection_cutover;
 
 use connection_accept::{accept_loop, configure_accept_listener};
@@ -66,8 +62,9 @@ use hmux_client::recovery_journal::{
 };
 use hmux_client::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, LocalProcessGenerationStatus, LocalSession,
-    LocalSessionCatalog, ProcessDescriptor, SessionSelector, prepare_managed_attach_receipt,
-    probe_local_process_generation, serve_catalog_census, serve_exact_discovery_lookup,
+    LocalSessionCatalog, ProcessDescriptor, SessionSelector, managed_attach_refusal_code,
+    prepare_managed_attach_receipt, probe_local_process_generation, serve_catalog_census,
+    serve_exact_discovery_lookup,
 };
 use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ExitedManifest,
@@ -106,7 +103,6 @@ use hmux_host::local_protocol::{
     UNPRESENTED_CREATION_ABANDON_CAPABILITY, VersionRange, WORKING_DIRECTORY_FRAME_CAPABILITY,
     WORKING_DIRECTORY_PROJECTION_CAPABILITY,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
     AgentPromptCapabilitySelection,
@@ -119,14 +115,12 @@ use hmux_host::provider_epoch::{
     ProviderExitKind, ProviderExitStatus, SessionFailureCapsule, SessionFailurePhase,
     SessionFailureRetryPosture, process_session_cleanup_is_incomplete,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::session_host::DurableTerminalHistory;
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{
     AgentRuntimeObservation, ExecutionLocationObservation, ProviderConversationIdentityObservation,
     TerminalCheckpoint, TerminalReplayError, TerminalReplayLimits, WorkingDirectoryObservation,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::{TerminalPresentationDegradation, WheelPtySink};
 use hmux_runtime_contract::{
     HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV, HMUX_HOST_INSTANCE_ID_ENV, HMUX_RUNNER_INSTANCE_ENV,
@@ -139,12 +133,12 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedCreateBrokerResponse,
+    ManagedAttachBrokerResponse, ManagedCreateBrokerResponse,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
     ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostBrokerResponse,
-    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
+    ManagedStopBrokerResponse, ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneResurrectionRecipe,
     TERMINAL_INPUT_INTENT_CAPABILITY, TerminalEnvironment,
     interactive_terminal_environment_policy, launching_client_session_env_keys, read_json_frame,
@@ -154,12 +148,11 @@ use hmux_runtime_contract::{
     terminal_capability_permitted_for_agent_prompt, write_managed_attach_response,
     write_managed_create_response, write_managed_rehost_response, write_managed_stop_response,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::{
     TERMINAL_STATE_BASE_PROTOCOL_MINOR, TERMINAL_STATE_BINARY_CAPABILITY,
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, selected_terminal_base_protocol_minor,
     terminal_capability_request_is_consistent,
-    terminal_default_colors_permitted, terminal_viewport_multipart_permitted,
+    terminal_viewport_multipart_permitted,
     terminal_viewport_wheel_permitted,
 };
 use host::{
@@ -170,12 +163,15 @@ use host::{
 use host_resource_budget::{
     ConnectionClass, ConnectionPermit, ConnectionRejection, HostResourceBudget, HostResourceLimits,
 };
-use idle_retirement::{IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement};
+use idle_retirement::{
+    IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement_with_fresh_recheck,
+};
 use managed_authorization::ManagedAuthorizationGrants;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use presentation_checkpoint_writer::{
-    CheckpointFailureCode, CheckpointSinkError, CheckpointVersion, FinalFlushOutcome,
-    PresentationCheckpointWriter, PresentationSnapshotSource, RootRetired, SessionCheckpointSink,
+    CheckpointSinkError, CheckpointVersion, FinalFlushOutcome,
+    PresentationCheckpointWriter, PresentationSnapshotSource, SessionCheckpointSink,
+    SkipFinalCheckpoint,
 };
 use process_session::OwnedProcessSession;
 use pty_input::{InputAdmission, PtyInput, apply_pty_input};
@@ -198,7 +194,6 @@ use server::{
     provider_exit_status, provider_stop_channel, refuse, resolve_command, run_subscriber_outbound,
     send_body, wait_for_provider, write_error_within,
 };
-#[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -219,7 +214,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(feature = "terminal-state-stream")]
 use subscriber_delivery::StructuredStateBatch;
 #[cfg(test)]
 use subscriber_delivery::accounted_bytes as subscriber_queue_accounted_bytes;
@@ -229,7 +223,6 @@ use subscriber_delivery::{
     SubscriberRegistry,
 };
 use subscriber_queue::BoundedQueue;
-#[cfg(feature = "terminal-state-stream")]
 use terminal_surface::{
     IngressPermissions, StructuredUpstream, TerminalSurfaceActor, TerminalSurfaceMutation,
     ViewportCaptureBudget, ViewportProjectionPublication, ViewportRetirement,
@@ -266,21 +259,15 @@ const PTY_RESIZE_LIVENESS_FAULT_MARKER_ENV: &str =
     "HMUX_RUNTIME_TEST_PTY_RESIZE_LIVENESS_FAULT_MARKER";
 #[cfg(debug_assertions)]
 const TERMINAL_MUTATION_FAULT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_TERMINAL_MUTATION_FAULT_MARKER";
-#[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+#[cfg(debug_assertions)]
 const MAX_PENDING_HISTORY_TRANSFER_BYTES_TEST_ENV: &str =
     "HMUX_RUNTIME_TEST_MAX_PENDING_HISTORY_TRANSFER_BYTES";
 const TEST_GUARDIAN_CUT_PHASE_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_PHASE";
 const TEST_GUARDIAN_CUT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_MARKER";
 const BUILD_INFO_SUBCOMMAND: &str = "hmux-build-info";
 const HOST_BUILD_ID: &str = env!("HMUX_BUILD_ID");
-#[cfg(feature = "terminal-state-stream")]
 const RUNTIME_PRODUCT_PROFILE: &str = "structured-terminal-v1";
-#[cfg(not(feature = "terminal-state-stream"))]
-const RUNTIME_PRODUCT_PROFILE: &str = "runtime-core-v1";
-#[cfg(feature = "terminal-state-stream")]
 const PRODUCT_PROFILE_MARKER_TEXT: &str = "hmux-product-profile=structured-terminal-v1";
-#[cfg(not(feature = "terminal-state-stream"))]
-const PRODUCT_PROFILE_MARKER_TEXT: &str = "hmux-product-profile=runtime-core-v1";
 const BUILD_PROVENANCE_TEXT: &str = concat!(
     "{\"schemaVersion\":1,\"product\":\"hmux\",\"binary\":\"hmux-runtime\",\"buildId\":\"",
     env!("HMUX_BUILD_ID"),
@@ -350,34 +337,21 @@ const HOST_CAPABILITIES: &[&str] = &[
 ];
 
 fn advertised_base_capabilities() -> Vec<String> {
-    #[cfg(feature = "terminal-state-stream")]
     let mut capabilities = HOST_CAPABILITIES
         .iter()
         .map(|value| (*value).to_string())
         .collect::<Vec<_>>();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let capabilities = HOST_CAPABILITIES
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect::<Vec<_>>();
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.push(TERMINAL_STATE_BINARY_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(viewport_projection_cutover::capabilities_when_ready().map(str::to_string));
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.push(
         hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY.to_string(),
     );
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
-    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string());
     capabilities
@@ -401,9 +375,7 @@ fn managed_host_capabilities() -> Vec<String> {
     ]
     .map(str::to_string)
     .to_vec();
-    #[cfg(feature = "terminal-state-stream")]
     let mut capabilities = capabilities;
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
         [
             AGENT_PROMPT_CAPABILITY,
@@ -478,6 +450,24 @@ fn run() -> Result<()> {
             capacity_maintenance::run(Path::new(root))
         }
         [command] if command == BUILD_INFO_SUBCOMMAND => {
+            let capabilities = [
+                hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+                // Only advertise where the gate can queue the full input bound.
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+                hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
+                hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
+                hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
+                MANAGED_CREATE_ADVANCE_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
+                MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
+                hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
+            ];
             serde_json::to_writer(
                 io::stdout(),
                 &serde_json::json!({
@@ -491,18 +481,7 @@ fn run() -> Result<()> {
                         "minimum": "1.0",
                         "maximum": "1.0",
                     },
-                    "capabilities": [
-                        hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
-                        hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_OPERATION_BOUND_CREATE_CAPABILITY,
-                        hmux_runtime_contract::STANDALONE_LOCATED_OPERATION_CREATE_CAPABILITY,
-                        MANAGED_CREATE_ADVANCE_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
-                        MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
-                        hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
-                    ],
+                    "capabilities": capabilities,
                 }),
             )?;
             Ok(())
@@ -760,6 +739,7 @@ fn launch_managed_with_handoff_and_lineage(
         presentation_handoff,
         conversation_identity: request.conversation_identity().cloned(),
         first_run_prompts: request.first_run_prompts().to_vec(),
+        private_input: request.private_input().cloned(),
     };
     // Run the injectable/fallible pre-spawn check while the durable state is
     // still `prepared`: a definite failure here can be retried immediately.
@@ -792,7 +772,12 @@ fn launch_managed_with_handoff_and_lineage(
                 ManagedCreateOutcome::Reused,
                 launched_host_process.as_ref(),
             )?;
-            return Ok(create_intent.complete(&receipt)?);
+            let completed = create_intent.complete(&receipt)?;
+            return Ok(spawned_by_this_broker(
+                completed,
+                &receipt,
+                launched_host_process,
+            ));
         }
         if launch_released && !launch_error.is_uncertain() {
             create_intent.reset_after_definite_pre_ready_failure()?;
@@ -807,7 +792,29 @@ fn launch_managed_with_handoff_and_lineage(
     )?;
     let completed = create_intent.complete(&receipt)?;
     inject_managed_create_fault("after_create_ledger_completed_before_broker_receipt");
-    Ok(completed)
+    Ok(spawned_by_this_broker(
+        completed,
+        &receipt,
+        launched_host_process,
+    ))
+}
+
+/// The receipt this broker answers with: with the Host it spawned, as the OS
+/// named it then, when the ledger kept this broker's own receipt. The ledger
+/// keeps none of it, so a receipt read back from there names no Host, and
+/// one that another broker completed first names none either.
+fn spawned_by_this_broker(
+    completed: ManagedCreateReceipt,
+    built: &ManagedCreateReceipt,
+    host: Option<ProcessDescriptor>,
+) -> ManagedCreateReceipt {
+    match host {
+        Some(host) if completed == *built => completed.with_spawned_host(ProcessProof {
+            process_id: host.process_id,
+            start_marker: host.start_marker,
+        }),
+        _ => completed,
+    }
 }
 
 /// The receipt of a released managed create whose exact Host got Ready, as
@@ -964,6 +971,8 @@ fn reusable_managed_session(
             }
             Err("managed session did not become ready in time".into())
         }
+        // Reconciliation settles an exited generation itself.
+        DiscoveryManifest::Exited(_) if matches!(wait, ManagedReadyWait::Immediate) => Ok(false),
         DiscoveryManifest::Exited(_) => {
             Err("managed provider exited; explicit Resume in Hmux is required".into())
         }
@@ -1088,14 +1097,12 @@ fn managed_attach_broker() -> Result<()> {
 fn prepare_managed_attach(
     request: &hmux_runtime_contract::ManagedAttachRequest,
 ) -> ManagedAttachBrokerResponse {
-    let prepared = (|| -> Result<ManagedAttachReceipt> {
-        let catalog = LocalSessionCatalog::from_environment()?;
-        Ok(prepare_managed_attach_receipt(&catalog, request)?)
-    })();
+    let prepared = LocalSessionCatalog::from_environment()
+        .and_then(|catalog| prepare_managed_attach_receipt(&catalog, request));
     match prepared {
         Ok(receipt) => ManagedAttachBrokerResponse::prepared(receipt),
         Err(error) => ManagedAttachBrokerResponse::refused(
-            "hmux_managed_attach_unavailable",
+            managed_attach_refusal_code(&error),
             error.to_string(),
         ),
     }
@@ -1105,7 +1112,7 @@ fn managed_stop_broker() -> Result<()> {
     let response = match read_managed_stop_request(&mut io::stdin()) {
         Ok(request) => match stop_managed_provider(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_request_invalid",
@@ -1150,7 +1157,7 @@ fn managed_stop_reconcile_broker() -> Result<()> {
     let response = match read_managed_stop_reconcile_request(&mut io::stdin()) {
         Ok(request) => match reconcile_managed_stop(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_reconcile_request_invalid",
@@ -1164,6 +1171,8 @@ fn managed_stop_reconcile_broker() -> Result<()> {
 #[derive(Debug)]
 enum ManagedStopProviderError {
     Refused(String),
+    /// Refused for a reason the broker's caller is told.
+    RefusedFor(ManagedStopRefusalReason, String),
     OutcomeUnknown(String),
     IntentNotFound(String),
     Capacity(String),
@@ -1214,12 +1223,23 @@ fn managed_stop_intent_error(
 impl ManagedStopProviderError {
     /// Refused before the provider was asked to terminate.
     fn changed_nothing(&self) -> bool {
-        matches!(self, Self::Refused(_))
+        matches!(self, Self::Refused(_) | Self::RefusedFor(..))
+    }
+
+    fn response(&self) -> ManagedStopBrokerResponse {
+        ManagedStopBrokerResponse::Refused(ManagedStopFailure {
+            code: self.code().to_string(),
+            message: self.to_string(),
+            reason: match self {
+                Self::RefusedFor(reason, _) => Some(*reason),
+                _ => None,
+            },
+        })
     }
 
     fn code(&self) -> &'static str {
         match self {
-            Self::Refused(_) => "hmux_managed_stop_unavailable",
+            Self::Refused(_) | Self::RefusedFor(..) => "hmux_managed_stop_unavailable",
             Self::OutcomeUnknown(_) => "hmux_managed_stop_outcome_unknown",
             Self::IntentNotFound(_) => "hmux_managed_stop_intent_not_found",
             Self::Capacity(_) => "hmux_managed_stop_capacity_exceeded",
@@ -1231,6 +1251,7 @@ impl std::fmt::Display for ManagedStopProviderError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(message)
+            | Self::RefusedFor(_, message)
             | Self::OutcomeUnknown(message)
             | Self::IntentNotFound(message)
             | Self::Capacity(message) => formatter.write_str(message),
@@ -1285,11 +1306,15 @@ fn resolve_managed_stop_discovery_root(
 fn refuse_managed_stop_intent(
     intent: &mut managed_stop_intent::ManagedStopIntentGuard,
     request: &ManagedStopRequest,
+    reason: Option<ManagedStopRefusalReason>,
     error: impl std::fmt::Display,
 ) -> ManagedStopProviderError {
     let message = error.to_string();
     match intent.refuse(request) {
-        Ok(()) => managed_stop_refused(message),
+        Ok(()) => match reason {
+            Some(reason) => ManagedStopProviderError::RefusedFor(reason, message),
+            None => managed_stop_refused(message),
+        },
         Err(journal_error) => managed_stop_outcome_unknown(format!(
             "{message}; persist managed stop refusal failed: {journal_error}"
         )),
@@ -1338,9 +1363,17 @@ fn stop_managed_provider_at(
     let initial = root
         .find_manifest_by_session(request.workspace_id(), request.session_id())
         .map_err(managed_stop_refused)?;
-    validate_managed_stop_fence(request, &initial.manifest).map_err(managed_stop_refused)?;
+    validate_managed_stop_fence(request, &initial.manifest).map_err(|error| {
+        ManagedStopProviderError::RefusedFor(
+            ManagedStopRefusalReason::GenerationChanged,
+            error.to_string(),
+        )
+    })?;
     if matches!(initial.manifest, DiscoveryManifest::Starting(_)) {
-        return Err(managed_stop_refused("managed session is still starting"));
+        return Err(ManagedStopProviderError::RefusedFor(
+            ManagedStopRefusalReason::StillStarting,
+            "managed session is still starting".to_string(),
+        ));
     }
     let intent =
         managed_stop_intent::acquire(discovery_root, request).map_err(managed_stop_intent_error)?;
@@ -1379,7 +1412,8 @@ fn continue_reserved_managed_stop(
         .map_err(managed_stop_outcome_unknown)?;
     if let Err(error) = validate_managed_stop_fence(request, &found.manifest) {
         return Err(if fresh_admission {
-            refuse_managed_stop_intent(&mut intent, request, error)
+            let reason = Some(ManagedStopRefusalReason::GenerationChanged);
+            refuse_managed_stop_intent(&mut intent, request, reason, error)
         } else {
             managed_stop_outcome_unknown(error)
         });
@@ -1387,46 +1421,35 @@ fn continue_reserved_managed_stop(
     let target_lifetime = found.manifest.common().lifetime.clone();
     let target_generation = found.manifest.generation();
     let catalog = LocalSessionCatalog::new(discovery_root);
-    let (requested_outcome, stop_error) = match &found.manifest {
+    let (outcome, stop_error) = match &found.manifest {
         DiscoveryManifest::Ready(ready) => {
             let session = LocalSession::from_manifest(found.manifest.clone())
                 .map_err(managed_stop_outcome_unknown)?;
-            let stop_error = match session.managed_attach_authorization_proof() {
-                Ok(proof) => match request.expected_conversation() {
-                    Some(expected_conversation) => session
-                        .stop_managed_fenced_with_proof(
-                            &catalog,
-                            proof,
-                            Duration::from_secs(5),
-                            expected_conversation,
-                            request.expected_quiescence(),
-                        )
-                        .err(),
-                    None => match request.expected_quiescence() {
-                        Some(expected) => session
-                            .stop_managed_quiescent_with_proof(
-                                &catalog,
-                                proof,
-                                Duration::from_secs(5),
-                                expected,
-                            )
-                            .err(),
-                        None => session
-                            .stop_managed_with_proof(&catalog, proof, Duration::from_secs(5))
-                            .err(),
-                    },
-                },
-                Err(error) => Some(error),
+            let stop = session
+                .managed_attach_authorization_proof()
+                .and_then(|proof| {
+                    session.stop_managed_request_with_proof(
+                        &catalog,
+                        proof,
+                        Duration::from_secs(5),
+                        request,
+                    )
+                });
+            let (outcome, stop_error) = match stop {
+                Ok(outcome) => (outcome, None),
+                Err(error) => (ManagedStopOutcome::AlreadyExited, Some(error)),
             };
-            if let Some(error) = stop_error
-                .as_ref()
-                .filter(|_| {
-                    request.expected_quiescence().is_some()
-                        || request.expected_conversation().is_some()
-                })
-            {
+            if let Some(error) = stop_error.as_ref().filter(|_| {
+                request.expected_quiescence().is_some() || request.expected_conversation().is_some()
+            }) {
                 if error.is_definitive_managed_stop_refusal() {
-                    return Err(refuse_managed_stop_intent(&mut intent, request, error));
+                    let reason = error.managed_stop_refusal_reason();
+                    return Err(refuse_managed_stop_intent(
+                        &mut intent,
+                        request,
+                        reason,
+                        error,
+                    ));
                 }
                 // The fences keep a stop from ending a provider that is busy
                 // or on another conversation, so a Host that cannot finish
@@ -1439,7 +1462,7 @@ fn continue_reserved_managed_stop(
                     return Err(managed_stop_outcome_unknown(error));
                 }
             }
-            (ManagedStopOutcome::Stopped, stop_error)
+            (outcome, stop_error)
         }
         DiscoveryManifest::Exited(_) => (ManagedStopOutcome::AlreadyExited, None),
         DiscoveryManifest::Starting(_) => {
@@ -1476,7 +1499,7 @@ fn continue_reserved_managed_stop(
                 .map_err(managed_stop_outcome_unknown)?;
         }
     }
-    if requested_outcome == ManagedStopOutcome::Stopped {
+    if matches!(found.manifest, DiscoveryManifest::Ready(_)) {
         inject_managed_stop_fault("after_provider_stop");
     }
     let descriptor = catalog.find(&SessionSelector::new(
@@ -1519,14 +1542,6 @@ fn continue_reserved_managed_stop(
             "managed provider process-session cleanup is incomplete",
         ));
     }
-    let outcome = if stop_error.is_some() {
-        // The provider may cross Ready -> Exited between discovery and the
-        // stop frame. Exact generation equality above makes that race an
-        // idempotent already-exited success, never a different lifetime.
-        ManagedStopOutcome::AlreadyExited
-    } else {
-        requested_outcome
-    };
     let receipt = ManagedStopReceipt::from_request(request, outcome, exit_reason)
         .map_err(managed_stop_outcome_unknown)?;
     intent
@@ -2115,6 +2130,12 @@ fn host() -> Result<()> {
 }
 
 fn validate_packet(packet: &HostLaunchPacket) -> Result<()> {
+    if let Some(input) = &packet.private_input {
+        if packet.session_class != SessionClass::Managed {
+            return Err("private input requires managed creation".into());
+        }
+        input.validate()?;
+    }
     if packet.schema != HOST_PACKET_SCHEMA
         || !packet.provider_cwd.is_absolute()
         || !packet.discovery_root.is_absolute()
@@ -2201,7 +2222,7 @@ fn apply_provider_state_environment(
     }
 }
 
-fn run_host(packet: HostLaunchPacket) -> Result<()> {
+fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     let host_process = process_proof(std::process::id())?;
     let host_nonce = Uuid::new_v4().simple().to_string();
     let host_instance_id = format!("host_{host_nonce}");
@@ -2335,6 +2356,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     let mut provider_gate = if packet.session_class == SessionClass::Managed {
         Some(managed_provider_launch_gate::ManagedProviderLaunchGate::prepare(
             &runtime_directory,
+            packet.private_input.take(),
         ))
     } else {
         None
@@ -2369,6 +2391,14 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         command.env(key, value);
     }
     apply_provider_state_environment(&mut command, &packet.provider_state_environment);
+    let declined_prompts = provider_start::declined(
+        &packet.provider_id,
+        packet.conversation_identity.is_some() || packet.presentation_source.is_some(),
+        &packet.provider_state_environment,
+    );
+    for (key, value) in &declined_prompts {
+        command.env(key, value);
+    }
     command.env(HMUX_ENV, "1");
     command.env(HMUX_SESSION_ID_ENV, &packet.session_id);
     command.env(
@@ -2475,11 +2505,9 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     let writer = pair.master.take_writer()?;
     let master = pair.master;
 
-    #[cfg(feature = "terminal-state-stream")]
     let recovered_terminal_checkpoint = recovered_presentation
         .as_ref()
         .map(PresentationCheckpoint::terminal_checkpoint);
-    #[cfg(feature = "terminal-state-stream")]
     let mut session_host = match SessionHost::new_with_durable_terminal_history(
         fence.clone(),
         provider_process.clone(),
@@ -2500,16 +2528,6 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
             return Err(error.into());
         }
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let mut session_host = SessionHost::new_with_default_colors(
-        fence.clone(),
-        provider_process.clone(),
-        initial_rows,
-        initial_columns,
-        terminal_replay_limits()?,
-        1,
-        packet.terminal_default_colors,
-    )?;
     if let Some(identity) = packet.conversation_identity.as_ref() {
         session_host.observe_provider_conversation_identity(
             &fence,
@@ -2521,12 +2539,9 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         )?;
     }
     if let Some(checkpoint) = recovered_presentation {
-        #[cfg(feature = "terminal-state-stream")]
         let terminal_checkpoint = recovered_terminal_checkpoint
             .clone()
             .unwrap_or_else(|| checkpoint.terminal_checkpoint());
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let terminal_checkpoint = checkpoint.terminal_checkpoint();
         if let Err(error) = session_host.restore_checkpoint(
             &fence,
             checkpoint.recovered_presentation(),
@@ -2557,17 +2572,28 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     {
         session_host.observe_direct_agent_launch(&fence)?;
     }
-    session_host
-        .recognize_open_reviews(&fence, dure_provider_hooks::program_status::is_open_review)?;
-    if first_run_prompt::unanswered(
-        &packet.provider_id,
-        &packet.first_run_prompts,
-        &packet.provider_state_environment,
+    session_host.read_program_status_with(
+        &fence,
+        hmux_host::terminal_replay::ProgramStatusAdapter {
+            is_open_review: dure_provider_hooks::program_status::is_open_review,
+            ends_turn: dure_provider_hooks::program_status::ends_turn,
+        },
+    )?;
+    if let Some(start) = provider_start::expected(
+        &provider_start::Launch {
+            provider_id: &packet.provider_id,
+            program: &packet.provider_program,
+            arguments: &packet.provider_args,
+            provider_state: &packet.provider_state_environment,
+            first_run_prompts: if declined_prompts.is_empty() {
+                &packet.first_run_prompts
+            } else {
+                &[]
+            },
+        },
+        true,
     ) {
-        session_host.expect_first_run_prompt(
-            &fence,
-            hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatus,
-        )?;
+        session_host.expect_start(&fence, start)?;
     }
 
     let provider_wake = Arc::new(ProviderWake::default());
@@ -2578,6 +2604,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         reserved_priority_connections: HOST_RESERVED_PRIORITY_CONNECTIONS,
         max_queued_bytes: HOST_MAX_SUBSCRIBER_QUEUED_BYTES,
     });
+    session_host.activate_durable_terminal_history(&fence)?;
     let state = Arc::new(ServerState {
         common: common.clone(),
         discovery: discovery.clone(),
@@ -2588,7 +2615,6 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         resources,
         host_process,
         host: Mutex::new(session_host),
-        #[cfg(feature = "terminal-state-stream")]
         agent_prompt_admission:
             agent_prompt_admission::AgentPromptAdmissionSignal::default(),
         pty_fd,
@@ -2607,13 +2633,9 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         publish_order: Mutex::new(()),
         attachments: Mutex::new(HashSet::new()),
         next_client: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         next_terminal_state_record: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         terminal_surfaces: Mutex::new(TerminalSurfaceActor::default()),
-        #[cfg(feature = "terminal-state-stream")]
         viewport_publication: ViewportProjectionPublication::new(),
-        #[cfg(feature = "terminal-state-stream")]
         viewport_capture_budget: ViewportCaptureBudget::new(),
         retirement_policy: Mutex::new(packet.retirement_policy),
         resurrection_recipe: Mutex::new(packet.resurrection_recipe.clone()),
@@ -2642,7 +2664,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     }
     let ready = ReadyManifest {
         common: common.clone(),
-        provider_process,
+        provider_process: provider_process.clone(),
         terminal_epoch,
         ready_output_seq: 0,
         endpoint: endpoint.clone(),
@@ -2659,8 +2681,6 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         )),
         state.diagnostics.clone(),
     )?;
-    #[cfg(feature = "terminal-state-stream")]
-    lock(&state.host)?.activate_durable_terminal_history(&fence)?;
     discovery.publish_ready(&lifetime_lock, ready)?;
     pause_at_guardian_cut_for_test(TestGuardianCutPhase::HostReadyPublished)?;
     state.diagnostics.record_with_resources(
@@ -2679,9 +2699,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         output_loop(output_state);
         let _ = output_done_tx.send(());
     });
-    #[cfg(feature = "terminal-state-stream")]
     let viewport_state = Arc::clone(&state);
-    #[cfg(feature = "terminal-state-stream")]
     let viewport_thread = thread::spawn(move || viewport_projection_loop(viewport_state));
     let identity_state = Arc::clone(&state);
     let identity_thread =
@@ -2708,22 +2726,217 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         provider_process_session,
         provider_process_control,
     )?;
-    #[cfg(feature = "terminal-state-stream")]
+    let exited_unix_ms = unix_time_ms();
+    let exit = provider_exit::Finalization(|code| {
+        state.diagnostics.provider_exit_degraded(code);
+        runtime_log(code);
+    });
     state.agent_prompt_admission.notify();
-    state.retirement_timer.shutdown()?;
+    exit.best_effort("retirement_timer", state.retirement_timer.shutdown());
+    let stop = || {
+        exit.best_effort(
+            "stopped",
+            state.stopped.lock().map(|mut stopped| *stopped = true),
+        );
+    };
     if completion.terminated {
-        *lock(&state.stopped)? = true;
+        stop();
     }
-    let output_drained = output_done_rx.recv_timeout(OUTPUT_DRAIN_TIMEOUT).is_ok();
-    if output_drained {
-        let _ = output_thread.join();
+    let output_drained = exit
+        .best_effort(
+            "output_drain",
+            output_done_rx.recv_timeout(OUTPUT_DRAIN_TIMEOUT),
+        )
+        .is_some()
+        && exit
+            .best_effort("output_worker", output_thread.join())
+            .is_some();
+    let history_ready = output_drained
+        && exit
+            .best_effort("history", state.finish_terminal_history())
+            .is_some();
+    // Finish earlier registrations. After provider_exit_observed the
+    // guarded admission check in serve_client refuses every later one.
+    drop(lock_attach_gate(&state.attach_gate));
+    if history_ready {
+        exit.best_effort(
+            "viewport",
+            state.close_terminal_viewport_publication().ok_or(()),
+        );
     }
-    #[cfg(feature = "terminal-state-stream")]
-    if output_drained {
+    let mut status = provider_exit_status(
+        &completion.status,
+        completion.terminated,
+        output_drained,
+        exited_unix_ms,
+    );
+    let provider_diagnostic =
+        exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
+    let root_retired = || {
+        state.discovery_root_retired.load(Ordering::Acquire)
+            || discovery_root_generation.is_retired(&packet.discovery_root)
+    };
+    let host = provider_exit::step("host_lock", state.host.lock());
+    // Identity is independent of any history commit still in progress.
+    let identity = host
+        .as_ref()
+        .ok()
+        .and_then(|host| exit.best_effort("identity_snapshot", host.inspect_metadata(&fence)))
+        .map(|(metadata, _)| {
+            metadata
+                .provider_conversation_identity
+                .cloned()
+                .map(Box::new)
+        });
+    status.failure = managed_session_failure(
+        packet.session_class,
+        &fence,
+        &status,
+        completion.terminated,
+        identity.as_ref().map(Option::is_some),
+        host.as_ref()
+            .ok()
+            .and_then(|host| host.current_agent_startup_gate()),
+    )
+    .map(|failure| SessionFailureCapsule {
+        provider_diagnostic,
+        ..failure
+    });
+
+    // Record it before the steps that wait, so it survives a Host that ends in one.
+    let record_exit = |tombstone: &hmux_host::provider_epoch::ExitTombstone| {
+        state.diagnostics.record(
+            RuntimeDiagnosticEvent::ProviderExit,
+            RuntimeDiagnosticFields::provider_exit(
+                tombstone.exit_kind.as_str(),
+                tombstone.exit.exit_code,
+                tombstone.exit.final_output_seq,
+            ),
+        );
+    };
+    let mut recorded = false;
+    let mut final_output_seq = 0;
+    let finish = || {
+        let mut host = host?;
+        final_output_seq = host.current_output_seq();
+        // Even after a drain timeout or mutation stop, this is the same screen
+        // a periodic writer could save at the last accepted output sequence.
+        let checkpoint = exit.best_effort("checkpoint_capture", host.current_checkpoint());
+        let completed = provider_exit::step(
+            "complete_provider",
+            host.complete_provider(&fence, status.clone()),
+        )?;
+        record_exit(&completed.tombstone);
+        recorded = true;
+        let broadcasts = completed
+            .changed_agent_runtime_state
+            .map(FrameBody::AgentRuntimeState)
+            .into_iter()
+            .collect();
+        state.broadcast_after_host(host, broadcasts);
+        state.agent_prompt_admission.notify();
+
+        let sequence = completed.tombstone.exit.final_output_seq;
+        let matches = completed.final_snapshot.sequence_through == sequence
+            && checkpoint
+                .as_ref()
+                .is_none_or(|c| c.sequence_through == sequence);
+        provider_exit::step("output_fence", matches.then_some(()).ok_or(()))?;
+        if root_retired() {
+            state.discovery_root_retired.store(true, Ordering::Release);
+            if !checkpoint_writer.shutdown(SkipFinalCheckpoint::RootRetired) {
+                exit.degraded("checkpoint_shutdown");
+            }
+        } else if let Some(checkpoint) = checkpoint {
+            if let FinalFlushOutcome::Degraded { failure_code, .. } =
+                checkpoint_writer.finalize(checkpoint)
+            {
+                exit.degraded(failure_code.as_str());
+            }
+        } else if !checkpoint_writer.shutdown(SkipFinalCheckpoint::Incomplete) {
+            exit.degraded("checkpoint_shutdown");
+        }
+        provider_exit::step(
+            "publication_seal",
+            state
+                .agent_prompt_admission
+                .seal_and_wait_for_publications(),
+        )?;
+        state.broadcast(FrameBody::Exit(completed.tombstone.exit.clone()));
+        Ok(completed.tombstone)
+    };
+    let tombstone = finish().unwrap_or_else(|code| {
+        exit.degraded(code);
+        let mut tombstone =
+            provider_exit::fallback(fence, provider_process, status, final_output_seq);
+        tombstone.provider_conversation_identity = identity.flatten();
+        if !recorded {
+            record_exit(&tombstone);
+        }
+        tombstone
+    });
+    let discovery_root_retired = root_retired();
+    let published = if discovery_root_retired {
+        Ok(())
+    } else {
+        // Serialize the read and both publish attempts with Configure. Even
+        // a poisoned result owns the guard until this scope ends.
+        let policy = state.retirement_policy.lock();
+        exit.best_effort("retirement_policy", policy.as_ref());
+        exit.publish(
+            &discovery,
+            &lifetime_lock,
+            ExitedManifest {
+                common,
+                tombstone: Box::new(tombstone),
+                endpoint,
+                capability_token,
+                exited_unix_ms,
+            },
+        )
+    };
+    if !discovery_root_retired && packet.session_class == SessionClass::Managed {
+        exit.best_effort(
+            "conversation_writer",
+            managed_create_ledger::release_exited_conversation_writer(
+                &packet.discovery_root,
+                &packet.workspace_id,
+                &packet.session_id,
+            ),
+        );
+    }
+    stop();
+    state.inspection_pace.stop();
+    state.viewport_publication.close();
+    state.close_attachment_viewport_workers();
+    exit.best_effort("viewport_worker", viewport_thread.join());
+    exit.best_effort("identity_worker", identity_thread.join());
+    exit.best_effort("discovery_worker", discovery_root_thread.join());
+    exit.best_effort(
+        "connections",
+        finish_host_connections(&state, accept_thread, &socket_path, completion.terminated),
+    );
+    if published.is_ok()
+        && !discovery_root_retired
+        && packet.session_class == SessionClass::Standalone
+        && completion.terminated
+    {
+        exit.retire(&discovery, &lifetime_lock);
+    }
+    if let Err(error) = fs::remove_file(&socket_path) {
+        if error.kind() != io::ErrorKind::NotFound {
+            exit.degraded("socket_remove");
+        }
+    }
+    published
+}
+
+impl ServerState {
+    fn finish_terminal_history(&self) -> Result<()> {
         let deadline = Instant::now() + OUTPUT_DRAIN_TIMEOUT;
         loop {
-            if lock(&state.host)?.reconcile_terminal_history(&fence)? {
-                break;
+            if lock(&self.host)?.reconcile_terminal_history(&self.fence)? {
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err("terminal history did not publish before provider completion".into());
@@ -2731,169 +2944,6 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
             thread::sleep(Duration::from_millis(1));
         }
     }
-    #[cfg(feature = "terminal-state-stream")]
-    {
-        // `provider_exit_observed` is already published. Crossing the attach
-        // gate now lets any earlier registration finish; `serve_client`'s
-        // guarded admission check refuses every later one before final seal.
-        {
-            let _attach_admission = lock_attach_gate(&state.attach_gate);
-        }
-        let has_view_projections = lock(&state.terminal_surfaces)?
-            .surfaces
-            .values()
-            .any(|surface| surface.projection.is_some());
-        if has_view_projections && !output_drained {
-            return Err("terminal output did not drain before viewport completion".into());
-        }
-        if state.close_terminal_viewport_publication().is_none() {
-            return Err("terminal viewport projector did not close at its final generation".into());
-        }
-    }
-    let provider_termination_requested = completion.terminated;
-    let mut exit_status = provider_exit_status(
-        &completion.status,
-        provider_termination_requested,
-        output_drained,
-    );
-    let provider_diagnostic =
-        exit_diagnostic_file.and_then(provider_exit_diagnostic::ProviderExitDiagnosticFile::take);
-    let (completed, final_checkpoint) = {
-        let mut host = lock(&state.host)?;
-        let final_checkpoint = host.current_checkpoint()?;
-        let conversation_identity_present = host
-            .current_snapshot(ScreenSnapshotProfile::ViewportOnly)?
-            .provider_conversation_identity
-            .is_some();
-        exit_status.failure = managed_session_failure(
-            packet.session_class,
-            &fence,
-            &exit_status,
-            completion.terminated,
-            conversation_identity_present,
-            host.current_agent_startup_gate(),
-        )
-        .map(|failure| SessionFailureCapsule {
-            provider_diagnostic,
-            ..failure
-        });
-        let completed = host.complete_provider(&fence, exit_status)?;
-        let broadcasts = completed
-            .final_snapshot
-            .agent_runtime_state
-            .clone()
-            .map(FrameBody::AgentRuntimeState)
-            .into_iter()
-            .collect();
-        state.broadcast_after_host(host, broadcasts);
-        #[cfg(feature = "terminal-state-stream")]
-        state.agent_prompt_admission.notify();
-        (completed, final_checkpoint)
-    };
-    state.diagnostics.record(
-        RuntimeDiagnosticEvent::ProviderExit,
-        RuntimeDiagnosticFields::provider_exit(
-            completed.tombstone.exit_kind.as_str(),
-            completed.tombstone.exit.exit_code,
-            completed.tombstone.exit.final_output_seq,
-        ),
-    );
-    if completed.final_snapshot.sequence_through != completed.tombstone.exit.final_output_seq {
-        return Err("provider completion output fence mismatch".into());
-    }
-    let discovery_root_retired = state.discovery_root_retired.load(Ordering::Acquire)
-        || discovery_root_generation.is_retired(&packet.discovery_root);
-    if discovery_root_retired {
-        state.discovery_root_retired.store(true, Ordering::Release);
-    }
-    if discovery_root_retired {
-        if !checkpoint_writer.shutdown(RootRetired) {
-            return Err("presentation checkpoint writer shutdown timed out".into());
-        }
-    } else {
-        match checkpoint_writer.finalize(final_checkpoint) {
-            FinalFlushOutcome::Durable { .. } => {}
-            FinalFlushOutcome::Degraded {
-                failure_code: CheckpointFailureCode::StaleSnapshot,
-                ..
-            } => return Err("final presentation checkpoint sequence regressed".into()),
-            FinalFlushOutcome::Degraded {
-                failure_code: CheckpointFailureCode::WorkerUnavailable,
-                ..
-            } => return Err("final presentation checkpoint writer timed out".into()),
-            FinalFlushOutcome::Degraded { .. } => {
-                runtime_log(
-                    "final presentation checkpoint durability is degraded; inspect typed runtime diagnostics",
-                );
-            }
-        }
-    }
-    #[cfg(feature = "terminal-state-stream")]
-    state
-        .agent_prompt_admission
-        .seal_and_wait_for_publications()?;
-    state.broadcast(FrameBody::Exit(completed.tombstone.exit.clone()));
-    let conversation_writer_owner = (common.session_class == SessionClass::Managed).then(|| {
-        (
-            common.lifetime.workspace_id.clone(),
-            common.lifetime.session_id.clone(),
-        )
-    });
-    let publish_error = if discovery_root_retired {
-        None
-    } else {
-        let mut exited_common = common;
-        exited_common.retirement_policy = *lock(&state.retirement_policy)?;
-        discovery
-            .publish_exited(
-                &lifetime_lock,
-                ExitedManifest {
-                    common: exited_common,
-                    tombstone: Box::new(completed.tombstone),
-                    endpoint,
-                    capability_token,
-                    exited_unix_ms: unix_time_ms(),
-                },
-            )
-            .err()
-    };
-    if !discovery_root_retired {
-        if let Some((workspace_id, session_id)) = conversation_writer_owner {
-            if let Err(error) = managed_create_ledger::release_exited_conversation_writer(
-                &packet.discovery_root,
-                &workspace_id,
-                &session_id,
-            ) {
-                runtime_log(&format!(
-                    "managed conversation writer exit checkpoint is degraded: {error}"
-                ));
-            }
-        }
-    }
-    *lock(&state.stopped)? = true;
-    state.inspection_pace.stop();
-    #[cfg(feature = "terminal-state-stream")]
-    state.viewport_publication.close();
-    #[cfg(feature = "terminal-state-stream")]
-    state.close_attachment_viewport_workers();
-    #[cfg(feature = "terminal-state-stream")]
-    let _ = viewport_thread.join();
-    let _ = identity_thread.join();
-    let _ = discovery_root_thread.join();
-    finish_host_connections(&state, accept_thread, &socket_path, provider_termination_requested)?;
-    if publish_error.is_none()
-        && !discovery_root_retired
-        && packet.session_class == SessionClass::Standalone
-        && provider_termination_requested
-    {
-        let generation = discovery.read_manifest()?.generation();
-        let _ = discovery.retire_exited_current(&lifetime_lock, &generation);
-    }
-    let _ = fs::remove_file(&socket_path);
-    if let Some(error) = publish_error {
-        return Err(error.into());
-    }
-    Ok(())
 }
 
 /// Failure code for a managed provider that exited at its sign-in screen. The
@@ -2906,13 +2956,15 @@ fn managed_session_failure(
     fence: &SessionFence,
     status: &ProviderExitStatus,
     terminated: bool,
-    conversation_identity_present: bool,
+    conversation_identity_present: Option<bool>,
     startup_gate: Option<hmux_host::local_protocol::AgentStartupGate>,
 ) -> Option<SessionFailureCapsule> {
     if session_class != SessionClass::Managed || terminated {
         return None;
     }
-    let (code, phase, summary) = if !conversation_identity_present
+    // A missing snapshot says nothing about whether a conversation began.
+    let before_identity = conversation_identity_present == Some(false);
+    let (code, phase, summary) = if before_identity
         && startup_gate == Some(hmux_host::local_protocol::AgentStartupGate::Login)
     {
         let summary = match status.exit_code {
@@ -2926,7 +2978,7 @@ fn managed_session_failure(
             SessionFailurePhase::ConversationIdentity,
             summary,
         )
-    } else if !conversation_identity_present {
+    } else if before_identity {
         let summary = match status.exit_code {
             Some(exit_code) => format!(
                 "Managed provider exited with status {exit_code} before conversation identity was established."
@@ -2974,7 +3026,7 @@ fn terminal_replay_limits() -> Result<TerminalReplayLimits> {
         max_snapshot_bytes: FrameLimits::default().max_snapshot_bytes,
         ..TerminalReplayLimits::default()
     };
-    #[cfg(all(debug_assertions, feature = "terminal-state-stream"))]
+    #[cfg(debug_assertions)]
     let limits = {
         let mut limits = limits;
         if let Some(value) = env::var_os(MAX_PENDING_HISTORY_TRANSFER_BYTES_TEST_ENV) {
@@ -3042,7 +3094,6 @@ struct ServerState {
     resources: Arc<HostResourceBudget>,
     host_process: ProcessProof,
     host: Mutex<SessionHost>,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal,
     pty_fd: RawFd,
     /// Serializes terminal I/O transactions. In addition to writes, a PTY read
@@ -3072,13 +3123,9 @@ struct ServerState {
     /// backpressure. Subscriber eviction must never manufacture "last client".
     attachments: Mutex<HashSet<u64>>,
     next_client: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     next_terminal_state_record: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_surfaces: Mutex<TerminalSurfaceActor>,
-    #[cfg(feature = "terminal-state-stream")]
     viewport_publication: ViewportProjectionPublication,
-    #[cfg(feature = "terminal-state-stream")]
     viewport_capture_budget: Arc<ViewportCaptureBudget>,
     retirement_policy: Mutex<Option<SessionRetirementPolicy>>,
     resurrection_recipe: Mutex<Option<StandaloneResurrectionRecipe>>,
@@ -3265,7 +3312,11 @@ impl ServerState {
         // never through socket I/O. Taking it before the state transition makes
         // attach admission and termination one linearizable boundary.
         let _attach = lock_attach_gate(&self.attach_gate);
-        if self.termination_requested.load(Ordering::Acquire) {
+        // A standalone request may join an existing termination. A managed
+        // stop must win admission itself, even without a quiescence fence.
+        if request == ProviderTermination::StandaloneClientRequest
+            && self.termination_requested.load(Ordering::Acquire)
+        {
             drop(_attach);
             drop(_transition);
             let _barrier = self.termination_barrier.lock();
@@ -3299,17 +3350,9 @@ impl ServerState {
         }
         let attach = lock_attach_gate(&self.attach_gate);
         if self.termination_requested.load(Ordering::Acquire) {
-            drop(attach);
-            drop(transition);
-            let _barrier = self
-                .termination_barrier
-                .lock()
-                .map_err(|_| OperationReceiptReason::ResourceLimit)?;
-            return self
-                .termination_barrier_complete
-                .load(Ordering::Acquire)
-                .then_some(())
-                .ok_or(OperationReceiptReason::HostExiting);
+            // Another request owns termination. Its barrier says nothing
+            // about the fences on this request.
+            return Err(OperationReceiptReason::HostExiting);
         }
 
         // A pending compound input is not a quiescent boundary. Refuse the
@@ -3338,10 +3381,10 @@ impl ServerState {
             }
         }
         if let Some(expected) = expected_conversation {
-            let snapshot = host
-                .current_snapshot(ScreenSnapshotProfile::ViewportOnly)
+            let (metadata, _) = host
+                .inspect_metadata(&self.fence)
                 .map_err(|_| OperationReceiptReason::AgentRuntimeChanged)?;
-            let actual = snapshot.provider_conversation_identity.as_deref();
+            let actual = metadata.provider_conversation_identity;
             if !managed_stop_fence::matches_provider_conversation(
                 &self.common.provider_id,
                 expected,
@@ -3402,7 +3445,6 @@ impl ServerState {
         Ok(attachments.len())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn retire_attachment(&self, client_id: u64) {
         let attach = lock_attach_gate(&self.attach_gate);
         if let Ok(mut attachments) = self.attachments.lock() {
@@ -3411,7 +3453,6 @@ impl ServerState {
         let _ = self.subscribers.remove(client_id);
         drop(attach);
         release_client_control(self, client_id);
-        #[cfg(feature = "terminal-state-stream")]
         self.remove_terminal_surface(client_id);
     }
 
@@ -3427,15 +3468,18 @@ impl ServerState {
         let provider_identity_matches = self.provider_start_time.is_some()
             && process_start_time(self.provider_pid) == self.provider_start_time;
         let snapshot = complete_process_snapshot_for_retirement(self.provider_pid);
-        evaluate_idle_retirement(IdleRetirementInput {
-            authorized,
-            other_attachments,
-            provider_exited: self.provider_exit_observed.load(Ordering::Acquire),
-            provider_pid: self.provider_pid,
-            provider_identity_matches,
-            expected_program: self.provider_program.to_string_lossy().as_ref(),
-            snapshot: snapshot.as_ref(),
-        })
+        evaluate_idle_retirement_with_fresh_recheck(
+            IdleRetirementInput {
+                authorized,
+                other_attachments,
+                provider_exited: self.provider_exit_observed.load(Ordering::Acquire),
+                provider_pid: self.provider_pid,
+                provider_identity_matches,
+                expected_program: self.provider_program.to_string_lossy().as_ref(),
+                snapshot: snapshot.as_ref(),
+            },
+            || fresh_process_snapshot_for_retirement(self.provider_pid),
+        )
     }
 
     fn read_ready_retirement_policy_exact(
@@ -3860,7 +3904,10 @@ impl ServerState {
             );
         };
         let attach = lock_attach_gate(&self.attach_gate);
-        if self.termination_requested.load(Ordering::Acquire) {
+        if self.termination_requested.load(Ordering::Acquire)
+            || (matches!(request.action, SessionRetirementAction::Configure { .. })
+                && self.provider_exit_observed.load(Ordering::Acquire))
+        {
             return RetirementHandling::refused(
                 request.request_id,
                 policy,
@@ -4018,7 +4065,6 @@ impl ServerState {
         {
             return false;
         }
-        #[cfg(feature = "terminal-state-stream")]
         self.agent_prompt_admission.notify();
         let Ok(_barrier) = self.termination_barrier.lock() else {
             self.termination_requested.store(false, Ordering::Release);
@@ -4054,7 +4100,6 @@ impl ServerState {
         if self.provider_exit_observed.load(Ordering::Acquire) {
             return Err(OperationReceiptReason::HostExiting);
         }
-        #[cfg(feature = "terminal-state-stream")]
         let _mutation =
             TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)
                 .map_err(|_| OperationReceiptReason::HostExiting)?;
@@ -4146,24 +4191,19 @@ impl ServerState {
             ));
             classify_resize_commit_failure(error)
         })?;
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = presentation_degradation;
-        #[cfg(feature = "terminal-state-stream")]
-        {
-            let output_sequence = host.current_output_seq();
-            drop(host);
-            drop(master);
-            if let Some(degradation) = presentation_degradation {
-                self.diagnostics.record(
-                    RuntimeDiagnosticEvent::TerminalPresentationDegraded,
-                    RuntimeDiagnosticFields::terminal_presentation_degraded(
-                        terminal_presentation_degradation_code(degradation),
-                        output_sequence,
-                    ),
-                );
-            }
-            let _ = self.viewport_publication.mark_dirty();
+        let output_sequence = host.current_output_seq();
+        drop(host);
+        drop(master);
+        if let Some(degradation) = presentation_degradation {
+            self.diagnostics.record(
+                RuntimeDiagnosticEvent::TerminalPresentationDegraded,
+                RuntimeDiagnosticFields::terminal_presentation_degraded(
+                    terminal_presentation_degradation_code(degradation),
+                    output_sequence,
+                ),
+            );
         }
+        let _ = self.viewport_publication.mark_dirty();
         Ok(())
     }
 
@@ -4188,7 +4228,6 @@ impl ServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn enqueue_terminal_record_ordered(
         &self,
         delivery: &Arc<SubscriberDelivery>,
@@ -4211,7 +4250,6 @@ impl ServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn broadcast_terminal_record_ordered(
         &self,
         record: terminal_state_protocol::TerminalStateRecord,
@@ -4286,7 +4324,6 @@ impl ServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn prepare_structured_batch(
         record: terminal_state_protocol::TerminalStateRecord,
         terminal_base_protocol_minor: u8,
@@ -4304,7 +4341,6 @@ impl ServerState {
         Ok((encoded, viewport_terminal_epoch))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn sequence_prepared_structured_batch(
         &self,
         mut prepared: (Vec<Vec<u8>>, Option<String>),
@@ -4366,6 +4402,17 @@ fn complete_process_snapshot_for_retirement(
     None
 }
 
+fn fresh_process_snapshot_for_retirement(
+    provider_pid: u32,
+) -> Option<hebbian_process_sampler::ProcessSnapshot> {
+    let sampler = SharedProcessSampler::host_default().ok()?;
+    sampler.fresh_process_snapshot().ok().or_else(|| {
+        sampler
+            .complete_process_snapshot_containing(provider_pid, Duration::from_millis(1))
+            .ok()
+    })
+}
+
 fn retryable_idle_retirement_reason(reason: SessionRetirementReceiptReason) -> bool {
     reason == SessionRetirementReceiptReason::ProcessObservationUnavailable
 }
@@ -4405,7 +4452,6 @@ impl ClientRegistration {
         if self.owns_control {
             release_client_control(&self.state, self.client_id);
         }
-        #[cfg(feature = "terminal-state-stream")]
         self.state.remove_terminal_surface(self.client_id);
         self.active = false;
         Ok(())
@@ -4428,7 +4474,6 @@ impl Drop for ClientRegistration {
         if self.owns_control {
             release_client_control(&self.state, self.client_id);
         }
-        #[cfg(feature = "terminal-state-stream")]
         self.state.remove_terminal_surface(self.client_id);
     }
 }
@@ -4591,7 +4636,6 @@ fn serve_client(
             RetryPosture::Never,
         );
     }
-    #[cfg(feature = "terminal-state-stream")]
     if !terminal_capability_request_is_consistent(&hello.requested_capabilities) {
         return refuse(
             &codec,
@@ -4690,15 +4734,12 @@ fn serve_client(
     // authorization proof for the current Host generation.
     let managed_agent_state_report =
         agent_state_report && state.common.session_class == SessionClass::Managed;
-    #[cfg(feature = "terminal-state-stream")]
     let managed_agent_prompt_selection = select_managed_agent_prompt_capability(
         hello.requested_mode,
         state.common.session_class == SessionClass::Managed,
         &state.common.capabilities,
         &hello.requested_capabilities,
     );
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let managed_agent_prompt_selection = None;
     let managed_agent_prompt = managed_agent_prompt_selection.is_some();
     let client_id = state.next_client.fetch_add(1, Ordering::Relaxed);
     let mut owns_control = false;
@@ -4845,45 +4886,31 @@ fn serve_client(
     let screen_snapshot_profile = selected_capabilities
         .iter()
         .any(|capability| capability == SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_projection = selected_capabilities
         .iter()
         .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_input_intents = selected_capabilities
         .iter()
         .any(|capability| capability == TERMINAL_INPUT_INTENT_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = selected_capabilities
         .iter()
         .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let agent_prompt_while_working = selected_capabilities
         .iter()
         .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_wheel = terminal_viewport_wheel_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
-    let terminal_default_colors = terminal_default_colors_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_history_find =
         hmux_runtime_contract::terminal_history_find_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let draft_guarded_input =
         hmux_runtime_contract::DraftGuardedInput::selected(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let attention_response_input =
         hmux_runtime_contract::terminal_attention_response_input_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let draft_resolution_input =
         hmux_runtime_contract::terminal_draft_resolution_input_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_base_protocol_minor =
         selected_terminal_base_protocol_minor(&selected_capabilities)
             .unwrap_or(TERMINAL_STATE_BASE_PROTOCOL_MINOR);
-    #[cfg(feature = "terminal-state-stream")]
     let terminal_viewport_multipart = terminal_viewport_multipart_permitted(&selected_capabilities);
-    #[cfg(feature = "terminal-state-stream")]
     let mut terminal_viewport_active_connection = if terminal_viewport_projection {
         Some(
             permit
@@ -4956,7 +4983,6 @@ fn serve_client(
     ));
     let receiver = queue.receiver();
     let backpressure = Arc::new(AtomicBool::new(false));
-    #[cfg(feature = "terminal-state-stream")]
     let delivery = if terminal_viewport_projection {
         SubscriberDelivery::new_viewport(
             queue,
@@ -4974,21 +5000,9 @@ fn serve_client(
             snapshot_projection,
         )
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let delivery = SubscriberDelivery::new(
-        queue,
-        Arc::clone(&backpressure),
-        state.diagnostics.clone(),
-        snapshot_projection,
-    );
-    #[cfg(feature = "terminal-state-stream")]
     let mut viewport_worker = None;
     let (ack, reply, exit) = {
-        #[cfg(feature = "terminal-state-stream")]
         let mut host = lock(&state.host)?;
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let host = lock(&state.host)?;
-        #[cfg(feature = "terminal-state-stream")]
         let reply = if terminal_viewport_projection {
             None
         } else {
@@ -5000,36 +5014,21 @@ fn serve_client(
                 snapshot_projection,
             )?)
         };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let reply = Some(attach_reply(
-            &host,
-            &state.fence,
-            reconnect_cursor.as_ref(),
-            initial_snapshot_profile,
-            snapshot_projection,
-        )?);
         let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
-        #[cfg(feature = "terminal-state-stream")]
         let initial_agent_identity = (terminal_viewport_projection && agent_identity)
             .then(|| inspection.agent_identity.cloned())
             .flatten();
-        #[cfg(feature = "terminal-state-stream")]
         let initial_working_directory = (terminal_viewport_projection && working_directory_frame)
             .then(|| inspection.working_directory.cloned())
             .flatten();
-        #[cfg(feature = "terminal-state-stream")]
         let initial_agent_runtime_state = (terminal_viewport_projection && agent_runtime_state)
             .then(|| inspection.agent_runtime_state.cloned())
             .flatten();
-        #[cfg(feature = "terminal-state-stream")]
         let initial_provider_conversation_identity = (terminal_viewport_projection
             && provider_conversation_identity)
             .then(|| inspection.provider_conversation_identity.cloned())
             .flatten();
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = inspection;
         let exit = tombstone.map(|value| value.exit.clone());
-        #[cfg(feature = "terminal-state-stream")]
         let viewport_projection = if terminal_viewport_projection {
             let active_connection = terminal_viewport_active_connection
                 .take()
@@ -5057,7 +5056,6 @@ fn serve_client(
         // projection worker are both registered, making readiness one commit
         // point instead of an acknowledgement followed by asynchronous setup.
         let publish_order = lock(&state.publish_order)?;
-        #[cfg(feature = "terminal-state-stream")]
         let viewport_projection = {
             let semantic_seeds = [
                 initial_agent_runtime_state.map(FrameBody::AgentRuntimeState),
@@ -5126,7 +5124,6 @@ fn serve_client(
         };
         drop(host);
         drop(publish_order);
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(viewport) = viewport_projection {
             match state.register_seeded_terminal_view_projection(
                 client_id,
@@ -5261,29 +5258,16 @@ fn serve_client(
             provider_conversation_identity_only_report,
             provider_conversation_continuation,
             managed_authorization_grant,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_viewport_projection,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_input_intents,
-            #[cfg(feature = "terminal-state-stream")]
             agent_prompt: managed_agent_prompt_selection,
-            #[cfg(feature = "terminal-state-stream")]
             process_observed_agent_prompt,
-            #[cfg(feature = "terminal-state-stream")]
             agent_prompt_while_working,
-            #[cfg(feature = "terminal-state-stream")]
             draft_guarded_input,
-            #[cfg(feature = "terminal-state-stream")]
             attention_response_input,
-            #[cfg(feature = "terminal-state-stream")]
             draft_resolution_input,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_viewport_wheel,
-            #[cfg(feature = "terminal-state-stream")]
-            terminal_default_colors,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_history_find,
-            #[cfg(feature = "terminal-state-stream")]
             terminal_base_protocol_minor,
         },
     );
@@ -5299,7 +5283,6 @@ fn serve_client(
     );
     transport.interrupt();
     // The client has its answer. Only the closing record waits for this.
-    #[cfg(feature = "terminal-state-stream")]
     drop(viewport_worker);
     Ok(ConnectionEnd::Detached {
         attach_mode,
@@ -5335,44 +5318,22 @@ struct ClientPermissions {
     provider_conversation_identity_only_report: bool,
     provider_conversation_continuation: bool,
     managed_authorization_grant: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_viewport_projection: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_input_intents: bool,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt: Option<AgentPromptCapabilitySelection>,
-    #[cfg(feature = "terminal-state-stream")]
     process_observed_agent_prompt: bool,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt_while_working: bool,
-    #[cfg(feature = "terminal-state-stream")]
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-    #[cfg(feature = "terminal-state-stream")]
     attention_response_input: bool,
-    #[cfg(feature = "terminal-state-stream")]
     draft_resolution_input: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_viewport_wheel: bool,
-    #[cfg(feature = "terminal-state-stream")]
-    terminal_default_colors: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_history_find: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_base_protocol_minor: u8,
 }
 
 impl ClientPermissions {
     fn may_resize_terminal_surface(self) -> bool {
-        self.owns_control || self.shared || {
-            #[cfg(feature = "terminal-state-stream")]
-            {
-                self.terminal_viewport_projection
-            }
-            #[cfg(not(feature = "terminal-state-stream"))]
-            {
-                false
-            }
-        }
+        self.owns_control || self.shared || self.terminal_viewport_projection
     }
 }
 
@@ -5417,7 +5378,6 @@ fn client_read_loop(
             }
             Err(error) => return Err(error.into()),
         };
-        #[cfg(feature = "terminal-state-stream")]
         let body = if payload.starts_with(&terminal_state_protocol::ENVELOPE_MAGIC) {
             if !permissions.terminal_viewport_projection {
                 FrameBody::Error(ErrorFrame {
@@ -5442,7 +5402,6 @@ fn client_read_loop(
                         attention_response_input: permissions.attention_response_input,
                         draft_resolution_input: permissions.draft_resolution_input,
                         wheel: permissions.terminal_viewport_wheel,
-                        default_colors: permissions.terminal_default_colors,
                         history_find: permissions.terminal_history_find,
                         base_protocol_minor: permissions.terminal_base_protocol_minor,
                         host_provider_id: &state.common.provider_id,
@@ -5464,6 +5423,7 @@ fn client_read_loop(
                             record_id,
                             &record,
                             admission,
+                            &mut || reader.peer_closed(),
                         )?;
                         let release_resize_frame = matches!(
                             receipt.body.as_ref(),
@@ -5513,11 +5473,6 @@ fn client_read_loop(
                 .into_valid()?
                 .body
         };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let body = codec
-            .decode_payload_for_dispatch(&payload)?
-            .into_valid()?
-            .body;
         let body = match body {
             FrameBody::SessionRetirementRequest(request) => {
                 if !permissions.session_retirement {
@@ -5558,7 +5513,6 @@ fn client_read_loop(
             }
             body => body,
         };
-        #[cfg(feature = "terminal-state-stream")]
         let mut resize_frame_barrier = None;
         let response = match body {
             FrameBody::Input(input) if permissions.owns_control || permissions.shared => {
@@ -5570,6 +5524,7 @@ fn client_read_loop(
                     permissions
                         .owns_control
                         .then_some(input.controller_generation),
+                    None,
                     None,
                 )?;
                 let (receipt_state, reason) =
@@ -5589,7 +5544,6 @@ fn client_read_loop(
                 } else {
                     generation
                 };
-                #[cfg(feature = "terminal-state-stream")]
                 let result = if permissions.terminal_viewport_projection {
                     resize_frame_barrier = Some(resize.request_id.clone());
                     let result = state.propose_terminal_surface(
@@ -5607,10 +5561,6 @@ fn client_read_loop(
                         .resize_terminal(mutation_generation, resize.rows, resize.columns)
                         .map(|()| (resize.rows, resize.columns))
                 };
-                #[cfg(not(feature = "terminal-state-stream"))]
-                let result = state
-                    .resize_terminal(mutation_generation, resize.rows, resize.columns)
-                    .map(|()| (resize.rows, resize.columns));
                 let (receipt_state, reason, applied) = match result {
                     Ok(geometry) => (ResizeReceiptState::AppliedToTerminal, None, Some(geometry)),
                     Err(
@@ -5727,14 +5677,13 @@ fn client_read_loop(
                     report,
                 );
                 state.broadcast_after_host(host, application.broadcasts);
-                #[cfg(feature = "terminal-state-stream")]
                 state.agent_prompt_admission.notify();
-                if let Some(degraded) = application.continued_conversation.as_ref().and_then(
-                    |continued| {
-                        managed_conversation_continuation::record(
+                if let Some(degraded) = application.observed_conversation.as_ref().and_then(
+                    |observed| {
+                        managed_conversation_writer::record(
                             &state.discovery_root,
                             &state.common,
-                            continued,
+                            observed,
                         )
                     },
                 ) {
@@ -5787,7 +5736,6 @@ fn client_read_loop(
             }),
         };
         state.enqueue_client_ordered(delivery, response)?;
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(receipt_barrier) = resize_frame_barrier {
             state.release_terminal_surface_frame(client_id, &receipt_barrier)?;
         }
@@ -5846,7 +5794,6 @@ fn poll_fd(fd: RawFd, events: libc::c_short, timeout: Duration) -> io::Result<bo
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn viewport_projection_loop(state: Arc<ServerState>) {
     let mut observed_generation = 0;
     while let Some(generation) = state.viewport_publication.wait_after(observed_generation) {
@@ -5925,7 +5872,6 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         }
         let inspection_failed = inspecting && identity.is_none();
         // A brief's Enter the program never read, claimed on this tick.
-        #[cfg(feature = "terminal-state-stream")]
         let resubmit_brief: bool;
         let changed = {
             let Ok(mut host) = state.host.lock() else {
@@ -5939,12 +5885,9 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
                 .flatten();
-            #[cfg(feature = "terminal-state-stream")]
-            {
-                resubmit_brief = host
-                    .claim_brief_resubmit(&state.fence, Instant::now())
-                    .unwrap_or(false);
-            }
+            resubmit_brief = host
+                .claim_brief_resubmit(&state.fence, Instant::now())
+                .unwrap_or(false);
             let mut metadata_changed = false;
             let mut agent_changed = false;
             let mut working_directory_changed = false;
@@ -6002,7 +5945,6 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             let changed = inspection_failed || metadata_changed || runtime_state.is_some();
             let mut broadcasts = Vec::with_capacity(2);
-            #[cfg(feature = "terminal-state-stream")]
             let agent_prompt_readiness_changed = runtime_state.is_some() || agent_changed;
             if let Some(runtime_state) = runtime_state {
                 // Publish the typed transition before the metadata snapshot.
@@ -6027,13 +5969,11 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 }
             }
             state.broadcast_after_host(host, broadcasts);
-            #[cfg(feature = "terminal-state-stream")]
             if agent_prompt_readiness_changed {
                 state.agent_prompt_admission.notify();
             }
             changed
         };
-        #[cfg(feature = "terminal-state-stream")]
         if resubmit_brief {
             brief_resubmit::start_writer(&state);
         }
@@ -6117,7 +6057,6 @@ fn classify_resize_commit_failure(error: SessionHostError) -> ResizeOperationFai
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn terminal_presentation_degradation_code(
     degradation: TerminalPresentationDegradation,
 ) -> &'static str {
@@ -6127,7 +6066,6 @@ fn terminal_presentation_degradation_code(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn terminal_history_degradation_code(error: &TerminalReplayError) -> &'static str {
     match error {
         TerminalReplayError::HistoryStorageBackpressure { .. } => "history_capacity",
@@ -6261,6 +6199,38 @@ mod tests {
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
 
+    /// The broker names the Host it spawned only for the receipt it built
+    /// itself (#2843): a create the ledger completed with another receipt,
+    /// or one whose Host this broker did not launch, names none.
+    #[test]
+    fn a_broker_names_only_the_host_it_spawned_for_its_own_receipt() {
+        let receipt = |session: &str| {
+            ManagedCreateReceipt::new(
+                "create-1",
+                session,
+                "workspace-1",
+                "codex",
+                hmux_runtime_contract::PermissionMode::Default,
+                "/tmp/discovery",
+                ManagedCreateOutcome::Created,
+            )
+            .unwrap()
+        };
+        let built = receipt("session-1");
+        let host = ProcessDescriptor {
+            process_id: 4242,
+            start_marker: "made-up-start".into(),
+        };
+        let named = |completed, host| {
+            spawned_by_this_broker(completed, &built, host)
+                .spawned_host()
+                .map(|proof: &ProcessProof| proof.process_id)
+        };
+        assert_eq!(named(built.clone(), Some(host.clone())), Some(4242));
+        assert_eq!(named(receipt("session-2"), Some(host)), None);
+        assert_eq!(named(built.clone(), None), None);
+    }
+
     /// Readers before #2037 know no implied capabilities, so a Host keeps
     /// listing each one beside its parent until those readers are gone.
     #[test]
@@ -6317,7 +6287,6 @@ mod tests {
     /// The oldest public desktop (v0.2.29) asks for both prompt lanes when it
     /// sends a prompt, and still gets the targeted one from a Host that no
     /// longer lists `initial_agent_prompt_v1`.
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn the_oldest_public_prompt_observer_still_gets_the_targeted_lane() {
         let requested = [
@@ -6337,7 +6306,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     #[test]
     fn managed_hosts_advertise_the_prompt_while_working() {
         assert!(
@@ -6378,7 +6346,7 @@ mod tests {
             &fence,
             &provider_error_exit(1),
             false,
-            false,
+            Some(false),
             Some(hmux_host::local_protocol::AgentStartupGate::Login),
         )
         .unwrap();
@@ -6398,7 +6366,7 @@ mod tests {
             &fence,
             &provider_error_exit(1),
             false,
-            false,
+            Some(false),
             None,
         )
         .unwrap();
@@ -6411,7 +6379,7 @@ mod tests {
             &fence,
             &provider_error_exit(1),
             false,
-            true,
+            Some(true),
             Some(hmux_host::local_protocol::AgentStartupGate::Login),
         )
         .unwrap();
@@ -6422,7 +6390,7 @@ mod tests {
                 &fence,
                 &provider_error_exit(1),
                 true,
-                false,
+                Some(false),
                 Some(hmux_host::local_protocol::AgentStartupGate::Login),
             )
             .is_none(),
@@ -6497,7 +6465,6 @@ mod tests {
     fn expect_json_record(record: OutboundRecord) -> Arc<FrameBody> {
         match record {
             OutboundRecord::Json(body) => body,
-            #[cfg(feature = "terminal-state-stream")]
             OutboundRecord::TerminalState(_) | OutboundRecord::TerminalViewportBatch(_) => {
                 panic!("expected queued JSON control record")
             }
@@ -6640,6 +6607,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6694,6 +6662,7 @@ mod tests {
                 lifecycle: AgentRuntimeLifecycle::Running,
                 activity: AgentRuntimeActivity::Working,
                 attention: AgentRuntimeAttention::None,
+                attention_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 0,

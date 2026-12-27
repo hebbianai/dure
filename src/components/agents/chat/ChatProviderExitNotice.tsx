@@ -1,35 +1,77 @@
+import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { useChatRestingSince } from "@/components/agents/chat/useChatRestingSince";
+import { cloudChatIsFinal, finalCloudChatText } from "@/lib/agents/chat/finalCloudChat";
 import { Button } from "@/components/ui/button";
+import {
+	type ChatProviderExit,
+	exitResume,
+} from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import type { ObservedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 
 /** The strip that heads the composer while its provider has exited: what
- * ended and how, that the draft stays, what became of the last Resume, and
- * Resume, which restarts the provider on the same conversation. */
+ * ended and how, why it ended, what became of the last Resume, and Resume,
+ * which restarts the provider on the same conversation with nothing sent. A
+ * message sent here restarts it too, which reads as a Resume that runs; where the backend refused one, the
+ * strip says that the draft stays until a Resume. */
 export function ChatProviderExitNotice({
 	exit,
 	session,
+	sendRefused,
 	disabled,
 }: {
-	exit: ObservedProviderExit;
-	session: Pick<AgentChatSessionView, "providerResume" | "resumeProvider">;
+	exit: ChatProviderExit;
+	session: Pick<
+		AgentChatSessionView,
+		| "page"
+		| "providerResume"
+		| "queuedMessages"
+		| "startingForInput"
+		| "runtimeWait"
+		| "resumeProvider"
+	>;
+	/** The backend refused a message for this exit. */
+	sendRefused: boolean;
 	/** Nothing can be asked of the backend right now. */
 	disabled: boolean;
 }) {
-	const notice = presentProviderExit(exit, session.providerResume);
+	const notice = presentProviderExit(
+		exit,
+		exitResume(session, exit),
+		sendRefused,
+		undefined,
+		useChatRestingSince(session),
+	);
+	// While the backend holds the session (#3099), Resume waits for the time
+	// the notice names, and comes back on its own then.
+	const [, held] = useReducer((count: number) => count + 1, 0);
+	const heldUntilMs = notice.heldUntilMs;
+	useEffect(() => {
+		if (heldUntilMs === undefined) return;
+		const timer = setTimeout(held, Math.max(0, heldUntilMs - Date.now()));
+		return () => clearTimeout(timer);
+	}, [heldUntilMs]);
+	const { page } = session;
+	if (page && cloudChatIsFinal(page)) {
+		return (
+			<ChatAlert tone="warn" surface="strip" role="status">
+				{finalCloudChatText(page.binding.providerId)}
+			</ChatAlert>
+		);
+	}
 	return (
 		<ChatAlert
-			tone="warn"
+			tone={notice.resting ? "neutral" : "warn"}
 			surface="strip"
 			role="status"
 			action={
 				<Button
 					type="button"
 					size="xs"
-					variant="attention"
-					disabled={disabled || notice.pending}
+					variant={notice.resting ? "outline" : "attention"}
+					disabled={disabled || notice.pending || heldUntilMs !== undefined}
 					onClick={() => void session.resumeProvider().catch(() => {})}
 				>
 					{notice.action}
@@ -37,11 +79,15 @@ export function ChatProviderExitNotice({
 			}
 		>
 			<ActionErrorText className="block" presentation={notice.ended} />
-			{notice.outcome && (
-				<ActionErrorText
-					className="block text-muted-foreground"
-					presentation={notice.outcome}
-				/>
+			{[notice.cause, notice.outcome].map(
+				(line) =>
+					line && (
+						<ActionErrorText
+							key={line.message}
+							className="block text-muted-foreground"
+							presentation={line}
+						/>
+					),
 			)}
 		</ChatAlert>
 	);

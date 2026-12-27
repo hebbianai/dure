@@ -1,6 +1,8 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "../cli/lib/contracts/agent-project-move.mjs";
+import { endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "../cli/lib/contracts/agent-project-move.mjs";
+import { AGENT_BUSY_REASONS, isSourceBusyRefusal } from "../cli/lib/contracts/agent-busy-reasons.mjs";
+import { OWN_LOGIN_REFUSALS } from "../cli/lib/contracts/agent-login-failures.mjs";
 import { collectAgentProjectMove } from "../cli/lib/agent-project-move-command.mjs";
 
 const plan = () => ({ schemaVersion: 1, operationId: "move-1", idempotencyKey: "request-1",
@@ -16,6 +18,22 @@ test("shared clients refuse destructive or malformed idle stop plans", () => {
   for (const sourceStopPolicy of ["discard", {}, { preserve_observed: { runtimeRevision: 0, observedThroughOutputSeq: 9 } },
     { preserve_observed: { runtimeRevision: 3, observedThroughOutputSeq: -1 } }]) {
     assert.equal(isAgentProjectMovePlan({ ...plan(), sourceStopPolicy }, "agent-1", "new"), false);
+  }
+});
+test("an apply answer ends the plan for a busy, kept or changed source, never for one that may be admitted (#2662)", () => {
+  // Every busy refusal, before admission or from the stop, ends the plan.
+  for (const reason of AGENT_BUSY_REASONS) {
+    for (const code of ["agent_runtime_source_busy", "agent_runtime_source_retained"]) {
+      assert(isSourceBusyRefusal(code, reason), `${code} ${reason}`);
+      assert(endsAgentProjectMovePlan(code), code);
+    }
+  }
+  assert(endsAgentProjectMovePlan("agent_project_move_preview_stale"));
+  // The agent's own login is also checked after admission, and an unknown
+  // answer may come after it: their outcome isn't the client's to call.
+  for (const code of [...Object.keys(OWN_LOGIN_REFUSALS), "agent_runtime_transition_request_invalid",
+    "agent_runtime_repair_required", "agent_runtime_transition_store_failed", "toString", "", undefined]) {
+    assert.equal(endsAgentProjectMovePlan(code), false, String(code));
   }
 });
 test("receipt must bind the conversation, provider, next revision and workspace", () => {

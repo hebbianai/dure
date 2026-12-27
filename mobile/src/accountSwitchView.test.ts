@@ -31,6 +31,7 @@ function actions(overrides: Partial<AccountSheetActions> = {}): AccountSheetActi
     dismiss: vi.fn(),
     reload: vi.fn(),
     choose: vi.fn(),
+    cancelSwitch: vi.fn(),
     confirm: vi.fn(),
     cancelConfirm: vi.fn(),
     ...overrides,
@@ -91,7 +92,7 @@ describe("renderAccountSheet", () => {
     const current = host.querySelector<HTMLElement>('[data-account="acct-work"]');
     expect(current?.tagName).toBe("DIV");
     const currentLine = current?.querySelector(".account-sheet__detail");
-    expect(currentLine?.textContent).toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+    expect(currentLine?.textContent).toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
     expect(currentLine?.classList.contains("account-sheet__detail--limited")).toBe(true);
     expect(host.querySelector('[data-account="default"] .account-sheet__name')?.textContent).toBe(
       t("account.default"),
@@ -113,7 +114,7 @@ describe("renderAccountSheet", () => {
     const lines = [...host.querySelectorAll<HTMLElement>('[data-account="acct-spare"] .account-sheet__detail')];
     expect(lines.map((line) => line.textContent)).toEqual([
       "12% of the weekly limit used",
-      "100% of the Fable 5.1 weekly limit used · resets in 1d\u00a02h",
+      "100% of the Fable 5.1 weekly limit used · resets in 1\u00a0day\u00a02\u00a0hr",
       "30% of the Opus weekly limit used",
     ]);
     expect(lines.map((line) => line.classList.contains("account-sheet__detail--limited"))).toEqual([
@@ -141,7 +142,7 @@ describe("renderAccountSheet", () => {
 
     expect(
       [...host.querySelectorAll('[data-account="acct-agy"] .account-sheet__detail')].map((line) => line.textContent),
-    ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3d\u00a01h"]);
+    ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3\u00a0days\u00a01\u00a0hr"]);
   });
 
   /** A new session on an account no agent has run on may open on the
@@ -210,6 +211,53 @@ describe("renderAccountSheet", () => {
     cancel?.click();
     expect(confirm).toHaveBeenCalledOnce();
     expect(cancelConfirm).toHaveBeenCalledOnce();
+  });
+
+  /** The account a switch waits for is pressed to change one's mind (#3902):
+   * its row says so, and one press takes the switch back with no question. */
+  it("says Cancel switch on the account a switch waits for, and takes the switch back with one press", () => {
+    const waiting: SessionAccountChoice[] = [ACCOUNTS[0], ACCOUNTS[1], { ...ACCOUNTS[2], pending: true }];
+    const choose = vi.fn();
+    const cancelSwitch = vi.fn();
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: waiting } },
+      actions({ choose, cancelSwitch }),
+    );
+    document.body.append(host);
+
+    const row = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    // It names its act: a bare Cancel in a sheet reads as closing the sheet.
+    expect(row?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    expect(host.querySelectorAll(".account-sheet__cancel")).toHaveLength(1);
+    row?.click();
+    expect(cancelSwitch).toHaveBeenCalledWith(waiting[2]);
+    expect(choose).not.toHaveBeenCalled();
+
+    const going = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: waiting, switching: waiting[2] } },
+      actions(),
+    );
+    expect(going.querySelector(".account-sheet__waiting")?.textContent).toBe(t("account.cancelling", { account: "Spare" }));
+  });
+
+  /** With no account in use listed there is nothing to stay on: the press is
+   * the switch it always was, and the row keeps its mark. */
+  it("keeps the waiting account an ordinary choice when no account in use is listed", () => {
+    const waiting: SessionAccountChoice[] = [ACCOUNTS[0], { ...ACCOUNTS[2], pending: true }];
+    const choose = vi.fn();
+    const cancelSwitch = vi.fn();
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: waiting } },
+      actions({ choose, cancelSwitch }),
+    );
+    document.body.append(host);
+
+    const row = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    expect(row?.querySelector(".account-sheet__cancel")).toBeNull();
+    expect(row?.querySelector(".account-sheet__mark--pending")).not.toBeNull();
+    row?.click();
+    expect(choose).toHaveBeenCalledWith(waiting[1]);
+    expect(cancelSwitch).not.toHaveBeenCalled();
   });
 
   it("locks the list while a switch is on its way and says where it is going", () => {

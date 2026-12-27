@@ -1,0 +1,486 @@
+// @vitest-environment jsdom
+import { NewAgentNotStarted, type StartNewAgent } from "@/lib/work/startNewAgent";
+import { keepNewAgentAttempt } from "@/lib/work/newAgentAttempt";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkNewComposer } from "./WorkNewComposer";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import {
+	useComposerDrafts,
+	draftAt,
+	draftPlace,
+} from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
+import { conversationKey } from "@/lib/team/teamModel";
+import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
+import { PROVIDERS } from "@/types";
+
+const fixture = vi.hoisted(() => ({
+	lead: undefined as unknown,
+	limited: false,
+	offline: false,
+	isRepo: true,
+	opened: vi.fn(async () => ({})),
+}));
+vi.mock("./useWorkNew", async () => {
+	const { useWorkNewStore } = await import("@/lib/work/workNewStore");
+	return {
+		useWorkNew: () => ({
+			...useWorkNewStore(),
+			projects: [],
+			hosts: [],
+			conversations: { rows: [] },
+			lead: fixture.lead,
+			limited: fixture.limited,
+			offline: fixture.offline,
+			isRepo: fixture.isRepo,
+			show: vi.fn(),
+		}),
+	};
+});
+vi.mock("@/components/ssh/SshHostDialogs", () => ({
+	AddSshHostDialog: () => null,
+	AddRemoteProjectDialog: () => null,
+}));
+vi.mock("./useNewAgentName", () => ({
+	useNewAgentName: (_note: string, _hostId: string | null, edited: string | null) =>
+		edited ?? "Look at the cache",
+}));
+vi.mock("./WorkNewRunLine", () => ({
+	WorkNewRunLine: ({
+		error,
+		checking,
+	}: {
+		error?: string;
+		checking?: boolean;
+	}) => <span>{checking ? t("common.checking") : error}</span>,
+}));
+vi.mock("./WorkNewRecovery", () => ({
+	WorkNewRecovery: ({ cause, failure, onInstalled }: { cause: unknown; failure?: { text: string; details: string }; onInstalled(): void }) => (
+		<>
+			{cause !== undefined && <p data-testid="cause" />}
+			{failure && <p data-testid="failure">{`${failure.text}|${failure.details}`}</p>}
+			<button type="button" data-testid="installed" onClick={onInstalled} />
+		</>
+	),
+}));
+vi.mock("./useWorkConversations", () => ({ useRowName: () => "Cedar lead" }));
+vi.mock("@/lib/work/startNewAgent", () => ({
+	startNewAgent: vi.fn(),
+	NewAgentNotStarted: class extends Error {},
+}));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({
+	directConversations: () => ({
+		openWith: fixture.opened,
+		workspaceOf: () => ({ organization: "mine" }),
+	}),
+}));
+vi.mock("@/components/agents/quickDispatch/QuickDispatchFolderDialog", () => ({
+	QuickDispatchFolderDialog: () => null,
+}));
+vi.mock("@/lib/spaces/projectAdd", () => ({ inspectLocalProject: vi.fn() }));
+
+beforeEach(() => {
+	localStorage.clear();
+	fixture.lead = undefined;
+	fixture.limited = false;
+	fixture.offline = false;
+	fixture.isRepo = true;
+	fixture.opened.mockClear();
+	useComposerDrafts.setState({ drafts: new Map() });
+	useWorkNewStore.setState({
+		open: true,
+		attempt: null,
+		started: null,
+		choices: {
+			projectId: null,
+			hostId: null,
+			provider: "codex",
+			accountId: null,
+			model: null,
+			effort: null,
+			permission: "inherit",
+			name: null,
+			reportsTo: null,
+		},
+	});
+});
+afterEach(cleanup);
+const box = () =>
+	screen.getByRole("textbox", { name: t("agents.chat.composerLabel") });
+const write = (body: string) =>
+	fireEvent.change(box(), { target: { value: body } });
+const result = {
+	requestId: "request-1",
+	agentId: "helper",
+	name: "helper",
+	profile: "local",
+	conversation: "dm-helper",
+	seq: 1,
+	place: "/agent",
+};
+
+describe("New's shared conversation box", () => {
+	it("says a failed start in words, for the chosen server, without its code", async () => {
+		const failed = Object.assign(new Error("general"), {
+			code: "agent_run_stage_failed",
+			details: { stage: "structured_launch", errorCode: "claude_conversation_host_attach_failed", providerId: "claude" },
+		});
+		render(<WorkNewComposer launch={vi.fn(async () => Promise.reject(failed))} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(screen.getByTestId("failure").textContent).toBe(
+			`${t("agents.startFailure.chatHere", { provider: "Claude Code" })}|structured_launch\nclaude_conversation_host_attach_failed`,
+		);
+	});
+	it("says what is next once a missing CLI's installer finished, and sends the same words as a new start (#4173)", async () => {
+		const refused = new NewAgentNotStarted(new Error("missing"));
+		const launch = vi.fn<StartNewAgent>().mockRejectedValueOnce(refused).mockReturnValueOnce(new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		const { provider } = useWorkNewStore.getState().choices!;
+		const next = () => screen.queryAllByRole("status").map((line) => line.textContent);
+		const line = t("work.new.installerFinished", { provider: PROVIDERS[provider].label });
+		const send = () => act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		write("Look at the cache");
+		await send();
+		expect(next()).not.toContain(line);
+		expect(useWorkNewStore.getState()).toMatchObject({ attempt: null, started: null });
+		fireEvent.click(screen.getByTestId("installed"));
+		expect(next()).toContain(line);
+		await send();
+		expect(next()).not.toContain(line);
+		const [first, second] = launch.mock.calls.map(([request]) => request);
+		expect(second).toEqual({ ...first, requestId: expect.any(String) });
+		expect(second.requestId).not.toBe(first.requestId);
+	});
+	it("doesn't say a CLI is missing for a provider or a server chosen since", async () => {
+		const missing = new DureAgentRunError("agent_spawn_provider_preflight_failed", "missing", {
+			reasonCode: "provider_executable_unavailable",
+		});
+		const choices = useWorkNewStore.getState().choices!;
+		const choose = (patch: Partial<typeof choices>) =>
+			act(async () => useWorkNewStore.setState({ choices: { ...choices, ...patch } }));
+		await choose({ provider: "kimi" });
+		render(<WorkNewComposer launch={vi.fn(async () => Promise.reject(Object.assign(new NewAgentNotStarted(missing), { cause: missing })))} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(screen.queryByTestId("cause")).not.toBeNull();
+		for (const other of [{ provider: "codex" }, { provider: "kimi", hostId: "host-1" }] as const) {
+			await choose(other);
+			expect(screen.queryByTestId("cause")).toBeNull();
+			expect(screen.queryByText(missing.message)).toBeNull();
+		}
+		await choose({ provider: "kimi" });
+		expect(screen.queryByTestId("cause")).not.toBeNull();
+	});
+	it("doesn't put the last start's code beside a file it can't take", async () => {
+		const refused = Object.assign(new Error("a_code"), { code: "a_code" });
+		const launch = vi.fn(async () => Promise.reject(Object.assign(new NewAgentNotStarted(refused), { cause: refused })));
+		const { container } = render(<WorkNewComposer launch={launch} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(screen.getByTestId("failure").textContent).toContain("a_code");
+		const file = new File(["x"], "big.txt");
+		Object.defineProperty(file, "size", { value: 1024 ** 3 });
+		await act(async () => {
+			fireEvent.change(container.querySelector("input[type=file]")!, { target: { files: [file] } });
+		});
+		await vi.waitFor(() => expect(screen.queryByTestId("failure")).toBeNull());
+	});
+	it("says the agent is named after the task until somebody gives it another name", () => {
+		render(<WorkNewComposer launch={vi.fn(async () => result)} />);
+		write("Look at the cache");
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.namedAfterTask") }));
+		const nameBox = () => screen.getByRole<HTMLInputElement>("textbox", { name: t("work.new.name") });
+		expect(nameBox().value).toBe("Look at the cache");
+		fireEvent.keyDown(nameBox(), { key: "Enter" });
+		fireEvent.click(screen.getByRole("button", { name: t("work.new.namedAfterTask") }));
+		fireEvent.change(nameBox(), { target: { value: "Phone messages" } });
+		fireEvent.keyDown(nameBox(), { key: "Enter" });
+		expect(screen.getByRole("button", { name: t("work.new.named", { name: "Phone messages" }) })).toBeTruthy();
+	});
+	it("explains Claude’s checkout and sends only the cloud destination", async () => {
+		const choices = useWorkNewStore.getState().choices!;
+		useWorkNewStore.setState({
+			choices: { ...choices, provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo" },
+		});
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		expect(screen.getByText(t("work.cloud.claudeReview"))).toBeTruthy();
+		write("Test and push a fix");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo", files: [],
+		}));
+	});
+	it.each([true, false])("sends a kept place only while the folder is a repository (%s)", async (isRepo) => {
+		fixture.isRepo = isRepo;
+		const checkouts = { "\n/work/cedar": { kind: "new", baseBranch: "dev" } } as const;
+		useWorkNewStore.getState().change({ folderPath: "/work/cedar", checkouts });
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		write("Look at the cache");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(launch.mock.calls[0]![0].checkouts).toEqual(isRepo ? checkouts : undefined);
+	});
+	it("puts the cursor back in the existing note when Open New is requested, without sending or replacing it", () => {
+		const launch = vi.fn(async () => result);
+		render(
+			<>
+				<button type="button">Another view</button>
+				<WorkNewComposer onCancel={() => {}} launch={launch} />
+			</>,
+		);
+		write("Keep this note while I look elsewhere.");
+		screen.getByRole("button", { name: "Another view" }).focus();
+		act(() =>
+			useWorkNewStore.getState().show(useWorkNewStore.getState().choices!),
+		);
+		expect(document.activeElement).toBe(box());
+		expect((box() as HTMLTextAreaElement).value).toBe(
+			"Keep this note while I look elsewhere.",
+		);
+		expect(launch).not.toHaveBeenCalled();
+	});
+	it("restores an unsettled draft after a window reload and checks before any new send", async () => {
+		const request = {
+			...useWorkNewStore.getState().choices!,
+			requestId: "kept-key",
+			body: "Words from before the reload",
+			files: [],
+		};
+		await keepNewAgentAttempt({
+			schemaVersion: 1,
+			request,
+			uncertain: true,
+			prepared: {
+				route: testDureBackendRouteAuthority("backend-one", "generation-one"),
+				body: {
+					schemaVersion: 1,
+					idempotencyKey: request.requestId,
+					note: request.body,
+					attachments: [],
+					place: { kind: "no_project" },
+					providerId: request.provider,
+				},
+			},
+		});
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		await act(async () => {
+			render(<WorkNewComposer launch={launch} />);
+		});
+		expect(launch).toHaveBeenCalledOnce();
+		expect(launch).toHaveBeenCalledWith({ ...request, checkOnly: true });
+		expect((box() as HTMLTextAreaElement).value).toBe(request.body);
+		expect(box().hasAttribute("readonly")).toBe(true);
+		expect(screen.getByText(t("common.checking"))).toBeTruthy();
+	});
+	it("puts an injected recipient control inside the shared composer", () => {
+		render(
+			<WorkNewComposer to={<button type="button">Recipient menu</button>} />,
+		);
+		const recipient = screen.getByRole("button", { name: "Recipient menu" });
+		expect(recipient.closest("form")?.getAttribute("data-slot")).toBe(
+			"chat-composer",
+		);
+		expect(screen.queryByText(t("work.new.agent"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("work.new.noProject") }),
+		).toBeTruthy();
+	});
+	it("warns before sending a registered pick even if the backend cannot suggest another", () => {
+		fixture.limited = true;
+		useWorkNewStore.getState().change({ accountId: "work" });
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		write("Keep my account");
+		expect(screen.getByText(t("work.new.limit"))).toBeTruthy();
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(launch.mock.calls[0]?.[0]).toMatchObject({ accountId: "work", accountChoice: "fixed" });
+	});
+
+	it.each(["limited", "offline"] as const)(
+		"keeps the draft and sends nothing when %s",
+		(reason) => {
+			fixture[reason] = true;
+			const launch = vi.fn<StartNewAgent>();
+			render(<WorkNewComposer launch={launch} />);
+			write("Keep this draft");
+			fireEvent.keyDown(box(), { key: "Enter" });
+			expect(launch).not.toHaveBeenCalled();
+			expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+				"Keep this draft",
+			);
+			expect(useWorkNewStore.getState().open).toBe(true);
+		},
+	);
+	it("starts nothing on open and admits Enter only once while sending", async () => {
+		let finish!: (value: typeof result) => void;
+		const launch = vi.fn<StartNewAgent>(
+			() =>
+				new Promise<typeof result>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		render(<WorkNewComposer launch={launch} />);
+		expect(launch).not.toHaveBeenCalled();
+		write("Review this note");
+		fireEvent.keyDown(box(), { key: "Enter" });
+		fireEvent.keyDown(box(), { key: "Enter" });
+		expect(launch).toHaveBeenCalledTimes(1);
+		expect(launch.mock.calls[0]?.[0]).toMatchObject({
+			body: "Review this note",
+			projectId: null,
+			reportsTo: null,
+		});
+		await act(async () => finish(result));
+		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+			"",
+		);
+		expect(fixture.opened).not.toHaveBeenCalled();
+		expect(launch.mock.calls[0]?.[0].name).toBeNull();
+	});
+	it("says why nothing has started while the folder question waits (#3460)", () => {
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>()} />);
+		expect(screen.queryByText(t("work.new.folderWaits"))).toBeNull();
+		act(() => useWorkNewStore.setState({ folderWaits: true }));
+		expect(screen.getByRole("status").textContent).toBe(t("work.new.folderWaits"));
+		act(() => useWorkNewStore.setState({ folderWaits: false }));
+		expect(screen.queryByText(t("work.new.folderWaits"))).toBeNull();
+	});
+	it("does not send Shift+Enter or either form of IME confirmation", () => {
+		const launch = vi.fn<StartNewAgent>();
+		render(<WorkNewComposer launch={launch} />);
+		write("한글 note");
+		fireEvent.keyDown(box(), { key: "Enter", shiftKey: true });
+		fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+		fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
+		expect(launch).not.toHaveBeenCalled();
+	});
+	it("closes a place picker before Escape can cancel the box", async () => {
+		const onCancel = vi.fn();
+		render(<WorkNewComposer onCancel={onCancel} />);
+		fireEvent.keyDown(
+			screen.getByRole("button", { name: t("work.new.noProject") }),
+			{ key: "Enter" },
+		);
+		const menu = await screen.findByRole("menu");
+		fireEvent.keyDown(menu, { key: "Escape" });
+		expect(screen.queryByRole("menu")).toBeNull();
+		expect(onCancel).not.toHaveBeenCalled();
+		fireEvent.keyDown(box(), { key: "Escape" });
+		expect(onCancel).toHaveBeenCalledOnce();
+	});
+	it("keeps the same request and note through an uncertain send and a remount", async () => {
+		const launch = vi.fn<StartNewAgent>(async () => {
+			throw new Error("Offline");
+		});
+		const view = render(<WorkNewComposer launch={launch} />);
+		write("Keep these words");
+		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
+		const original = launch.mock.calls[0]?.[0];
+		expect(box().hasAttribute("readonly")).toBe(true);
+		for (const label of ["work.new.chooseFolder", "work.new.useServer"])
+			expect(
+				screen.getByRole("button", { name: t(label) }).hasAttribute("disabled"),
+			).toBe(true);
+		view.unmount();
+		await act(async () => {
+			render(<WorkNewComposer launch={launch} />);
+		});
+		expect(launch.mock.calls[1]?.[0]).toEqual({ ...original, checkOnly: true });
+		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
+		expect(launch.mock.calls[2]?.[0]).toEqual(original);
+		act(() => {
+			useComposerDrafts
+				.getState()
+				.change(NEW_AGENT_DRAFT, () => ({ body: "A later draft mutation" }));
+		});
+		expect((box() as HTMLTextAreaElement).value).toBe("Keep these words");
+		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+			"A later draft mutation",
+		);
+	});
+	it("appends the note and files to a lead's existing draft and sends nothing", () => {
+		const destination = draftPlace(conversationKey("mine", "dm-lead"));
+		fixture.lead = {
+			key: "local\nlead",
+			direct: { conversation: "dm-lead", source: { profile: "local" } },
+		};
+		const file = {
+			fileName: "note.txt",
+			dataB64: "YQ==",
+			bytes: 1,
+			mediaType: "text/plain",
+		};
+		useComposerDrafts
+			.getState()
+			.change(destination, () => ({ body: "Existing words" }));
+		useComposerDrafts
+			.getState()
+			.change(NEW_AGENT_DRAFT, () => ({ body: "New words", files: [file] }));
+		const launch = vi.fn<StartNewAgent>();
+		render(<WorkNewComposer launch={launch} />);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("work.new.writeToLead", { name: "Cedar lead" }),
+			}),
+		);
+		expect(draftAt(useComposerDrafts.getState(), destination)).toMatchObject({
+			body: "Existing words\n\nNew words",
+			files: [file],
+			sending: false,
+		});
+		expect(
+			draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).files,
+		).toEqual([]);
+		expect(launch).not.toHaveBeenCalled();
+		expect(fixture.opened).not.toHaveBeenCalled();
+	});
+});
+
+it("shows the greeting for each empty draft and leaves the composer focused", () => {
+	render(<WorkNewComposer />);
+	expect(screen.getByText(t("work.new.greeting"))).toBeTruthy();
+	expect(document.activeElement).toBe(box());
+	write("Find why the tests are slow.");
+	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
+	write("");
+	expect(screen.getByText(t("work.new.greeting"))).toBeTruthy();
+	expect(document.activeElement).toBe(box());
+	act(() =>
+		useComposerDrafts
+			.getState()
+			.change(NEW_AGENT_DRAFT, () => ({
+				files: [
+					{
+						fileName: "test.txt",
+						mediaType: "text/plain",
+						bytes: 1,
+						dataB64: "YQ==",
+					},
+				],
+			})),
+	);
+	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
+});

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { sessionPresentation } from "./sessionPresentation";
 
-it("keeps unobserved activity and Git absent while carrying known location", () => {
+it("keeps unobserved activity absent, sends no Git marks, and carries known location", () => {
 	const value = sessionPresentation({
 		kind: "agent",
 		hostId: "server",
@@ -10,7 +10,9 @@ it("keeps unobserved activity and Git absent while carrying known location", () 
 		provider: "codex",
 	});
 	expect(value.activityAt).toBeUndefined();
-	expect(value.git).toBeUndefined();
+	// The protocol's `git` field stays for phones that are out; no desktop
+	// fills it since the rows lost their marks (#2906).
+	expect(value).not.toHaveProperty("git");
 	expect(value).toMatchObject({
 		hostId: "server",
 		cwd: "/repo",
@@ -19,23 +21,12 @@ it("keeps unobserved activity and Git absent while carrying known location", () 
 	});
 });
 
-it("carries desktop patch file counts independently of line counts", () => {
-	const badge = {
-		ahead: 1,
-		behind: 6,
-		committed: { files: 2, added: 300 },
-		worktree: { files: 51, added: 1800 },
-	};
-	expect(
-		sessionPresentation(
-			{ activityAt: 1_700_000_000_000, detail: "Reviewing the list" },
-			badge,
-		),
-	).toMatchObject({
-		activityAt: 1_700_000_000_000,
-		detail: "Reviewing the list",
-		git: { committed: 2, worktree: 51, ahead: 1, behind: 6 },
-	});
+it("carries Work's observations only while working, never dating a turn from the row activity", () => {
+	const now = { kind: "responding", display: "working", sinceMs: 42, unconfirmed: true, reported: "Reading" } as const;
+	const row = sessionPresentation({ displayState: "working", activityAt: 900, now });
+	expect(row).toMatchObject({ workingSinceMs: 42, progressUnconfirmed: true, programReport: "Reading" });
+	expect(sessionPresentation({ displayState: "working", activityAt: 900 })).not.toHaveProperty("workingSinceMs");
+	expect(sessionPresentation({ displayState: "waiting", now })).toEqual(sessionPresentation({ displayState: "waiting" }));
 });
 
 it("says where a detail came from, and nothing without one", () => {
@@ -58,13 +49,13 @@ it("carries a muted agent's mute and nothing for an unmuted one", () => {
 
 it("names the row's Agent and its manager only when the relation owner knows them", () => {
 	expect(
-		sessionPresentation({ kind: "agent" }, undefined, undefined, {
+		sessionPresentation({ kind: "agent" }, undefined, {
 			agentId: "agent-worker",
 			managerAgentId: "agent-lead",
 		}),
 	).toMatchObject({ agentId: "agent-worker", managerAgentId: "agent-lead" });
 	const root = JSON.stringify(
-		sessionPresentation({ kind: "agent" }, undefined, undefined, { agentId: "agent-lead" }),
+		sessionPresentation({ kind: "agent" }, undefined, { agentId: "agent-lead" }),
 	);
 	expect(root).toContain('"agentId":"agent-lead"');
 	expect(root).not.toContain("managerAgentId");
@@ -73,10 +64,16 @@ it("names the row's Agent and its manager only when the relation owner knows the
 
 it("offers the phone the settings it may change on an Agent row and none on other rows", () => {
 	expect(
-		sessionPresentation({ kind: "agent" }, undefined, undefined, { agentId: "agent-1" })
+		sessionPresentation({ kind: "agent" }, undefined, { agentId: "agent-1" })
 			.agentSettings,
 	).toEqual(["notifications_muted"]);
 	expect(sessionPresentation({ kind: "term" })).not.toHaveProperty("agentSettings");
+});
+
+it("says that a request is still the lead's only while it is", () => {
+	const row = { kind: "agent" as const, displayState: "blocked" as const };
+	expect(sessionPresentation({ ...row, waitsForLead: true })).toMatchObject({ displayState: "blocked", waitsForLead: true });
+	expect(sessionPresentation({ ...row, waitsForLead: undefined })).not.toHaveProperty("waitsForLead");
 });
 
 it("offers the pin only where the Agent's backend listed it, and carries it when on", () => {
@@ -84,13 +81,12 @@ it("offers the pin only where the Agent's backend listed it, and carries it when
 	const unpinned = sessionPresentation(
 		{ kind: "agent", recoveryPinned: false },
 		undefined,
-		undefined,
 		agent,
 	);
 	expect(unpinned.agentSettings).toEqual(["recovery_pinned", "notifications_muted"]);
 	expect(unpinned).not.toHaveProperty("recoveryPinned");
 	expect(
-		sessionPresentation({ kind: "agent", recoveryPinned: true }, undefined, undefined, agent),
+		sessionPresentation({ kind: "agent", recoveryPinned: true }, undefined, agent),
 	).toMatchObject({
 		recoveryPinned: true,
 		agentSettings: ["recovery_pinned", "notifications_muted"],
@@ -135,4 +131,20 @@ it("carries the backend's recovery wait only while one is known", () => {
 	expect(JSON.stringify(sessionPresentation({ kind: "agent", displayState: "error" }))).not.toContain(
 		"continuesAtMs",
 	);
+});
+
+it("carries a reached usage limit only while one is known", () => {
+	expect(
+		sessionPresentation({ kind: "agent", displayState: "error", limitResetsAtMs: 1_700_000_900_000 }),
+	).toMatchObject({ displayState: "error", limitResetsAtMs: 1_700_000_900_000 });
+	expect(JSON.stringify(sessionPresentation({ kind: "agent", displayState: "error" }))).not.toContain(
+		"limitResetsAtMs",
+	);
+});
+
+it("carries the exact settled message time independently of activity and omits unknown results", () => {
+	const time = 1_700_000_000_123;
+	expect(sessionPresentation({ kind: "agent", activityAt: time + 456, settledAtMs: time }))
+		.toMatchObject({ settledAtMs: time, activityAt: time + 456 });
+	expect(sessionPresentation({ kind: "agent", activityAt: time })).not.toHaveProperty("settledAtMs");
 });

@@ -1,32 +1,55 @@
 //! Person-waits the Host raises itself, when no provider report asked.
 //!
-//! Two facts on the terminal side mean only the person can move the agent
+//! Three facts on the terminal side mean only the person can move the agent
 //! forward, though its provider reported nothing for them:
+//! - the agent started and has said nothing since (see `start_hold`);
 //! - a dialog holds the terminal's keys (see `terminal_dialog`);
-//! - the person's unsent text has held the agent's prompts long enough, or
-//!   held enough of them, while the agent waits at its prompt (see
-//!   `held_prompts`).
+//! - the person's unsent text, or what their Enter opened, has held the
+//!   agent's prompts long enough, or held enough of them, while the agent
+//!   waits at its prompt (see `held_prompts`).
 //!
 //! The Host publishes such a wait as `input_required` with its typed
-//! `input_reason`, so every view (rows, Needs you, notifications, the phone
-//! and a lead's child results) reads one fact.
+//! `input_reason`, or, for a start that waits for a sign-in, with the same
+//! `startup_gate` a provider reports, so every view (rows, Needs you,
+//! notifications, the phone and a lead's child results) reads one fact.
 //!
 //! The observed projection (`TerminalReplay::agent_runtime_state`) never
 //! holds this attention, so the provider report fold keeps its own rules and
 //! prompt admission keeps reading what was observed. The published
 //! projection is the observed one with the wait raised over it; everything
 //! outside the fold reads that one.
-use super::TerminalReplay;
 use super::agent_runtime::KeysSinceRaised;
+use super::held_prompts::PromptsHeldBy;
+use super::provider_prompt::Answerable;
+use super::start_hold::StartObstacle;
+use super::{TerminalReplay, unix_ms_now};
 use crate::local_protocol::{
-    AgentApprovalAlways, AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    AgentApprovalAlways, AgentApprovalRequest, AgentInputReason, AgentRuntimeActivity,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentStartupGate,
 };
 use std::time::Instant;
 
 /// What surfaces are offered over an approval or a question: the dialog its
-/// answers go to, and what an approval's "Always allow" saves there.
-type Offered = (Option<String>, Option<AgentApprovalAlways>);
+/// answers go to, what an approval's "Always allow" saves there, and why the
+/// program asks.
+#[derive(Default, PartialEq)]
+struct Offered {
+    dialog_name: Option<String>,
+    always: Option<AgentApprovalAlways>,
+    reason: Option<String>,
+}
+
+impl Offered {
+    /// What `published` offers.
+    fn of(published: &AgentRuntimeStateProjection) -> Self {
+        let request = published.approval_request.as_ref();
+        Self {
+            dialog_name: named_dialog(published).flatten().cloned(),
+            always: request.and_then(|request| request.always.clone()),
+            reason: request.and_then(|request| request.reason.clone()),
+        }
+    }
+}
 
 /// The dialog a projection's approval or question names, over which surfaces
 /// offer its answers, and whether it carries a request at all.
@@ -43,55 +66,107 @@ fn named_dialog(state: &AgentRuntimeStateProjection) -> Option<Option<&String>> 
 struct WaitFacts {
     /// A dialog holds the keys and is due (`terminal_dialog`).
     dialog_due: bool,
-    /// A first-run question the provider is silent behind is due
-    /// (`first_run_prompt`).
-    first_run_prompt_due: bool,
-    /// Unsent text holds prompts and their wait is due (`held_prompts`).
-    held_prompts_due: bool,
+    /// That dialog is the confirmation of a sign-in (`SignInConfirmation`),
+    /// which no other fact shows.
+    sign_in_confirmation: bool,
+    /// What the provider is silent behind since its start, once due
+    /// (`start_hold`).
+    start_obstacle: Option<StartObstacle>,
+    /// What holds prompts whose wait is due (`held_prompts`).
+    held_prompts_due: Option<PromptsHeldBy>,
+}
+
+/// A wait the Host raises: how the published projection names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RaisedWait {
+    Input(AgentInputReason),
+    Gate(AgentStartupGate),
+}
+
+impl RaisedWait {
+    fn input_reason(self) -> Option<AgentInputReason> {
+        match self {
+            Self::Input(reason) => Some(reason),
+            Self::Gate(_) => None,
+        }
+    }
+
+    fn startup_gate(self) -> Option<AgentStartupGate> {
+        match self {
+            Self::Input(_) => None,
+            Self::Gate(gate) => Some(gate),
+        }
+    }
+
+    /// Whether `published` names this wait.
+    fn names(self, published: &AgentRuntimeStateProjection) -> bool {
+        published.input_reason == self.input_reason()
+            && published.startup_gate == self.startup_gate()
+    }
+}
+
+impl From<StartObstacle> for RaisedWait {
+    fn from(obstacle: StartObstacle) -> Self {
+        match obstacle {
+            StartObstacle::SignIn { .. } => Self::Gate(AgentStartupGate::Login),
+            StartObstacle::FirstRunPrompt => Self::Input(AgentInputReason::FirstRunPrompt),
+            StartObstacle::Unnamed => Self::Input(AgentInputReason::StartHeld),
+        }
+    }
 }
 
 /// The wait the Host raises over `observed`, if any. A provider attention is
-/// always its own. A dialog holds the keys whatever the turn does, so it
+/// always its own, except that a failed turn left the provider at its prompt:
+/// a confirmation of a sign-in the person ran there holds the keys over it. A
+/// dialog the program itself reports is not raised over that failure, which
+/// would hide why the turn failed: every view reads it beside the failure, from
+/// the program's status. A dialog holds the keys whatever the turn does, so it
 /// comes first. Held prompts wait on the person only once the agent's prompt
 /// would take them: it waits there, or its turn ended beside background work
 /// (`background_work`). While a turn works, its messages would wait for the
-/// turn anyway.
-fn raised_reason(
-    observed: &AgentRuntimeStateProjection,
-    facts: WaitFacts,
-) -> Option<AgentInputReason> {
-    if observed.lifecycle != AgentRuntimeLifecycle::Running
-        || observed.attention != AgentRuntimeAttention::None
-    {
+/// turn anyway. What an Enter opened is a dialog that nobody reported: it is
+/// closed in the terminal, like one the program reports.
+fn raised_wait(observed: &AgentRuntimeStateProjection, facts: WaitFacts) -> Option<RaisedWait> {
+    let takes_a_wait = match observed.attention {
+        AgentRuntimeAttention::None => true,
+        AgentRuntimeAttention::Error => facts.sign_in_confirmation,
+        AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => false,
+    };
+    if observed.lifecycle != AgentRuntimeLifecycle::Running || !takes_a_wait {
         return None;
     }
     if facts.dialog_due {
-        Some(AgentInputReason::TerminalDialog)
-    } else if facts.first_run_prompt_due {
-        Some(AgentInputReason::FirstRunPrompt)
-    } else if facts.held_prompts_due
-        && (observed.activity == AgentRuntimeActivity::Waiting || observed.background_work)
-    {
-        Some(AgentInputReason::HeldPrompts)
+        Some(RaisedWait::Input(AgentInputReason::TerminalDialog))
+    } else if let Some(obstacle) = facts.start_obstacle {
+        Some(obstacle.into())
     } else {
-        None
+        facts
+            .held_prompts_due
+            .filter(|_| {
+                observed.activity == AgentRuntimeActivity::Waiting || observed.background_work
+            })
+            .map(|by| match by {
+                PromptsHeldBy::UnsentText => AgentInputReason::HeldPrompts,
+                PromptsHeldBy::OpenedByEnter => AgentInputReason::TerminalDialog,
+            })
+            .map(RaisedWait::Input)
     }
 }
 
 /// `observed` as published. A raised wait is a person-wait at the prompt, so
-/// it reads as waiting, without background work or progress, and keeps the
-/// attention identity it was raised with until it ends or its reason
-/// changes.
+/// it reads as waiting, without background work, progress or the failure it
+/// may stand over, and keeps the attention identity it was raised with until
+/// it ends or is raised for something else.
 fn present(
     observed: &AgentRuntimeStateProjection,
     previous: Option<&AgentRuntimeStateProjection>,
-    reason: Option<AgentInputReason>,
+    raised: Option<RaisedWait>,
 ) -> AgentRuntimeStateProjection {
-    let Some(reason) = reason else {
+    let Some(raised) = raised else {
         return observed.clone();
     };
     let attention_id = previous
-        .filter(|previous| previous.input_reason == Some(reason))
+        .filter(|previous| raised.names(previous))
         .and_then(|previous| previous.attention_id.clone())
         .unwrap_or_else(|| format!("attention-{}", observed.revision));
     AgentRuntimeStateProjection {
@@ -101,7 +176,9 @@ fn present(
         attention_id: Some(attention_id),
         background_work: false,
         scheduled_only: false,
-        input_reason: Some(reason),
+        turn_failure: None,
+        startup_gate: raised.startup_gate(),
+        input_reason: raised.input_reason(),
         ..observed.clone()
     }
 }
@@ -110,8 +187,9 @@ impl TerminalReplay {
     fn wait_facts(&self, now: Instant) -> WaitFacts {
         WaitFacts {
             dialog_due: self.terminal_dialog_due(now),
-            first_run_prompt_due: self.first_run_prompt_due(now),
-            held_prompts_due: self.held_agent_prompts.due(now),
+            sign_in_confirmation: self.sign_in_confirmation_holds_keys(),
+            start_obstacle: self.start_obstacle_due(now),
+            held_prompts_due: self.held_prompts_due(now),
         }
     }
 
@@ -119,7 +197,8 @@ impl TerminalReplay {
     /// one is due, and returns what was published. Every change to the
     /// observed projection goes through here, so the published one never
     /// lags it. A new attention identity means nobody has typed since it was
-    /// raised.
+    /// raised. A wait raised over a failed turn is no new one for that: the
+    /// failure still stands behind it, so its keys go on counting.
     pub(super) fn publish_agent_runtime_state(
         &mut self,
         now: Instant,
@@ -129,103 +208,113 @@ impl TerminalReplay {
         let published = present(
             observed,
             previous,
-            raised_reason(observed, self.wait_facts(now)),
+            raised_wait(observed, self.wait_facts(now)),
         );
-        if previous.and_then(|previous| previous.attention_id.as_ref())
-            != published.attention_id.as_ref()
-        {
+        let counted_for = observed
+            .attention_id
+            .as_ref()
+            .or(published.attention_id.as_ref());
+        if self.keys_counted_for.as_ref() != counted_for {
+            self.keys_counted_for = counted_for.cloned();
             self.keys_since_raised = KeysSinceRaised::default();
         }
         self.follow_answerable_dialog(now, true);
         let observed = self.agent_runtime_state.as_ref()?;
         let mut published = published;
-        let offered = self.offered_dialog_name(observed);
+        let offered = self.offered(observed, now);
         if let Some(request) = published.approval_request.as_mut() {
-            request.dialog_name = offered;
-            request.always = self.offered_always(observed, now);
+            request.dialog_name = offered.dialog_name;
+            request.always = offered.always;
+            request.reason = offered.reason;
         } else if let Some(request) = published.question_request.as_mut() {
-            request.dialog_name = offered;
+            request.dialog_name = offered.dialog_name;
         }
+        published.attention_since_unix_ms = self.attention_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
     }
 
-    /// The dialog a published approval or question names, over which
-    /// surfaces offer its answers: its request's, only while that takes an
-    /// answer from outside the terminal (`answerable`). While the program is
-    /// in the middle of an update, the name stays as it was published.
-    fn offered_dialog_name(&self, observed: &AgentRuntimeStateProjection) -> Option<String> {
-        let named = named_dialog(observed)??;
-        if self.synchronized_update.is_open() {
-            return named_dialog(self.published_agent_runtime_state.as_ref()?)?
-                .filter(|published| *published == named)
-                .cloned();
-        }
-        self.answerable()
-            .filter(|answerable| &answerable.dialog().name == named)
-            .map(|answerable| answerable.dialog().name.clone())
+    /// When the attention about to be `published` began: as published with
+    /// it before, or now for a new one.
+    fn attention_since(&self, published: &AgentRuntimeStateProjection) -> Option<u64> {
+        let attention_id = published.attention_id.as_ref()?;
+        self.published_agent_runtime_state
+            .as_ref()
+            .filter(|previous| previous.attention_id.as_ref() == Some(attention_id))
+            .and_then(|previous| previous.attention_since_unix_ms)
+            .or_else(|| Some(unix_ms_now()))
     }
 
-    /// What "Always allow" saves beside the offered dialog at `now`
-    /// (`answerable_always`). While the program is in the middle of an
-    /// update, it stays as it was published beside that dialog.
-    fn offered_always(
-        &self,
-        observed: &AgentRuntimeStateProjection,
-        now: Instant,
-    ) -> Option<AgentApprovalAlways> {
-        let named = self.offered_dialog_name(observed)?;
+    /// What publishing at `now` offers over the observed approval or
+    /// question, from one read of the screen: its dialog, only while that
+    /// takes an answer from outside the terminal (`answerable`), what "Always
+    /// allow" saves there (`always_of`), and why the program asks
+    /// (`approval_dialog::reason_of`), when it can be published. While the
+    /// program is in the middle of an update, they stay as they were
+    /// published beside that dialog.
+    fn offered(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> Offered {
+        let Some(named) = named_dialog(observed).flatten() else {
+            return Offered::default();
+        };
         if self.synchronized_update.is_open() {
             return self
                 .published_agent_runtime_state
-                .as_ref()?
-                .approval_request
                 .as_ref()
-                .filter(|published| published.dialog_name.as_ref() == Some(&named))?
-                .always
-                .clone();
+                .map(Offered::of)
+                .filter(|published| published.dialog_name.as_ref() == Some(named))
+                .unwrap_or_default();
         }
-        self.answerable_always(now)
+        let Some(answerable) = self
+            .answerable()
+            .filter(|answerable| &answerable.dialog().name == named)
+        else {
+            return Offered::default();
+        };
+        let reason = match &answerable {
+            Answerable::Approval { shown, .. } => shown
+                .reason
+                .clone()
+                .filter(|reason| AgentApprovalRequest::is_reason(reason)),
+            Answerable::Question { .. } => None,
+        };
+        Offered {
+            dialog_name: Some(answerable.dialog().name.clone()),
+            always: self.always_of(&answerable, now),
+            reason,
+        }
     }
 
-    /// The dialog, and what "Always allow" saves there, that publishing at
-    /// `now` would offer for the approval or question, and what was
-    /// published.
+    /// What publishing at `now` would offer for the approval or question,
+    /// and what was published.
     fn offered_and_published(&self, now: Instant) -> Option<(Offered, Offered)> {
         let observed = self.agent_runtime_state.as_ref()?;
         named_dialog(observed)?;
-        let published = self.published_agent_runtime_state.as_ref();
-        let published = (
-            published.and_then(named_dialog).flatten().cloned(),
-            published
-                .and_then(|published| published.approval_request.as_ref())
-                .and_then(|request| request.always.clone()),
-        );
-        let offered = (
-            self.offered_dialog_name(observed),
-            self.offered_always(observed, now),
-        );
-        Some((offered, published))
+        let published = self
+            .published_agent_runtime_state
+            .as_ref()
+            .map(Offered::of)
+            .unwrap_or_default();
+        Some((self.offered(observed, now), published))
     }
 
     /// Whether the request's dialog, published without a name, now takes an
     /// answer: the program drew it whole after it reported it open. Output
     /// can only bring the name, as a frame drawn in several reads never shows
     /// a whole dialog it does not have; it goes on the poll or with what the
-    /// program or the provider reports. The rule "Always allow" saves there
-    /// follows what the whole dialog shows at `now` at once: it comes, and
-    /// it goes when the dialog shows another one.
+    /// program or the provider reports. The rule "Always allow" saves there,
+    /// and why the program asks, follow what the whole dialog shows at `now`
+    /// at once: they come, and they go when the dialog shows another one.
     pub(super) fn offered_dialog_appears(&self, now: Instant) -> bool {
-        let Some(((name, always), (published_name, published_always))) =
-            self.offered_and_published(now)
-        else {
+        let Some((offered, published)) = self.offered_and_published(now) else {
             return false;
         };
         self.published_agent_runtime_state
             .as_ref()
             .is_some_and(|published| named_dialog(published).is_some())
-            && name.is_some()
-            && (published_name.is_none() || (published_name == name && published_always != always))
+            && offered.dialog_name.is_some()
+            && (published.dialog_name.is_none()
+                || (published.dialog_name == offered.dialog_name
+                    && (published.always != offered.always || published.reason != offered.reason)))
     }
 
     /// Whether publishing at `now` would name another dialog, or none, for
@@ -242,11 +331,13 @@ impl TerminalReplay {
         let Some(observed) = self.agent_runtime_state.as_ref() else {
             return false;
         };
-        raised_reason(observed, self.wait_facts(now))
-            != self
-                .published_agent_runtime_state
-                .as_ref()
-                .and_then(|published| published.input_reason)
+        let published = self.published_agent_runtime_state.as_ref();
+        match raised_wait(observed, self.wait_facts(now)) {
+            Some(raised) => !published.is_some_and(|published| raised.names(published)),
+            None => published.is_some_and(|published| {
+                (published.input_reason, published.startup_gate) != (None, observed.startup_gate)
+            }),
+        }
     }
 }
 
@@ -257,19 +348,35 @@ mod tests {
 
     const DIALOG: WaitFacts = WaitFacts {
         dialog_due: true,
-        first_run_prompt_due: false,
-        held_prompts_due: false,
+        sign_in_confirmation: false,
+        start_obstacle: None,
+        held_prompts_due: None,
     };
     const FIRST_RUN: WaitFacts = WaitFacts {
         dialog_due: false,
-        first_run_prompt_due: true,
-        held_prompts_due: false,
+        sign_in_confirmation: false,
+        start_obstacle: Some(StartObstacle::FirstRunPrompt),
+        held_prompts_due: None,
     };
     const HELD: WaitFacts = WaitFacts {
         dialog_due: false,
-        first_run_prompt_due: false,
-        held_prompts_due: true,
+        sign_in_confirmation: false,
+        start_obstacle: None,
+        held_prompts_due: Some(PromptsHeldBy::UnsentText),
     };
+    const OPENED: WaitFacts = WaitFacts {
+        dialog_due: false,
+        sign_in_confirmation: false,
+        start_obstacle: None,
+        held_prompts_due: Some(PromptsHeldBy::OpenedByEnter),
+    };
+
+    fn reason_of(
+        observed: &AgentRuntimeStateProjection,
+        facts: WaitFacts,
+    ) -> Option<AgentInputReason> {
+        raised_wait(observed, facts).and_then(RaisedWait::input_reason)
+    }
 
     fn observed(
         activity: AgentRuntimeActivity,
@@ -283,6 +390,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity,
             attention,
+            attention_since_unix_ms: None,
             attention_id: (attention != AgentRuntimeAttention::None).then(|| "attention-5".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -301,33 +409,36 @@ mod tests {
     #[test]
     fn a_wait_is_raised_only_when_due_and_only_over_no_attention() {
         let idle = observed(AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None);
-        assert_eq!(raised_reason(&idle, WaitFacts::default()), None);
+        assert_eq!(reason_of(&idle, WaitFacts::default()), None);
         assert_eq!(
-            raised_reason(&idle, DIALOG),
+            reason_of(&idle, DIALOG),
             Some(AgentInputReason::TerminalDialog)
         );
+        assert_eq!(reason_of(&idle, HELD), Some(AgentInputReason::HeldPrompts));
         assert_eq!(
-            raised_reason(&idle, HELD),
-            Some(AgentInputReason::HeldPrompts)
-        );
-        assert_eq!(
-            raised_reason(
+            reason_of(
                 &idle,
                 WaitFacts {
                     dialog_due: true,
-                    first_run_prompt_due: false,
-                    held_prompts_due: true,
+                    sign_in_confirmation: false,
+                    start_obstacle: None,
+                    held_prompts_due: Some(PromptsHeldBy::UnsentText),
                 }
             ),
             Some(AgentInputReason::TerminalDialog),
             "a dialog holds the keys, so it is answered first"
         );
         assert_eq!(
-            raised_reason(&idle, FIRST_RUN),
+            reason_of(&idle, OPENED),
+            Some(AgentInputReason::TerminalDialog),
+            "what an Enter opened is closed like a dialog, and no text is unsent"
+        );
+        assert_eq!(
+            reason_of(&idle, FIRST_RUN),
             Some(AgentInputReason::FirstRunPrompt)
         );
         assert_eq!(
-            raised_reason(
+            reason_of(
                 &observed(
                     AgentRuntimeActivity::Waiting,
                     AgentRuntimeAttention::InputRequired
@@ -339,21 +450,23 @@ mod tests {
         );
         let working = observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None);
         assert_eq!(
-            raised_reason(&working, DIALOG),
+            reason_of(&working, DIALOG),
             Some(AgentInputReason::TerminalDialog),
             "a dialog during a turn waits on the person too"
         );
-        assert_eq!(
-            raised_reason(&working, HELD),
-            None,
-            "held prompts wait for the turn while the agent works"
-        );
+        for held in [HELD, OPENED] {
+            assert_eq!(
+                reason_of(&working, held),
+                None,
+                "held prompts wait for the turn while the agent works"
+            );
+        }
         let beside_background_work = AgentRuntimeStateProjection {
             background_work: true,
             ..working.clone()
         };
         assert_eq!(
-            raised_reason(&beside_background_work, HELD),
+            reason_of(&beside_background_work, HELD),
             Some(AgentInputReason::HeldPrompts),
             "a turn that ended beside background work has a prompt that takes them"
         );
@@ -362,20 +475,42 @@ mod tests {
             AgentRuntimeAttention::ApprovalRequired,
             AgentRuntimeAttention::Error,
         ] {
-            for facts in [DIALOG, HELD] {
+            for facts in [DIALOG, HELD, OPENED] {
                 assert_eq!(
-                    raised_reason(&observed(AgentRuntimeActivity::Waiting, attention), facts),
+                    reason_of(&observed(AgentRuntimeActivity::Waiting, attention), facts),
                     None,
                     "{attention:?} is the provider's own"
                 );
             }
         }
+        let confirmation = WaitFacts {
+            sign_in_confirmation: true,
+            ..DIALOG
+        };
+        for (attention, raised) in [
+            (
+                AgentRuntimeAttention::Error,
+                Some(AgentInputReason::TerminalDialog),
+            ),
+            (AgentRuntimeAttention::InputRequired, None),
+            (AgentRuntimeAttention::ApprovalRequired, None),
+        ] {
+            assert_eq!(
+                reason_of(
+                    &observed(AgentRuntimeActivity::Waiting, attention),
+                    confirmation
+                ),
+                raised,
+                "{attention:?}: only a failed turn left the prompt a sign-in is run at"
+            );
+        }
         let exited = AgentRuntimeStateProjection {
             lifecycle: AgentRuntimeLifecycle::Exited,
             ..idle
         };
-        assert_eq!(raised_reason(&exited, DIALOG), None);
-        assert_eq!(raised_reason(&exited, HELD), None);
+        assert_eq!(reason_of(&exited, DIALOG), None);
+        assert_eq!(reason_of(&exited, HELD), None);
+        assert_eq!(reason_of(&exited, OPENED), None);
     }
 
     #[test]
@@ -387,7 +522,11 @@ mod tests {
         };
         assert_eq!(present(&working, None, None), working);
 
-        let dialog = present(&working, None, Some(AgentInputReason::TerminalDialog));
+        let dialog = present(
+            &working,
+            None,
+            Some(RaisedWait::Input(AgentInputReason::TerminalDialog)),
+        );
         assert_eq!(
             (
                 dialog.activity,
@@ -421,7 +560,7 @@ mod tests {
             present(
                 &later,
                 Some(&dialog),
-                Some(AgentInputReason::TerminalDialog)
+                Some(RaisedWait::Input(AgentInputReason::TerminalDialog))
             )
             .attention_id
             .as_deref(),
@@ -429,9 +568,13 @@ mod tests {
             "the same dialog keeps its attention"
         );
         assert_eq!(
-            present(&later, Some(&dialog), Some(AgentInputReason::HeldPrompts))
-                .attention_id
-                .as_deref(),
+            present(
+                &later,
+                Some(&dialog),
+                Some(RaisedWait::Input(AgentInputReason::HeldPrompts))
+            )
+            .attention_id
+            .as_deref(),
             Some("attention-9"),
             "a wait for another reason is a new one"
         );
@@ -450,7 +593,7 @@ mod tests {
             present(
                 &after_approval,
                 Some(&approval),
-                Some(AgentInputReason::TerminalDialog)
+                Some(RaisedWait::Input(AgentInputReason::TerminalDialog))
             )
             .attention_id
             .as_deref(),

@@ -2,7 +2,7 @@
 // '+' menu can take, wired once for the whole pane.
 //
 // Where the session starts is already decided by the time these run: the group
-// resolved it with repositoryQuickAddTarget. These only open a pane there, or
+// resolved it with repositoryQuickAddTargets. These only open a pane there, or
 // hand the same location to the canonical add-agent run.
 //
 // Every store read is handler-time (the accessors in useSpacesPaneState), so
@@ -29,7 +29,9 @@ import {
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
 import { addAgent } from "@/lib/agents/agentRegistration";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import {
@@ -39,7 +41,7 @@ import {
 import { repositoryQuickAgentPolicy } from "@/lib/spaces/repositoryQuickAgentLaunch";
 import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
 import { openAgentPanel, withDesktopDockview } from "@/lib/workspace/dock";
-import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { openTerminalOnDesktop } from "@/lib/workspace/dock/terminalOpen";
 import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { presentingWindowLabel } from "@/lib/workspace/window/windowLabel";
@@ -97,17 +99,15 @@ export function useRepositoryQuickAdd(
 	);
 	const onAddRepositoryTerminal = useCallback(
 		(desktopId: string, target: RepositoryQuickAddTarget) => {
-			withDesktopDockview(desktopId, (api) => {
-				// A remote repository opens on its own host — a local terminal
-				// pointed at a remote path lands in a directory that is not there.
-				const host = targetHost(target);
-				void openTerminal(
-					api,
-					host
-						? { kind: "ssh", hostId: host.id, hostName: host.name, cwd: target.path }
-						: { kind: "local", cwd: target.path },
-				);
-			});
+			// A remote repository opens on its own host — a local terminal
+			// pointed at a remote path lands in a directory that is not there.
+			const host = targetHost(target);
+			openTerminalOnDesktop(
+				desktopId,
+				host
+					? { kind: "ssh", hostId: host.id, hostName: host.name, cwd: target.path }
+					: { kind: "local", cwd: target.path },
+			);
 		},
 		[],
 	);
@@ -201,8 +201,10 @@ export function useRepositoryQuickAdd(
 								if (runtime?.source !== "ssh")
 									throw new Error("remote_managed_runtime_binding_missing");
 								const receipt = await runtime.receipt;
-								withDesktopDockview(desktopId, () =>
-									openAgentPanel(desktopId, receipt.agent, position),
+								withDesktopDockview(
+									desktopId,
+									() => openAgentPanel(desktopId, receipt.agent, position),
+									{ kind: "open-agent", agentId: receipt.agent.id },
 								);
 							})()
 						: runPreparedCanonicalAddAgentPresenting(
@@ -240,7 +242,10 @@ export function useRepositoryQuickAdd(
 			} catch (cause) {
 				await showSshFailureToast(
 					cause,
-					(e) => t("spaces.repository.startFailed", { e }),
+					(e) =>
+						cause instanceof DureAgentRunError
+							? quickDispatchFailureMessage(cause, targetHost(target)?.name ?? null)
+							: t("spaces.repository.startFailed", { e }),
 					paneId ? { paneId } : undefined,
 				);
 			}

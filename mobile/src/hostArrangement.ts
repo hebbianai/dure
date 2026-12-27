@@ -20,7 +20,7 @@ import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import { heldRowKey } from "./hostAccounts";
 import { type HostListing, type HostSources, hostListing } from "./hostListing";
 
-export interface Arrangement extends Pick<SessionPresentation, "pinned" | "projectId" | "projectName"> {
+export interface Arrangement extends Pick<SessionPresentation, "pinned" | "pinOrder" | "projectId" | "projectName"> {
 	/** The computer that lent it, by its hub's id. */
 	readonly from: string;
 }
@@ -59,11 +59,12 @@ export function arrangementsOf(
 			const key = heldRowKey(holder, session.session_id);
 			listing.set(key, [...(listing.get(key) ?? []), hub.hubId]);
 			if (!session.presentation) continue;
-			const { pinned, projectId, projectName } = session.presentation;
+			const { pinned, pinOrder, projectId, projectName } = session.presentation;
 			if (!said.has(key))
 				said.set(key, {
 					from: hub.hubId,
 					...(pinned === undefined ? {} : { pinned }),
+					...(pinOrder === undefined ? {} : { pinOrder }),
 					...(projectId === undefined ? {} : { projectId }),
 					...(projectName === undefined ? {} : { projectName }),
 				});
@@ -93,11 +94,12 @@ function readKept(raw: string | null): Arrangements {
 		if (!Array.isArray(entry)) continue;
 		const [key, value] = entry as unknown[];
 		if (typeof key !== "string" || typeof value !== "object" || value === null) continue;
-		const { from, pinned, projectId, projectName } = value as Record<string, unknown>;
+		const { from, pinned, pinOrder, projectId, projectName } = value as Record<string, unknown>;
 		if (typeof from !== "string") continue;
 		kept.set(key, {
 			from,
 			...(typeof pinned === "boolean" ? { pinned } : {}),
+			...(typeof pinOrder === "number" && Number.isSafeInteger(pinOrder) && pinOrder >= 0 ? { pinOrder } : {}),
 			...(typeof projectId === "string" ? { projectId } : {}),
 			...(typeof projectName === "string" ? { projectName } : {}),
 		});

@@ -142,6 +142,35 @@ describe("installAgentTracker", () => {
 		expect(useStore.getState().agentActivity["agent-semantic"]).toBe("working");
 	});
 
+	// The Host keeps a turn that ended with background work left working;
+	// the agent's turn is over, so it waits until a turn runs again.
+	it("reads a turn that ended with background work left as waiting", () => {
+		const agent = agentFixture({
+			id: "agent-background",
+			sessionId: "session-background",
+		});
+		useStore.setState({ agents: [agent] });
+		stop = installAgentTracker();
+		const report = (revision: string, backgroundWork: boolean) =>
+			useStore.getState().setSessionAgentRuntimeState("session-background", {
+				terminalEpoch: "epoch-background",
+				revision,
+				observedThroughOutputSeq: "7",
+				lifecycle: "running",
+				activity: "working",
+				attention: "none",
+				source: "provider_event",
+				...(backgroundWork ? { backgroundWork: true as const } : {}),
+			});
+
+		act(() => report("1", false));
+		expect(useStore.getState().agentActivity[agent.id]).toBe("working");
+		act(() => report("2", true));
+		expect(useStore.getState().agentActivity[agent.id]).toBe("waiting");
+		act(() => report("3", false));
+		expect(useStore.getState().agentActivity[agent.id]).toBe("working");
+	});
+
 	it("preserves waiting and exited projections with one exit notification", () => {
 		const agent = agentFixture({
 			id: "agent-lifecycle",

@@ -16,9 +16,7 @@ import {
   ShieldCheck,
   SquareSplitHorizontal,
   SquareSplitVertical,
-  TriangleAlert,
   X,} from "lucide-react";
-import { useSshRefusal } from "@/components/ssh/useSshRefusal";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
@@ -42,7 +40,6 @@ import { AgentPermissionModeDialog } from "@/components/agents/AgentPermissionMo
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
 import { closePaneWithPinGuard } from "@/lib/workspace/pane/paneClose";
 import { dockFloatingPaneToGrid } from "@/lib/workspace/pane/paneDropCoordinator";
-import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { usePaneHideAndHistoryActions } from "@/components/workspace/PaneHideAndHistoryItems";
 import { cn } from "@/lib/utils";
 import {
@@ -63,6 +60,8 @@ import {
 } from "@/lib/workspace/pane/paneHealthDetail";
 import { PROVIDERS, type Agent } from "@/types";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
 import { usePaneSessionConversion } from "@/components/workspace/usePaneSessionConversion";
 import {
   hmuxManagedPromotionAvailability,
@@ -124,10 +123,12 @@ import { sessionRuntimeDisplayState } from "@/lib/sessions/runtime/sessionRuntim
  * 2026-09-03: it spent room on what the slot already says). */
 function PaneAgentIcon({ agent }: { agent: Agent }) {
   const { state, unread } = useAgentDisplayState(agent);
+  const restingSinceMs = useAgentAttention((attention) => attention.restingSince[agent.id]);
+  const restsAfterFailure = useAgentAttention((attention) => attention.restingAfterFailure[agent.id]);
   return (
     <AgentActivityGlyph
       provider={agent.provider}
-      activity={state}
+      activity={restingMarkState(shownAgentState(state, restsAfterFailure), restingSinceMs)}
       unread={unread}
       className="text-inherit"
     />
@@ -179,7 +180,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
   const [paneContextMenuOpen, setPaneContextMenuOpen] = useState(false);
   // 고정 — 설정 › 일반 › 탐색 › 고정된 탭을 닫기 전에 확인이 켜져 있으면
   // 이 pane의 닫기 경로(여기 X 버튼과 ⌘W)가 확인을 한 번 거친다.
-  const pinKey = panePinKey(desktopId, props.api.id);
   const {
     agent,
     projects,
@@ -187,7 +187,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     desktopKind,
     spaces,
     project,
-    gitError,
     liveCwd,
     terminalTitle,
     sessionProvider,
@@ -199,6 +198,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     hmuxHealth,
     agentExited,
     getHmuxHealthSnapshot,
+    pinKey,
     pinned,
     togglePanePin,
     allAgents,
@@ -212,10 +212,8 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     component,
     desktopId,
     paneRuntimeId,
-    pinKey,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
   });
-  const { refusal: gitRefusal } = useSshRefusal(gitError);
   const paneActionParams: PaneParams | undefined = component === "agent"
     ? {
         agentId: agent?.id,
@@ -361,6 +359,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
       workspaceId: hmuxBinding?.workspaceId,
       provider: terminalProvider,
       displayState: sessionRuntimeDisplayState(sessionAgentRuntimeState),
+      busy: sessionAgentRuntimeState?.activity === "working",
       cwd: liveCwd || params?.cwd,
     },
     projects,
@@ -637,17 +636,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
           panelId={props.api.id}
           agentId={agent?.id}
         />
-      )}
-      {gitError && (
-        <Titled title={t("workspace.pane.gitStatusRefreshFailed", {
-          error: gitRefusal?.message ?? gitError,
-        })}>
-          <span
-            className="flex shrink-0"
-          >
-            <TriangleAlert className="size-3 text-status-warn" />
-          </span>
-        </Titled>
       )}
       <span className="min-w-0 flex-1" aria-hidden="true" />
       {!rehostActions.rehostBusy && healthChip ? (

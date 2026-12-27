@@ -33,6 +33,11 @@ import { t } from "@/lib/i18n";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
+import {
+	AgentSessionWindowCommandError,
+	type AgentSessionWindowCommandRefusal,
+	agentSessionWindowCommandRefusal,
+} from "./agentSessionWindowCommandRefusal";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
 import {
 	type AgentSessionPaneChannelStep,
@@ -47,18 +52,43 @@ import {
 	agentSessionProjectMoveStep,
 	agentSessionProjectMoveStepValid,
 } from "./agentSessionWindowProjectMoveCommand";
+import {
+	type AgentSessionChatHandoverStep,
+	type AgentSessionViewCommand,
+	type AgentSessionViewCommandResult,
+	agentSessionViewPort,
+	CHAT_HANDOVER_STEPS,
+	NATIVE_VIEWS,
+} from "./agentSessionWindowViewCommand";
 import { parseLargeViewSourcePaneOwnerId } from "./largeViewReturnSourceCoordinator";
 import {
 	type MountedPaneWindow,
 	parseMountedPaneWindow,
 } from "./mountedPaneWindow";
+import { type OpenWindows, tauriOpenWindows } from "./openWindows";
 
 const COMMAND_EVENT = "dure://agent-session/source-command";
 const RESULT_EVENT = "dure://agent-session/source-command-result";
 const COMMAND_TIMEOUT_MS = 120_000;
 
+/** The window a command went to is not open, or closed before it answered.
+ * Nothing there will answer, and what that window held in memory went with
+ * it. */
+export class AgentSessionWindowClosedError extends Error {
+	constructor() {
+		super("the window this command was sent to is closed");
+	}
+}
+
 type AgentSessionCredentialCommand =
-	| { action: "switch"; targetCredentialId: string | null }
+	| {
+			action: "switch";
+			targetCredentialId: string | null;
+			/** The person agreed that the accounts share conversations. */
+			shareConversations?: true;
+			/** End the switch that waits by keeping this login (#3836). */
+			keepCurrentLogin?: true;
+	  }
 	| { action: "apply_pending" }
 	| { action: "cancel_pending" };
 
@@ -66,15 +96,6 @@ type AgentSessionForkPresentationCommand = {
 	action: "present_fork";
 	forkedAgentId: string;
 };
-
-const NATIVE_VIEWS: readonly NativeAgentViewV1[] = ["terminal", "conversation"];
-const CHAT_HANDOVER_STEPS = ["request", "apply_now", "cancel"] as const;
-type AgentSessionChatHandoverStep = (typeof CHAT_HANDOVER_STEPS)[number];
-
-/** The View control's moves, executed where the source pane owns the runtime. */
-type AgentSessionViewCommand =
-	| { action: "set_native_view"; view: NativeAgentViewV1 }
-	| { action: "chat_handover"; step: AgentSessionChatHandoverStep };
 
 export interface AgentSessionDraftAppendRequest {
 	readonly target: PreparedAgentChatDraftTarget;
@@ -124,13 +145,6 @@ export type AgentSessionCredentialCommandResult =
 
 export type AgentSessionForkPresentationResult = { kind: "presented" };
 
-type AgentSessionViewCommandResult =
-	| { kind: "view_set" }
-	| {
-			kind: "chat_handover";
-			outcome: "completed" | "scheduled" | "applied" | "cancelled";
-	  };
-
 export type AgentSessionWindowCommandResult =
 	| AgentSessionCredentialCommandResult
 	| AgentSessionForkPresentationResult
@@ -170,15 +184,6 @@ type CommandPayload = AgentSessionWindowCommand & {
 	expiresAtMs: number;
 };
 
-/** The typed part of a source-window refusal. A refusal keeps its code across
- * the bridge, so the requesting surface decides from it exactly as the source
- * pane's own surface does. `submitted: false` says the refused step started
- * nothing. */
-interface AgentSessionWindowCommandRefusal {
-	code?: string;
-	submitted?: false;
-}
-
 type ResultPayload =
 	| {
 			generation: string;
@@ -188,27 +193,10 @@ type ResultPayload =
 	| ({ generation: string; ok: false; error: string } &
 			AgentSessionWindowCommandRefusal);
 
-class AgentSessionWindowCommandError extends Error {
-	readonly code?: string;
-	readonly submitted?: false;
-	constructor(message: string, refusal: AgentSessionWindowCommandRefusal) {
-		super(message);
-		if (refusal.code !== undefined) this.code = refusal.code;
-		if (refusal.submitted === false) this.submitted = false;
-	}
-}
-
-function commandRefusal(value: unknown): AgentSessionWindowCommandRefusal {
-	if (!value || typeof value !== "object") return {};
-	const { code, submitted } = value as Record<string, unknown>;
-	return {
-		...(boundedNonEmptyString(code, 256) ? { code } : {}),
-		...(submitted === false ? { submitted } : {}),
-	};
-}
-
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
+	/** The app's windows, to learn that the one a command went to has closed. */
+	openWindows(): Pick<OpenWindows, "labels" | "listenChanged">;
 	listenCommand(listener: (payload: unknown) => void): Promise<() => void>;
 	listenResult(listener: (payload: unknown) => void): Promise<() => void>;
 	emitCommand(
@@ -220,6 +208,7 @@ export interface AgentSessionWindowCommandBackend {
 
 const backend: AgentSessionWindowCommandBackend = {
 	currentWindowLabel: () => getCurrentWebviewWindow().label,
+	openWindows: tauriOpenWindows,
 	listenCommand: (listener) =>
 		listenWhenReady<unknown>(
 			COMMAND_EVENT,
@@ -338,8 +327,12 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 	}
 	if (payload.action === "switch") {
 		if (
-			payload.targetCredentialId !== null &&
-			!commandId(payload.targetCredentialId)
+			(payload.targetCredentialId !== null &&
+				!commandId(payload.targetCredentialId)) ||
+			(payload.shareConversations !== undefined &&
+				payload.shareConversations !== true) ||
+			(payload.keepCurrentLogin !== undefined &&
+				payload.keepCurrentLogin !== true)
 		) {
 			return undefined;
 		}
@@ -409,7 +402,7 @@ function parseResult(value: unknown): ResultPayload | undefined {
 		error: boundedNonEmptyString(payload.error, 4_096)
 			? payload.error
 			: "source window command failed",
-		...commandRefusal(payload),
+		...agentSessionWindowCommandRefusal(payload),
 	};
 }
 
@@ -438,6 +431,7 @@ function requestAgentSessionWindowCommand(
 	const expiresAtMs = now() + COMMAND_TIMEOUT_MS;
 	let disposed = false;
 	let stop: (() => void) | undefined;
+	let stopWindows: (() => void) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
 	return new Promise<AgentSessionWindowCommandResult>((resolve, reject) => {
@@ -446,8 +440,30 @@ function requestAgentSessionWindowCommand(
 			disposed = true;
 			if (timer) clearTimeout(timer);
 			stop?.();
+			stopWindows?.();
 			settle();
 		};
+		// A window that is not open answers nothing. The request ends when that
+		// is seen, as it starts or as the window closes, instead of after its two
+		// minutes (#3635). A list of windows that cannot be read says nothing,
+		// and the request waits as it did.
+		const windows = transport.openWindows();
+		const endIfClosed = async () => {
+			const labels = await windows.labels().catch(() => undefined);
+			if (labels && !labels.includes(request.sourceWindowLabel))
+				finish(() => reject(new AgentSessionWindowClosedError()));
+		};
+		void windows
+			.listenChanged(() => void endIfClosed())
+			.then(
+				(stopListening) => {
+					if (disposed) stopListening();
+					else stopWindows = stopListening;
+				},
+				() => undefined,
+			)
+			// A window that closed while this subscribed counts too.
+			.then(endIfClosed);
 		timer = setTimeout(
 			() =>
 				finish(() =>
@@ -550,8 +566,10 @@ export function agentSessionWindowCredentialPort(
 			transport,
 		);
 	return {
-		switch: (targetCredentialId: string | null) =>
-			send({ action: "switch", targetCredentialId }),
+		switch: (
+			targetCredentialId: string | null,
+			options?: { shareConversations?: true; keepCurrentLogin?: true },
+		) => send({ action: "switch", targetCredentialId, ...options }),
 		applyPending: () => send({ action: "apply_pending" }),
 		cancelPending: () => send({ action: "cancel_pending" }),
 	};
@@ -564,23 +582,12 @@ export function agentSessionWindowViewPort(
 	route: AgentSessionWindowRoute,
 	transport: AgentSessionWindowCommandBackend = backend,
 ): NativeAgentViewPort {
-	const send = async (command: AgentSessionViewCommand) =>
+	return agentSessionViewPort((command) =>
 		requestAgentSessionViewCommand(
 			{ ...command, ...sourcePaneRoute(route) },
 			transport,
-		);
-	return {
-		setView: async (view) => {
-			await send({ action: "set_native_view", view });
-		},
-		requestChat: () => send({ action: "chat_handover", step: "request" }),
-		applyChatNow: async () => {
-			await send({ action: "chat_handover", step: "apply_now" });
-		},
-		cancelChat: async () => {
-			await send({ action: "chat_handover", step: "cancel" });
-		},
-	};
+		),
+	);
 }
 
 /** A large window's project move. Every step runs in the window that owns the
@@ -812,6 +819,8 @@ function commandExecution(
 				action: "switch",
 				...target,
 				targetCredentialId: payload.targetCredentialId,
+				...(payload.shareConversations ? { shareConversations: true } : {}),
+				...(payload.keepCurrentLogin ? { keepCurrentLogin: true } : {}),
 			};
 		case "apply_pending":
 		case "cancel_pending":
@@ -849,7 +858,7 @@ export function subscribeAgentSessionWindowCommands(
 							generation: payload.generation,
 							ok: false,
 							error: String(error),
-							...commandRefusal(error),
+							...agentSessionWindowCommandRefusal(error),
 						}),
 				)
 				.catch(() => {});

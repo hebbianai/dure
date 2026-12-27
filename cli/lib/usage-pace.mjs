@@ -34,3 +34,8 @@ export function formatPaceRate({ percentPerHour }, kind) {
   const shown = rate >= 10 ? Math.round(rate) : Number(rate.toPrecision(2));
   return `${shown}%/${perDay ? "day" : "h"}`;
 }
+
+/** When a usage limit resets, as a sentence names it: "Sat 14:30". */
+export const limitResetTime = (resetsAtMs) => new Date(resetsAtMs).toLocaleString("en-GB", {
+  weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});

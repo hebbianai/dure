@@ -116,13 +116,14 @@ impl Budget {
         refilled.max(forgotten)
     }
 
-    /// How long until one notice is allowed, after [`Self::settle`]: zero
-    /// when it is now.
-    fn wait(&self, pace: Pace, now: Instant) -> Duration {
-        let token_wait = if self.tokens > 0 {
+    /// How long until one notice is allowed that leaves `kept` of the burst
+    /// unspent, after [`Self::settle`]: zero when it is now.
+    fn wait(&self, pace: Pace, now: Instant, kept: u32) -> Duration {
+        let token_wait = if self.tokens > kept {
             Duration::ZERO
         } else {
-            (self.refill_from + pace.refill).saturating_duration_since(now)
+            let missing = kept - self.tokens + 1;
+            (self.refill_from + pace.refill * missing).saturating_duration_since(now)
         };
         let hour_wait = match self.spent.front() {
             Some(&oldest) if self.spent.len() >= pace.hourly => {
@@ -137,6 +138,14 @@ impl Budget {
     fn take(&mut self, now: Instant) {
         self.tokens = self.tokens.saturating_sub(1);
         self.spent.push_back(now);
+    }
+
+    /// Takes back what [`Self::take`] spent at `at`, once.
+    fn give_back(&mut self, pace: Pace, at: Instant) {
+        if let Some(index) = self.spent.iter().rposition(|&spent| spent == at) {
+            self.spent.remove(index);
+            self.tokens = self.tokens.saturating_add(1).min(pace.burst);
+        }
     }
 }
 
@@ -178,10 +187,25 @@ impl SenderBudgets {
         Ok(())
     }
 
+    /// Gives back what `sender` spent at `at`, for something that came to
+    /// nothing after all.
+    pub fn refund(&mut self, sender: &str, at: Instant) {
+        if let Some(budget) = self.senders.get_mut(sender) {
+            budget.give_back(self.pace, at);
+        }
+    }
+
     /// How long until `sender` may send one notice at `now`, spending
     /// nothing: zero when it may now. So a notice charged to two budgets is
     /// charged to both or to neither.
     pub fn wait(&mut self, sender: &str, now: Instant) -> Duration {
+        self.wait_leaving(sender, now, 0)
+    }
+
+    /// Like [`Self::wait`], for a notice that leaves `kept` of the burst
+    /// unspent: a share only other notices spend. `kept` is less than the
+    /// burst, or no such notice is ever allowed.
+    pub fn wait_leaving(&mut self, sender: &str, now: Instant, kept: u32) -> Duration {
         let pace = self.pace;
         // Budgets that have fully recovered are the same as new ones; dropping
         // them keeps the table to the senders active in the last hour.
@@ -190,7 +214,7 @@ impl SenderBudgets {
             !budget.is_fresh(pace)
         });
         match self.senders.get(sender) {
-            Some(budget) => budget.wait(pace, now),
+            Some(budget) => budget.wait(pace, now, kept),
             None if self.senders.len() >= MAX_SENDERS => self
                 .senders
                 .values()
@@ -206,10 +230,7 @@ impl SenderBudgets {
 /// One notice a phone may read, in memory only.
 struct Kept {
     id: String,
-    text: String,
-    server: Option<String>,
-    /// The key the phones list its sender under.
-    key: String,
+    answer: HubNoticeAnswer,
     /// The paired phones it is for: those whose alerts take messages when it
     /// was kept. No other phone reads it.
     phones: Vec<String>,
@@ -253,12 +274,26 @@ impl NoticeStore {
         phones: Vec<String>,
         now: Instant,
     ) {
+        let answer = HubNoticeAnswer::found(
+            text.to_string(),
+            server.map(str::to_string),
+            key.to_string(),
+        );
+        self.keep_answer(id, answer, phones, now);
+    }
+
+    /// Keep the complete answer, including a summary count when present.
+    pub fn keep_answer(
+        &self,
+        id: &str,
+        answer: HubNoticeAnswer,
+        phones: Vec<String>,
+        now: Instant,
+    ) {
         let mut kept = self.kept();
         kept.push_back(Kept {
             id: id.to_string(),
-            text: text.to_string(),
-            server: server.map(str::to_string),
-            key: key.to_string(),
+            answer,
             phones,
             at: now,
         });
@@ -279,13 +314,7 @@ impl NoticeStore {
         }
         kept.iter()
             .find(|notice| notice.id == id && notice.phones.iter().any(|kept| kept == phone))
-            .map_or_else(HubNoticeAnswer::gone, |notice| {
-                HubNoticeAnswer::found(
-                    notice.text.clone(),
-                    notice.server.clone(),
-                    notice.key.clone(),
-                )
-            })
+            .map_or_else(HubNoticeAnswer::gone, |notice| notice.answer.clone())
     }
 
     /// Forget every notice: the hub starts over.
@@ -393,6 +422,36 @@ mod tests {
             assert_eq!(budgets.spend("seat-a", now), Ok(()));
         }
         assert_eq!(budgets.wait("seat-a", now), Duration::from_secs(20));
+    }
+
+    /// A share of a burst can be left for other notices: one that leaves
+    /// it waits while only that share is unspent, and what refills fills
+    /// the share first.
+    #[test]
+    fn a_notice_that_leaves_a_share_waits_while_only_the_share_is_unspent() {
+        let mut hub = SenderBudgets::new(HUB_PACE);
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        assert_eq!(hub.wait_leaving("hub", start, 2), Duration::ZERO);
+        for _ in 0..4 {
+            assert_eq!(hub.spend("hub", start), Ok(()));
+        }
+        // Two are unspent: one for a notice that leaves one, none for one
+        // that leaves two.
+        assert_eq!(hub.wait_leaving("hub", start, 1), Duration::ZERO);
+        assert_eq!(hub.wait_leaving("hub", start, 2), minute);
+        assert_eq!(hub.wait("hub", start), Duration::ZERO);
+        for _ in 0..2 {
+            assert_eq!(hub.spend("hub", start), Ok(()));
+        }
+        assert_eq!(hub.wait("hub", start), minute);
+        assert_eq!(hub.wait_leaving("hub", start, 1), minute * 2);
+        assert_eq!(hub.wait_leaving("hub", start + minute, 1), minute);
+        assert_eq!(
+            hub.wait_leaving("hub", start + minute * 2, 1),
+            Duration::ZERO
+        );
+        assert_eq!(hub.wait_leaving("hub", start + minute * 2, 2), minute);
     }
 
     #[test]

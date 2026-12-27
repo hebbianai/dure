@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
+import workMessages from "../../../crates/dure-app/testdata/work-message-v1.json";
 import {
 	type InboxWakeMessageFacts,
 	showInboxMessage,
 	showInboxWake,
 } from "@/lib/interactions/inboxWakeMessages";
+
+/** What an agent is given for a message its person sent in Work. */
+const workMessage = (name: string) => {
+	const found = workMessages.messages.find((entry) => entry.case === name);
+	if (!found) throw new Error(`no work message: ${name}`);
+	return found.prompt;
+};
 
 const names = (id: string) => (id === "agent-lead" ? "lead" : undefined);
 
@@ -66,5 +74,15 @@ describe("a message an inbox wake told its agent about, in no app's words", () =
 			count: 1,
 			messages: [],
 		});
+	});
+
+	it("opens a message sent in Work onto the person's words and files, never Dure's instructions", () => {
+		const { title, text } = shown({
+			label: "a channel mention",
+			title: "The user wrote to you in a direct conversation",
+			text: workMessage("files sent with the words"),
+		});
+		expect(title).toBe("The user wrote to you in a direct conversation");
+		expect(text).toBe("The plan\n\n- plan.png\n- notes 1.md");
 	});
 });

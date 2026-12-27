@@ -343,8 +343,11 @@ fn continue_pending(
             .operation_checkpoint()
             .cloned()
             .expect("prepared replacement retains its operation checkpoint");
-        checkpoint.replacement_receipt =
-            Some(serde_json::to_string(receipt).map_err(|error| error.to_string())?);
+        // The checkpoint, a file, never names the Host.
+        checkpoint.replacement_receipt = Some(
+            serde_json::to_string(&receipt.without_spawned_host())
+                .map_err(|error| error.to_string())?,
+        );
         reservation.complete(RecoveryCompletion {
             target_session_id: receipt.session_id().into(),
             target_workspace_id: receipt.workspace_id().into(),

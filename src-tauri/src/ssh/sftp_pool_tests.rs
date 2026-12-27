@@ -8,7 +8,7 @@ use std::{
 use super::{directory, SshOptions};
 
 /// A loopback TCP relay in front of the SSH server, standing in for a local
-/// tunnel. Dropping its connections leaves every parked session on a dead
+/// tunnel. Dropping its connections leaves every idle connection on a dead
 /// socket while new connections still reach the server.
 struct Relay {
     port: u16,
@@ -57,7 +57,7 @@ fn pipe(mut from: TcpStream, mut to: TcpStream) {
 
 #[test]
 #[ignore = "requires the disposable SSH server from ssh-pool-sftp-smoke.mjs"]
-fn sftp_work_replaces_a_parked_connection_that_went_away() {
+fn sftp_work_replaces_an_idle_connection_that_went_away() {
     let mut options: SshOptions =
         serde_json::from_str(&std::env::var("DURE_SSH_POOL_QA_SSH").unwrap()).unwrap();
     let repository = std::env::var("DURE_SSH_POOL_QA_REPOSITORY").unwrap();
@@ -70,14 +70,13 @@ fn sftp_work_replaces_a_parked_connection_that_went_away() {
     options.host = "127.0.0.1".into();
     options.port = Some(relay.port);
 
-    // The first call leaves an authenticated session parked for this target.
+    // The first call leaves an idle connection to this target.
     let listing = directory::browse(&options, Some(&repository)).unwrap();
     assert_eq!(listing.path, repository);
     assert!(listing.is_repo);
-    assert_eq!(relay.drop_connections(), 1, "one parked session");
+    assert_eq!(relay.drop_connections(), 1, "one connection");
 
-    // libssh2 reports the dead socket under SFTP as a plain channel failure.
-    // It must neither surface as the remote's answer nor stay in the pool.
+    // The dead one must neither surface as the remote's answer nor be used again.
     for attempt in 1..=2 {
         let listing = directory::browse(&options, Some(&repository))
             .unwrap_or_else(|error| panic!("browse attempt {attempt}: {error}"));
@@ -87,10 +86,14 @@ fn sftp_work_replaces_a_parked_connection_that_went_away() {
     assert_eq!(project.path, repository);
     assert!(project.is_repo);
 
-    // The same holds when the parked session is reused by project lookup,
-    // the step `dure runs open` takes to register the Run's remote project.
-    assert_eq!(relay.drop_connections(), 1, "one parked session");
+    // The same holds for project lookup, the step `dure runs open` takes to
+    // register the Run's remote project. Its command shares the connection.
+    assert_eq!(
+        relay.drop_connections(),
+        1,
+        "folders and commands share one"
+    );
     let project = directory::project(&options, &repository).unwrap();
     assert_eq!(project.path, repository);
-    println!("SSH pool SFTP: dead parked sessions were replaced by fresh connections");
+    println!("SSH pool SFTP: dead idle connections were replaced by fresh ones");
 }

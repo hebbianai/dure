@@ -1,17 +1,18 @@
+import {
+	AccountSwitchFailure,
+	unqueuedSwitchFailure,
+} from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { freshCredentialSwitchEligibility } from "@/lib/agents/freshCredentialSwitch";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
 import { t } from "@/lib/i18n";
-import {
-	type DureAgentRuntimeLaunchSelectionV1,
-	DureAgentRuntimeSourceActiveError,
-	type DureAgentRuntimeSourceStopPolicyV1,
-} from "@/lib/ipc/dureAgentRuntime";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import {
 	createDeferredCredentialSwitchIntent,
 	type DeferredCredentialSwitchDecision,
 	evaluateDeferredCredentialSwitchIntent,
 	rebaselineIntent,
+	savedForBackend,
 } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import {
 	commitManagedCredentialReplacement,
@@ -116,17 +117,34 @@ function markIntentError(
 	error: unknown,
 ): boolean {
 	if (error instanceof DureAgentRuntimeSourceActiveError) {
-		error = error.requestError;
+		// Kept for another session's claim on its conversation, or for the
+		// login it switches to: the waiting switch keeps the words, as the
+		// phone and the menu read them (#2880, #2662).
+		const intent = useStore
+			.getState()
+			.agents.find((agent) => agent.id === agentId)?.pendingCredentialSwitch;
+		const target =
+			error.keptForTargetLogin && intent?.requestId === requestId
+				? unqueuedSwitchFailure(error, intent.targetCredentialId)
+				: undefined;
+		error = error.writerHeld
+			? unqueuedSwitchFailure(error)
+			: target instanceof AccountSwitchFailure
+				? target
+				: error.requestError;
 	}
+	const worded = error instanceof AccountSwitchFailure ? error.message : undefined;
 	const candidate =
 		error && typeof error === "object" && "code" in error
 			? String(error.code)
 			: error instanceof Error
 				? error.message
 				: String(error);
-	const message = /^[a-z0-9_]+$/.test(candidate)
-		? candidate
-		: "deferred_credential_switch_failed";
+	const message =
+		worded ??
+		(/^[a-z0-9_]+$/.test(candidate)
+			? candidate
+			: "deferred_credential_switch_failed");
 	return updateIntentIfCurrent(agentId, requestId, (intent) => ({
 		...intent,
 		lastError: message,
@@ -218,41 +236,6 @@ async function executeIntent(
 ): Promise<void> {
 	return withManagedCredentialSwitchTransition(agentId, async () => {
 		assertReady(agentId, intent.requestId);
-		if (intent.sourceSelectionRevision !== undefined) {
-			const { switchAgentRuntimeCredential, transitionAgentRuntime } =
-				await import("@/lib/agents/agentRuntimeTransitionAction");
-			const options = {
-				expectedSourceRevision: intent.sourceSelectionRevision,
-				expectedConversationId: intent.sourceConversationId,
-				sourceStopPolicy: (intent.completionReason === "user_requested"
-					? "discard"
-					: "preserve") as DureAgentRuntimeSourceStopPolicyV1,
-				beforeTransition: () => assertReady(agentId, intent.requestId),
-			};
-			if (intent.targetLaunchSelection) {
-				await transitionAgentRuntime({
-					agentId,
-					targetInteractionProfile: "preserve",
-					...options,
-					targetLaunchSelection: intent.targetLaunchSelection,
-					...(intent.targetCredentialId !== intent.sourceCredentialId
-						? {
-								credentialAction: {
-									targetCredentialId: intent.targetCredentialId,
-								},
-							}
-						: {}),
-				});
-			} else {
-				await switchAgentRuntimeCredential(
-					agentId,
-					intent.targetCredentialId,
-					options,
-				);
-			}
-			clearIntent(agentId, intent.requestId);
-			return;
-		}
 		let inspection: ManagedAgentCredentialSwitchInspection;
 		try {
 			inspection = await inspectManagedAgentCredentialSwitch(
@@ -292,91 +275,6 @@ function samePendingSource(
 		intent.sourceCredentialGeneration ===
 			(inspection.sourceBinding.credentialGeneration ?? null)
 	);
-}
-
-/** A backend busy refusal can only enqueue. Missing Host completion evidence
- * leaves the source running; it must never fall through to immediate replacement. */
-export async function scheduleBusyAgentCredentialSwitch(
-	agentId: string,
-	targetCredentialId: string | null,
-	panelId: string,
-	sourceSelectionRevision: number,
-	launch?: {
-		selection: DureAgentRuntimeLaunchSelectionV1;
-		conversationId: string;
-		beforeQueue?(): void;
-	},
-): Promise<{ kind: "scheduled"; conversationId: string } | null> {
-	const agent = useStore.getState().agents.find((item) => item.id === agentId);
-	if (
-		agent?.runtimeBinding?.runtime !== "hmux_managed_v1" ||
-		agent.runtimeBinding.source !== "local"
-	)
-		return null;
-	const previous = agent.pendingCredentialSwitch;
-	if (launch) {
-		if (
-			!useStore.getState().sessionAgentRuntimeState[
-				agent.runtimeBinding.sessionId
-			]
-		)
-			return null;
-		if (
-			previous &&
-			(previous.sourceSelectionRevision === undefined ||
-				previous.sourceSelectionRevision === sourceSelectionRevision) &&
-			previous.sourceConversationId === launch.conversationId
-		) {
-			targetCredentialId = previous.targetCredentialId;
-		}
-	}
-	// A settings change queued behind a busy turn keeps the current account.
-	const inspection = await inspectManagedAgentCredentialSwitch(
-		agentId,
-		targetCredentialId,
-		panelId,
-		launch ? { allowUnchangedCredential: true } : undefined,
-	);
-	if (launch && inspection.conversationId !== launch.conversationId)
-		return null;
-	const runtime =
-		useStore.getState().sessionAgentRuntimeState[
-			inspection.sourceBinding.sessionId
-		];
-	const intent = createDeferredCredentialSwitchIntent(
-		inspection,
-		runtime,
-		nextRequestId(),
-		Date.now(),
-		{ inputWorking: true },
-	);
-	if (!intent) return null;
-	launch?.beforeQueue?.();
-	const state = useStore.getState();
-	const current = state.agents.find((item) => item.id === agentId);
-	if (
-		!current ||
-		current.pendingCredentialSwitch?.requestId !== previous?.requestId ||
-		evaluateDeferredCredentialSwitchIntent(
-			intent,
-			current,
-			state.accounts,
-			runtime,
-		).kind === "stale"
-	)
-		return null;
-	const targetLaunchSelection =
-		launch?.selection ??
-		(previous?.sourceSelectionRevision === sourceSelectionRevision &&
-		samePendingSource(previous, inspection)
-			? previous.targetLaunchSelection
-			: undefined);
-	replaceIntent(agentId, {
-		...intent,
-		sourceSelectionRevision,
-		...(targetLaunchSelection ? { targetLaunchSelection } : {}),
-	});
-	return { kind: "scheduled", conversationId: inspection.conversationId };
 }
 
 export async function requestManagedCredentialSwitch(
@@ -604,10 +502,10 @@ export function installDeferredCredentialSwitchWatch(): () => void {
 		intent: DeferredCredentialSwitchIntentV1,
 		error: unknown,
 	) => {
-		if (
-			error instanceof DureAgentRuntimeSourceActiveError &&
-			error.requestError.code === "agent_runtime_source_busy"
-		) {
+		// A busy session refuses before admission, or from the stop that kept
+		// it, for being busy or unsaid (#2662, #2877): either way the switch
+		// waits for its next completed turn.
+		if (error instanceof DureAgentRuntimeSourceActiveError && error.waitable) {
 			const runtime =
 				useStore.getState().sessionAgentRuntimeState[intent.sourceSessionId];
 			if (runtime) {
@@ -640,6 +538,9 @@ export function installDeferredCredentialSwitchWatch(): () => void {
 		for (const agent of state.agents) {
 			const intent = agent.pendingCredentialSwitch;
 			if (!intent || inFlightAgentIds.has(agent.id)) continue;
+			// Saved for a backend-run agent before its backend kept changes
+			// itself: handed to that backend (`agentRuntimeAtRestHandOver`).
+			if (savedForBackend(intent)) continue;
 			const runtime = state.sessionAgentRuntimeState[intent.sourceSessionId];
 			const interruptedAfterSourceExit =
 				intent.lastError !== undefined &&

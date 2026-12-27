@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { ExternalFileDropError } from "@/lib/files/externalFileDrop";
 import {
   createTerminalFileDropHandlers,
   prepareTerminalFileDrop,
@@ -26,6 +25,15 @@ describe("quoteTerminalFilePath", () => {
     expect(quoteTerminalFilePath("/tmp/a b.txt")).toBe("'/tmp/a b.txt'");
     expect(quoteTerminalFilePath("/tmp/it's.txt")).toBe("'/tmp/it'\\''s.txt'");
   });
+
+  it("puts a Windows path in double quotes, which cmd.exe and PowerShell both read (#2521)", () => {
+    expect(
+      quoteTerminalFilePath("C:\\Users\\a b\\it's\\0-shot.png"),
+    ).toBe('"C:\\Users\\a b\\it\'s\\0-shot.png"');
+    expect(
+      quoteTerminalFilePath("\\\\?\\C:\\Users\\a\\shot.png"),
+    ).toBe('"\\\\?\\C:\\Users\\a\\shot.png"');
+  });
 });
 
 describe("prepareTerminalFileDrop", () => {
@@ -50,17 +58,15 @@ describe("prepareTerminalFileDrop", () => {
     ).resolves.toBe("'/tmp/dure-drop.aB123z/a.txt' ");
   });
 
-  it("백엔드가 상대 경로나 개수가 안 맞는 결과를 주면 입력하지 않는다", async () => {
+  it("types a path this computer answered in its Windows form, quoted for its shell", async () => {
+    const prepareFiles = vi.fn(async () => [
+      "C:\\Users\\a\\AppData\\Local\\Temp\\agent-ide-drop-1\\0-a.txt",
+    ]);
     await expect(
-      prepareTerminalFileDrop([file("a.txt", [104])], {
-        prepareFiles: async () => ["relative.txt"],
-      }),
-    ).rejects.toBeInstanceOf(ExternalFileDropError);
-    await expect(
-      prepareTerminalFileDrop([file("a.txt", [104])], {
-        prepareFiles: async () => ["/tmp/a.txt", "/tmp/b.txt"],
-      }),
-    ).rejects.toBeInstanceOf(ExternalFileDropError);
+      prepareTerminalFileDrop([file("a.txt", [104])], { prepareFiles }),
+    ).resolves.toBe(
+      '"C:\\Users\\a\\AppData\\Local\\Temp\\agent-ide-drop-1\\0-a.txt" ',
+    );
   });
 });
 

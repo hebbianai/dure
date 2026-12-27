@@ -73,6 +73,7 @@ impl Rows {
             revision,
             reading,
             approval,
+            question: None,
             now_ms,
         });
     }
@@ -304,10 +305,10 @@ fn a_sign_out_recovery_took_reads_switching_until_it_stops() {
 fn a_sign_outs_first_sight_stands_while_its_episode_does() {
     let rows = Rows::new();
     let first = signed_out("attention-1");
-    assert_eq!(rows.rows.sign_out_age("a", &first, T0), 0, "never read");
+    assert_eq!(rows.rows.wait_age("a", &first, T0), 0, "never read");
     rows.read("a", 1, first.clone(), T0);
     rows.read("a", 2, first.clone(), T0 + 30_000);
-    assert_eq!(rows.rows.sign_out_age("a", &first, T0 + 45_000), 45_000);
+    assert_eq!(rows.rows.wait_age("a", &first, T0 + 45_000), 45_000);
     assert_eq!(
         signing(rows.served_with("a", T0 + 45_000, &moves("a", None, None))),
         signed_out_waits()
@@ -315,18 +316,34 @@ fn a_sign_outs_first_sight_stands_while_its_episode_does() {
 
     let second = signed_out("attention-2");
     assert_eq!(
-        rows.rows.sign_out_age("a", &second, T0 + 50_000),
+        rows.rows.wait_age("a", &second, T0 + 50_000),
         0,
         "the store holds another episode"
     );
     rows.read("a", 3, second.clone(), T0 + 50_000);
-    assert_eq!(rows.rows.sign_out_age("a", &second, T0 + 60_000), 10_000);
-    assert_eq!(rows.rows.sign_out_age("a", &first, T0 + 60_000), 0);
+    assert_eq!(rows.rows.wait_age("a", &second, T0 + 60_000), 10_000);
+    assert_eq!(rows.rows.wait_age("a", &first, T0 + 60_000), 0);
 
     rows.read("a", 4, idle(0), T0 + 65_000);
     rows.read("a", 5, second.clone(), T0 + 70_000);
-    assert_eq!(rows.rows.sign_out_age("a", &second, T0 + 75_000), 5_000);
-    assert_eq!(rows.rows.sign_out_age("a", &idle(0), T0 + 75_000), 0);
+    assert_eq!(rows.rows.wait_age("a", &second, T0 + 75_000), 5_000);
+    assert_eq!(rows.rows.wait_age("a", &idle(0), T0 + 75_000), 0);
+}
+
+/// A wait began when its Host says, and at the latest when it was first read:
+/// a Host that says nothing, or whose clock is ahead, counts from there.
+#[test]
+fn a_wait_began_when_its_host_says_and_no_later_than_it_was_read() {
+    let rows = Rows::new();
+    let wait = |since: Option<u64>| Reading {
+        attention_since_unix_ms: since,
+        ..blocked()
+    };
+    rows.read("a", 1, wait(None), T0);
+    let began = |since| rows.rows.wait_began_ms("a", &wait(since), T0 + 30_000);
+    assert_eq!(began(None), T0);
+    assert_eq!(began(Some(T0 - 40_000)), T0 - 40_000);
+    assert_eq!(began(Some(T0 + 3_600_000)), T0);
 }
 
 /// A row let go keeps its sign-out's first sight, so the grace still ends:
@@ -343,7 +360,7 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
     }
     assert_eq!(rows.served("a", T0 + 1_000), None, "let go for newer rows");
     rows.read("a", 1, sign_out.clone(), T0 + 30_000);
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 45_000), 45_000);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 45_000), 45_000);
     assert_eq!(
         signing(rows.served_with("a", T0 + 45_000, &moves("a", None, None))),
         signed_out_waits()
@@ -356,16 +373,16 @@ fn a_sign_outs_first_sight_outlasts_its_row() {
         "let go of what it read"
     );
     rows.read("a", 2, sign_out.clone(), T0 + 50_000);
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 50_000), 50_000);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 50_000), 50_000);
 
     rows.rows.joins(Writer::Rows);
     rows.rows.leaves(Writer::Rows);
     assert_eq!(rows.served("a", T0 + 50_000), None, "nobody writes");
     rows.read("a", 3, sign_out.clone(), T0 + 55_000);
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 55_000);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 55_000), 55_000);
 
     rows.rows.keep_only(&BTreeSet::new());
-    assert_eq!(rows.rows.sign_out_age("a", &sign_out, T0 + 55_000), 0);
+    assert_eq!(rows.rows.wait_age("a", &sign_out, T0 + 55_000), 0);
 }
 
 /// When recovery continues the agent after its usage limit resets is served
@@ -569,6 +586,7 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
         revision: 1,
         reading: working(0),
         approval: None,
+        question: None,
         now_ms: T0,
     });
     assert_eq!(rows.served("elsewhere", T0), None);
@@ -582,6 +600,7 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
         revision: 1,
         reading: reading("terminal-0", "working", "none", 0),
         approval: None,
+        question: None,
         now_ms: T0,
     });
     assert_eq!(rows.served("misnamed", T0), None);
@@ -907,6 +926,44 @@ fn blocked() -> Reading {
     reading(EPOCH, "waiting", "approval_required", 0)
 }
 
+/// A row says that its agent waits for its lead only beside a request a lead
+/// can answer: the reading may be newer than what was decided of it (#4149).
+#[test]
+fn a_wait_for_a_lead_is_served_beside_the_request_alone() {
+    let rows = Rows::new();
+    let waits = Recovery {
+        wait_for_leads: [agent("a"), "chat-a".to_owned()].into(),
+        ..Recovery::default()
+    };
+    rows.read("a", 1, blocked(), T0);
+    rows.read("b", 1, blocked(), T0);
+    let asked = rows.rows.asking();
+    let mut asked: Vec<_> = asked.iter().map(|(key, id, _)| (key, id)).collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            (&"a".to_owned(), &agent("a")),
+            (&"b".to_owned(), &agent("b"))
+        ]
+    );
+    let said = |key| rows.served_with(key, T0, &waits).unwrap().waits_for_lead;
+    assert_eq!((said("a"), said("b")), (Some(true), None));
+    rows.read("a", 2, idle(0), T0 + 1_000);
+    assert_eq!(said("a"), None, "it was answered since");
+
+    rows.rows.chat_joins(Writer::Rows);
+    let chat = |attention: &str| {
+        rows.rows
+            .chat_read("chat-a", &chat_activity("waiting", attention), Some(T0));
+        rows.chat_served("chat-a", true, &waits)
+            .unwrap()
+            .waits_for_lead
+    };
+    assert_eq!(chat("input_required"), Some(true));
+    assert_eq!(chat("error"), None);
+}
+
 /// A build that does not list `live_states.v1` serves a row only the
 /// approval its reading holds: no state, no time, and a row whose reading
 /// holds none is left as it is. A stale one is not served.
@@ -944,6 +1001,7 @@ fn an_approval_follows_the_generation_its_binding_names() {
         revision: 1,
         reading: reading("e1", "waiting", "approval_required", 0),
         approval: Some(asks("attention-1")),
+        question: None,
         now_ms: T0,
     });
     assert_eq!(
@@ -953,6 +1011,42 @@ fn an_approval_follows_the_generation_its_binding_names() {
             ..SessionPresentation::default()
         })
     );
+}
+
+/// A question is served as an approval is, with or without states, until the
+/// next reading holds none (#2011).
+#[test]
+fn a_row_gets_the_question_its_reading_holds() {
+    let rows = Rows::new();
+    let asked: SessionQuestion = serde_json::from_value(json!({
+        "attentionId": "attention-1",
+        "request": { "questions": [{ "question": "Which?", "options": [{ "label": "A" }] }] },
+    }))
+    .unwrap();
+    let read = |revision, reading, question| {
+        rows.rows.read(Read {
+            key: "a",
+            agent_id: "a-agent",
+            workspace_id: WORKSPACE,
+            terminal_epoch: EPOCH,
+            revision,
+            reading,
+            approval: None,
+            question,
+            now_ms: T0,
+        });
+    };
+    read(
+        1,
+        reading(EPOCH, "waiting", "input_required", 0),
+        Some(asked.clone()),
+    );
+    for states in [false, true] {
+        let served = rows.served_by("a", T0, states).unwrap();
+        assert_eq!(served.question.as_ref(), Some(&asked), "{states}");
+    }
+    read(2, working(0), None);
+    assert_eq!(rows.served("a", T0).unwrap().question, None);
 }
 
 /// A reading after the request was answered takes it away.
@@ -1039,6 +1133,7 @@ fn the_approval_is_what_the_desktop_publishes() {
         dialog_name: Some("approve Bash: x".into()),
         whole: true,
         always: None,
+        reason: None,
     };
     let request = |summary: &str| asks("Ba\u{200B}sh", summary);
     let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));
@@ -1115,7 +1210,7 @@ impl RemoteBoxes for TheRemoteBox {
         &self,
         _: &RemoteHost,
         _: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         unreachable!("no phone attaches")
     }
@@ -1139,6 +1234,46 @@ fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
         false,
         Arc::new(crate::host::NoAgentRecovery),
     )
+}
+
+/// The list keeps its questions within the budget, whoever read them (#2011).
+#[test]
+fn the_list_carries_no_more_question_text_than_its_budget() {
+    let rows = Rows::new();
+    let now = rows.rows.now_ms();
+    let names: Vec<_> = (0..12).map(|n| format!("agent-{n}")).collect();
+    for name in &names {
+        let options: Vec<_> = (0..7)
+            .map(|n| json!({ "label": n.to_string(), "description": "d".repeat(1_000) }))
+            .collect();
+        rows.rows.read(Read {
+            key: name,
+            agent_id: name,
+            workspace_id: WORKSPACE,
+            terminal_epoch: EPOCH,
+            revision: 1,
+            reading: reading(EPOCH, "waiting", "input_required", 0),
+            approval: None,
+            question: serde_json::from_value(json!({
+                "attentionId": "attention-1",
+                "request": { "questions": [{ "question": "Which?", "options": options }] },
+            }))
+            .ok(),
+            now_ms: now,
+        });
+    }
+    let catalog = listed(
+        Some(&rows),
+        names.iter().map(|name| session(name)).collect(),
+    );
+    let carried: Vec<_> = catalog
+        .sessions
+        .iter()
+        .filter_map(|row| row.presentation.as_ref()?.question.as_ref())
+        .map(SessionQuestion::text_bytes)
+        .collect();
+    assert_eq!(carried.len(), 9);
+    assert!(carried.iter().sum::<usize>() <= crate::questions::MAX_CATALOG_TEXT_BYTES);
 }
 
 /// As [`listed`], from a build that lists `live_states.v1` or not, where
@@ -1170,6 +1305,7 @@ fn listed_by(
         live_states,
         recovery,
         reads: None,
+        questions: Default::default(),
     }
     .catalog()
 }
@@ -1212,6 +1348,7 @@ fn the_catalog_serves_an_approval_on_its_sessions_row_alone() {
         revision: 1,
         reading: blocked(),
         approval: Some(asks("attention-3")),
+        question: None,
         now_ms: now,
     });
     let sessions = ["seated", "unseated", "other", "neighbour"].map(session);
@@ -1328,6 +1465,7 @@ fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession
 /// A chat agent's activity as the backend's feed tells it.
 fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
     row_state::ChatActivity {
+        attention_since_ms: None,
         interaction_session_id: "conversation-1".into(),
         timeline_epoch: "epoch-1".into(),
         lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
@@ -1356,6 +1494,77 @@ impl Rows {
         );
         rows.remove(0).presentation
     }
+}
+
+/// An agent that rests has no provider, so nothing is read of it (#3928): its
+/// row still says since when, unless the screen holds the row, and a build
+/// without live states says nothing.
+#[test]
+fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
+    let rows = Rows::new();
+    let resting = |after_failure| Recovery {
+        resting_sessions: [(
+            crate::seats::SessionKey {
+                session_id: "a".into(),
+                workspace_id: WORKSPACE.into(),
+            },
+            Rest {
+                since_ms: T0,
+                after_failure,
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    let terminal = |recovery: &Recovery, states| {
+        let mut rows_served = vec![row("a")];
+        rows_served[0].presentation = Some(SessionPresentation {
+            settled_at_ms: Some(T0 - 1),
+            ..SessionPresentation::default()
+        });
+        rows.rows.serve(
+            &mut rows_served,
+            &rows.layout.get_with_screen().1,
+            T0,
+            states,
+            recovery,
+            None,
+        );
+        let shown = rows_served.remove(0).presentation?;
+        let state = shown.display_state?;
+        assert_eq!(shown.settled_at_ms, (state != "error").then_some(T0 - 1));
+        Some((state, shown.resting_since_ms?))
+    };
+    let shows = |state: &str| Some((state.to_owned(), T0));
+    assert_eq!(terminal(&resting(false), true), shows("exited"));
+    // Its last turn had failed, and the row still says so.
+    assert_eq!(terminal(&resting(true), true), shows("error"));
+    assert_eq!(terminal(&resting(true), false), None);
+    assert_eq!(terminal(&Recovery::default(), true), None);
+
+    rows.layout.publish(seating(&["a"]));
+    assert_eq!(terminal(&resting(true), true), None);
+}
+
+/// A resting chat agent's feed says that it exited; its listing knows more.
+#[test]
+fn a_chat_that_rests_after_a_failure_still_shows_it() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let exited = chat_activity("waiting", "none");
+    rows.rows.chat_read("chat-a", &exited, Some(T0));
+    let mut listed = vec![chat_session("chat-a")];
+    listed[0].presentation = Some(SessionPresentation {
+        display_state: Some("error".into()),
+        resting_since_ms: Some(T0),
+        ..SessionPresentation::default()
+    });
+    let screen = rows.layout.get_with_screen().1;
+    rows.rows
+        .serve_chats(&mut listed, &screen, true, &Recovery::default(), None);
+    let shown = listed.remove(0).presentation.unwrap();
+    assert_eq!(shown.display_state.as_deref(), Some("error"));
+    assert_eq!(shown.activity_at, Some(T0));
 }
 
 /// A chat agent's row shows what its feed told: the state by the rule a

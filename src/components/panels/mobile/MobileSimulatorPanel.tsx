@@ -651,6 +651,7 @@ export function MobileSimulatorPanel(
 							>
 								{selected.platform === "ios" ? (
 									<Textarea
+										holdsUnsent={false}
 										value={inputText}
 										aria-label={t("panels.mobile.pasteText")}
 										placeholder={t("panels.mobile.pasteText")}

@@ -8,8 +8,11 @@ mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
+mod agent_last_start;
+mod agent_lifecycle;
 mod agent_manager_choice;
 mod agent_mute;
+mod agent_name;
 mod agent_notice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
@@ -18,6 +21,7 @@ mod agent_provider_registry;
 mod agent_queue;
 mod agent_read_mark;
 mod agent_recovery;
+mod agent_runtime_at_rest;
 mod agent_runtime_close;
 mod agent_runtime_rehost;
 mod agent_runtime_transition;
@@ -36,7 +40,12 @@ mod codex_notify;
 mod compatibility;
 mod contract;
 mod domain_store;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod generation_socket;
+mod held_agent_start;
 mod issue_tracker;
 mod issue_tracker_v2;
 mod managed_provider_hooks;
@@ -59,6 +68,7 @@ mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
 mod provider_account_invocation;
+mod provider_account_name;
 mod provider_credential_profile;
 mod provider_execution;
 mod provider_launch_defaults;
@@ -72,6 +82,7 @@ mod schedule;
 mod session_checkout;
 pub mod shell_words;
 mod work_claim;
+mod work_message;
 mod workflow;
 
 pub use agent_bootstrap::{
@@ -87,8 +98,11 @@ pub use agent_integration::{
     AgentIntegrationUninstallActionV2, AgentIntegrationUninstallPlanV2,
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
+pub use agent_last_start::*;
+pub use agent_lifecycle::*;
 pub use agent_manager_choice::*;
 pub use agent_mute::*;
+pub use agent_name::*;
 pub use agent_notice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
@@ -107,11 +121,12 @@ pub use agent_provider_registry::{
     AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1, AgentProviderRegistrationErrorV1,
     AgentProviderRegistry, AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1,
     AgentProviderStructuredSessionPlanV1, AgentProviderStructuredSessionRequestV1,
-    agent_provider_launch_prompt_is_valid,
+    agent_provider_launch_prompt_is_valid, provider_display_name,
 };
 pub use agent_queue::*;
 pub use agent_read_mark::*;
 pub use agent_recovery::*;
+pub use agent_runtime_at_rest::*;
 pub use agent_runtime_close::*;
 pub use agent_runtime_rehost::*;
 pub use agent_runtime_transition::*;
@@ -132,7 +147,7 @@ pub use agent_spawn::{
     AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorkspaceLeaseV1,
     AgentSpawnWorktreePolicyV1, create_agent_spawn_plan_from_defaults_v1,
     create_agent_spawn_plan_v1, fold_agent_spawn_journal_v1, structured_prompt_identity,
-    validate_agent_spawn_plan_intent_v1, worktree_directory_name,
+    valid_agent_name, validate_agent_spawn_plan_intent_v1, worktree_directory_name,
 };
 pub use agent_timeline::*;
 pub use backend_observation::is_durable_agent_observation;
@@ -157,7 +172,9 @@ pub use client_view_state::{
     TenantIdV1, UserIdV1,
 };
 pub use codegen::typescript_contracts;
-pub use codex_notify::{codex_notify_chain_v1, effective_codex_config_root_v1};
+pub use codex_notify::{
+    CodexNotifyConfigErrorV1, codex_notify_chain_v1, effective_codex_config_root_v1,
+};
 pub use compatibility::{
     CompatibilityOutcomeV1, ExtensionAvailabilityV1, HostCompatibilityV1,
     MissingRequiredCapabilitiesV1, UnavailableReasonV1, evaluate_compatibility,
@@ -171,16 +188,15 @@ pub use contract::{
     RuntimeKindIdV1, StableIdError, WorkspaceToolKindIdV1, WorkspaceToolProviderContractV1,
 };
 pub use domain_store::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
-    AgentCheckpointIdentityV1, AgentCheckpointObservationV1, AgentCheckpointRecordV1,
-    AgentCheckpointWriteReceiptV1, AgentCheckpointWriteRequestV1, AgentIdV1, AgentRecordV1,
-    CURRENT_STORE_READER_VERSION, CURRENT_STORE_SCHEMA_VERSION, CURRENT_STORE_WRITER_VERSION,
-    DomainIdErrorV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture,
-    MIN_SUPPORTED_STORE_SCHEMA_VERSION, OperationEventBodyV1, OperationEventIdV1, OperationEventV1,
-    OperationIdV1, OperationReceiptStateV1, OperationReceiptV1, ProjectIdV1, ProjectRecordV1,
-    ReviewIdV1, ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1,
-    ReviewTargetSweepReceiptV1, SessionBindingRecordV1, SshHostIdV1, StoreSchemaInfoV1,
-    WorkspaceIdV1, WorkspaceRecordV1, fold_operation_events,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+    AgentRecordV1, CURRENT_STORE_READER_VERSION, CURRENT_STORE_SCHEMA_VERSION,
+    CURRENT_STORE_WRITER_VERSION, DomainIdErrorV1, DomainStore, DomainStoreErrorV1,
+    DomainStoreFuture, MIN_SUPPORTED_STORE_SCHEMA_VERSION, OperationEventBodyV1,
+    OperationEventIdV1, OperationEventV1, OperationIdV1, OperationReceiptStateV1,
+    OperationReceiptV1, ProjectIdV1, ProjectRecordV1, ReviewIdV1, ReviewTargetRecordV1,
+    ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1,
+    SessionBindingRecordV1, SshHostIdV1, StoreSchemaInfoV1, WorkspaceIdV1, WorkspaceRecordV1,
+    fold_operation_events,
 };
 pub use dure_app_protocol::{
     AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1, GIT_CHECKOUT_SCHEMA_VERSION_V1,
@@ -196,6 +212,7 @@ pub use dure_app_protocol::{
     MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use generation_socket::{generation_socket_name, is_generation_socket_name};
+pub use held_agent_start::HeldAgentStartV1;
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,
     IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1, IssueTrackerContractErrorV1,
@@ -345,9 +362,9 @@ pub use primary_checkout_guidance::{
 };
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
-    provider_account_invocation_v1, provider_keeps_conversations_on_account_v1,
-    quota_group_providers_v1,
+    provider_account_invocation_v1, quota_group_providers_v1,
 };
+pub use provider_account_name::*;
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
     ProviderCredentialEnvironmentPolicyV1, ProviderCredentialProfileDirectoryNameV1,
@@ -367,6 +384,7 @@ pub use provider_launch_defaults::{
 pub use provider_quota_group::{quota_family_word, quota_group_for_model};
 pub use provider_recovery::*;
 pub use provider_runtime_integration::{
+    CLAUDE_HOOK_TIMEOUT_SECONDS_V1, CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1,
     CODEX_NOTIFY_SCRIPT_FILE_V1, CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
@@ -383,17 +401,18 @@ pub use runtime_adapter_registry::{
     RuntimeAdapterRegistrationErrorV1, RuntimeAdapterRegistry, RuntimeSessionProbeReceiptV1,
 };
 pub use schedule::{
-    SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1,
-    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleMutationErrorV1, ScheduleOccurrenceRecordV2,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1, ScheduleRunTemplateV1,
-    ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
+    SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAgentPromptV1,
+    ScheduleDeleteRequestV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleMutationErrorV1,
+    ScheduleOccurrenceRecordV2, SchedulePutRequestV1, ScheduleRecordV1, ScheduleRunSummaryV1,
+    ScheduleRunTemplateV1, ScheduleTargetV1, ScheduleTriggerV1, ScheduleWorkspacePolicyV1,
 };
 pub use session_checkout::{
-    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalV1, SessionCheckoutAdmissionV1,
-    SessionCheckoutBindingV1, SessionCheckoutIdentityV1, SessionCheckoutOwnerV1,
-    SessionCheckoutRecordV1,
+    AgentRuntimeRemovalPlanV1, AgentRuntimeRemovalRequesterV1, AgentRuntimeRemovalV1,
+    SessionCheckoutAdmissionV1, SessionCheckoutBindingV1, SessionCheckoutIdentityV1,
+    SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
+pub use work_message::work_message_preview;
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,

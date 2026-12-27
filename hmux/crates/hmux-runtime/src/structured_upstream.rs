@@ -17,7 +17,6 @@ pub(crate) struct IngressPermissions<'a> {
     pub(crate) attention_response_input: bool,
     pub(crate) draft_resolution_input: bool,
     pub(crate) wheel: bool,
-    pub(crate) default_colors: bool,
     pub(crate) history_find: bool,
     pub(crate) base_protocol_minor: u8,
     pub(crate) host_provider_id: &'a str,
@@ -44,14 +43,6 @@ pub(crate) fn decode_upstream(
         decoded.record.body.as_ref(),
         Some(terminal_state_record::Body::ViewportIntent(intent))
             if matches!(intent.intent, Some(viewport_intent::Intent::Wheel(_)))
-    );
-    let default_colors = matches!(
-        decoded.record.body.as_ref(),
-        Some(terminal_state_record::Body::ViewportIntent(intent))
-            if matches!(
-                intent.intent,
-                Some(viewport_intent::Intent::TerminalDefaultColors(_))
-            )
     );
     let history_find = matches!(
         decoded.record.body.as_ref(),
@@ -90,11 +81,6 @@ pub(crate) fn decode_upstream(
             Some(hmux_runtime_contract::TERMINAL_VIEWPORT_WHEEL_CAPABILITY)
         }
         Some(terminal_state_record::Body::ViewportIntent(_))
-            if default_colors && !permissions.default_colors =>
-        {
-            Some(hmux_runtime_contract::TERMINAL_DEFAULT_COLORS_CAPABILITY)
-        }
-        Some(terminal_state_record::Body::ViewportIntent(_))
             if history_find && !permissions.history_find =>
         {
             Some(hmux_runtime_contract::TERMINAL_HISTORY_FIND_CAPABILITY)
@@ -113,9 +99,7 @@ pub(crate) fn decode_upstream(
     if let Some(capability) = unauthorized {
         return Ok(StructuredUpstream::Unauthorized(capability));
     }
-    let permitted_minor = if default_colors && permissions.default_colors {
-        hmux_runtime_contract::TERMINAL_DEFAULT_COLORS_PROTOCOL_VERSION.envelope_minor
-    } else if history_find && permissions.history_find {
+    let permitted_minor = if history_find && permissions.history_find {
         hmux_runtime_contract::TERMINAL_HISTORY_FIND_PROTOCOL_VERSION.envelope_minor
     } else if wheel && permissions.wheel {
         hmux_runtime_contract::TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION.envelope_minor

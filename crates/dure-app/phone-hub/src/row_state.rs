@@ -112,18 +112,25 @@ pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows 
 }
 
 /// Whether a turn started or ended between `before` and `now`: the time a
-/// row is dated by. A first reading, or one of a new Host generation, is no
-/// turn: it began before anyone read it (`hostTurnMoved`). The caller passes
-/// readings in the Host's order, as the desktop keeps only a newer revision
-/// before it asks.
+/// row is dated by; a turn that leaves work raises no count, but only its end
+/// grants `background_work`. A first reading, or one of a new Host generation,
+/// is no turn: it began before anyone read it (`hostTurnMoved`). The caller
+/// passes readings in the Host's order, as the desktop keeps only a newer
+/// revision before it asks.
 #[must_use]
 pub fn turn_moved(before: Option<&Reading>, now: &Reading) -> bool {
     let Some(before) = before.filter(|before| before.terminal_epoch == now.terminal_epoch) else {
         return false;
     };
-    (now.activity == AgentRuntimeActivity::Working
-        && before.activity != AgentRuntimeActivity::Working)
+    (turn_runs(now) && !turn_runs(before))
+        || (now.background_work && !before.background_work)
         || now.turn_completed_count > before.turn_completed_count
+}
+
+/// Whether the provider's turn runs, not only work a finished turn left (`hostTurnRuns`).
+#[must_use]
+pub fn turn_runs(reading: &Reading) -> bool {
+    reading.activity == AgentRuntimeActivity::Working && !reading.background_work
 }
 
 /// What the backend's feed says one chat agent is doing, as it sends it
@@ -142,6 +149,10 @@ pub struct ChatActivity {
     pub attention: String,
     #[serde(default)]
     pub attention_id: Option<String>,
+    /// When the request it waits on began, in Unix milliseconds, where the
+    /// reader knows it.
+    #[serde(default)]
+    pub attention_since_ms: Option<u64>,
     /// The row of the newest finished turn, as a decimal.
     pub turn_completed_sequence: String,
 }
@@ -170,12 +181,14 @@ pub fn chat_reading(activity: &ChatActivity) -> Reading {
             _ => AgentRuntimeAttention::None,
         },
         attention_id: activity.attention_id.clone(),
+        attention_since_unix_ms: activity.attention_since_ms,
         startup_gate: None,
         turn_completed_count: activity.turn_completed_sequence.parse().unwrap_or(0),
         activity: match activity.activity.as_str() {
             "working" => AgentRuntimeActivity::Working,
             _ => AgentRuntimeActivity::Waiting,
         },
+        background_work: false,
         input_reason: None,
         held_prompts: None,
     }
@@ -243,10 +256,8 @@ fn activity_state(reading: &Reading) -> State {
         }
         AgentRuntimeAttention::InputRequired => State::Input,
         AgentRuntimeAttention::ApprovalRequired => State::Blocked,
-        AgentRuntimeAttention::None => match reading.activity {
-            AgentRuntimeActivity::Working => State::Working,
-            AgentRuntimeActivity::Waiting => State::Waiting,
-        },
+        AgentRuntimeAttention::None if turn_runs(reading) => State::Working,
+        AgentRuntimeAttention::None => State::Waiting,
     }
 }
 
@@ -270,10 +281,31 @@ pub fn recovery_moves(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) 
 /// reading's terminal epoch it names the episode a grace is counted from.
 #[must_use]
 pub fn signs_out(reading: &Reading) -> Option<&str> {
+    waits_on(reading).filter(|_| activity_state(reading) == State::SignedOut)
+}
+
+/// The wait a running Host shows, by its attention id. With the reading's
+/// terminal epoch it names one wait.
+#[must_use]
+pub fn waits_on(reading: &Reading) -> Option<&str> {
     (reading.lifecycle == AgentRuntimeLifecycle::Running
-        && activity_state(reading) == State::SignedOut)
+        && reading.attention != AgentRuntimeAttention::None)
         .then_some(reading.attention_id.as_deref())
         .flatten()
+}
+
+/// Whether the agent takes no message now, unless it rests: it exited, or
+/// stands at an error or its sign-in (`LEAD_CANNOT_ANSWER` in
+/// `src/lib/agents/needsPerson.ts`).
+#[must_use]
+pub fn takes_no_message(reading: &Reading) -> bool {
+    match reading.lifecycle {
+        AgentRuntimeLifecycle::Exited => true,
+        AgentRuntimeLifecycle::Starting => false,
+        AgentRuntimeLifecycle::Running => {
+            matches!(activity_state(reading), State::Error | State::SignedOut)
+        }
+    }
 }
 
 /// The wait a running Host raised itself (`hostWaitOf`): a reason only
@@ -292,7 +324,14 @@ fn host_wait(reading: &Reading) -> Option<HostWait> {
         return None;
     }
     match reading.input_reason {
-        Some(AgentInputReason::TerminalDialog) => Some(HostWait::TerminalDialog),
+        // `terminalDialog` stands for all three: Claude's one-time question
+        // and whatever holds up a silent start are in that terminal as well,
+        // answered there and not with a reply.
+        Some(
+            AgentInputReason::TerminalDialog
+            | AgentInputReason::FirstRunPrompt
+            | AgentInputReason::StartHeld,
+        ) => Some(HostWait::TerminalDialog),
         Some(AgentInputReason::HeldPrompts) => reading
             .held_prompts
             .as_ref()

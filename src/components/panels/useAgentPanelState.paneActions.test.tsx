@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
+import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
 import { useAgentPanelState } from "@/components/panels/useAgentPanelState";
 import {
 	type CliPaneActionDependencies,

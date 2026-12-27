@@ -1,5 +1,8 @@
 mod interaction_progress;
+mod new_agent_tests;
+mod phone_new_tests;
 mod project_move_tests;
+mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -9,9 +12,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_orchestration::domain::{DecisionState, InteractionRecord, InteractionTarget};
 use dure_app::{
-    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
     AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
     AgentRuntimeCloseStateV1, AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore,
@@ -56,18 +59,22 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 use super::*;
 use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
-use convergence::{HANG_DEADLINE, eventually};
+use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod account_server_tests;
+mod admitted_login_check_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
+mod agent_lifecycle_tests;
 mod agent_manager_tests;
 mod agent_mute_tests;
+mod agent_name_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
+mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
@@ -77,6 +84,7 @@ mod client_outbox_tests;
 mod convergence;
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
@@ -84,10 +92,13 @@ mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
 mod inbox_digest_tests;
+mod kept_notice_tests;
 mod managed_create_reconcile_tests;
+mod managed_rehost_sweep_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
+mod native_limit_dialog_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
 mod orchestration_completion_tests;
@@ -99,6 +110,7 @@ mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
+mod reread_tests;
 mod run_conversation_observation_tests;
 mod runtime_close_recovery_tests;
 mod runtime_close_retirement_tests;
@@ -112,21 +124,74 @@ mod runtime_transition_conversation_tests;
 mod runtime_transition_deferred_tests;
 mod runtime_transition_fresh_tests;
 mod runtime_transition_hmux_tests;
+mod runtime_transition_in_place_tests;
 mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
 mod schedule_runtime_tests;
-mod slack_connector_tests;
-mod slack_spawn_smoke;
+mod secret_tests;
 mod spawn_children_tests;
 mod spawn_destination_tests;
+mod spawn_host_check_tests;
 mod spawn_parent_agent_tests;
 mod spawn_parent_claim_tests;
 mod spawn_send_delivery_tests;
 mod storage_tests;
 mod storage_warning_tests;
+mod team_personal_files_tests;
+mod team_personal_phone_tests;
+mod team_personal_route_tests;
 mod team_personal_tests;
+mod terminal_inbox_tests;
 mod work_claim_tests;
+mod worktree_trust;
+
+/// A start as a person's request makes it, launching also in a folder its
+/// provider doesn't trust.
+async fn apply_agent_spawn(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: agent_spawn_apply::AgentSpawnApplyBody,
+) -> Result<Value, BackendDispatchError> {
+    let cause = dure_app::AgentStartCauseV1::Request;
+    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+}
+
+/// The process's own home, which only a QA runner's own may be written to: a
+/// test run by hand would write to the person's.
+fn disposable_home() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(std::env::var_os("DURE_HMUX_TEST_STATE_ROOT").is_some());
+    assert!(
+        home.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("dure-control-plane-qa-home-"),
+        "run it through scripts/qa/hmux-control-plane-smoke.mjs"
+    );
+    home
+}
+
+/// What the backend answers for the start of the runtime the Agent is on
+/// (#3249): its cause and its time. It is written beside the start, so this
+/// waits for it.
+async fn last_start(state: &ServiceState, agent_id: &AgentIdV1) -> (String, i64) {
+    let read = async || {
+        let observed = agent_runtime_projection::read_from(&state.store, agent_id).await;
+        let Ok(agent_runtime_projection::AgentRuntimeObservedV1::Stable { authority, .. }) =
+            observed
+        else {
+            return None;
+        };
+        agent_last_start::read(&state.store, agent_id, &authority).await
+    };
+    eventually(async || read().await.is_some())
+        .await
+        .expect("nothing says what started the Agent");
+    let start = serde_json::to_value(read().await.unwrap()).unwrap();
+    let cause = start["cause"].as_str().unwrap().to_owned();
+    (cause, start["atMs"].as_i64().unwrap())
+}
 
 #[derive(Clone)]
 enum LaunchOutcome {
@@ -241,13 +306,19 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for FakeLauncher {
     }
 }
 
-struct FailOnceProfilePreparer {
+type AccountTrustCarry = (Option<PathBuf>, PathBuf);
+
+/// The native preparer, counting each preparation and keeping the account and
+/// folder of each carry of the person's trust.
+struct CountingProfilePreparer {
     attempts: Arc<AtomicUsize>,
+    carried: Arc<StdMutex<Vec<AccountTrustCarry>>>,
+    launcher: FakeLauncher,
     delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
-    for FailOnceProfilePreparer
+    for CountingProfilePreparer
 {
     fn prepare(
         &self,
@@ -257,13 +328,77 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
         dure_provider_profile::PreparedProviderProfileLaunch,
         provider_credential_profile::ProviderCredentialLaunchFailureV1,
     > {
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(
-                provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.into(),
-            );
-        }
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         self.delegate.prepare(provider_id, directory)
     }
+
+    fn carry_account_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        folder: &Path,
+    ) -> Result<bool, &'static str> {
+        let carry = (directory.map(Path::to_path_buf), folder.to_path_buf());
+        self.carried.lock().unwrap().push(carry);
+        assert!(self.launcher.requests().is_empty(), "before the launch");
+        // The launch goes on without it.
+        Err("workspace_trust_unavailable")
+    }
+}
+
+/// Puts the Agent, which runs in its terminal, to rest in the records alone:
+/// it hibernated and nothing has woken it.
+async fn put_to_rest(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    operation: &str,
+) -> AgentRuntimeTransitionRecordV1 {
+    let source = state.store.agent_runtime_selection(agent).await;
+    let source = source.unwrap().unwrap();
+    let authority = state.store.agent_checkpoint_binding_authority(agent).await;
+    let requested_at_ms = source.updated_at_ms.max(20);
+    let source_authority = AgentRuntimeBindingAuthorityV1::NativeCli {
+        authority: authority.unwrap().unwrap(),
+    };
+    let conversation = source_authority
+        .provider_conversation_ref()
+        .map(str::to_owned);
+    let operation_id = OperationIdV1::new(operation).unwrap();
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: operation_id.clone(),
+        idempotency_key: format!("{operation}-key"),
+        target_execution_profile: source.execution_profile.clone(),
+        source,
+        source_authority,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+            conversation,
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    let admitted = state.store.admit_deferred_agent_runtime_transition(&intent);
+    admitted.await.unwrap();
+    let asleep = state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: 1,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: requested_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    assert!(asleep.is_dormant(), "{asleep:?}");
+    asleep
 }
 
 #[derive(Clone)]
@@ -282,6 +417,27 @@ struct CountingStructuredRuntime {
     supports_new_sessions: bool,
     attach_count: Arc<AtomicUsize>,
     attach_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
+}
+
+fn install_runtime(
+    state: &mut ServiceState,
+    provider_id: ProviderIdV1,
+    stop_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
+) -> Arc<AtomicUsize> {
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider_id,
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stop_count),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    stop_count
 }
 
 struct BusyStructuredRuntime {
@@ -308,11 +464,39 @@ struct ReplacementLineageRuntime {
 }
 
 /// A Chat runtime that runs one binding in exactly one Hmux Session
-/// generation, and whose launch record may name its relay Session.
+/// generation, whose launch record may name its relay Session, and whose
+/// provider answers for that binding as `activity` says.
+#[derive(Clone)]
 struct HostingChatRuntime {
     session: WorkflowSessionGenerationV1,
     binding: AgentInteractionBindingV1,
     recorded_relay: Option<String>,
+    activity: ProviderActivity,
+}
+
+/// What a test Chat runtime's provider says when asked what it is doing.
+#[derive(Clone, Copy)]
+enum ProviderActivity {
+    /// It doesn't report background work. Asked anyway, it answers that
+    /// background work runs, so a reader that asks it shows that.
+    Unreported,
+    /// It reports background work, and answers this; `None` can't say now.
+    Reports(Option<crate::hmux_session_inspection::AgentActivityEvidence>),
+    /// It reports background work, and never answers.
+    Hangs,
+}
+
+impl ProviderActivity {
+    /// It reports background work, and answers whether such work runs;
+    /// `None` can't say now.
+    fn background_work(runs: Option<bool>) -> Self {
+        Self::Reports(Some(
+            crate::hmux_session_inspection::AgentActivityEvidence {
+                background_work: runs,
+                ..Default::default()
+            },
+        ))
+    }
 }
 
 impl HostingChatRuntime {
@@ -339,6 +523,7 @@ impl HostingChatRuntime {
             session,
             binding,
             recorded_relay: None,
+            activity: ProviderActivity::Unreported,
         }
     }
 }
@@ -391,8 +576,23 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .binding
+                .same_runtime_authority(binding)
+                .then(|| workflow_launch::started_hosts::Generation::of(&self.session)))
+        })
     }
 
     fn hosted_binding<'a>(
@@ -403,6 +603,31 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         Option<AgentInteractionBindingV1>,
     > {
         Box::pin(async move { Ok((*session == self.session).then(|| self.binding.clone())) })
+    }
+
+    fn source_activity<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::hmux_session_inspection::AgentActivityEvidence>,
+    > {
+        let answer = match self.activity {
+            ProviderActivity::Unreported => {
+                Some(crate::hmux_session_inspection::AgentActivityEvidence {
+                    background_work: Some(true),
+                    ..Default::default()
+                })
+            }
+            ProviderActivity::Reports(activity) => activity,
+            ProviderActivity::Hangs => return Box::pin(std::future::pending()),
+        };
+        let exact = binding.same_runtime_authority(&self.binding);
+        Box::pin(async move { Ok(answer.filter(|_| exact)) })
+    }
+
+    fn reports_background_work(&self) -> bool {
+        !matches!(self.activity, ProviderActivity::Unreported)
     }
 
     fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
@@ -491,8 +716,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for CountingStructur
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async {
+            Ok(crate::structured_provider_runtime::StructuredStop::new(
+                ManagedStopOutcome::AlreadyExited,
+                None,
+            ))
+        })
     }
 }
 
@@ -553,7 +783,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let stop_error = self.stop_error;
         Box::pin(async move {
@@ -564,7 +794,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
                         "busy_structured_runtime_source_busy",
                     ),
                 ),
-                None => Ok(()),
+                None => Ok(crate::structured_provider_runtime::StructuredStop::fixture()),
             }
         })
     }
@@ -631,6 +861,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30,
+                target_provider_id: None,
             };
             return Box::pin(async move {
                 store
@@ -676,8 +907,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -752,6 +983,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30 + attempt as i64,
+                target_provider_id: None,
             };
             let replaced = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -844,6 +1076,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile,
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: source.updated_at_ms.saturating_add(1),
+                target_provider_id: None,
             };
             let retired = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -863,8 +1096,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -1033,6 +1266,30 @@ fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
     }
 }
 
+/// Codex under `home` trusts `folder`, as after the person's own answer: a
+/// start there meets no question.
+fn trust_in_codex(home: &Path, folder: &Path) {
+    use std::io::Write;
+    let config = home.join(".codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(config)
+        .unwrap();
+    let folder = json!(folder.canonicalize().unwrap());
+    writeln!(config, "[projects.{folder}]\ntrust_level = \"trusted\"").unwrap();
+}
+
+/// The same for Claude, whose record under `home` this writes anew.
+fn trust_in_claude(home: &Path, folder: &Path) {
+    let folder = folder.canonicalize().unwrap();
+    let record = json!({"projects": {
+        folder.to_str().unwrap(): {"hasTrustDialogAccepted": true}
+    }});
+    fs::write(home.join(".claude.json"), record.to_string()).unwrap();
+}
+
 async fn fixture(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
@@ -1094,6 +1351,10 @@ async fn fixture_with_observation(
 /// The file in the fixture's discovery root that its `hmux` prints for each
 /// Host pass probe batch, while it exists.
 const PROBE_RECEIPT: &str = "probe-batch-receipt.json";
+
+/// The `stop_patience` of a backend whose fake Host never says how a stop
+/// ended: asking it again for the product's ten seconds only passes time.
+const UNKNOWN_STOP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 async fn fixture_with_source_authority(
     outcomes: Vec<LaunchOutcome>,
@@ -1328,6 +1589,7 @@ async fn fixture_with_source_launch_authority(
     );
     let hmux_runtime = root.path().join("hmux-runtime-fixture");
     write_fixture_executable(&hmux_runtime, "#!/bin/sh\nexit 0\n");
+    trust_in_codex(root.path(), root.path());
     let provider = root.path().join("codex-fixture");
     write_fixture_executable(&provider, "#!/bin/sh\nexit 0\n");
 
@@ -1445,16 +1707,11 @@ async fn fixture_with_source_launch_authority(
     );
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = ServiceState {
+        account_usage: crate::account_usage::AccountUsage::new(root.path(), None),
         scope_id: crate::backend_scope::load_or_create(
             ensure_backend_root(root.path()).unwrap().durable(),
         )
         .unwrap(),
-        slack: crate::slack_connector::SlackConnectorService::new(
-            ensure_backend_root(root.path()).unwrap().durable(),
-            root.path(),
-            root.path().join("dure.mjs"),
-            hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(root.path()).unwrap(),
             &descriptor.generation,
@@ -1489,17 +1746,20 @@ async fn fixture_with_source_launch_authority(
         )),
         provider_runtime_integrations: provider_extension::local_provider_runtime_integrations(
             root.path(),
+            provider_extension::LeftOutProviders::new(),
         ),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
             hmux_identity.clone(),
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1508,8 +1768,12 @@ async fn fixture_with_source_launch_authority(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
+        at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -1518,6 +1782,8 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        turn_models: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1531,6 +1797,7 @@ async fn fixture_with_source_launch_authority(
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
         replacement: Default::default(),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     };
     (
@@ -1759,15 +2026,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
     let prompt_activity_observer =
         FakePromptActivityObserver::new(vec![ActivityOutcome::Observed("9")]);
     let reopened = ServiceState {
+        account_usage: crate::account_usage::AccountUsage::new(&state.home, None),
         scope_id: state.scope_id.clone(),
-        slack: crate::slack_connector::SlackConnectorService::new(
-            ensure_backend_root(database_path.parent().unwrap())
-                .unwrap()
-                .durable(),
-            database_path.parent().unwrap(),
-            database_path.parent().unwrap().join("dure.mjs"),
-            state.hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(database_path.parent().unwrap()).unwrap(),
             &state.descriptor.generation,
@@ -1797,11 +2057,13 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
         agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
+        folder_questions: Default::default(),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1810,8 +2072,12 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
+        at_rest: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -1820,6 +2086,8 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        turn_models: Default::default(),
+        limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
@@ -1833,6 +2101,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
         replacement: Default::default(),
+        stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
         shutdown: Notify::new(),
     };
     (
@@ -3001,17 +3270,58 @@ async fn selected_native_runtime_binding_only_accepts_its_current_authority() {
     assert_eq!(authority.binding.binding_generation, 1);
 }
 
+fn framed(value: &impl serde::Serialize) -> Vec<u8> {
+    let payload = serde_json::to_vec(value).unwrap();
+    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&payload);
+    frame
+}
+
+fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
+    let mut remaining = bytes;
+    let mut decoded = Vec::new();
+    while !remaining.is_empty() {
+        let length = u32::from_be_bytes(remaining[..4].try_into().unwrap()) as usize;
+        decoded.push(serde_json::from_slice(&remaining[4..4 + length]).unwrap());
+        remaining = &remaining[4 + length..];
+    }
+    decoded
+}
+
 /// A fake `hmux-runtime` that answers a managed stop reconcile with the frame
 /// in `reconcile` and a managed stop with the frame in `stopped`, appending one
 /// `x` to `stop_calls` per stop. Each broker reads its whole request before it
 /// answers: one that exits first breaks the client's request write, which reads
 /// as an unknown stop outcome, so the stop runs again.
 fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path) -> String {
+    let replies = fake_stop_runtime_replies(reconcile, stop_calls, stopped, stopped);
+    format!("#!/bin/sh\n{replies}")
+}
+
+/// Records the request frames beside the call count. A rejected first
+/// stop can be followed by a new request with a different fence.
+fn fake_stop_runtime_replies(
+    reconcile: &Path,
+    stop_calls: &Path,
+    first: &Path,
+    later: &Path,
+) -> String {
     format!(
-        "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) cat >/dev/null; printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
-        reconcile.display(),
-        stop_calls.display(),
-        stopped.display(),
+        r#"case "$2" in
+  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; exec cat '{reconcile}' ;;
+  {MANAGED_STOP_BROKER_SUBCOMMAND})
+    cat >> '{requests}'
+    if [ -s '{calls}' ]; then reply='{later}'; else reply='{first}'; fi
+    printf x >> '{calls}'
+    exec cat "$reply" ;;
+  *) exit 64 ;;
+esac
+"#,
+        reconcile = reconcile.display(),
+        requests = stop_calls.with_extension("requests").display(),
+        calls = stop_calls.display(),
+        first = first.display(),
+        later = later.display(),
     )
 }
 
@@ -3282,16 +3592,10 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         "fixture has no prior stop",
     );
     let completed_response = ManagedStopBrokerResponse::Completed(Box::new(stop_receipt));
-    let payload = serde_json::to_vec(&reconcile_response).unwrap();
-    let mut encoded = (payload.len() as u32).to_be_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
     let reconcile_response_path = root.path().join("stop-reconcile-response.bin");
-    fs::write(&reconcile_response_path, encoded).unwrap();
-    let payload = serde_json::to_vec(&completed_response).unwrap();
-    let mut encoded = (payload.len() as u32).to_be_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
+    fs::write(&reconcile_response_path, framed(&reconcile_response)).unwrap();
     let completed_response_path = root.path().join("stop-completed-response.bin");
-    fs::write(&completed_response_path, encoded).unwrap();
+    fs::write(&completed_response_path, framed(&completed_response)).unwrap();
     let stop_calls_path = root.path().join("stop-calls");
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
     write_fixture_executable(
@@ -3307,11 +3611,14 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             .unwrap();
 
     let preparation_attempts = Arc::new(AtomicUsize::new(0));
+    let carried = Arc::<StdMutex<Vec<AccountTrustCarry>>>::default();
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             root.path().to_path_buf(),
             Arc::clone(&state.store),
-            Arc::new(FailOnceProfilePreparer {
+            Arc::new(CountingProfilePreparer {
+                carried: Arc::clone(&carried),
+                launcher: launcher.clone(),
                 attempts: Arc::clone(&preparation_attempts),
                 delegate:
                     provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
@@ -3328,15 +3635,24 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: None,
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
             reference_id: registered.reference_id.clone(),
             credential_generation: Some(registered.credential_generation.clone()),
         }),
         target_launch_selection: None,
+        target_provider_id: None,
     };
 
+    // Account B's folder holds a skills folder of its own, where the launch
+    // links the shared one: its preparation refuses the switch, which names
+    // that folder and what to do as a start would (#2733).
+    let own_skills = profile_directory.join("skills");
+    fs::create_dir_all(own_skills.join("own")).unwrap();
+    fs::write(own_skills.join("own/SKILL.md"), b"kept by hand").unwrap();
     let preparation_error =
         agent_runtime_transition_apply::apply(&state, attempt_id, apply_body.clone())
             .await
@@ -3345,13 +3661,53 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         preparation_error.code,
         provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
     );
+    assert_eq!(
+        preparation_error.message,
+        "credential_overlay_wrong_type: the account folder has its own skills where Dure \
+         links the shared ones from the provider's home; move them out of the folder and \
+         try again"
+    );
+    // Beside the registry's code, the check from the closed list the
+    // clients word (#2662).
+    assert_eq!(
+        preparation_error.details,
+        Some(json!({ "reasonCheck": "credential_overlay_wrong_type" }))
+    );
+    // The CLI and the desktop app read the folder's entries from these words.
+    let contract = include_str!("../../../../cli/lib/contracts/account-preparation-check.mjs");
+    let (_, check) = preparation_error.message.split_once(": ").unwrap();
+    let (own, rest) = check.split_once("skills").unwrap();
+    for words in [own, rest] {
+        assert!(contract.contains(&format!("\"{words}\"")), "{words}");
+    }
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
+    // The target login is prepared before the switch is admitted, so its
+    // refusal journals nothing: an admitted switch would wait for the login
+    // and then go on by itself (#2662).
+    assert!(
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
+    fs::rename(&own_skills, root.path().join("moved-skills")).unwrap();
     let applied = agent_runtime_transition_apply::apply(&state, attempt_id, apply_body)
         .await
         .unwrap();
     assert_eq!(preparation_attempts.load(Ordering::SeqCst), 2);
+    let launch_folder = PathBuf::from(&launcher.requests()[0].working_directory);
+    assert_eq!(
+        *carried.lock().unwrap(),
+        [(
+            Some(profile_directory.canonicalize().unwrap()),
+            launch_folder
+        )],
+        "the account switched to takes on the trust"
+    );
     let applied_value = serde_json::to_value(&applied).unwrap();
     assert_eq!(
         applied_value["launchIdempotencyKey"],
@@ -3510,7 +3866,7 @@ async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whos
     assert!(admit("backend.shutdown").is_ok());
     drop(busy);
     assert_eq!(
-        admit("agent_checkpoint.read").unwrap_err().code,
+        admit("agent_checkpoint.binding.ensure").unwrap_err().code,
         "recovering"
     );
 }
@@ -3664,6 +4020,29 @@ async fn initialize_structured_source_on_account(
     model: Option<&str>,
     execution_profile: AgentExecutionProfileV1,
 ) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    initialize_structured_source_as(
+        state,
+        agent_id,
+        provider_id,
+        provider_conversation_ref,
+        model,
+        execution_profile,
+        "interaction-retained",
+    )
+    .await
+}
+
+/// A Chat source whose binding is the interaction session `interaction`, so
+/// that several agents of one fixture each have their own.
+async fn initialize_structured_source_as(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    provider_id: ProviderIdV1,
+    provider_conversation_ref: Option<&str>,
+    model: Option<&str>,
+    execution_profile: AgentExecutionProfileV1,
+    interaction: &str,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
@@ -3684,7 +4063,7 @@ async fn initialize_structured_source_on_account(
         .unwrap();
     let binding = AgentInteractionBindingV1 {
         schema_version: 1,
-        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-retained").unwrap(),
+        interaction_session_id: AgentInteractionSessionIdV1::new(interaction).unwrap(),
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         execution_profile,
@@ -3730,6 +4109,8 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -3803,6 +4184,8 @@ async fn admit_structured_credential_transition(
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4008,10 +4391,13 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: None,
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4240,11 +4626,15 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
 
-    let drive_error = match agent_runtime_transition_apply::drive_locked(&state, transition).await {
+    let drive_error = match agent_runtime_transition_apply::drive_locked(&state, transition, None)
+        .await
+    {
         Ok(_) => panic!("the absent structured target must leave the stopped transition pending"),
         Err(error) => error,
     };
@@ -4453,16 +4843,18 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
 
-    let outcome = agent_runtime_transition_apply::drive_locked(&state, transition)
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, transition, None)
         .await
         .unwrap();
     assert!(matches!(
         outcome,
-        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained
+        agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)
     ));
     assert_eq!(
         fs::read_to_string(hmux_runtime.with_extension("stop-count")).unwrap(),
@@ -4551,6 +4943,8 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             workspace_move: None,
             requested_at_ms: 21,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4572,13 +4966,13 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
     let discard_result =
-        agent_runtime_transition_apply::drive_locked(&state, discard_transition).await;
+        agent_runtime_transition_apply::drive_locked(&state, discard_transition, None).await;
     assert!(
         hmux_runtime.with_extension("discard-stop-count").exists(),
         "explicit discard must reach the exact Hmux stop boundary"
     );
     match discard_result {
-        Ok(agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained) => {
+        Ok(agent_runtime_transition_apply::TransitionDriveOutcome::SourceRetained(_)) => {
             panic!("explicit discard unexpectedly retained the exact source")
         }
         Ok(agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)) => {
@@ -4782,6 +5176,8 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         workspace_move: None,
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

@@ -101,7 +101,7 @@ impl Joint {
     /// A handle that ends this joint's connection from another thread.
     pub fn stopper(&self) -> Result<Stopper, SshTransportError> {
         Ok(Stopper {
-            wire: self.wire.try_clone().map_err(SshTransportError::Runtime)?,
+            wire: self.wire.try_clone().map_err(SshTransportError::runtime)?,
             tell: self.tell.clone(),
         })
     }
@@ -119,8 +119,8 @@ impl Joint {
         output: impl Write + Send + 'static,
         limit: Duration,
     ) -> Result<Joined, SshTransportError> {
-        let to_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
-        let from_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
+        let to_server = self.wire.try_clone().map_err(SshTransportError::runtime)?;
+        let from_server = self.wire.try_clone().map_err(SshTransportError::runtime)?;
         let client = self.tell.clone();
         let server = self.tell;
         spawn("hmux-ssh-route-up", move || {
@@ -213,7 +213,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), SshTran
         .name(name.to_string())
         .spawn(work)
         .map(drop)
-        .map_err(SshTransportError::Runtime)
+        .map_err(SshTransportError::runtime)
 }
 
 /// `host, port N`, and the proxy it is reached through.
@@ -409,11 +409,26 @@ mod tests {
 
     #[test]
     fn an_address_nothing_answers_at_is_refused_before_carrying() {
-        let port = TcpListener::bind("127.0.0.1:0")
+        // The local end of a connection kept until the test ends: no other
+        // socket can listen there, and every connection to it is refused. A
+        // port that is only bound does not do: macOS ignores a connection to
+        // it, and this test then passed only by its time limit (#2862). It is
+        // bound before it connects: Linux may give a port that `connect`
+        // picked to another connection as well, and the dial could then reach
+        // itself.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let kept = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
             .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+            .block_on(async {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind("127.0.0.1:0".parse().unwrap())?;
+                socket.connect(address).await?.into_std()
+            })
+            .unwrap();
+        let port = kept.local_addr().unwrap().port();
         let Err(error) = Destination::direct(endpoint(port), "dev").join(Duration::from_secs(5))
         else {
             panic!("a closed port was joined");

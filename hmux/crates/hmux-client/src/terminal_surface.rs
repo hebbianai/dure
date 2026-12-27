@@ -37,6 +37,12 @@ const MAX_PENDING_SURFACE_EVENTS: usize = 64;
 const MAX_BUFFERED_SURFACE_STEPS_PER_PASS: usize = 64;
 const MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS: usize =
     MAX_VIEWPORT_FRAME_BYTES + DEFAULT_MAX_FRAME_BYTES;
+/// How long a prompt the person sends from elsewhere waits for their own
+/// last Enter in the terminal to settle, at most. The Host settles an Enter
+/// that began no turn once its prompt shows again for three seconds, and an
+/// answer three seconds after its dialog closed; a turn the Enter began is
+/// reported within moments.
+const OWN_ENTER_WAIT: Duration = Duration::from_secs(6);
 /// Bounds of `agent_prompt_receipt_margin`.
 const AGENT_PROMPT_RECEIPT_MARGIN_MIN: Duration = Duration::from_millis(500);
 const AGENT_PROMPT_RECEIPT_MARGIN_MAX: Duration = Duration::from_secs(1);
@@ -56,6 +62,9 @@ pub fn agent_prompt_receipt_margin(timeout: Duration) -> Duration {
         AGENT_PROMPT_RECEIPT_MARGIN_MAX,
     )
 }
+
+/// The Host's refusal of an agent prompt over the agent's own state.
+const AGENT_PROMPT_RUNTIME_CHANGED: &str = "hmux_agent_prompt_runtime_changed";
 
 /// Pause between definite draft refusals when the Host answered before the
 /// caller's wait budget elapsed.
@@ -615,7 +624,6 @@ impl TerminalSurfaceAttachment {
             TerminalSurfaceAccess::ReadOnly => options,
             TerminalSurfaceAccess::Writer => options
                 .with_terminal_input_intents()
-                .with_terminal_default_colors()
                 .with_terminal_draft_guarded_keys_input()
                 .with_terminal_draft_guarded_over_draft_input()
                 .with_terminal_attention_response_input()
@@ -721,9 +729,10 @@ impl TerminalSurfaceAttachment {
     /// and offering `option`; the Host then rechecks under its PTY writer that
     /// the terminal shows that question's dialog whole and untouched, and that
     /// the key picks one of its options. An option `option_keys` has no key
-    /// for is not written (`hmux_attention_response_not_admitted`). There is
-    /// no retry.
+    /// for is not written (`hmux_attention_response_not_admitted`), nor is one
+    /// `admits`, the caller's own last look, turns down. There is no retry.
     #[cfg(feature = "local-runtime")]
+    #[allow(clippy::too_many_arguments)]
     pub fn answer_local_question(
         catalog: &LocalSessionCatalog,
         expected: &SessionFence,
@@ -732,6 +741,7 @@ impl TerminalSurfaceAttachment {
         option: &str,
         option_keys: &[(&str, &str)],
         timeout: Duration,
+        admits: impl FnOnce() -> bool,
     ) -> Result<InputReceipt, ClientError> {
         Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
             let place = offered_option(runtime, attention_id, question, option)
@@ -741,6 +751,11 @@ impl TerminalSurfaceAttachment {
                     "this question's dialog takes no answer from here; nothing was written",
                 )
             })?;
+            if !admits() {
+                return Err(attention_response_not_admitted(
+                    "the pending question takes no such answer from here; nothing was written",
+                ));
+            }
             Ok(vec![key])
         })
     }
@@ -764,6 +779,70 @@ impl TerminalSurfaceAttachment {
         });
         let _ = surface.detach();
         answered
+    }
+
+    /// Sends `prompt` once more after the Host refused it (`refused`) only
+    /// because the provider has not reported its conversation since it
+    /// started. Such a provider reports with its first turn, which this prompt
+    /// is to begin, so waiting for the report never ends. The Host still knows
+    /// the conversation the launch named, and the program says itself that it
+    /// rests (`rests_before_its_first_report`, read on a new attach): then the
+    /// prompt goes in as one draft-guarded write, which the Host keeps out
+    /// while the person has unsent text or a question, an approval or a dialog
+    /// is open. Everything else keeps `refused`, with nothing written. Only
+    /// for Hosts of 0.3.68 and older: a newer one takes such a prompt itself.
+    #[cfg(feature = "local-runtime")]
+    pub fn send_local_agent_prompt_before_first_report(
+        catalog: &LocalSessionCatalog,
+        fence: &SessionFence,
+        expected: &crate::ProviderConversationIdentitySeed,
+        prompt: &str,
+        refused: TerminalAgentPromptError,
+        timeout: Duration,
+    ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
+        if refused.code() != AGENT_PROMPT_RUNTIME_CHANGED {
+            return Err(refused);
+        }
+        let attached = open_exact_local_managed(
+            catalog,
+            fence,
+            "hmux_agent_prompt_requires_managed",
+            "agent prompt input requires a managed session",
+        )
+        .and_then(|session| {
+            session.connect_with_options(Self::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+        })
+        .and_then(Self::from_connection);
+        let Ok(mut surface) = attached else {
+            return Err(refused);
+        };
+        let admitted = rests_before_its_first_report(
+            surface.initial_provider_conversation_identity(),
+            surface.initial_agent_runtime_state(),
+            expected,
+        ) && surface.supports_draft_guarded_keys(&[]);
+        let sent = if admitted {
+            let terminal_epoch = surface.current.terminal_epoch.clone();
+            surface
+                .send_draft_guarded_confirmed(
+                    DraftGuardedInputIntent {
+                        utf8: prompt.as_bytes().to_vec(),
+                        submit: true,
+                        ..DraftGuardedInputIntent::default()
+                    },
+                    Duration::ZERO,
+                    timeout,
+                )
+                .map_err(TerminalAgentPromptError::new)
+                .and_then(|input| written_agent_prompt(terminal_epoch, input, None))
+        } else {
+            Err(refused)
+        };
+        let _ = surface.detach();
+        sent
     }
 
     /// Opens one exact local managed generation to answer the attention it
@@ -973,6 +1052,29 @@ impl TerminalSurfaceAttachment {
         hold: &impl FrameHold,
     ) -> Result<ConnectionRecord, ClientError> {
         self.read_delivery(Some(hold))
+    }
+
+    /// As [`Self::read_delivery_record`], for a consumer that presents no
+    /// screen: every record but the frames, in order. The frames are still
+    /// validated and applied to this surface.
+    pub fn read_delivery_record_without_frames(&mut self) -> Result<ConnectionRecord, ClientError> {
+        self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
+        loop {
+            while self.front_is_unemitted_replaceable_viewport() {
+                if let Some(frame) = self.delivery_queue.pop_front() {
+                    self.delivery_queue_bytes = self
+                        .delivery_queue_bytes
+                        .saturating_sub(frame.accounted_bytes());
+                }
+            }
+            if let Some(record) = self.pop_staged_delivery_record() {
+                return Ok(record);
+            }
+            if let Some(error) = self.deferred_delivery_error.take() {
+                return Err(error);
+            }
+            self.stage_next_delivery_blocking()?;
+        }
     }
 
     fn read_delivery(
@@ -1763,8 +1865,23 @@ impl TerminalSurfaceAttachment {
         prompt: String,
         timeout: Duration,
     ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
+        self.send_or_hold_fresh_agent_prompt_within(prompt, MAX_FRESH_ADMISSION_WAIT, timeout)
+    }
+
+    /// [`Self::send_or_hold_fresh_agent_prompt_confirmed`] for a sender that
+    /// gives the start at most `start_wait` before the Host keeps the prompt,
+    /// and waits for the Host's answer within `timeout` all the same. A
+    /// sender with little time for a start still reads a refusal that way,
+    /// however long the Host takes to give it.
+    pub fn send_or_hold_fresh_agent_prompt_within(
+        &mut self,
+        prompt: String,
+        start_wait: Duration,
+        timeout: Duration,
+    ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
         let target = agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {});
-        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let admission_wait_ms =
+            admission_wait_within(timeout, start_wait.min(MAX_FRESH_ADMISSION_WAIT))?;
         let (terminal_epoch, input, selection) =
             self.send_agent_prompt_intent(prompt, target, admission_wait_ms, true, timeout)?;
         if let Some(input_receipt::Outcome::Refused(refused)) = input.outcome.as_ref() {
@@ -1785,7 +1902,7 @@ impl TerminalSurfaceAttachment {
         target: agent_prompt_input_intent::Target,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let admission_wait_ms = admission_wait_within(timeout, MAX_FRESH_ADMISSION_WAIT)?;
         self.send_agent_prompt_target_confirmed(prompt, target, admission_wait_ms, timeout)
     }
 
@@ -1797,7 +1914,8 @@ impl TerminalSurfaceAttachment {
         expected: &crate::ProviderConversationIdentitySeed,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
+        let target = self.existing_conversation_target(expected, false);
+        self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
     /// A message from another agent or an automation, such as an inbox wake,
@@ -1827,12 +1945,16 @@ impl TerminalSurfaceAttachment {
         self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
-    /// A prompt to the conversation the provider reported. When the
-    /// provider's adapter declares that its prompt takes typed input while a
-    /// turn runs (`accepts_input_while_working`) and the Host negotiated
+    /// A prompt the person sends to the conversation the provider reported
+    /// from elsewhere than its terminal. When the provider's adapter declares
+    /// that its prompt takes typed input while a turn runs
+    /// (`accepts_input_while_working`) and the Host negotiated
     /// `agent_prompt_while_working_v1`, the Host also admits it during the
     /// turn while the program reports itself working, as typing in the
-    /// terminal would; otherwise only at a ready prompt.
+    /// terminal would; otherwise only at a ready prompt. Where all that holds
+    /// it back is the person's own last Enter in the terminal, the Host keeps
+    /// it until that Enter settles, within `timeout` (`OWN_ENTER_WAIT`);
+    /// an older Host refuses it at once.
     pub fn send_existing_agent_prompt_confirmed(
         &mut self,
         prompt: String,
@@ -1840,7 +1962,10 @@ impl TerminalSurfaceAttachment {
         accepts_input_while_working: bool,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let target = self.existing_conversation_target(expected, accepts_input_while_working);
+        let target = ExistingConversationPromptTarget {
+            own_enter_wait_ms: admission_wait_within(timeout, OWN_ENTER_WAIT)?,
+            ..self.existing_conversation_target(expected, accepts_input_while_working)
+        };
         self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
@@ -2486,6 +2611,39 @@ fn open_exact_local_managed(
     Ok(session)
 }
 
+/// Whether the agent rests at its prompt on `expected` though its provider
+/// has reported nothing since it started: the launch named that conversation,
+/// the process runs with nothing to attend to, and the program's own status
+/// says that it rests. A program that says nothing may show a sign-in or a
+/// question to trust its folder, so silence is not rest. Nothing was
+/// submitted since the start either (`ProcessLifecycle`): an Enter may have
+/// opened another conversation, and the Host drops the provider's report of
+/// one the launch did not name, without a word to this client.
+#[cfg(feature = "local-runtime")]
+fn rests_before_its_first_report(
+    identity: Option<&crate::ProviderConversationIdentityDescriptor>,
+    runtime: Option<&crate::AgentRuntimeStateDescriptor>,
+    expected: &crate::ProviderConversationIdentitySeed,
+) -> bool {
+    use hmux_session_protocol::ProgramStatusState;
+    identity.is_some_and(|identity| {
+        identity.source == crate::ProviderConversationIdentitySource::LaunchRequest
+            && identity.provider_id == expected.provider_id()
+            && identity.conversation_id == expected.conversation_id()
+    }) && runtime.is_some_and(|runtime| {
+        runtime.source == crate::AgentRuntimeStateSource::ProcessLifecycle
+            && runtime.lifecycle == crate::AgentRuntimeLifecycle::Running
+            && runtime.activity == crate::AgentRuntimeActivity::Waiting
+            && runtime.attention == crate::AgentRuntimeAttention::None
+            && runtime.program_status.as_ref().is_some_and(|program| {
+                matches!(
+                    program.state,
+                    ProgramStatusState::Idle | ProgramStatusState::Done
+                )
+            })
+    })
+}
+
 /// The approval the runtime state names as `attention_id`, when it offers
 /// `choice` with its dialog on the terminal
 /// (`AgentApprovalRequest::offered_choices`).
@@ -2645,20 +2803,23 @@ fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientErr
     }
 }
 
-/// The Host's wait for a fresh prompt's start within the sender's
-/// `timeout`, leaving the receipt its margin.
-fn fresh_agent_prompt_admission_wait_ms(
+/// A fresh prompt's wait for its start: as long as the Host allows.
+const MAX_FRESH_ADMISSION_WAIT: Duration =
+    Duration::from_millis(MAX_AGENT_PROMPT_ADMISSION_WAIT_MS as u64);
+
+/// The Host's wait for a prompt's admission within the sender's `timeout`,
+/// leaving the receipt its margin, and at most `longest`.
+fn admission_wait_within(
     timeout: Duration,
+    longest: Duration,
 ) -> Result<u32, TerminalAgentPromptError> {
     let admission_wait = timeout
         .saturating_sub(agent_prompt_receipt_margin(timeout))
-        .min(Duration::from_millis(u64::from(
-            MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
-        )));
+        .min(longest);
     admission_wait.as_millis().try_into().map_err(|_| {
         TerminalAgentPromptError::not_written(ClientError::transport(
             "hmux_agent_prompt_deadline_invalid",
-            "fresh agent prompt admission wait overflowed",
+            "agent prompt admission wait overflowed",
         ))
     })
 }
@@ -2708,7 +2869,7 @@ fn require_written_agent_prompt(
             if refused.reason == InputRefusalReason::AgentRuntimeChanged as i32 =>
         {
             Err(ClientError::transport(
-                "hmux_agent_prompt_runtime_changed",
+                AGENT_PROMPT_RUNTIME_CHANGED,
                 "the Host refused the agent prompt because the provider runtime changed",
             ))
         }
@@ -2811,6 +2972,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::ApprovalRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),
@@ -2825,6 +2987,7 @@ mod tests {
                 dialog_name: Some("approve Bash: ls".into()),
                 whole: true,
                 always: None,
+                reason: None,
             })),
             question_request: None,
             held_prompts: None,
@@ -2903,6 +3066,7 @@ mod tests {
             lifecycle: crate::AgentRuntimeLifecycle::Running,
             activity: crate::AgentRuntimeActivity::Waiting,
             attention: crate::AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-4".into()),
             source: crate::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "1".into(),

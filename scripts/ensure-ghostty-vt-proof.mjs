@@ -21,13 +21,32 @@ const GHOSTTY_SOURCE = "ghostty-source.tar.gz";
 const GHOSTTY_SOURCE_SHA256 =
   "60ed33a2bd972394cc55db5b90e948442c3fb3a8f6b46b52e89f176e9ff20ed7";
 const ZIG_ARCHIVE = "zig.tar.xz";
-const ZIG_ARCHIVE_SHA256 =
-  "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489";
-const ZIG_EXECUTABLE_SHA256 =
-  "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec";
+// The pinned Zig release for each computer that builds a proof, by platform and
+// arch. exact_pin_build.rs pins the same hashes. The provenance asset carries
+// the one for a Mac with Apple silicon, which builds every proof. A Linux
+// x86_64 computer downloads its own and builds the proofs in its `targets`.
+const ZIG_HOSTS = {
+  "darwin arm64": {
+    name: "a Mac with Apple silicon",
+    archiveSha256:
+      "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489",
+    executableSha256:
+      "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec",
+  },
+  // Linux x86_64 builds both Linux musl proofs with the same bytes as a Mac
+  // (#3004, #2866), and no other proof.
+  "linux x64": {
+    name: "a Linux x86_64 computer",
+    targets: ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"],
+    url: "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz",
+    archiveSha256: "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+    executableSha256: "2317bbb91798556d9d0f38aabdac23db83f0979b25f767259ae474546724087c",
+  },
+};
 const RUST_SUPPLY_TOOLCHAIN = "1.85.0";
 const RUST_OBJCOPY_SHA256 =
   "17e49737796f7f4c90a2884d6fb1f35c680f5025ce1f589a546a326713f1eebb";
+const UNIX_RECEIPT_SCHEMA = "hmux-ghostty-vt-artifact-v3";
 const WINDOWS_RECEIPT_SCHEMA = "hmux-ghostty-vt-artifact-v5";
 const WINDOWS_ZIG_TARGET = "x86_64-windows-gnu";
 const WINDOWS_ARCHIVE_NORMALIZER =
@@ -50,9 +69,8 @@ const SUPPORTED_TARGETS = new Set([
 const REPOSITORY_ROOT = fs.realpathSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
 );
-// Only a Mac with Apple silicon builds a proof: the pinned Zig and the reviewed
-// rust-objcopy are macOS ARM64 executables. Another host uses what a workflow
-// prepared on a hosted Mac, where one does (#1916), keyed by platform and arch.
+// What a host that cannot build a proof uses instead: what a workflow prepared on
+// a hosted runner, where one does (#1916), keyed by platform and arch.
 const LINUX_SUPPLY =
   "On Linux, a package takes its Hmux programs from the supply that the Linux desktop packages workflow prepares: download a run's linux-packages-<run>-supply artifact, check out the commit its receipt.json names and run DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build.";
 const PREPARED_ELSEWHERE = {
@@ -67,21 +85,68 @@ const SETUP_GUIDE = 'See "Without a Mac with Apple silicon" in CONTRIBUTING.md.'
 const PLATFORM_NAMES = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 const ARCH_NAMES = { arm64: "arm64", x64: "x86_64" };
 
-export function buildsGhosttyProof({ platform, arch }) {
-  return platform === "darwin" && arch === "arm64";
+function zigHostBuilds(zigHost, target) {
+  return !zigHost.targets || zigHost.targets.includes(target);
 }
 
-function withPreparedElsewhere(reason, { platform, arch }) {
-  if (buildsGhosttyProof({ platform, arch })) return reason;
+// What a Linux musl proof holds wherever it is built. A hosted Mac and Linux
+// x86_64 build these same bytes from the same pinned inputs (#2866), so a proof
+// with any other library, or headers other than the ones Cargo checks against
+// `headers_sha256` before it links, fails here instead of shipping. A new
+// Ghostty pin brings new values: build both proofs and take them from their
+// receipts.
+export const LINUX_PROOF_BYTES = {
+  "x86_64-unknown-linux-musl": {
+    library: "28548c02161440eac1d01cc115c6b65dae53cc83691dcf42bd9dd88f63b5e3be",
+    headers: "e0c1f75eae1672ed1f39fb6b0557c7fe0ec0aa665f102347d261720ef039f151",
+  },
+  "aarch64-unknown-linux-musl": {
+    library: "50877a90cddfc561e505e01897d6b62106b1c0658cb5179add54f460d9786abc",
+    headers: "e0c1f75eae1672ed1f39fb6b0557c7fe0ec0aa665f102347d261720ef039f151",
+  },
+};
+
+function requireProofBytes(directory, target, expectedBytes) {
+  const expected = expectedBytes[target];
+  if (!expected) return directory;
+  const fields = readReceipt(directory);
+  const library = sha256File(path.join(directory, fields.get("library")));
+  const headers = fields.get("headers_sha256");
+  if (library !== expected.library || headers !== expected.headers) {
+    throw new Error(
+      `The Ghostty VT proof for ${target} in ${directory} holds library ${library} and headers ${headers}, ` +
+        `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins. ` +
+        "This host's toolchain builds other bytes, so nothing is built from them. " +
+        "If the Ghostty pin changed, update LINUX_PROOF_BYTES in scripts/ensure-ghostty-vt-proof.mjs.",
+    );
+  }
+  return directory;
+}
+
+/** Whether this host builds the proof for `target`. */
+export function buildsGhosttyProof({ platform, arch, target }) {
+  const zigHost = ZIG_HOSTS[`${platform} ${arch}`];
+  return Boolean(zigHost) && zigHostBuilds(zigHost, target);
+}
+
+function withPreparedElsewhere(reason, { platform, arch, targets }) {
+  if (targets.every((target) => buildsGhosttyProof({ platform, arch, target }))) return reason;
   return [reason, PREPARED_ELSEWHERE[`${platform} ${arch}`] ?? NOTHING_PREPARED, SETUP_GUIDE].join("\n");
 }
 
-/** Why this host cannot build `subject`, and what it uses instead. */
-export function builtOnlyOnAppleSilicon({ subject, platform, arch }) {
+/**
+ * Why this host cannot build `subject`, which needs the proofs for `targets`
+ * (or `target`; without either, for every target), who can, and what this host
+ * uses instead.
+ */
+export function notBuiltHere({ subject, platform, arch, target, targets = [target] }) {
   const host = `${PLATFORM_NAMES[platform] ?? platform} ${ARCH_NAMES[arch] ?? arch}`;
+  const builders = Object.values(ZIG_HOSTS)
+    .filter((zigHost) => targets.every((one) => zigHostBuilds(zigHost, one)))
+    .map((zigHost) => zigHost.name);
   return withPreparedElsewhere(
-    `Only a Mac with Apple silicon builds ${subject}, and this host is ${host}.`,
-    { platform, arch },
+    `Only ${builders.join(" or ")} builds ${subject}, and this host is ${host}.`,
+    { platform, arch, targets },
   );
 }
 
@@ -89,8 +154,19 @@ function sha256File(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+// Another build may take a damaged artifact away while this one reads it, so a
+// file that is gone by the time it is read counts as absent.
+function unlessAbsent(operation) {
+  try {
+    return operation();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
 function isHashedFile(file, expected) {
-  return fs.existsSync(file) && sha256File(file) === expected;
+  return unlessAbsent(() => sha256File(file) === expected) ?? false;
 }
 
 function defaultCacheRoot(environment, platform) {
@@ -113,11 +189,10 @@ function defaultCacheRoot(environment, platform) {
 }
 
 function readReceipt(directory) {
-  const receipt = path.join(directory, RECEIPT_NAME);
-  if (!fs.existsSync(receipt)) return undefined;
+  const receipt = unlessAbsent(() => fs.readFileSync(path.join(directory, RECEIPT_NAME), "utf8"));
+  if (receipt === undefined) return undefined;
   return new Map(
-    fs
-      .readFileSync(receipt, "utf8")
+    receipt
       .split("\n")
       .filter(Boolean)
       .map((line) => {
@@ -129,10 +204,11 @@ function readReceipt(directory) {
   );
 }
 
-function receiptMatches(directory, target) {
-  const fields = readReceipt(directory);
+function receiptMatches(fields, target) {
   if (fields?.get("target") !== target) return false;
-  if (target !== "x86_64-pc-windows-msvc") return true;
+  if (target !== "x86_64-pc-windows-msvc") {
+    return fields.get("schema") === UNIX_RECEIPT_SCHEMA;
+  }
   return (
     fields.get("schema") === WINDOWS_RECEIPT_SCHEMA &&
     fields.get("zig_target") === WINDOWS_ZIG_TARGET &&
@@ -144,8 +220,7 @@ function receiptMatches(directory, target) {
 // The files of an artifact, as its receipt names them, each with its hash: a
 // field with a relative path, and its name with _sha256. The source archive's
 // hash is the one field with a name of its own.
-function receiptFiles(directory) {
-  const fields = readReceipt(directory);
+function receiptFiles(directory, fields) {
   return [...fields].flatMap(([name, file]) => {
     const sha256 = fields.get(name === "ghostty_source_archive" ? "ghostty_source_sha256" : `${name}_sha256`);
     // The headers are a directory, which Cargo checks.
@@ -158,11 +233,12 @@ function receiptFiles(directory) {
 // could only fail. The builder never replaces an artifact, so a damaged one has to
 // go before it is built again.
 function reusable(directory, target) {
-  if (!receiptMatches(directory, target)) return false;
-  if (receiptFiles(directory).every(({ file, sha256 }) => isHashedFile(file, sha256))) return true;
+  const fields = readReceipt(directory);
+  if (!receiptMatches(fields, target)) return false;
+  if (receiptFiles(directory, fields).every(({ file, sha256 }) => isHashedFile(file, sha256))) return true;
   console.error(`The Ghostty VT proof in ${directory} is damaged and is built again.`);
   const aside = `${directory}.damaged-${process.pid}`;
-  fs.renameSync(directory, aside);
+  unlessAbsent(() => fs.renameSync(directory, aside));
   fs.rmSync(aside, { force: true, recursive: true });
   return false;
 }
@@ -213,11 +289,11 @@ function inputPaths(inputsRoot) {
   };
 }
 
-function inputsAreValid(inputs) {
+function inputsAreValid(inputs, zigHost) {
   return (
     isHashedFile(inputs.ghosttySource, GHOSTTY_SOURCE_SHA256) &&
-    isHashedFile(inputs.zigArchive, ZIG_ARCHIVE_SHA256) &&
-    isHashedFile(inputs.zig, ZIG_EXECUTABLE_SHA256) &&
+    isHashedFile(inputs.zigArchive, zigHost.archiveSha256) &&
+    isHashedFile(inputs.zig, zigHost.executableSha256) &&
     isHashedFile(inputs.uucodeArchive, UUCODE_ARCHIVE_SHA256) &&
     isHashedFile(inputs.highwayArchive, HIGHWAY_ARCHIVE_SHA256) &&
     isHashedFile(inputs.thirdPartyNotices, THIRD_PARTY_NOTICES_SHA256)
@@ -263,7 +339,7 @@ function reviewedRustObjcopy(environment, runCommand) {
   return objcopy;
 }
 
-function downloadReleaseAsset(destination, environment, runCommand) {
+function downloadFile(url, destination, environment, runCommand) {
   runCommand(
     "/usr/bin/curl",
     [
@@ -278,7 +354,7 @@ function downloadReleaseAsset(destination, environment, runCommand) {
       "--show-error",
       // The release CDN returns an occasional 504; retry it (and dropped
       // connections) a few times instead of failing the whole check. The
-      // asset hash is still verified after the download.
+      // file's hash is still verified after the download.
       "--retry",
       "4",
       "--retry-delay",
@@ -286,7 +362,7 @@ function downloadReleaseAsset(destination, environment, runCommand) {
       "--retry-all-errors",
       "--output",
       destination,
-      `https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${RELEASE_ASSET}`,
+      url,
     ],
     {
       env: environment,
@@ -295,17 +371,22 @@ function downloadReleaseAsset(destination, environment, runCommand) {
   );
 }
 
-function prepareInputs(cacheRoot, environment, runCommand, downloadAsset) {
+function prepareInputs(cacheRoot, zigHost, environment, runCommand) {
   const inputsRoot = path.join(cacheRoot, "inputs/v2");
   let inputs = inputPaths(inputsRoot);
-  if (inputsAreValid(inputs)) return inputs;
+  if (inputsAreValid(inputs, zigHost)) return inputs;
 
   fs.mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
   const scratch = fs.mkdtempSync(path.join(cacheRoot, ".inputs-v2-"));
   try {
     const asset = path.join(scratch, RELEASE_ASSET);
     console.error("Preparing pinned Ghostty VT build inputs (first run only)…");
-    downloadAsset(asset, environment, runCommand);
+    downloadFile(
+      `https://github.com/${RELEASE_REPOSITORY}/releases/download/${RELEASE_TAG}/${RELEASE_ASSET}`,
+      asset,
+      environment,
+      runCommand,
+    );
     if (!isHashedFile(asset, RELEASE_ASSET_SHA256)) {
       throw new Error("downloaded Ghostty VT provenance asset hash changed");
     }
@@ -315,9 +396,12 @@ function prepareInputs(cacheRoot, environment, runCommand, downloadAsset) {
       stdio: ["ignore", "ignore", "inherit"],
     });
     const extractedInputs = inputPaths(extracted);
+    if (zigHost.url) {
+      downloadFile(zigHost.url, extractedInputs.zigArchive, environment, runCommand);
+    }
     if (
       !isHashedFile(extractedInputs.ghosttySource, GHOSTTY_SOURCE_SHA256) ||
-      !isHashedFile(extractedInputs.zigArchive, ZIG_ARCHIVE_SHA256) ||
+      !isHashedFile(extractedInputs.zigArchive, zigHost.archiveSha256) ||
       !isHashedFile(extractedInputs.uucodeArchive, UUCODE_ARCHIVE_SHA256) ||
       !isHashedFile(extractedInputs.highwayArchive, HIGHWAY_ARCHIVE_SHA256) ||
       !isHashedFile(extractedInputs.thirdPartyNotices, THIRD_PARTY_NOTICES_SHA256)
@@ -336,7 +420,7 @@ function prepareInputs(cacheRoot, environment, runCommand, downloadAsset) {
       ],
       { stdio: ["ignore", "ignore", "inherit"] },
     );
-    if (!isHashedFile(extractedInputs.zig, ZIG_EXECUTABLE_SHA256)) {
+    if (!isHashedFile(extractedInputs.zig, zigHost.executableSha256)) {
       throw new Error("extracted Ghostty VT Zig executable hash changed");
     }
     fs.chmodSync(extractedInputs.zig, 0o755);
@@ -345,7 +429,7 @@ function prepareInputs(cacheRoot, environment, runCommand, downloadAsset) {
       fs.renameSync(extracted, inputsRoot);
     } catch (error) {
       inputs = inputPaths(inputsRoot);
-      if (!inputsAreValid(inputs)) throw error;
+      if (!inputsAreValid(inputs, zigHost)) throw error;
       return inputs;
     }
     inputs = inputPaths(inputsRoot);
@@ -396,6 +480,8 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
     encoding: "utf8",
     env: {
       ...environment,
+      // The stager runs here, whatever target the caller builds for.
+      CARGO_BUILD_TARGET: undefined,
       RUSTUP_TOOLCHAIN:
         environment.RUSTUP_TOOLCHAIN ?? RUST_SUPPLY_TOOLCHAIN,
     },
@@ -409,7 +495,7 @@ function stageArtifact(cacheRoot, target, inputs, environment, runCommand) {
   if (!artifactRoot || !path.isAbsolute(artifactRoot)) {
     throw new Error("Ghostty VT supply builder did not return an artifact root");
   }
-  if (!receiptMatches(artifactRoot, target)) {
+  if (!receiptMatches(readReceipt(artifactRoot), target)) {
     throw new Error("Ghostty VT supply builder returned the wrong target");
   }
   return artifactRoot;
@@ -425,37 +511,38 @@ function publishTargetPointer(cacheRoot, target, artifactRoot) {
 
 export function ensureGhosttyVtProof({
   arch = process.arch,
-  downloadAsset = downloadReleaseAsset,
   environment = process.env,
   platform = process.platform,
   runCommand = runDefault,
   target,
+  expectedBytes = LINUX_PROOF_BYTES,
 }) {
   if (!SUPPORTED_TARGETS.has(target)) {
     throw new Error(
       withPreparedElsewhere(
         `unsupported Hmux Host target ${target}: Ghostty VT proofs exist for ${[...SUPPORTED_TARGETS].join(", ")}.`,
-        { platform, arch },
+        { platform, arch, targets: [target] },
       ),
     );
   }
   const cacheRoot = defaultCacheRoot(environment, platform);
   const cached = cachedArtifact(cacheRoot, target);
-  if (cached) return cached;
-  if (!buildsGhosttyProof({ platform, arch })) {
+  if (cached) return requireProofBytes(cached, target, expectedBytes);
+  if (!buildsGhosttyProof({ platform, arch, target })) {
     throw new Error(
-      builtOnlyOnAppleSilicon({
+      notBuiltHere({
         subject: `the Ghostty VT proof for ${target}`,
         platform,
         arch,
+        target,
       }),
     );
   }
   const inputs = prepareInputs(
     cacheRoot,
+    ZIG_HOSTS[`${platform} ${arch}`],
     environment,
     runCommand,
-    downloadAsset,
   );
   if (target === "x86_64-pc-windows-msvc") {
     inputs.objcopy = reviewedRustObjcopy(environment, runCommand);
@@ -468,6 +555,7 @@ export function ensureGhosttyVtProof({
     environment,
     runCommand,
   );
+  requireProofBytes(artifactRoot, target, expectedBytes);
   publishTargetPointer(cacheRoot, target, artifactRoot);
   return artifactRoot;
 }

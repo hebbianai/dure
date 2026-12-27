@@ -24,6 +24,7 @@ import {
 	isDureDomainIdV1,
 	isDureProviderConversationRefV1,
 } from "@/lib/ipc/dureProtocolIdentity";
+import { isProviderPermissionMode } from "@/lib/ipc/dureAgentRuntime";
 import { isRecord } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
 import { holdsPanes } from "@/lib/workspace/window/windowLabel";
@@ -120,9 +121,7 @@ function parseCliStructuredRunPresentationRequest(
 			(value.workerColumnFloor !== true ||
 				value.presentation === "background")) ||
 		value.interactionProfile !== "structured_protocol" ||
-		(value.permissionMode !== "default" &&
-			value.permissionMode !== "auto_edit" &&
-			value.permissionMode !== "skip_permissions")
+		!isProviderPermissionMode(value.permissionMode)
 	) {
 		fail("invalid_request", "structured Run presentation request is invalid");
 	}

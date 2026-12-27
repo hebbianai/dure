@@ -59,6 +59,24 @@ describe("normalizePersistedAgents", () => {
 		expect(reset.displayName).toBeUndefined();
 	});
 
+	it("keeps when an agent was made, and loads a record without it as before", () => {
+		const [unrecorded, made, ...malformed] = normalizePersistedAgents([
+			agent,
+			{ ...agent, startedAtMs: 1_700_000_000_000 },
+			{ ...agent, startedAtMs: "2026-12-21" },
+			{ ...agent, startedAtMs: -1 },
+			{ ...agent, startedAtMs: Number.NaN },
+		]);
+
+		expect(made.startedAtMs).toBe(1_700_000_000_000);
+		expect(Object.keys(unrecorded)).not.toContain("startedAtMs");
+		// The time is all that tells the two records apart.
+		const { startedAtMs: _made, ...rest } = made;
+		expect(rest).toEqual(unrecorded);
+		// Anything but a time reads as not recorded; the record stays.
+		expect(malformed).toEqual([unrecorded, unrecorded, unrecorded]);
+	});
+
 	it("drops invalid canonical provenance instead of downgrading it to legacy", () => {
 		const normalized = normalizePersistedAgents([
 			{
@@ -140,6 +158,15 @@ describe("normalizePersistedAgents", () => {
 		]);
 	});
 
+	it("keeps what the Agent's backend holds as its name, and drops anything else", () => {
+		const restored = normalizePersistedAgents([
+			{ ...agent, displayName: "Login", nameHeld: null },
+			{ ...agent, id: "agent-2", displayName: "Login", nameHeld: "Login" },
+			{ ...agent, id: "agent-3", displayName: "Login", nameHeld: 1 },
+		]);
+		expect(restored.map(({ nameHeld }) => nameHeld)).toEqual([null, "Login", undefined]);
+	});
+
 	it("keeps whether a Run was given its name and drops anything else", () => {
 		const [given, madeUp, malformed, unread] = normalizePersistedAgents([
 			{ ...agent, nameSupplied: true },
@@ -151,6 +178,21 @@ describe("normalizePersistedAgents", () => {
 		expect(madeUp.nameSupplied).toBe(false);
 		expect("nameSupplied" in malformed).toBe(false);
 		expect("nameSupplied" in unread).toBe(false);
+	});
+
+	it("keeps a schedule label only for a Run with a generated name", () => {
+		const scheduled = {
+			...agent, nameSupplied: false, scheduleName: "Morning triage",
+			canonicalSpawn: { schemaVersion: 1, backendProfileId: "local", operationId: "spawn-1" },
+		};
+		const [kept, supplied, malformed, other] = normalizePersistedAgents([
+			scheduled,
+			{ ...scheduled, id: "agent-2", nameSupplied: true },
+			{ ...scheduled, id: "agent-3", scheduleName: 1 },
+			{ ...agent, id: "agent-4", nameSupplied: false, scheduleName: "Wrong run" },
+		]);
+		expect(kept.scheduleName).toBe("Morning triage");
+		for (const row of [supplied, malformed, other]) expect(row.scheduleName).toBeUndefined();
 	});
 
 	it("keeps the title Dure suggested and drops anything else", () => {
@@ -173,12 +215,14 @@ describe("normalizePersistedAgents", () => {
 
 	it("keeps a person's manager choice across restart and drops a malformed one", () => {
 		const [under, topLevel, malformed, plain] = normalizePersistedAgents([
-			{ ...agent, managerChoice: { agentId: "agent-lead" } },
+			{ ...agent, managerChoice: { agentId: "agent-lead" }, leadNotTold: true },
 			{ ...agent, id: "agent-2", managerChoice: { topLevel: true } },
-			{ ...agent, id: "agent-3", managerChoice: { topLevel: false } },
+			{ ...agent, id: "agent-3", managerChoice: { topLevel: false }, leadNotTold: "yes" },
 			{ ...agent, id: "agent-4" },
 		]);
 		expect(under.managerChoice).toEqual({ agentId: "agent-lead" });
+		expect(under.leadNotTold).toBe(true);
+		expect("leadNotTold" in malformed).toBe(false);
 		expect(topLevel.managerChoice).toEqual({ topLevel: true });
 		expect(malformed.id).toBe("agent-3");
 		expect("managerChoice" in malformed).toBe(false);
@@ -394,6 +438,30 @@ describe("normalizePersistedAgents", () => {
 		expect(malformed.pendingCredentialSwitch).toBeUndefined();
 		expect(partialCheckpoint.pendingCredentialSwitch).toBeUndefined();
 		expect(orphanReason.pendingCredentialSwitch).toBeUndefined();
+	});
+
+	// Its backend is read again when its change feed opens (#3902).
+	it("keeps the change a backend holds for the agent's rest as last read, and drops a malformed one", () => {
+		const atRest = {
+			changeId: "change-1",
+			askedRevision: 4,
+			choice: { account: { id: null }, effort: { id: "high" } },
+			askedAtMs: 1_000,
+			deadlineMs: 2_000,
+			cause: "deadline_passed",
+		};
+		const [kept, ...malformed] = normalizePersistedAgents([
+			{ ...agent, atRest },
+			{ ...agent, id: "agent-2", atRest: { ...atRest, changeId: 7 } },
+			{ ...agent, id: "agent-3", atRest: { ...atRest, choice: undefined } },
+			{ ...agent, id: "agent-4", atRest: "change-1" },
+		]);
+		expect(kept.atRest).toEqual(atRest);
+		expect(malformed.map((entry) => entry.atRest)).toEqual([
+			undefined,
+			undefined,
+			undefined,
+		]);
 	});
 
 	it("keeps only a complete workflow Dispatch generation link", () => {

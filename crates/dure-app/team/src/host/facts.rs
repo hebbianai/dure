@@ -5,6 +5,7 @@ use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, Message, Range};
+use crate::decision::Decision;
 use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -150,7 +151,29 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// there is one ([`dm_parties`](crate::conversation::dm_parties)).
     fn dm_between(&self, parties: &[PrincipalId; 2]) -> Option<ResourceId>;
 
+    /// The direct conversations `party` is one of the two parties to, by
+    /// the time of their newest message, newest first, each with that time:
+    /// those before `before` (a time and an id) when it names one, at most
+    /// `limit`. One with no message yet is not among them.
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)>;
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message>;
+
+    /// The sequence numbers of the messages of `conversation` whose question
+    /// is open, oldest first, at most `limit`.
+    fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64>;
+
+    /// The questions that wait, in any conversation, whose time came by
+    /// `at_ms`, soonest first, at most `limit` (#2843).
+    fn due_asks(&self, at_ms: i64, limit: usize) -> Vec<(ResourceId, u64)>;
+
+    /// When the next question that waits after `after_ms` has its time.
+    fn next_due(&self, after_ms: i64) -> Option<i64>;
 
     /// The message its author sent under `client_id`, if it arrived before.
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message>;
@@ -178,13 +201,10 @@ pub trait HostFacts: PolicyFacts + Membership {
         limit: usize,
     ) -> Vec<Message>;
 
-    /// The principal an owner's agent already has here.
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId>;
+    /// The principal the agent a backend calls `agent` already has here,
+    /// whoever owns it: one agent stands once in an organization, so one
+    /// mention never wakes it twice.
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId>;
 
     /// Where an agent principal runs, and what that backend calls it.
     fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)>;
@@ -195,9 +215,15 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     fn delivery(&self, id: &DeliveryId) -> Option<Delivery>;
 
-    /// The oldest deliveries still waiting to be sent to `home`, at most
-    /// `limit`.
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery>;
+    /// The oldest deliveries still waiting to be sent to `home`, made after
+    /// `after` when it names one, at most `limit`: a reader that can't take
+    /// up some of them now goes on past them.
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery>;
 
     /// How many deliveries wait to be sent to `agent`, counted up to
     /// `limit`.
@@ -208,6 +234,20 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     /// The file its uploader sent under `client_id`, if it arrived before.
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload>;
+
+    /// The decisions the person kept for `project`, oldest first, at most
+    /// `limit`.
+    fn decisions(&self, project: &str, limit: usize) -> Vec<Decision>;
+
+    /// The decision numbered `number`.
+    fn decision(&self, number: u64) -> Option<Decision>;
+
+    /// The decision kept from the question of this message.
+    fn decision_from(&self, conversation: &ResourceId, seq: u64) -> Option<Decision>;
+
+    /// The highest number a decision was ever given here, also one taken
+    /// away since: 0 before the first.
+    fn last_decision(&self) -> u64;
 
     /// What every file kept for `member` weighs, whether a message carries
     /// it yet or not: each file's bytes rounded up to the kibibyte

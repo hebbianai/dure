@@ -24,7 +24,9 @@ use tokio::runtime::Handle;
 
 use super::attested::SignedCommand;
 use super::host::{Admitted, DeviceClass, Proven, TeamHost};
+use super::trouble::record_team_failed;
 use super::watch::Wake;
+use crate::backend_log::event::TeamStep;
 
 /// The gate of the organizations this backend hosts.
 pub(crate) struct Gate {
@@ -113,7 +115,7 @@ impl Gate {
             // Only an organization hosted here gets this far: the store it
             // has could not be opened, read or written.
             Err(error) => {
-                eprintln!("[team-gate] Could not judge a hello: {error}");
+                record_team_failed(TeamStep::Admit, &error);
                 return Admission::NotJudged;
             }
         };
@@ -538,7 +540,7 @@ const RETRY_AFTER_MS: u64 = 1_000;
 /// The organization could not be reached just now: said as `busy` (D0 9.6),
 /// so the session ends with a frame and the device backs off.
 fn unavailable(error: &super::host::TeamHostError) -> Reply {
-    eprintln!("[team-gate] Could not serve a member: {error}");
+    record_team_failed(TeamStep::Serve, error);
     refused(&Refusal::Busy {
         retry_after_ms: RETRY_AFTER_MS,
     })

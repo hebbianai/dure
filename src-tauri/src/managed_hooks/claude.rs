@@ -138,6 +138,7 @@ pub(crate) fn claude_settings_available() -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -210,16 +211,13 @@ mod tests {
     fn native_shim_executes_the_exact_companion_with_an_empty_path() {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("runtime with 'quotes");
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             b"#!/bin/sh\n/usr/bin/printf '%s %s' \"$1\" \"$DURE_HMUX_RUNTIME_EXECUTABLE\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let hmux_runtime = root.path().join("hmux runtime's");
         let shim = root.path().join("hook.sh");
-        std::fs::write(&shim, native_hook_shim(&executable, &hmux_runtime).unwrap()).unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&shim, native_hook_shim(&executable, &hmux_runtime).unwrap());
         let output = std::process::Command::new(shim)
             .env_clear()
             .env("PATH", "")

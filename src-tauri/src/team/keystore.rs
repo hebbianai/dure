@@ -174,6 +174,28 @@ impl Keystore {
         )
     }
 
+    /// Where the app at `app_root` keeps a key that is not a team's: the system's
+    /// store where only this app may use it there, and otherwise a file that only
+    /// this account reads. A store that binds nothing would protect it no better,
+    /// and may be locked or missing.
+    pub(super) fn of_the_app(app_root: &Path) -> Result<Self, KeystoreError> {
+        let root = std::fs::canonicalize(app_root).map_err(|_| KeystoreError::Unavailable)?;
+        let home = home_tag(&root);
+        let Build {
+            system,
+            bound_keychain,
+            ..
+        } = Build::this();
+        let (class, place) = match system {
+            Class::OsBound => (
+                system,
+                Place::System(platform::Store::new(system, bound_keychain)),
+            ),
+            Class::OsUnbound | Class::File => (Class::File, Place::File(root.join("app-keys"))),
+        };
+        Ok(Self { class, place, home })
+    }
+
     pub(super) fn choose(
         app_root: &Path,
         qa_keys: Option<&OsStr>,

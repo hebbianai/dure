@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	getDockview: vi.fn(),
@@ -49,6 +49,7 @@ import { t } from "@/lib/i18n";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxControlPlaneCensus,
+	HmuxProviderConversationIdentity,
 	HmuxSessionSummary,
 } from "@/lib/ipc";
 import { useStore } from "@/store";
@@ -96,6 +97,7 @@ interface FakeConnection extends ManagedAgentSemanticObserverConnection {
 	closed: boolean;
 	disconnect(): void;
 	emit(state: HmuxAgentRuntimeState): void;
+	emitIdentity(identity: HmuxProviderConversationIdentity): void;
 	forceEmit(state: HmuxAgentRuntimeState): void;
 }
 
@@ -118,6 +120,9 @@ function fakeClient(initialState: () => HmuxAgentRuntimeState): {
 				},
 				emit: (state) => {
 					if (!connection.closed) request.onRuntimeState(state);
+				},
+				emitIdentity: (identity) => {
+					if (!connection.closed) request.onConversationIdentity(identity);
 				},
 				forceEmit: request.onRuntimeState,
 			};
@@ -147,6 +152,7 @@ function resetAttentionStore(): void {
 		signedOutSwitches: {},
 		recoveryUnknown: {},
 		switchingAccount: {},
+		waitsForLead: {},
 	});
 }
 
@@ -155,7 +161,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.notifyPrefs.mockReturnValue({
 		enabled: true,
-		agentDone: true,
 		approvalRequired: true,
 		agentExited: true,
 		suppressWhenVisible: false,
@@ -196,12 +201,30 @@ afterEach(() => {
 	resetAttentionStore();
 });
 
-it("turns one background Host completion into exactly one allowed desktop notification", async () => {
+it.each([
+	["a finished turn, which alerts nothing by itself (#3124)", { turnCompletedCount: "1" }, null],
+	[
+		"an approval, which alerts once",
+		{ attention: "approval_required", attentionId: "approval-a" },
+		"agents.attention.approvalNeeded",
+	],
+	[
+		"a failed turn, which alerts once",
+		{ attention: "error", attentionId: "failure-a" },
+		"agents.chat.lifecycle.turn_failed",
+	],
+] as const)("turns one background Host episode, %s, into one episode and its notifications", async (_name, change, bodyKey) => {
+	const notifications = bodyKey ? 1 : 0;
 	let reconnectSnapshot = working;
 	const { client, connections } = fakeClient(() => reconnectSnapshot);
 	const stopWatch = installAgentAttentionWatch();
 	const stopNotifier = installAgentAttentionNotifier();
 	let stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
 	await flushMicrotasks();
 
 	expect(connections).toHaveLength(1);
@@ -212,19 +235,23 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 		observedThroughOutputSeq: "14",
 		activity: "waiting",
 		source: "provider_event",
-		turnCompletedCount: "1",
+		...change,
 	};
 	connections[0].emit(completed);
+	// A failure first asks whether the backend owns this limit notice.
+	if ("attention" in change && change.attention === "error") {
+		await vi.advanceTimersByTimeAsync(0);
+	}
 
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
-	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
-	expect(mocks.systemNotify).toHaveBeenCalledWith(
-		"background · Background Project",
-		expect.any(String),
-		expect.objectContaining({
-			eventId: "hmux:session-background:terminal-a:turn:1",
-		}),
-	);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
+	if (bodyKey) {
+		expect(mocks.systemNotify).toHaveBeenCalledWith(
+			"background · Background Project",
+			t(bodyKey),
+			expect.objectContaining({ eventId: expect.any(String) }),
+		);
+	}
 
 	// Duplicate reports and a reconnect snapshot carry the same revision/count.
 	connections[0].emit(completed);
@@ -234,7 +261,7 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 	await flushMicrotasks();
 	expect(connections).toHaveLength(2);
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
-	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
 
 	// Reinstalling the main-window runtime models a frontend reload. The exact
 	// attach snapshot is a baseline, not a second completion episode.
@@ -244,11 +271,7 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 	await flushMicrotasks();
 	expect(connections).toHaveLength(3);
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
-	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
-
-	stopRuntime();
-	stopNotifier();
-	stopWatch();
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
 });
 
 /** The Host stopped at its expired sign-in. */
@@ -1119,4 +1142,147 @@ it("rejects reports from a replaced binding and from the wrong terminal epoch", 
 	stopRuntime();
 	stopNotifier();
 	stopWatch();
+});
+
+it("restores the live Host conversation identity if a store rehydration drops it for the same generation (#3459)", async () => {
+	const { client, connections } = fakeClient(() => working);
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	try {
+		await flushMicrotasks();
+		expect(connections).toHaveLength(1);
+		const rev2: HmuxProviderConversationIdentity = {
+			sessionId: "session-background",
+			workspaceId: "workspace-background",
+			...stopFenceFixture({ terminalEpoch: "terminal-a" }),
+			revision: "2",
+			observedThroughOutputSeq: "12",
+			providerId: "codex",
+			conversationId: "conv-resumed",
+			source: "provider_event",
+		};
+		connections[0].emitIdentity(rev2);
+		const initialBinding = useStore.getState().agents[0]?.runtimeBinding;
+		expect(
+			initialBinding?.runtime === "hmux_managed_v1"
+				? initialBinding.conversationIdentity
+				: undefined,
+		).toEqual({ schemaVersion: 1, ...rev2 });
+
+		// Simulate a rehydration from stale storage written before the observer's
+		// conversation identity committed: same session & stopFence, identity missing.
+		useStore.setState({
+			agents: [
+				agentFixture({
+					...agent,
+					conversationId: "conv-resumed",
+					conversationIdentity: undefined,
+					runtimeBinding: managedBindingFixture({
+						sessionId: "session-background",
+						workspaceId: "workspace-background",
+						stopFence: stopFenceFixture({ terminalEpoch: "terminal-a" }),
+					}),
+				}),
+			],
+		});
+
+		expect(connections).toHaveLength(1);
+		const restoredBinding = useStore.getState().agents[0]?.runtimeBinding;
+		expect(restoredBinding?.runtime).toBe("hmux_managed_v1");
+		if (restoredBinding?.runtime === "hmux_managed_v1") {
+			expect(restoredBinding.conversationIdentity).toEqual({
+				schemaVersion: 1,
+				...rev2,
+			});
+		}
+		expect(useStore.getState().agents[0]?.conversationIdentity).toEqual({
+			state: "ready",
+			conversationId: "conv-resumed",
+		});
+
+		// Moving to a new generation retires the old observer and never carries its identity.
+		useStore.setState({
+			agents: [
+				agentFixture({
+					...agent,
+					sessionId: "session-successor",
+					conversationId: "conv-resumed",
+					conversationIdentity: undefined,
+					runtimeBinding: managedBindingFixture({
+						sessionId: "session-successor",
+						workspaceId: "workspace-background",
+						stopFence: stopFenceFixture({ terminalEpoch: "terminal-b" }),
+					}),
+				}),
+			],
+		});
+		const successorBinding = useStore.getState().agents[0]?.runtimeBinding;
+		expect(successorBinding?.runtime).toBe("hmux_managed_v1");
+		if (successorBinding?.runtime === "hmux_managed_v1") {
+			expect(successorBinding.conversationIdentity).toBeUndefined();
+		}
+	} finally {
+		stopRuntime();
+	}
+});
+
+it("tells the person once, only when a worker's lead left its request open for a minute (#4149)", async () => {
+	const worker = { ...agent, runParent: { agentId: "agent-lead" } };
+	const lead = agentFixture({ id: "agent-lead", name: "lead", projectId: agent.projectId, sessionId: "session-lead" });
+	useStore.setState({
+		agents: [lead, worker],
+		agentActivity: { [agent.id]: "working", [lead.id]: "working" },
+	});
+	const { client, connections } = fakeClient(() => working);
+	const stopWatch = installAgentAttentionWatch();
+	const stopNotifier = installAgentAttentionNotifier();
+	const stopRuntime = installManagedAgentSemanticObserverRuntime(client);
+	onTestFinished(() => {
+		stopRuntime();
+		stopNotifier();
+		stopWatch();
+	});
+	await flushMicrotasks();
+	let revision = 1;
+	const tell = (change: Partial<HmuxAgentRuntimeState>) => {
+		revision += 1;
+		connections[0].emit({
+			...working,
+			revision: String(revision),
+			observedThroughOutputSeq: String(revision + 10),
+			source: "provider_event",
+			...change,
+		});
+	};
+	const ask = (attentionId: string) =>
+		tell({
+			activity: "waiting",
+			attention: "approval_required",
+			attentionId,
+			attentionSinceUnixMs: Date.now(),
+		});
+	const quiet = () => {
+		expect(readNeedsPerson().size).toBe(0);
+		expect(useAgentAttention.getState().episodes[agent.id]).toBeUndefined();
+		expect(mocks.systemNotify).not.toHaveBeenCalled();
+	};
+
+	for (let turn = 0; turn < 10; turn += 1) {
+		ask(`approval-${turn}`);
+		expect(useAgentAttention.getState().displayStates[agent.id]).toBe("blocked");
+		quiet();
+		await vi.advanceTimersByTimeAsync(2_000);
+		quiet();
+		tell({});
+		quiet();
+	}
+
+	ask("approval-left");
+	const beganAtMs = Date.now();
+	await vi.advanceTimersByTimeAsync(59_999);
+	quiet();
+	await vi.advanceTimersByTimeAsync(1);
+	expect([...readNeedsPerson()]).toEqual([[agent.id, { reason: "approval", sinceMs: beganAtMs }]]);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	await vi.advanceTimersByTimeAsync(120_000);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
 });

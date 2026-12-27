@@ -1,0 +1,196 @@
+import { cloudTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { resolveText, t } from "@/lib/i18n";
+import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
+import {
+	CLOUD_ENVIRONMENTS,
+	cloudChoices,
+	type CloudChoices,
+} from "../../../cli/lib/contracts/cloud-environments.mjs";
+import {
+	createDureBackendRequester,
+	dureBackendCapabilityMissing,
+} from "@/lib/ipc/dureBackend";
+import type { Provider } from "@/types";
+import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
+
+export type { CloudChoices };
+
+// The saved ID is opaque. Its scope, when present, belongs to the ID.
+interface CloudProvider {
+	name: string;
+	reviewIn: string;
+	review(): string;
+	checkoutRequired?(): string;
+	environments?: { setup: string; settings: string };
+	externalSetup?: { url: string; label(): string };
+	requiresProject?: boolean;
+	writerCapability?: string;
+	validId(id: string): boolean;
+	failure(code: string): string | undefined;
+}
+
+const adapters: Partial<Record<Provider, CloudProvider>> = {
+	antigravity: {
+		name: "Antigravity Remote",
+		reviewIn: "Antigravity",
+		review: () => t("work.cloud.remoteReview"),
+		checkoutRequired: () => t("work.cloud.remoteFolder"),
+		requiresProject: true,
+		writerCapability: "agent_spawn.cloud_antigravity.v1",
+		validId: (id) => validCloudEnvironment("antigravity", id),
+		failure(code) {
+			switch (code) {
+				case "cloud_remote_login":
+					return t("work.cloud.remoteLogin");
+				case "cloud_environment_invalid":
+					return t("work.cloud.remoteId");
+				case "cloud_remote_cli":
+					return t("work.cloud.remoteInstall");
+				case "cloud_owner_required":
+					return t("work.cloud.remote.waiting_owner");
+				case "agent_conversation_turn_unconfirmed":
+					return t("work.cloud.remote.unconfirmed");
+			}
+		},
+	},
+	claude: {
+		name: "Claude Cloud",
+		externalSetup: {
+			url: "https://claude.ai/code",
+			label: () => t("work.cloud.claudeSetup"),
+		},
+		review: () => t("work.cloud.claudeReview"),
+		checkoutRequired: () => t("work.cloud.claudeCheckout"),
+		reviewIn: "Claude",
+		validId: () => false,
+		failure(code) {
+			switch (code) {
+				case "cloud_claude_missing":
+				case "cloud_claude_old":
+					return t("work.cloud.claudeInstall");
+				case "cloud_claude_checkout":
+					return t("work.cloud.claudeCheckout");
+				case "cloud_claude_github":
+					return t("work.cloud.claudeGitHub");
+				case "cloud_claude_trust":
+					return t("work.cloud.claudeTrust");
+				case "cloud_claude_login":
+					return t("work.cloud.claudeLogin");
+				case "agent_conversation_turn_unconfirmed":
+					return t("work.cloud.claudeUnconfirmed");
+			}
+		},
+	},
+	codex: {
+		name: "Codex Cloud",
+		reviewIn: "Codex",
+		review() {
+			return t("work.cloud.review", {
+				name: this.name,
+				provider: this.reviewIn,
+			});
+		},
+		failure(code) {
+			// Beside a failed turn this code's words are only the next step. A
+			// failed start has no such line, so it keeps the start's own.
+			const failure = code === "cloud_turn_failed" ? undefined : cloudTurnFailure(code);
+			if (failure) return resolveText(failure);
+		},
+		environments: {
+			setup: "https://chatgpt.com/cloud-environments/new",
+			settings: "codex://settings",
+		},
+		validId: (id) => validCloudEnvironment("codex", id),
+	},
+};
+
+export function cloudProvider(provider: Provider) {
+	return adapters[provider];
+}
+
+// Readers still recognize an existing Run when this build cannot start one.
+export function cloudWriter(
+	provider: Provider,
+	capabilities: readonly string[] = backendIdentity.identity.capabilities,
+) {
+	const adapter = cloudProvider(provider);
+	if (
+		adapter?.writerCapability &&
+		!capabilities.includes(adapter.writerCapability)
+	)
+		return;
+	return adapter;
+}
+
+export interface CloudPlace {
+	kind: "cloud";
+	environmentId?: string;
+}
+
+export function cloudProblem(
+	provider: Provider,
+	place: CloudPlace | undefined,
+	fileCount: number,
+	hasFolder: boolean,
+	accountId?: string | null,
+) {
+	if (!place) return;
+	const cloud = cloudProvider(provider);
+	if (cloud?.requiresProject) {
+		if (!accountId) return t("work.cloud.remoteLogin");
+		if (!place.environmentId || !cloud.validId(place.environmentId))
+			return t("work.cloud.remoteId");
+	}
+	if (
+		!cloud ||
+		(place.environmentId !== undefined && !cloud.validId(place.environmentId))
+	)
+		return t("work.cloud.invalidId");
+	if (fileCount) return t("work.cloud.textOnly");
+	if (!hasFolder) return cloud.checkoutRequired?.();
+}
+
+export function sameCloudPlace(value: unknown, place?: CloudPlace) {
+	const actual = value as Partial<CloudPlace> | null;
+	if (!place) return actual?.kind !== "cloud";
+	return (
+		actual?.kind === "cloud" && actual.environmentId === place.environmentId
+	);
+}
+
+/** Local to this computer. An older backend still supplies recent choices. */
+export async function readCloudEnvironments(
+	provider: Provider,
+	referenceId: string,
+	credentialGeneration: string,
+	path?: string,
+): Promise<CloudChoices> {
+	try {
+		const request = createDureBackendRequester({
+			profileId: "local",
+			invalidResponseCode: "agent_run_response_invalid",
+			invalidResponseMessage: "ipc.dureRun.invalidResponse",
+			backendChangedCode: "agent_run_backend_changed",
+			backendChangedMessage: "ipc.dureBackend.generationChanged",
+			requestFailedCode: "agent_run_transport_failed",
+			requestFailedMessage: "ipc.dureRun.requestFailed",
+		});
+		const body = {
+			schemaVersion: 1,
+			providerId: provider,
+			referenceId,
+			credentialGeneration,
+		};
+		const place = path ? { kind: "folder", path } : { kind: "no_project" };
+		const response = await request("agent_spawn.cloud_environments", {
+			...body,
+			place,
+		}).catch((error) => {
+			if (!dureBackendCapabilityMissing(error, CLOUD_ENVIRONMENTS)) throw error;
+			return request("agent_spawn.cloud_environments", body);
+		});
+		return cloudChoices(provider, response.result);
+	} catch {
+		return { recent: [] };
+	}
+}

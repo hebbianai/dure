@@ -85,6 +85,27 @@ function request(direction: "after" | "before" | "tail" = "tail") {
 
 describe("agent conversation contract", () => {
 	it.each(["tail", "before", "after"] as const)(
+		"accepts one-row %s pages containing only delivery evidence",
+		(direction) => {
+			for (const kind of ["refused_steer", "unconfirmed"]) {
+				const payload = read();
+				const only = payload.page.rows[0]!;
+				const evidence = { ...only, item: { ...only.item, body: {
+					type: "provider_evidence", namespace: "dure.delivery", kind,
+					value: { queuedClientMessageId: "message-1-queued" },
+				} } };
+				const parsed = parseAgentTimelineReadV1({ ...payload, page: {
+					...payload.page, rows: [evidence], hasMore: true,
+				} }, { ...request(direction), limit: 1 });
+				expect(parsed?.type).toBe("page");
+				if (parsed?.type !== "page") throw new Error("expected a valid page");
+				expect(parsed.page.rows).toEqual([evidence]);
+				expect(parsed.page.finalCursor).toEqual(only.cursor);
+			}
+		},
+	);
+
+	it.each(["tail", "before", "after"] as const)(
 		"reads the current failed input independently of a %s row window",
 		(direction) => {
 			const payload = read();
@@ -234,6 +255,70 @@ describe("agent conversation contract", () => {
 		}
 	});
 
+	it("reads a v10 notice it can't word by its summary, with the rows beside it", () => {
+		const value = read();
+		const first = value.page.rows[0];
+		const row = (sequence: number, notice: unknown) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				...first.item,
+				itemId: `item-${sequence}`,
+				body: { type: "notice", notice, markdown: "Continue." },
+			},
+		});
+		const moved = {
+			kind: "account_move",
+			parts: [],
+			revision: "account-move",
+			stoppedBy: "usage_limit",
+			summary: "Moved to another account after a usage limit. The agent continues.",
+		};
+		const later = {
+			kind: "a_later_kind",
+			parts: [],
+			revision: "later-1",
+			colour: "teal",
+			summary: "Something a later Dure says.",
+		};
+		value.page.rows = [
+			first,
+			row(2, moved),
+			row(3, later),
+			row(4, { ...moved, stoppedBy: "a_later_reason" }),
+		] as never;
+		value.page.finalCursor = { epoch: "timeline-1", sequence: 4 };
+		value.page.queuedInputs.inputs = [
+			{ clientMessageId: "later-1", sequence: 5, preview: "Later.", notice: later },
+		] as never;
+		const parsed = parseAgentTimelineReadV1(value, request());
+		expect(parsed?.type).toBe("page");
+		if (parsed?.type !== "page") return;
+		expect(parsed.page.rows.map((row) => row.item.body)).toEqual([
+			first.item.body,
+			{
+				type: "notice",
+				notice: { kind: "account_move", revision: "account-move", stoppedBy: "usage_limit" },
+				markdown: "Continue.",
+			},
+			{
+				type: "notice",
+				notice: { kind: "other", revision: "later-1", summary: "Something a later Dure says." },
+				markdown: "Continue.",
+			},
+			// A reason the app doesn't know reads as the move without one.
+			{
+				type: "notice",
+				notice: { kind: "account_move", revision: "account-move" },
+				markdown: "Continue.",
+			},
+		]);
+		expect(parsed.page.queuedInputs?.inputs[0].notice).toEqual({
+			kind: "other",
+			revision: "later-1",
+			summary: "Something a later Dure says.",
+		});
+	});
+
 	it("keeps automatic goal continuation distinct from a human message", () => {
 		const value = read();
 		const parsed = parseAgentTimelineReadV1(
@@ -263,6 +348,37 @@ describe("agent conversation contract", () => {
 			objective: "Finish the report",
 			goalRevision: 2,
 		});
+	});
+
+	it("reads a Chat's turn settings, both phases, as evidence: a window that predates them reads the page", () => {
+		const timeline = read();
+		const settings = (phase: string) => ({
+			type: "provider_evidence",
+			namespace: "provider.codex",
+			kind: "turn_settings",
+			value: { phase, model: "gpt-5.4", effort: "high" },
+		});
+		const result = parseAgentTimelineReadV1(
+			{
+				...timeline,
+				page: {
+					...timeline.page,
+					rows: ["started", "ran"].map((phase, index) => ({
+						cursor: { epoch: "timeline-1", sequence: index + 1 },
+						item: {
+							...timeline.page.rows[0].item,
+							itemId: `settings-${phase}`,
+							body: settings(phase),
+						},
+					})),
+					finalCursor: { epoch: "timeline-1", sequence: 2 },
+				},
+			},
+			request(),
+		);
+		expect(
+			result?.type === "page" && result.page.rows.map((row) => row.item.body),
+		).toEqual([settings("started"), settings("ran")]);
 	});
 
 	it("reads a compaction's evidence as its summary, and keeps one it cannot read as evidence", () => {
@@ -510,4 +626,53 @@ it("projects the goal of this agent and rejects another agent's goal", () => {
 			request(),
 		),
 	).toBeUndefined();
+});
+
+it("clips legacy oversized tool names from older backends instead of invalidating the timeline", () => {
+	const initial = read();
+	const oversizedName = `python3 -c 'print("${"가".repeat(300)}")'\nsecond line`;
+	const snapshot = {
+		...initial,
+		page: {
+			...initial.page,
+			rows: [
+				{
+					cursor: { epoch: "timeline-1", sequence: 1 },
+					item: {
+						itemId: "item-tool-legacy",
+						turnId: null,
+						clientMessageId: null,
+						providerMessageId: null,
+						body: {
+							type: "tool",
+							tool_call_id: "call-1",
+							name: oversizedName,
+							state: "completed",
+							input: { CommandLine: "echo hi" },
+							output: "hi",
+						},
+						createdAtMs: 10,
+					},
+				},
+			],
+			finalCursor: { epoch: "timeline-1", sequence: 1 },
+		},
+	};
+	const parsed = parseAgentTimelineReadV1(snapshot, request());
+	expect(parsed?.type).toBe("page");
+	if (parsed?.type !== "page") return;
+	const body = parsed.page.rows[0]?.item.body;
+	expect(body?.type).toBe("tool");
+	if (body?.type !== "tool") return;
+	expect(new TextEncoder().encode(body.name).byteLength).toBeLessThanOrEqual(
+		512,
+	);
+	expect(body.name.endsWith("…")).toBe(true);
+	expect(body.name).not.toContain("\n");
+	expect(body.input).toEqual({ CommandLine: "echo hi" });
+
+	// Empty tool names are still rejected.
+	const emptyTool = structuredClone(snapshot);
+	(emptyTool.page.rows[0]!.item.body as { name: string }).name = "";
+	expect(parseAgentTimelineReadV1(emptyTool, request())).toBeUndefined();
 });

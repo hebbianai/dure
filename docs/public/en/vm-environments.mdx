@@ -1,6 +1,6 @@
 ---
 title: "VM environments"
-description: "Give a worktree its own compute environment in the Beta interface."
+description: "Give a worktree its own compute environment, made from a recipe in your repository."
 ---
 
 Dure can prepare a separate VM or container for a worktree using a recipe in
@@ -9,22 +9,37 @@ the normal remote project and agent workflow inside that environment.
 [Ways to run Dure](/en/ways-to-run) compares it with the other ways to run
 agents off this computer.
 
-VM environments require the Beta interface: choose **Beta** under
-**Settings → General → Interface mode**. Basic can still suspend or destroy an
-existing environment, but cannot create or resume one.
+You create an environment with the `dure` CLI. **Settings → VM environments**
+lists every environment, however it was created, and opens, suspends or destroys
+it. **Resume** is there in the Beta interface: choose **Beta** under
+**Settings → General → Interface mode**, or resume with the CLI.
 
 ## Use an environment
 
-1. Select a local Git project in **Add agent** and choose **Use a VM · Beta**.
-2. Choose a recipe, name the environment, and select **Prepare environment**.
-   Review the scripts first: they run with your local credentials and can create
-   resources billed by your provider.
-3. When it is running, choose **Continue in this environment**. Confirm the SSH
-   host key, then choose the branch and create the remote worktree as usual.
+1. Review your recipe's scripts: they run with your local credentials and can
+   create resources billed by your provider. Then list the recipes from the
+   project root:
+
+   ~~~sh
+   dure environment recipes --project "$PWD"
+   ~~~
+
+2. Create the environment with the recipe's `id` and `digest` from that list:
+
+   ~~~sh
+   dure environment create --project "$PWD" --recipe lima \
+     --digest sha256:DIGEST_FROM_RECIPES --name task-42
+   ~~~
+
+3. Open **Settings → VM environments**. When the environment is running, choose
+   **Open workspace**. If this computer doesn't know the server's SSH host key yet,
+   Dure asks you to check it first: accept the key and choose **Open workspace**
+   again. Then choose the branch and create the remote worktree as usual. From then
+   on **Add agent** lists the environment with your other SSH hosts.
 4. Manage **Suspend**, **Resume**, and **Destroy** in **Settings → VM environments**.
 
-Provisioning continues when the dialog closes. Opening a running environment
-from settings lets you recover from a failed SSH registration or agent launch.
+Provisioning continues after the command returns. Opening a running environment
+from settings again lets you recover from a failed SSH registration or agent launch.
 Deleting an agent or closing its pane does **not** destroy its environment.
 Use **Destroy** explicitly after saving or pushing work you need to keep.
 Suspending disconnects sessions; destroying can remove all guest files.
@@ -133,7 +148,7 @@ below. To check one recipe end to end, add `--provision`:
 dure environment doctor --project "$PWD" --recipe docker --provision
 ~~~
 
-The check runs `create` through the local backend, as **Prepare environment**
+The check runs `create` through the local backend, as `dure environment create`
 does, reports whether create returned a valid result, logs in over SSH with the
 returned details and looks for the project root, then runs `destroy`. Destroy
 also runs when create or the login fails, and when you press Ctrl-C; press it a
@@ -252,4 +267,5 @@ Commands target the local backend and return JSON; `doctor` prints a line per
 step unless given `--json`. Creation acknowledges a
 pending record; use `list` to observe completion. Preserve the returned
 `requestId` when retrying after a lost acknowledgement. Read the latest revision
-before a lifecycle change.
+before a lifecycle change. `--id` takes an environment's whole ID, or 6 or more
+of the characters after `env-`, as `doctor` shows them.

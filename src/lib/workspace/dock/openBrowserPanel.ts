@@ -46,10 +46,14 @@ export function openBrowserPanelOn(
 	});
 }
 
-/** 데스크탑을 활성화하고 마운트를 기다렸다가 내부 브라우저를 연다.
- *  URL을 비우면 about:blank로 열려 주소창에서 직접 입력하게 된다. */
+/** Opens the browser on a Space, wherever that Space is shown. Without a URL
+ *  it opens on about:blank, for the person to type an address. */
 export function openBrowserPanelOnDesktop(desktopId: string, url = ""): void {
-	withDesktopDockview(desktopId, (api) => {
-		openBrowserPanelOn(api, url);
-	});
+	withDesktopDockview(
+		desktopId,
+		(api) => {
+			openBrowserPanelOn(api, url);
+		},
+		{ kind: "open-browser", url },
+	);
 }

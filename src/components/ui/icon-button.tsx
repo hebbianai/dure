@@ -1,7 +1,6 @@
 import { MoreHorizontal } from "lucide-react";
 import type * as React from "react";
-import { useState } from "react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ButtonBase } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /** Square icon button (24px box + 14px icon) — promoted from the sidebar
@@ -34,33 +33,20 @@ export function IconButton({
   // (React 19 passes it as a prop) reaches the button — HoverMenuButton needs
   // the trigger node to tell its own press from an outside press.
 } & Omit<React.ComponentProps<"button">, "title" | "className">) {
-  const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
-  const button = (
-    <button
+  return (
+    <ButtonBase
       type="button"
       className={cn(
         "flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-glass-tint-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-3.5",
+        rest.disabled && "aria-disabled:opacity-40",
         pressed && "text-foreground",
         className,
       )}
-      // An empty title also prevents an ancestor's native tooltip from showing.
-      title=""
+      title={showTooltip ? title : ""}
       aria-label={title}
       aria-pressed={pressed}
       {...rest}
     />
-  );
-  if (!showTooltip) return button;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild ref={setTrigger}>
-        {button}
-      </TooltipTrigger>
-      {/* Pane controls also render in secondary-window documents. */}
-      <TooltipContent container={trigger?.ownerDocument.body}>
-        {title}
-      </TooltipContent>
-    </Tooltip>
   );
 }
 

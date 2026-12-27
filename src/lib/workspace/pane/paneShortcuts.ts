@@ -23,7 +23,7 @@ import {
 	pickDirectionalPane,
 	visiblePaneFromLayout,
 } from "@/lib/workspace/pane/paneFocusNavigation";
-import { paneFromFocusHistory } from "@/lib/workspace/pane/paneFocusHistory";
+import { installWindowPlaceHistory, navigateWindowHistory } from "@/lib/workspace/window/windowPlaceNavigation";
 import { undoPaneMove } from "@/lib/workspace/pane/paneDragBehaviors";
 import { canUndoPaneMove } from "@/lib/workspace/pane/paneMoveUndo";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
@@ -118,20 +118,6 @@ function focusPaneDirection(
 	return focusPanelContent(api, target.activePanel.id);
 }
 
-export function navigatePaneHistory(
-	direction: "back" | "forward",
-	targetDesktopId?: string,
-): boolean {
-	const desktopId = paneCommandSpaceId(targetDesktopId);
-	if (desktopId === undefined) return false;
-	const api = getDockview(desktopId);
-	if (!api) return false;
-	const panelId = paneFromFocusHistory(api, direction);
-	if (!panelId) return false;
-	navigateToPanel(desktopId, panelId);
-	return true;
-}
-
 function paneDockview(targetDesktopId?: string) {
 	const desktopId = paneCommandSpaceId(targetDesktopId);
 	return desktopId === undefined ? undefined : getDockview(desktopId);
@@ -167,8 +153,8 @@ const ACTIONS: readonly {
 	id: ShortcutId;
 	run: (targetDesktopId?: string) => boolean;
 }[] = [
-	{ id: "focus-pane-previous", run: (d) => navigatePaneHistory("back", d) },
-	{ id: "focus-pane-next", run: (d) => navigatePaneHistory("forward", d) },
+	{ id: "focus-pane-previous", run: () => navigateWindowHistory("back") },
+	{ id: "focus-pane-next", run: () => navigateWindowHistory("forward") },
 	{ id: "split-right", run: (d) => splitActivePane("right", d) },
 	{ id: "split-below", run: (d) => splitActivePane("below", d) },
 	{ id: "focus-pane-left", run: (d) => focusPaneDirection("left", d) },
@@ -232,6 +218,7 @@ export function installPaneShortcuts(targetDesktopId?: string): () => void {
 		}
 	};
 	const removers = [
+		installWindowPlaceHistory(targetDesktopId),
 		installCatalogShortcuts("capture", [maximize]),
 		installCatalogShortcuts("bubble", commands),
 	];

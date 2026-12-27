@@ -79,6 +79,9 @@ describe("Spaces runtime record projections", () => {
 			recoveryHeld: {},
 			recoveryLimits: {},
 			switchingAccount: {},
+			restingSince: {},
+			restingAfterFailure: {},
+			waitsForLead: {},
 		};
 		const result = select(state);
 		expect(
@@ -102,6 +105,9 @@ describe("Spaces runtime record projections", () => {
 			recoveryHeld: {},
 			recoveryLimits: {},
 			switchingAccount: {},
+			restingSince: {},
+			restingAfterFailure: {},
+			waitsForLead: {},
 		};
 		expect(select(empty)).toEqual(empty);
 		// A wait the backend reports for this agent reaches its row.

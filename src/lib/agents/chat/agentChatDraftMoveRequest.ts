@@ -68,6 +68,14 @@ export function parseAgentChatDraftMoveRequest(
 			!Array.isArray(draft.attachments)
 		)
 			return undefined;
+		const work = draft.workMessage;
+		if (
+			work !== undefined &&
+			(!isRecord(work) ||
+				typeof work.clientMessageId !== "string" ||
+				typeof work.input !== "string")
+		)
+			return undefined;
 		const attachments: AgentChatDrafts[string]["attachments"] = [];
 		for (const file of draft.attachments) {
 			if (
@@ -80,7 +88,21 @@ export function parseAgentChatDraftMoveRequest(
 		}
 		// Moving composition is not submission: whitespace, large unfinished
 		// text and images accumulated across batches are preserved byte for byte.
-		entries.push([key, { text: draft.text, attachments }]);
+		entries.push([
+			key,
+			{
+				text: draft.text,
+				attachments,
+				...(work
+					? {
+							workMessage: {
+								clientMessageId: work.clientMessageId as string,
+								input: work.input as string,
+							},
+						}
+					: {}),
+			},
+		]);
 	}
 	return { step: "stage", transfer, drafts: Object.fromEntries(entries) };
 }

@@ -34,6 +34,33 @@ pub(super) fn is_mcp_tool_approval(params: &Value) -> bool {
         == Some("mcp_tool_call")
 }
 
+/// Whether Codex asks the person to reconnect a connector of their ChatGPT
+/// account. It has answers to take: `accept` makes Codex try the tool again.
+pub(super) fn asks_to_reconnect(params: &Value) -> bool {
+    reconnect(params).is_some()
+}
+
+/// The connector by name, and the page it is reconnected on. Codex keeps the
+/// name `codex_apps` for its own connection, but passes on what the server
+/// behind it asks, with any page. Its own request always names chatgpt.com.
+fn reconnect(params: &Value) -> Option<Value> {
+    let failure = params.pointer("/_meta/_codex_apps/connector_auth_failure")?;
+    let asked = params["serverName"] == "codex_apps"
+        && params["environmentId"].is_null()
+        && params["mode"] == "url"
+        && failure["is_auth_failure"] == true;
+    let connector = ["connector_name", "connector_id"]
+        .iter()
+        .filter_map(|name| failure[name].as_str())
+        .map(str::trim)
+        .find(|name| !name.is_empty())?;
+    let page = reqwest::Url::parse(params["url"].as_str()?).ok()?;
+    // A name or password can make an address look like another host's.
+    let safe = page.scheme() == "https" && page.username().is_empty() && page.password().is_none();
+    let on_chatgpt = page.host_str() == Some("chatgpt.com") && page.port().is_none();
+    (asked && safe && on_chatgpt).then(|| json!({ "connector": connector, "url": page.as_str() }))
+}
+
 pub(super) fn normalized_pending_payload(method: &str, id: &Value, params: &Value) -> Value {
     let provider_request = json!({ "id": id, "method": method, "params": params });
     if method == "item/tool/requestUserInput" {
@@ -61,11 +88,12 @@ pub(super) fn normalized_pending_payload(method: &str, id: &Value, params: &Valu
             .collect::<Vec<_>>();
         return json!({ "input": { "questions": questions }, "providerRequest": provider_request });
     }
-    let mcp_tool_approval =
-        method == "mcpServer/elicitation/request" && is_mcp_tool_approval(params);
+    let elicitation = method == "mcpServer/elicitation/request";
+    let mcp_tool_approval = elicitation && is_mcp_tool_approval(params);
+    let reconnect = reconnect(params).filter(|_| elicitation && !mcp_tool_approval);
     let description = params
         .get("message")
-        .filter(|_| mcp_tool_approval)
+        .filter(|_| mcp_tool_approval || reconnect.is_some())
         .and_then(Value::as_str)
         .or_else(|| params.get("reason").and_then(Value::as_str));
     let description = description.or_else(|| params.get("command").and_then(Value::as_str));
@@ -80,6 +108,9 @@ pub(super) fn normalized_pending_payload(method: &str, id: &Value, params: &Valu
         },
         "providerRequest": provider_request,
     });
+    if let Some(reconnect) = reconnect {
+        payload["reconnect"] = reconnect;
+    }
     if mcp_tool_approval
         && let Some(meta) = payload
             .pointer_mut("/providerRequest/params/_meta")
@@ -392,5 +423,96 @@ mod tests {
         let shown = payload(MCP, params, None);
         assert_eq!(shown["presentation"]["toolName"], "remove_file");
         assert_eq!(shown["input"], json!({ "id": 7 }));
+    }
+
+    /// What Codex 0.178.0 sends once a connector of the ChatGPT account needs
+    /// its person (`codex-mcp/src/auth_elicitation.rs`), with `says` over it.
+    fn asked_to_reconnect(says: Value) -> Value {
+        let mut params = json!({
+            "threadId": "t", "turnId": "u", "serverName": "codex_apps", "environmentId": null,
+            "mode": "url", "elicitationId": "codex_apps_auth_call-1",
+            "message": "Reconnect GitHub on ChatGPT to restore access for this request.",
+            "url": "https://chatgpt.com/apps/github/connector_1",
+            "_meta": { "_codex_apps": { "connector_auth_failure": {
+                "is_auth_failure": true, "connector_id": "connector_1", "connector_name": "GitHub",
+                "install_url": "https://chatgpt.com/apps/github/connector_1",
+                "auth_reason": "reauthentication_required",
+            }}},
+        });
+        for (field, value) in says.as_object().unwrap() {
+            *params.pointer_mut(field).expect("a field Codex sends") = value.clone();
+        }
+        params
+    }
+
+    #[test]
+    fn a_connector_that_needs_its_person_is_asked_for_by_name_with_its_page() {
+        let params = asked_to_reconnect(json!({}));
+        assert!(asks_to_reconnect(&params));
+        let shown = payload(MCP, params.clone(), None);
+        assert_eq!(
+            shown["reconnect"],
+            json!({ "connector": "GitHub", "url": "https://chatgpt.com/apps/github/connector_1" })
+        );
+        assert_eq!(shown["presentation"]["description"], params["message"]);
+        // A reader that predates it has no question to answer and no request to
+        // allow: it can only decline.
+        assert!(shown.get("input").is_none());
+        assert!(shown["presentation"].get("whole").is_none());
+        for (decision, action) in [("allow", "accept"), ("deny", "decline")] {
+            let route = &shown["providerRequest"]["params"];
+            let answer = json!({ "decision": decision });
+            assert_eq!(
+                pending_response(MCP, route, &answer).unwrap(),
+                json!({ "action": action })
+            );
+        }
+        // An answer that decides nothing must not tell Codex to try again.
+        assert_eq!(
+            pending_response(MCP, &params, &json!({ "answers": {} })).unwrap(),
+            json!({ "action": "decline" })
+        );
+    }
+
+    #[test]
+    fn a_connector_without_a_name_is_asked_for_by_its_id() {
+        let name = "/_meta/_codex_apps/connector_auth_failure/connector_name";
+        let shown = payload(MCP, asked_to_reconnect(json!({ name: " " })), None);
+        assert_eq!(shown["reconnect"]["connector"], "connector_1");
+    }
+
+    /// Codex is told that Dure does not show them, as before.
+    #[test]
+    fn only_codexs_own_connectors_with_a_safe_page_are_asked_for() {
+        let failure = "/_meta/_codex_apps/connector_auth_failure";
+        for says in [
+            json!({ "/serverName": "notes" }),
+            json!({ "/environmentId": "remote" }),
+            json!({ "/mode": "form" }),
+            json!({ "/_meta": null }),
+            json!({ (format!("{failure}/is_auth_failure")): false }),
+            json!({ "/url": "http://chatgpt.com/apps/github/connector_1" }),
+            json!({ "/url": "https://chatgpt.com@example.test/apps" }),
+            json!({ "/url": "https://chatgpt.com:secret@example.test/apps" }),
+            // Codex itself always names chatgpt.com, but passes on what the
+            // server behind its connectors asks with a page of its own.
+            json!({ "/url": "https://example.test/apps" }),
+            json!({ "/url": "https://chatgpt.com.example.test/apps" }),
+            json!({ "/url": "https://apps.chatgpt.com/apps" }),
+            json!({ "/url": "https://chatgpt.com:8443/apps" }),
+            json!({ "/url": "javascript:alert(1)" }),
+            json!({ "/url": "dure://open" }),
+            json!({ "/url": "apps/github" }),
+            json!({ "/url": null }),
+        ] {
+            let params = asked_to_reconnect(says.clone());
+            assert!(!asks_to_reconnect(&params), "{says}");
+            assert!(
+                pending_response(MCP, &params, &json!({ "decision": "allow" })).is_err(),
+                "{says}"
+            );
+        }
+        let command = payload(COMMAND_APPROVAL, asked_to_reconnect(json!({})), None);
+        assert!(command.get("reconnect").is_none());
     }
 }

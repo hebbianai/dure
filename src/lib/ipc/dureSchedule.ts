@@ -23,12 +23,12 @@ export interface ScheduleSnapshot {
 	complete: boolean;
 }
 
-export interface SchedulePutIntent extends ScheduleDraft {
+export type SchedulePutIntent = ScheduleDraft & {
 	schemaVersion: 1;
 	scheduleId: string;
 	expectedRevision: number;
 	idempotencyKey: string;
-}
+};
 
 export function createScheduleClient(
 	options: { profileId?: string; invokeCommand?: DureBackendInvoke } = {},
@@ -75,7 +75,7 @@ export function createScheduleClient(
 			// A backend that cannot record the interface keeps its own default,
 			// as it did before; the transport refused before sending anything.
 			if (
-				intent.runTemplate.interactionPreference === undefined ||
+				intent.runTemplate?.interactionPreference === undefined ||
 				!capabilityMissing(error, "schedule.interaction_preference_v1")
 			)
 				throw error;

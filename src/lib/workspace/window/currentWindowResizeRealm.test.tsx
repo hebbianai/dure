@@ -44,7 +44,9 @@ vi.mock("@/lib/ipc", () => ({
 	setShellGlass: native.setShellGlass,
 	setTrafficLightDrop: native.setTrafficLightDrop,
 }));
-vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
+// The rest stays real: loading the saved settings asks which desktop this is.
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
 	isMacPlatform: () => true,
 }));
 

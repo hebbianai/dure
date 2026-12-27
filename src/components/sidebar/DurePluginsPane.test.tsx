@@ -143,42 +143,42 @@ function CatalogProbe() {
 }
 
 describe("DurePluginsPane", () => {
-  it("keeps Slack available and preserves its selected detail in Basic and Pro", async () => {
+  it("keeps a bundled plugin available and preserves its selected detail in Basic and Pro", async () => {
     const original = useStore.getState().uiPrefs;
-    const slack: DurePluginCatalogOutcomeV2 = {
+    const example: DurePluginCatalogOutcomeV2 = {
       ...available,
-      identity: { source_id: "dure.bundled", candidate_id: "dure.slack.bundled" },
-      entry: { ...entry, manifest: { ...entry.manifest, id: "dure.slack", display_name: "Slack" }, settings_contribution: null },
+      identity: { source_id: "dure.bundled", candidate_id: "dure.example.bundled" },
+      entry: { ...entry, manifest: { ...entry.manifest, id: "dure.example", display_name: "Example" }, settings_contribution: null },
     };
-    mocks.list.mockResolvedValue(snapshot([available, slack]));
+    mocks.list.mockResolvedValue(snapshot([available, example]));
     try {
       useStore.setState({ uiPrefs: { ...original, interfaceMode: "basic" } });
       render(<DurePluginsPane />);
       await screen.findAllByText("Beads");
-      expect(screen.getByText("Slack")).toBeTruthy();
+      expect(screen.getByText("Example")).toBeTruthy();
       act(() => useStore.setState({ uiPrefs: { ...original, interfaceMode: "pro" } }));
-      fireEvent.click(await screen.findByText("Slack"));
-      expect(screen.getAllByText("Slack")).toHaveLength(2);
+      fireEvent.click(await screen.findByText("Example"));
+      expect(screen.getAllByText("Example")).toHaveLength(2);
       act(() => useStore.setState({ uiPrefs: { ...original, interfaceMode: "basic" } }));
-      expect(screen.getAllByText("Slack")).toHaveLength(2);
+      expect(screen.getAllByText("Example")).toHaveLength(2);
     } finally {
       act(() => useStore.setState({ uiPrefs: original }));
     }
   });
-  it("keeps the Slack plugin available in production Beta", async () => {
+  it("keeps a bundled plugin available in production Beta", async () => {
     const original = useStore.getState().uiPrefs;
-    const slack: DurePluginCatalogOutcomeV2 = {
+    const example: DurePluginCatalogOutcomeV2 = {
       ...available,
-      identity: { source_id: "dure.bundled", candidate_id: "dure.slack.bundled" },
-      entry: { ...entry, manifest: { ...entry.manifest, id: "dure.slack", display_name: "Slack" }, settings_contribution: null },
+      identity: { source_id: "dure.bundled", candidate_id: "dure.example.bundled" },
+      entry: { ...entry, manifest: { ...entry.manifest, id: "dure.example", display_name: "Example" }, settings_contribution: null },
     };
-    mocks.list.mockResolvedValue(snapshot([available, slack]));
+    mocks.list.mockResolvedValue(snapshot([available, example]));
     vi.stubEnv("PROD", true);
     try {
       useStore.setState({ uiPrefs: { ...original, interfaceMode: "pro" } });
       render(<DurePluginsPane />);
       await screen.findAllByText("Beads");
-      expect(screen.getByText("Slack")).toBeTruthy();
+      expect(screen.getByText("Example")).toBeTruthy();
     } finally {
       vi.unstubAllEnvs();
       act(() => useStore.setState({ uiPrefs: original }));

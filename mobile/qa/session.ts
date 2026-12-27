@@ -1,7 +1,5 @@
 import "../src/styles.css";
 import { renderSessionScreen, type SessionPanel } from "../src/sessionScreen";
-import { projectHome } from "../src/homeProjection";
-import { loadHomeViewOptions } from "../src/homeViewPreferences";
 import { TERMINAL_KEYS } from "../src/terminalKeys";
 import type { AttachedSession } from "../src/ipc";
 import { createTerminalPaste } from "../src/terminalPaste";
@@ -23,8 +21,6 @@ const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 watchTextSize();
 const model = createHomeFixture();
-const options = loadHomeViewOptions();
-const groups = projectHome(model, options, Date.now()).groups;
 const root = document.getElementById("session-qa")!;
 const transcript = document.createElement("div");
 transcript.className = "session__terminal";
@@ -61,6 +57,7 @@ let prompt = "";
 // log back to message i once it is drawn, as a person reading back,
 // `&end=failed` ends the turn on an API error after its second message,
 // `&held=<n>` ends a done turn with unsent text holding n messages,
+// `&asks=one|pick|several` has the agent ask in its terminal after its first message,
 // `&work=few|many` lists the agent's own work beside the turn (`&work-open`
 // opens its line, `&work-open=end` scrolls its rows to the last),
 // `&takes=never` is a computer that takes no message during a turn, so one
@@ -79,13 +76,17 @@ let prompt = "";
 // files above, which the computer names as pictures it shows with `=shown`
 // (`=missing`: one of them it cannot show); `&lost=<text>` is a message with two pictures queued before
 // the app closed, whose pictures were not kept.
+// `&again=<ms>` is a computer whose picture limit is reached, which refuses
+// a message with pictures for that long, and `&limit=<minutes>` an agent whose
+// usage limit resets in that many minutes (#2323, #2170).
 // `&server=<label>` draws an agent on a server this phone reaches over SSH:
 // the agent and that server in the header and no picture button, as a
 // server's chat takes none; with `&takes=never` its Host takes no message
-// during a turn.
+// during a turn, and with `&takes=unrelayed` its Host lists that but its
+// gateway does not relay it (#2336).
 const server = query.get("server");
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
-let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
+let panel: SessionPanel = "none";
 let session = model.hubs[0].sessions[0];
 // A server's agent that takes a message during a turn is a Claude Code one.
 if (server !== null) session = { ...session, provider_id: "claude", launch_program: "claude" };
@@ -94,9 +95,12 @@ const chatFixture = createChatFixture({
 	history: Number(query.get("history") ?? 0),
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),
+	asks: (["one", "pick", "several"] as const).find((kind) => kind === query.get("asks")),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	tools: query.get("tools") === "many" ? "many" : query.get("tools") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
+	relaysWhileWorking: query.get("takes") !== "unrelayed",
+	picturesAgainInMs: query.has("again") ? Number(query.get("again")) : undefined,
 	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
 		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")
@@ -175,10 +179,8 @@ function draw() {
 					["shift-tab", "?", "/", "esc", "tab", "ctrl"].includes(key.id),
 				),
 				history: [],
-				siblings: groups,
-				viewOptions: options,
-				nowMs: Date.now(),
 				haptics: false,
+				...(query.has("limit") ? { limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 } : {}),
 				...(view === undefined ? {} : { view }),
 			},
 			{
@@ -231,12 +233,6 @@ function draw() {
 					draw();
 				},
 				runCommand: () => {},
-				openSession: (row) => {
-					session = model.hubs[0].sessions.find(
-						(candidate) => candidate.session_id === row.sessionId,
-					)!;
-					draw();
-				},
 				openSourceControl: () => {},
 			},
 		),

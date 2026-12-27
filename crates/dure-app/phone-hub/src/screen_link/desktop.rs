@@ -10,10 +10,12 @@
 
 use super::screen::Attachment;
 use crate::alerts::AlertRules;
+use crate::folder_questions::FolderQuestionState;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::ssh_key_asks::KeyAskState;
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::Snapshot;
+use dure_hub_protocol::folder_question::HubFolderQuestion;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
@@ -29,6 +31,7 @@ struct State {
     layout_published: bool,
     offer_published: bool,
     key_asks_published: bool,
+    folder_questions_published: bool,
     /// The person's alert rules, once the app read them.
     alert_rules: Option<AlertRules>,
     /// The account each backend profile reaches, as far as the app proved it.
@@ -99,6 +102,20 @@ impl DesktopScreen {
         }
     }
 
+    /// The same for the starts that wait for the person to trust their folder.
+    pub fn publish_folder_questions(
+        &self,
+        questions: &FolderQuestionState,
+        published: Vec<HubFolderQuestion>,
+    ) {
+        let mut state = self.state();
+        questions.set(published.clone());
+        state.folder_questions_published = true;
+        if let Some(attachment) = state.attachment.upgrade() {
+            attachment.publish_folder_questions(published);
+        }
+    }
+
     /// The same for the person's alert rules, to a hub that takes them.
     pub fn publish_alert_rules(&self, rules: AlertRules) {
         let mut state = self.state();
@@ -126,6 +143,7 @@ impl DesktopScreen {
         layout: &LayoutState,
         offer: &LaunchOfferState,
         asks: &KeyAskState,
+        questions: &FolderQuestionState,
         takes_alert_rules: bool,
     ) {
         let mut state = self.state();
@@ -137,6 +155,9 @@ impl DesktopScreen {
         }
         if state.key_asks_published {
             attachment.publish_ssh_key_asks(asks.get());
+        }
+        if state.folder_questions_published {
+            attachment.publish_folder_questions(questions.get());
         }
         if let Some(rules) = state.alert_rules.filter(|_| takes_alert_rules) {
             attachment.publish_alert_rules(rules);

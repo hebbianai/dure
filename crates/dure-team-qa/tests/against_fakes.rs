@@ -142,3 +142,47 @@ fn the_versions_scenario_sees_a_host_that_does_not_say_what_it_lacks() {
         ],
     );
 }
+
+#[test]
+fn a_removed_member_that_pipelines_frames_still_reads_revoked_reliably() {
+    use dure_hub_protocol::hello::HubRequest;
+    use dure_team_qa::HostUnderTest as _;
+    use dure_team_qa::device::{Device, Ending};
+    use dure_team_qa::frames;
+    use dure_team_qa::line::End;
+
+    let fake = host(Fault::None);
+    let member = fake.admit();
+    fake.remove(&member);
+    let device = Device::new(fake.team_address());
+    let request = HubRequest::TeamQueryV1 {
+        organization_id: fake.organization_id().to_string(),
+    };
+    let pipelined = [
+        frames::hello_query(),
+        frames::hello_query(),
+        frames::hello_query(),
+    ];
+
+    for attempt in 0..50 {
+        let transcript = device.call(
+            member.credential.as_ref(),
+            fake.organization_id(),
+            &request,
+            &pipelined,
+            fake.clocks().frame,
+        );
+        assert_eq!(
+            transcript.refusal(),
+            Some("revoked"),
+            "attempt {attempt}: {}",
+            transcript.summary()
+        );
+        assert_eq!(
+            transcript.ending,
+            Ending::After(End::Closed),
+            "attempt {attempt}: {}",
+            transcript.summary()
+        );
+    }
+}

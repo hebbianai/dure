@@ -32,6 +32,9 @@ where
             "mcpServer/elicitation/request" if is_mcp_tool_approval(&event.params) => {
                 AgentPendingRequestKindV1::Permission
             }
+            "mcpServer/elicitation/request" if asks_to_reconnect(&event.params) => {
+                AgentPendingRequestKindV1::Question
+            }
             _ => {
                 self.client
                     .respond(
@@ -196,6 +199,16 @@ where
         method: &str,
         params: &Value,
     ) -> Result<(), AgentProviderCommandErrorV1> {
+        if method == crate::codex_connection_driver_protocol::UPSTREAM_REFUSED_METHOD {
+            if let Some(event) = refused_message_event(
+                self.binding.agent_id.as_str(),
+                &self.binding.runtime.runtime_generation,
+                params,
+            ) {
+                crate::backend_log::record(event);
+            }
+            return Ok(());
+        }
         let observed_at_ms = now_ms()?;
         // The App Server reports its account's limits without a thread. The
         // turn keeps the latest reset of a limit reported full: that limit
@@ -237,7 +250,23 @@ where
         if method == "turn/started" {
             self.establish_thread(observed_at_ms).await?;
         }
+        // What an ending turn ran at, where Codex's rollout must say it: read
+        // before the projection is locked, as it walks the sessions folder.
+        let recorded_turn_settings = if method == "turn/completed" {
+            self.recorded_turn_settings().await
+        } else {
+            None
+        };
         let mut projection = self.timeline_projection.lock().await;
+        if let (Some(turn_id), Some(client_message_id)) = (&turn_id, &client_message_id) {
+            let context = CodexTurnContext {
+                turn_id: turn_id.clone(),
+                client_message_id: client_message_id.clone(),
+                observed_at_ms,
+            };
+            self.finish_ended_answer(method, params, &context, &mut projection)
+                .await?;
+        }
         let mut mutations = Vec::new();
         match method {
             "thread/started" | "thread/status/changed" | "thread/tokenUsage/updated" => {
@@ -309,6 +338,7 @@ where
                         observed_at_ms,
                     )?,
                 });
+                mutations.extend(self.turn_start_settings_mutation(observed_at_ms)?);
                 if let (Some(turn_id), Some(client_message_id)) =
                     (turn_id.as_ref(), client_message_id.as_ref())
                 {
@@ -397,6 +427,9 @@ where
                 if let Some(turn_id) = turn_id.as_ref() {
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
+                mutations.extend(
+                    self.turn_end_settings_mutation(recorded_turn_settings, observed_at_ms)?,
+                );
             }
             method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;
@@ -509,7 +542,7 @@ where
                         projection.provider_items.insert(provider_key.clone());
                         projection
                             .tools
-                            .insert(provider_key, candidate.body.clone());
+                            .insert(provider_key, ProjectedTool::from_body(&candidate.body));
                         mutations.push(AgentTimelineMutationV1::Append { item: candidate });
                     }
                 }
@@ -588,9 +621,10 @@ where
                                 &candidate.body,
                             )? {
                                 projection.provider_items.insert(provider_key.clone());
-                                projection
-                                    .tools
-                                    .insert(provider_key, candidate.body.clone());
+                                projection.tools.insert(
+                                    provider_key,
+                                    ProjectedTool::from_body(&candidate.body),
+                                );
                                 mutations.push(AgentTimelineMutationV1::Append { item: candidate });
                             }
                         }
@@ -633,5 +667,80 @@ where
             self.active_turn.lock().await.take();
         }
         Ok(())
+    }
+}
+
+/// The backend log's line for what the Chat's driver refused for its size
+/// (`UPSTREAM_REFUSED_METHOD`): never what the message held.
+fn refused_message_event(
+    agent: &str,
+    runtime: &str,
+    params: &Value,
+) -> Option<crate::backend_log::event::Event> {
+    use crate::backend_log::event::{
+        AgentRef, CodexMethod, Count, RefusedMessage, RuntimeRef, chat_message_refused,
+    };
+    Some(chat_message_refused(
+        AgentRef::of(agent),
+        RuntimeRef::of(runtime),
+        RefusedMessage::of(params.get("kind")?.as_str()?)?,
+        params
+            .get("method")
+            .and_then(Value::as_str)
+            .map(CodexMethod::of),
+        params.get("id").and_then(Value::as_u64).map(Count),
+        Count(params.get("bytes")?.as_u64()?),
+    ))
+}
+
+#[cfg(test)]
+mod refused_message_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_message_is_logged_by_its_kind_method_id_and_size() {
+        const AGENT: &str = "agent-0123456789abcdef0123456789abcdef";
+        const RUNTIME: &str = "codex-runtime-0123456789abcdef01234567";
+        let logged = |params: Value| refused_message_event(AGENT, RUNTIME, &params);
+        let line = |kind, method, id: Option<u64>, size| {
+            crate::backend_log::event::chat_message_refused(
+                crate::backend_log::event::AgentRef::of(AGENT),
+                crate::backend_log::event::RuntimeRef::of(RUNTIME),
+                kind,
+                method,
+                id.map(crate::backend_log::event::Count),
+                crate::backend_log::event::Count(size),
+            )
+        };
+        use crate::backend_log::event::{CodexMethod, RefusedMessage};
+
+        let reply = logged(json!({"kind": "reply", "method": null, "id": 7, "bytes": 70_000_000}));
+        assert!(
+            reply
+                .unwrap()
+                .repeats(&line(RefusedMessage::Reply, None, Some(7), 70_000_000))
+        );
+        let asked = logged(json!({
+            "kind": "request", "method": "item/tool/call", "id": 900, "bytes": 67_108_865,
+        }));
+        assert!(asked.unwrap().repeats(&line(
+            RefusedMessage::Request,
+            Some(CodexMethod::ToolCall),
+            Some(900),
+            67_108_865,
+        )));
+        // A method the Chat doesn't read is named only as other.
+        let told = logged(json!({
+            "kind": "notification", "method": "secret/words", "id": null, "bytes": 67_108_865,
+        }));
+        assert!(told.unwrap().repeats(&line(
+            RefusedMessage::Notification,
+            Some(CodexMethod::Other),
+            None,
+            67_108_865,
+        )));
+        assert!(logged(json!({"kind": "anything", "bytes": 1})).is_none());
+        assert!(crate::backend_log::event::AgentRef::of(AGENT).is_some());
+        assert!(crate::backend_log::event::RuntimeRef::of(RUNTIME).is_some());
     }
 }

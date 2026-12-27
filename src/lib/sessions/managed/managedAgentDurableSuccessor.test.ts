@@ -444,6 +444,31 @@ describe("managed Agent durable successor", () => {
 		).toBe("account-b");
 	});
 
+	it("keeps the Agent's own reference when its login goes by its folder's name", async () => {
+		const result = await resolveManagedAgentDurableSuccessor(
+			{ ...source, credentialId: "codex-b" },
+			{
+				resolveManagedRehost: vi.fn().mockResolvedValue({
+					...resolvedLineage,
+					launchIdentity: {
+						launchReference: "codex-b",
+						conversationId: "conversation-2",
+					},
+				}),
+				inspectExistingWriter: vi.fn().mockResolvedValue({
+					...writer,
+					conversationId: "conversation-2",
+					launchReference: "codex-b",
+				}),
+			},
+		);
+
+		expect(result).toMatchObject({
+			state: "resolved",
+			targetCredentialId: "codex-b",
+		});
+	});
+
 	it("uses CP to disambiguate a direct account id from another account's directory alias", async () => {
 		const ambiguousSource = {
 			...source,

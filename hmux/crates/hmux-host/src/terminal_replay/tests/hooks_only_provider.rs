@@ -8,7 +8,10 @@
 //! has reported, neither a wake nor guarded input may be held by the waits
 //! that exist for providers with a first-run question or a typed brief
 //! (#1925, #2222; #2364).
-use super::super::first_run_prompt::{FIRST_RUN_PROMPT_GRACE, FirstRunPromptEnd};
+use super::super::start_hold::{
+    NAMED_OBSTACLE_GRACE, StartEnd, StartObstacle, UNNAMED_OBSTACLE_GRACE,
+};
+use super::start_hold::start_behind;
 use super::*;
 use crate::local_protocol::AgentInputReason;
 
@@ -34,7 +37,10 @@ fn launched(first_run_question: bool) -> (TerminalReplay, Instant) {
     replay.observe_direct_agent_launch();
     let started = Instant::now();
     if first_run_question {
-        replay.expect_first_run_prompt(started, FirstRunPromptEnd::ProgramStatus);
+        replay.expect_start(
+            started,
+            start_behind(StartObstacle::FirstRunPrompt, StartEnd::ProgramStatus),
+        );
     }
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -77,7 +83,7 @@ fn assert_silent_launch(replay: &mut TerminalReplay, started: Instant) {
         "a wake before the provider's first report"
     );
     assert_eq!(replay.prepare_agent_prompt(&wake()), None);
-    let late = started + FIRST_RUN_PROMPT_GRACE * 4;
+    let late = started + UNNAMED_OBSTACLE_GRACE * 4;
     replay.expire_agent_runtime_state(late).unwrap();
     assert_eq!(
         replay.agent_prompt_admission(&wake()),
@@ -115,7 +121,7 @@ fn assert_reported_launch(replay: &mut TerminalReplay, at: Instant) {
 fn a_new_launch_takes_a_wake_only_after_its_first_report() {
     let (mut replay, started) = launched(false);
     assert_silent_launch(&mut replay, started);
-    let at = started + FIRST_RUN_PROMPT_GRACE * 5;
+    let at = started + UNNAMED_OBSTACLE_GRACE * 5;
     reported(&mut replay, at, AgentRuntimeAttention::None);
     assert_reported_launch(&mut replay, at);
 }
@@ -128,7 +134,7 @@ fn a_restarted_conversation_takes_a_wake_only_after_its_first_report_however_the
     for attention in [AgentRuntimeAttention::None, AgentRuntimeAttention::Error] {
         let (mut replay, started) = launched(false);
         assert_silent_launch(&mut replay, started);
-        let at = started + FIRST_RUN_PROMPT_GRACE * 5;
+        let at = started + UNNAMED_OBSTACLE_GRACE * 5;
         reported(&mut replay, at, attention);
         assert_reported_launch(&mut replay, at);
     }
@@ -157,7 +163,7 @@ fn the_checks_above_fail_with_the_first_run_wait_forced_on() {
         "the forced wait holds guarded input before any report"
     );
     replay
-        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 4)
+        .expire_agent_runtime_state(started + NAMED_OBSTACLE_GRACE * 4)
         .unwrap();
     assert_eq!(
         published(&replay),

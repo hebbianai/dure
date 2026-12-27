@@ -11,11 +11,14 @@
     "core:default",
     "opener:default",
     {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "codex://settings" }]
+    },
+    {
       "identifier": "opener:allow-open-path",
       "allow": [{ "path": "$HOME/**" }]
     },
     "dialog:default",
-    "updater:default",
     "process:allow-restart",
     "clipboard-manager:allow-write-text",
     "clipboard-manager:allow-read-text",
@@ -34,7 +37,6 @@
     "core:window:allow-set-title",
     "core:window:allow-set-badge-count",
     "core:webview:allow-set-webview-focus",
-    "window-focus-qa:default",
-    "notification:default"
+    "window-focus-qa:default"
   ]
 }

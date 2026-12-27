@@ -97,6 +97,8 @@ describe("delegate-once intent", () => {
 		expect(readDelegateOnceIntents(memory)[0]).toEqual(bound);
 		expect(bound.coordinator.bindingGeneration).toBe(3);
 		await completeDelegateOnceIntent(intent.idempotencyKey, memory);
+		// Another window can have completed it first.
+		await completeDelegateOnceIntent(intent.idempotencyKey, memory);
 		expect(readDelegateOnceIntents(memory)).toEqual([]);
 	});
 

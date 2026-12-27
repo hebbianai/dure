@@ -4,6 +4,7 @@ import type {
 	AgentChatDraftIdentity,
 	AgentChatDraftStoreSlice,
 } from "./agentChatDraftTypes";
+import { chatDraftIsEmpty, handedOverDraftText } from "./workMessageDraft";
 
 export type {
 	AgentChatDraft,
@@ -77,7 +78,7 @@ export function createAgentChatDraftStoreSlice(
 				const next = update(current);
 				if (next === current) return {};
 				const remaining = { ...drafts };
-				if (!next.text && !next.attachments.length) delete remaining[key];
+				if (chatDraftIsEmpty(next)) delete remaining[key];
 				else remaining[key] = next;
 				const chatDrafts = { ...state.chatDrafts };
 				if (Object.keys(remaining).length)
@@ -109,7 +110,7 @@ export function createAgentChatDraftStoreSlice(
 							...others[to.agentId],
 							[key]: {
 								text: drafts
-									.map(({ text }) => text)
+									.map(handedOverDraftText)
 									.filter((text) => text.trim() !== "")
 									.join(CHAT_DRAFT_SEPARATOR),
 								attachments: drafts.flatMap(({ attachments }) => attachments),

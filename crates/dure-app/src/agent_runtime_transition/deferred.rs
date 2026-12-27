@@ -10,10 +10,35 @@ use super::*;
 )]
 pub enum AgentRuntimeDeferredTargetV1 {
     Waiting,
+    /// One request stops the source and wakes it on the same conversation,
+    /// or fresh when it never had one (`wakeAfterStop`). Only an admitted
+    /// journal holds it: the write that records the stop grants the wake, so
+    /// it is `Requested` from then on, and a retained source, or a wake the
+    /// store refuses, leaves `Waiting`.
+    WakeAfterStop,
     Requested {
         operation_id: OperationIdV1,
         requested_at_ms: i64,
     },
+}
+
+/// The failure an Agent's last turn stopped on before it rested (#3928).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRestAfterFailureV1 {
+    /// `None` when nothing this build knows says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentTurnFailureReasonV1>,
+}
+
+/// What came of an Agent's rest ([`AgentRuntimeTransitionRecordV1::rest_outcome`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentRestOutcomeV1 {
+    /// It rests, or is about to wake.
+    Rests,
+    Woken,
+    /// Its first start failed, also when a later one worked.
+    WakeFailed,
 }
 
 impl AgentRuntimeTransitionRecordV1 {
@@ -25,18 +50,106 @@ impl AgentRuntimeTransitionRecordV1 {
         Self::admitted_with_activation(intent, Some(AgentRuntimeDeferredTargetV1::Waiting))
     }
 
+    /// This rest of an Agent whose last turn failed.
+    #[must_use]
+    pub fn resting_after(mut self, failure: Option<AgentRestAfterFailureV1>) -> Self {
+        self.rests_after_failure = failure;
+        self
+    }
+
+    /// The failure the Agent's last turn stopped on, for as long as it rests.
+    #[must_use]
+    pub fn resting_failure(&self) -> Option<AgentRestAfterFailureV1> {
+        self.rests_after_failure.filter(|_| self.is_resting())
+    }
+
     #[must_use]
     pub fn target_is_deferred(&self) -> bool {
         matches!(
             self.deferred_target,
-            Some(AgentRuntimeDeferredTargetV1::Waiting)
+            Some(
+                AgentRuntimeDeferredTargetV1::Waiting | AgentRuntimeDeferredTargetV1::WakeAfterStop
+            )
         )
+    }
+
+    /// The wake that the stop of a journal admitted with
+    /// [`AgentRuntimeDeferredTargetV1::WakeAfterStop`] grants, once `self`
+    /// records that stop. It follows from the transition's own identity, so
+    /// no client names it and a replayed stop recognises it.
+    pub fn wake_after_stop(
+        &self,
+        woken_at_ms: i64,
+    ) -> Result<AgentRuntimeTransitionWakeRequestV1, DomainStoreErrorV1> {
+        Ok(AgentRuntimeTransitionWakeRequestV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            operation_id: self.intent.operation_id.clone(),
+            expected_journal_revision: self.journal_revision,
+            wake_operation_id: wake_after_stop_operation_id(&self.intent.operation_id)?,
+            woken_at_ms,
+        })
+    }
+
+    /// The source stopped and its own stop granted the wake, and nothing has
+    /// happened to the journal since: no repair moved it on.
+    #[must_use]
+    pub(super) fn woken_by_its_stop(&self) -> bool {
+        self.state == AgentRuntimeTransitionStateV1::SourceStopped
+            && self.last_repair_operation_id.is_none()
+            && matches!(&self.deferred_target,
+                Some(AgentRuntimeDeferredTargetV1::Requested { operation_id, .. })
+                    if wake_after_stop_operation_id(&self.intent.operation_id)
+                        .is_ok_and(|derived| derived == *operation_id))
     }
 
     /// The source has stopped and no replacement effect has been authorized.
     #[must_use]
     pub fn is_dormant(&self) -> bool {
         self.state == AgentRuntimeTransitionStateV1::SourceStopped && self.target_is_deferred()
+    }
+
+    /// It hibernated: dormant on the account it ran on. A Chat that ended at
+    /// its account's limit is dormant too once recovery prepared its next
+    /// account, but it never went to rest (#3280).
+    #[must_use]
+    pub fn is_resting(&self) -> bool {
+        self.is_dormant() && keeps_its_account(&self.intent)
+    }
+
+    /// What came of the rest this journal was: `None` when it was none, such
+    /// as a restart that wakes by its own stop, or its source never stopped.
+    #[must_use]
+    pub fn rest_outcome(&self) -> Option<AgentRestOutcomeV1> {
+        use AgentRuntimeTransitionStateV1 as Stage;
+        if !keeps_its_account(&self.intent) {
+            return None;
+        }
+        match self.deferred_target.as_ref()? {
+            // Superseded, it was resumed or ended by something else.
+            AgentRuntimeDeferredTargetV1::Waiting
+                if matches!(self.state, Stage::SourceStopped | Stage::Superseded) =>
+            {
+                Some(AgentRestOutcomeV1::Rests)
+            }
+            AgentRuntimeDeferredTargetV1::Requested { operation_id, .. }
+                if wake_after_stop_operation_id(&self.intent.operation_id)
+                    .is_ok_and(|own| own != *operation_id) =>
+            {
+                Some(
+                    if self.last_repair_operation_id.is_some()
+                        // Only a failed start is superseded once it was asked for.
+                        || matches!(self.state, Stage::RepairRequired | Stage::Superseded)
+                    {
+                        AgentRestOutcomeV1::WakeFailed
+                    } else if self.state == Stage::Committed {
+                        AgentRestOutcomeV1::Woken
+                    } else {
+                        AgentRestOutcomeV1::Rests
+                    },
+                )
+            }
+            _ => None,
+        }
     }
 
     /// The conversation of a dormant Chat runtime, which wakes on the same
@@ -64,51 +177,76 @@ impl AgentRuntimeTransitionRecordV1 {
 
 pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), DomainStoreErrorV1> {
     let Some(activation) = &record.deferred_target else {
+        if record.rests_after_failure.is_some() {
+            return Err(invalid("restsAfterFailure", "is only valid for a rest"));
+        }
         return Ok(());
     };
     let intent = &record.intent;
-    // Pinning the same legacy native account supplies a resumable target; it
-    // does not assert a credential generation for the historical source.
-    let execution_preserved = intent.source.execution_profile == intent.target_execution_profile
-        || (matches!(
+    let execution_preserved = keeps_its_account(intent);
+    // Account recovery can prepare an ended Chat's next account using the
+    // same waiting journal. It grants neither a wake nor a failed-turn replay.
+    let next_account = matches!(
+        intent.source_authority,
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+    ) && intent.target_provider_id.is_none()
+        && intent.continues_turn_stopped_by.is_none()
+        && activation != &AgentRuntimeDeferredTargetV1::WakeAfterStop;
+    // A plain hibernation never discards live work. A native restart that
+    // wakes after its stop may end background work left after an ended turn
+    // while keeping its conversation (`stop_background_work`), and keeps that
+    // policy if the stop is later retained or wakes.
+    let stops_background_work = intent.source_stop_policy
+        == AgentRuntimeSourceStopPolicyV1::Discard
+        && matches!(
             intent.source_authority,
             AgentRuntimeBindingAuthorityV1::NativeCli { .. }
-        ) && matches!(
-            (&intent.source.execution_profile, &intent.target_execution_profile),
-            (
-                AgentExecutionProfileV1::CredentialReference {
-                    reference_id: source,
-                    credential_generation: None,
-                },
-                AgentExecutionProfileV1::CredentialReference {
-                    reference_id: target,
-                    credential_generation: Some(_),
-                },
-            ) if source == target
-        ));
-    if !intent.source_stop_policy.requires_idle()
-        || intent.provider_conversation_ref.as_option().is_none()
+        )
+        && intent.provider_conversation_ref.as_option().is_some()
+        && !(*activation == AgentRuntimeDeferredTargetV1::Waiting
+            && record.state == AgentRuntimeTransitionStateV1::Admitted);
+    // A target with no conversation starts fresh: a restart of an Agent
+    // never given a message. Admission alone decides which sources may.
+    if (!intent.source_stop_policy.requires_idle() && !stops_background_work)
         || intent.source.interaction_profile != intent.target_interaction_profile
-        || !execution_preserved
+        || (!execution_preserved && !next_account)
         || intent.launch_selection_changed()
         || record.predecessor_operation_id.is_some()
     {
         return Err(invalid(
             "deferredTarget",
-            "must preserve the exact resumable source profile",
+            "must preserve the source runtime and launch settings",
+        ));
+    }
+    // Only a restart someone asked for may end a provider that holds
+    // scheduled prompts; an idle hibernation never does.
+    if record.state == AgentRuntimeTransitionStateV1::Admitted
+        && intent.pending_scheduled_prompts.is_some()
+        && activation != &AgentRuntimeDeferredTargetV1::WakeAfterStop
+    {
+        return Err(invalid(
+            "deferredTarget",
+            "only a hibernation that wakes after its stop may end scheduled prompts",
         ));
     }
     match activation {
-        AgentRuntimeDeferredTargetV1::Waiting => {
-            if !matches!(
-                record.state,
-                AgentRuntimeTransitionStateV1::Admitted
-                    | AgentRuntimeTransitionStateV1::SourceRetained
-                    | AgentRuntimeTransitionStateV1::SourceStopped
-                    | AgentRuntimeTransitionStateV1::Superseded
-            ) || record.last_repair_operation_id.is_some()
+        AgentRuntimeDeferredTargetV1::Waiting | AgentRuntimeDeferredTargetV1::WakeAfterStop => {
+            let state_holds_it = if activation == &AgentRuntimeDeferredTargetV1::Waiting {
+                matches!(
+                    record.state,
+                    AgentRuntimeTransitionStateV1::Admitted
+                        | AgentRuntimeTransitionStateV1::SourceRetained
+                        | AgentRuntimeTransitionStateV1::SourceStopped
+                        | AgentRuntimeTransitionStateV1::Superseded
+                )
+            } else {
+                record.state == AgentRuntimeTransitionStateV1::Admitted
+            };
+            if !state_holds_it
+                || record.last_repair_operation_id.is_some()
                 || record.target_failure.is_some()
                 || record.replacement_authority.is_some()
+                || record.post_start_rejections > 0
             {
                 return Err(invalid(
                     "deferredTarget",
@@ -138,6 +276,43 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
         }
     }
     Ok(())
+}
+
+/// The target runs on the source's own account. Pinning the same legacy native
+/// account supplies a resumable target; it does not assert a credential
+/// generation for the historical source.
+fn keeps_its_account(intent: &AgentRuntimeTransitionIntentV1) -> bool {
+    intent.source.execution_profile == intent.target_execution_profile
+        || (matches!(
+            intent.source_authority,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. }
+        ) && matches!(
+            (&intent.source.execution_profile, &intent.target_execution_profile),
+            (
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: source,
+                    credential_generation: None,
+                },
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: target,
+                    credential_generation: Some(_),
+                },
+            ) if source == target
+        ))
+}
+
+fn wake_after_stop_operation_id(
+    operation_id: &OperationIdV1,
+) -> Result<OperationIdV1, DomainStoreErrorV1> {
+    let digest = Sha256::digest(
+        format!(
+            "dure-agent-runtime-wake-after-stop/v1\0{}",
+            operation_id.as_str()
+        )
+        .as_bytes(),
+    );
+    OperationIdV1::new(format!("runtime-wake-{digest:x}"))
+        .map_err(|_| invalid("wakeOperationId", "derived wake identity is invalid"))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

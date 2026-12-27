@@ -432,10 +432,14 @@ export function useProBrowserPane(
 				});
 			});
 			await Promise.all([session.refresh(), painted]);
+			// A still page is read about once a second (#1207).
+			if (!stopped && documentVisible()) await session.nextRead();
 			ticking = false;
 			if (!stopped && documentVisible()) void tick();
 		};
 		const visibility = () => {
+			// Shown again: read now, not at the end of a still page's pause.
+			session.resumeReads();
 			if (paint !== undefined) cancelAnimationFrame(paint);
 			paint = undefined;
 			finishPaint?.();
@@ -455,6 +459,7 @@ export function useProBrowserPane(
 			stopped = true;
 			if (paint !== undefined) cancelAnimationFrame(paint);
 			finishPaint?.();
+			session.resumeReads();
 			document.removeEventListener("visibilitychange", visibility);
 		};
 	}, [session, visible, workspaceActive]);

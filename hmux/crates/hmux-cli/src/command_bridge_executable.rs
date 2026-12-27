@@ -200,11 +200,11 @@ fn executable_file(path: &Path) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use crate::fixture_executable::write_fixture_executable;
+    use std::os::unix::fs::symlink;
 
     fn executable(path: &Path) {
-        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     }
 
     #[test]
@@ -243,12 +243,7 @@ mod tests {
             let package = versions.join(version).join("lib/node_modules/codex/bin");
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::create_dir_all(&package).unwrap();
-            std::fs::write(package.join("codex.js"), "#!/usr/bin/env node\n").unwrap();
-            std::fs::set_permissions(
-                package.join("codex.js"),
-                std::fs::Permissions::from_mode(0o700),
-            )
-            .unwrap();
+            write_fixture_executable(package.join("codex.js"), "#!/usr/bin/env node\n");
             executable(&bin.join("node"));
             symlink("../lib/node_modules/codex/bin/codex.js", bin.join("codex")).unwrap();
         }

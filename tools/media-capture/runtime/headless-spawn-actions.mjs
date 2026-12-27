@@ -78,13 +78,6 @@ export async function runHeadlessSpawnAction(page, action, runtime = {}) {
             path: agent.worktreePath,
           })
         : null;
-      if (gitStatus) {
-        const store = window.__DURE_STORE__;
-        const state = store.getState();
-        store.setState({
-          gitStatuses: { ...state.gitStatuses, [agent.id]: gitStatus },
-        });
-      }
       mock.completeHeadlessSpawn({
         agentId,
         branch: agent.branch,

@@ -9,6 +9,7 @@
 
 import { Channel } from "@tauri-apps/api/core";
 import { invoke } from "./invokeCommand";
+import { placeOf } from "./personalPlaces";
 import type {
   AgentChatTarget,
   ConversationCursor,
@@ -26,7 +27,11 @@ import type { RemoteSession } from "./sessions";
 export type FollowNotice = { readonly answer: ConversationTranscriptAnswer } | "ended";
 
 async function openWatch<N>(
-  command: "hub_agent_chat_watch" | "hub_conversation_watch" | "ssh_conversation_follow",
+  command:
+    | "hub_agent_chat_watch"
+    | "hub_conversation_watch"
+    | "hub_personal_watch"
+    | "ssh_conversation_follow",
   args: Record<string, unknown>,
   onNotice: (notice: N) => void,
 ): Promise<() => void> {
@@ -54,6 +59,16 @@ export const watchCommands = {
    */
   hubConversationWatch: (hubId: string, session: ConversationSession, onNotice: (notice: WatchNotice) => void) =>
     openWatch("hub_conversation_watch", { id: hubId, input: session }, onNotice),
+
+  /**
+   * Be told when an agent says something to the person, or they read it on
+   * another screen (`PersonalWatchV1`), at a place (`personalPlaces.ts`).
+   * Asked only where the computer's listing says `personal`.
+   */
+  hubPersonalWatch: (place: string, onNotice: (notice: WatchNotice) => void) => {
+    const { hubId, boxId } = placeOf(place);
+    return openWatch("hub_personal_watch", { id: hubId, boxId }, onNotice);
+  },
 
   /**
    * Follow a server session's transcript while its chat is shown and the

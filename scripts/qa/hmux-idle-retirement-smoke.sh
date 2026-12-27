@@ -40,7 +40,7 @@ git -C "$qa_project" init -q -b main
 git -C "$qa_project" -c user.email=qa@qa -c user.name=qa \
   -c commit.gpgsign=false commit -q --allow-empty -m base
 
-cargo build \
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build \
   --manifest-path hmux/Cargo.toml \
   --package hmux-cli \
   --package hmux-runtime

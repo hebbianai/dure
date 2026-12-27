@@ -11,10 +11,7 @@ fn build_info_exposes_the_compiled_product_profile() {
 
     let payload: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("build info JSON");
-    #[cfg(feature = "terminal-state-stream")]
     let expected = "structured-terminal-v1";
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let expected = "runtime-core-v1";
     assert_eq!(payload["productProfile"], expected);
     assert!(
         payload["capabilities"]
@@ -40,6 +37,7 @@ fn build_info_exposes_the_compiled_product_profile() {
 
     for capability in [
         hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+        hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY,
         #[cfg(unix)]
         hmux_runtime_contract::STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
@@ -50,6 +48,20 @@ fn build_info_exposes_the_compiled_product_profile() {
                 .unwrap()
                 .iter()
                 .any(|value| value == capability)
+        );
+    }
+
+    for capability in [
+        hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+        hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+    ] {
+        assert_eq!(
+            payload["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == capability),
+            cfg!(any(target_os = "linux", target_os = "macos"))
         );
     }
 

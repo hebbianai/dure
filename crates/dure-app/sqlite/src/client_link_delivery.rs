@@ -10,10 +10,13 @@ use dure_app::{
     DomainStoreErrorV1, OperationIdV1,
 };
 use sqlx::SqliteConnection;
+use std::collections::BTreeMap;
 
 use crate::SqliteDomainStore;
+use crate::agent_queue::not_unconfirmed_fallback_sql;
 use crate::error::map_sqlx;
 use crate::records::agent_from_row;
+use crate::remote_servers::{agent_ids_json, agent_pairs, forget_ended_servers};
 
 /// The first string after every string that starts with `prefix`, for a
 /// range that an index serves: `prefix` with its last byte one higher. Every
@@ -24,6 +27,18 @@ fn after_all(prefix: &str) -> String {
         *last += 1;
     }
     String::from_utf8(bytes).unwrap_or_default()
+}
+
+fn count_queued_inputs_sql() -> String {
+    let eligible = not_unconfirmed_fallback_sql(5);
+    format!(
+        "SELECT COUNT(*) FROM agent_queued_turns AS queued \
+    INDEXED BY agent_queued_turns_client_message_id \
+    WHERE client_message_id >= ?1 AND client_message_id < ?2 \
+      AND (substr(client_message_id, -length(?3)) = ?3 \
+        OR substr(client_message_id, -length(?4)) = ?4) \
+      AND state = 'queued' AND {eligible}"
+    )
 }
 
 pub(crate) const CREATE_INTRODUCTIONS: &str = r#"
@@ -101,24 +116,29 @@ pub(crate) async fn forget_client_link_runs(
     Ok(())
 }
 
-/// Forget what is kept for a profile beside its consent, who was introduced to
-/// its backend and the Runs started there. For each `[profile, until]` in
-/// `?1`: what was kept until then, or after `?2`, which is now: by a clock
-/// that was ahead, and no telling when.
-const FORGET_REMOVED: [&str; 2] = [
+/// Forget what is kept for a profile beside its consent: who was introduced to
+/// its backend, the Runs started there and the ID of its server. For each
+/// `[profile, until]` in `?1`: what was kept until then, or after `?2`, which
+/// is now: by a clock that was ahead, and no telling when.
+const FORGET_REMOVED: [&str; 3] = [
     "DELETE FROM client_link_introductions WHERE EXISTS ( \
        SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
          AND (introduced_at_ms <= json_extract(value, '$[1]') OR introduced_at_ms > ?2))",
     "DELETE FROM client_link_runs WHERE EXISTS ( \
        SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
          AND (recorded_at_ms <= json_extract(value, '$[1]') OR recorded_at_ms > ?2))",
+    "DELETE FROM remote_servers WHERE EXISTS ( \
+       SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
+         AND (recorded_at_ms <= json_extract(value, '$[1]') OR recorded_at_ms > ?2))",
 ];
 
 /// The same, for every profile that isn't in `?1`.
-const FORGET_OTHERS: [&str; 2] = [
+const FORGET_OTHERS: [&str; 3] = [
     "DELETE FROM client_link_introductions \
      WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
     "DELETE FROM client_link_runs \
+     WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
+    "DELETE FROM remote_servers \
      WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
 ];
 
@@ -196,7 +216,7 @@ impl SqliteDomainStore {
 
     async fn forget_profiles(
         &self,
-        forget: [&'static str; 2],
+        forget: [&'static str; 3],
         which: &impl serde::Serialize,
         now_ms: Option<i64>,
     ) -> Result<(), DomainStoreErrorV1> {
@@ -211,6 +231,7 @@ impl SqliteDomainStore {
             }
             query.execute(&mut *transaction).await.map_err(failed)?;
         }
+        forget_ended_servers(&mut transaction).await?;
         transaction.commit().await.map_err(failed)
     }
 
@@ -295,46 +316,26 @@ impl SqliteDomainStore {
         }))
     }
 
-    /// The Runs recorded with any of `children` as their child agent, on any
-    /// profile.
-    pub async fn client_link_runs_of_children(
+    /// Which of `children` a Run started on `profile_id`'s backend while the
+    /// profile expected `backend_id`, each with the agent that started it.
+    pub async fn client_link_run_parents(
         &self,
+        (profile_id, backend_id): (&str, &str),
         children: &[AgentIdV1],
-    ) -> Result<Vec<ClientLinkRunV1>, DomainStoreErrorV1> {
-        let ids =
-            serde_json::to_string(&children.iter().map(AgentIdV1::as_str).collect::<Vec<_>>())
-                .map_err(|error| crate::error::serialization("client link run children", error))?;
-        let rows = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
-            "SELECT profile_id, backend_id, operation_id, parent_agent_id, child_agent_id, \
-             recorded_at_ms FROM client_link_runs \
-             WHERE child_agent_id IN (SELECT value FROM json_each(?1)) \
-             ORDER BY profile_id, backend_id, operation_id",
+    ) -> Result<BTreeMap<AgentIdV1, AgentIdV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT child_agent_id, parent_agent_id FROM client_link_runs \
+             WHERE profile_id = ?1 AND backend_id = ?2 \
+               AND child_agent_id IN (SELECT value FROM json_each(?3)) \
+             ORDER BY recorded_at_ms, operation_id",
         )
-        .bind(ids)
+        .bind(profile_id)
+        .bind(backend_id)
+        .bind(agent_ids_json(children)?)
         .fetch_all(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_client_link_runs", error))?;
-        let invalid = |field: &'static str| DomainStoreErrorV1::InvalidRecord {
-            field,
-            reason: "is not what was recorded".into(),
-        };
-        rows.into_iter()
-            .map(
-                |(profile_id, backend_id, operation, parent, child, recorded_at_ms)| {
-                    Ok(ClientLinkRunV1 {
-                        profile_id,
-                        backend_id,
-                        operation_id: OperationIdV1::new(operation)
-                            .map_err(|_| invalid("operationId"))?,
-                        parent_agent_id: AgentIdV1::new(parent)
-                            .map_err(|_| invalid("parentAgentId"))?,
-                        child_agent_id: AgentIdV1::new(child)
-                            .map_err(|_| invalid("childAgentId"))?,
-                        recorded_at_ms,
-                    })
-                },
-            )
-            .collect()
+        agent_pairs(rows)
     }
 
     /// Whether `agent_id` was introduced to `profile_id`'s backend while the
@@ -478,8 +479,8 @@ impl SqliteDomainStore {
     /// `since_ms` and not yet acknowledged whose interaction IDs match
     /// `interactions` (a `LIKE` pattern), and queued conversation input not
     /// yet started whose IDs start with `input_prefix` and end with
-    /// `input_suffix`. Messages older than that, such as ones left in a
-    /// Session that ended, no longer hold the next back.
+    /// `input_suffix` or its refused-steer fallback. Messages older than that,
+    /// such as ones left in a Session that ended, no longer hold the next back.
     pub async fn client_link_waiting(
         &self,
         interactions: &str,
@@ -503,18 +504,15 @@ impl SqliteDomainStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_client_link_unread", error))?;
-        let queued = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM agent_queued_turns \
-             INDEXED BY agent_queued_turns_client_message_id \
-             WHERE client_message_id >= ?1 AND client_message_id < ?2 \
-               AND substr(client_message_id, -length(?3)) = ?3 AND state = 'queued'",
-        )
-        .bind(input_prefix)
-        .bind(after_all(input_prefix))
-        .bind(input_suffix)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("count_client_link_queued", error))?;
+        let queued = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_queued_inputs_sql()))
+            .bind(input_prefix)
+            .bind(after_all(input_prefix))
+            .bind(input_suffix)
+            .bind(format!("{input_suffix}-queued"))
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("count_client_link_queued", error))?;
         let count = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
         Ok((count(unread), count(queued)))
     }
@@ -551,6 +549,26 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("read_agents_named", error))?;
         rows.into_iter().map(agent_from_row).collect()
     }
+
+    /// The agents whose ID begins with `beginning`, at most a few: enough to
+    /// tell one from several.
+    pub async fn agents_with_id_beginning(
+        &self,
+        beginning: &str,
+    ) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            "SELECT agent_id, workspace_id, provider_id, display_name, created_at_ms, \
+             updated_at_ms FROM agents WHERE agent_id >= ?1 AND agent_id < ?2 \
+             ORDER BY agent_id LIMIT ?3",
+        )
+        .bind(beginning)
+        .bind(after_all(beginning))
+        .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agents_with_id_beginning", error))?;
+        rows.into_iter().map(agent_from_row).collect()
+    }
 }
 
 #[cfg(test)]
@@ -569,6 +587,44 @@ mod tests {
             .await
             .unwrap();
         (root, store)
+    }
+
+    #[tokio::test]
+    async fn queue_budget_uses_the_existing_message_id_index() {
+        use sqlx::Row as _;
+
+        let (_root, store) = store().await;
+        let prefix = "client-link-01234567-";
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {}",
+            count_queued_inputs_sql()
+        )))
+        .bind(prefix)
+        .bind(after_all(prefix))
+        .bind("-89abcdef")
+        .bind("-89abcdef-queued")
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let details: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+        let plan = details.join("\n");
+        assert!(
+            plan.contains("SEARCH queued USING INDEX agent_queued_turns_client_message_id"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("client_message_id>? AND client_message_id<?"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN "), "{plan}");
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains("SEARCH source USING INDEX")
+                    && line.contains("interaction_session_id=? AND client_message_id=?")),
+            "{plan}"
+        );
     }
 
     fn agent(n: u32) -> AgentIdV1 {
@@ -831,7 +887,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agents_are_found_by_their_name() {
+    async fn agents_are_found_by_their_name_or_the_beginning_of_their_id() {
         let (_root, store) = store().await;
         store
             .upsert_project(&ProjectRecordV1 {
@@ -884,6 +940,25 @@ mod tests {
         assert!(store.agents_named("nobody").await.unwrap().is_empty());
         // Nothing in a name reads as a pattern.
         assert!(store.agents_named("%").await.unwrap().is_empty());
+        // The beginning of an Agent ID is a range of IDs, never a pattern.
+        assert_eq!(
+            ids(store.agents_with_id_beginning("agent-").await.unwrap()),
+            [agent(1), agent(2), agent(3)]
+        );
+        assert_eq!(
+            ids(store.agents_with_id_beginning("agent-2").await.unwrap()),
+            [agent(2)]
+        );
+        for nothing in ["agent-4", "agent-%", "agent-_"] {
+            assert!(
+                store
+                    .agents_with_id_beginning(nothing)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{nothing}"
+            );
+        }
     }
 
     #[tokio::test]

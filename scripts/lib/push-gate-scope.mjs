@@ -89,7 +89,6 @@ const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
 ]);
 const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
   "src-tauri/src/dure_backend_transport/operations.json",
-  "src-tauri/src/plugin_bundled_package/slack.rs",
 ]);
 // The desktop ships this hook, and the Hmux runtime's tests run it.
 const MANAGED_CLAUDE_HOOK_PATH = "src-tauri/resources/managed-claude-hook.py";
@@ -107,6 +106,12 @@ const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/managed-rehost-status.mjs",
   "cli/lib/program-launch.mjs",
 ]);
+const PUSH_SERVICE_PREFIX = "mobile/push-service/";
+const BACKEND_CLIENT_VECTORS_PREFIX = "crates/dure-app/backend-client/testdata/";
+
+// Hmux's, the process crates' and the desktop app's tests compile this in too,
+// to write the programs they run.
+const FIXTURE_EXECUTABLE_PATH = "crates/dure-app/control-plane/src/fixture_executable.rs";
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
@@ -194,6 +199,9 @@ const SHARED_OR_GATE_PREFIXES = [
 // gate after changing their own authority, even though ordinary tested Node
 // tooling below uses the runtime-free script-tests scope.
 const VERIFICATION_AUTHORITY_PATHS = new Set([
+  // It reads which long jobs a pull request's run passed, which a merge queue
+  // entry then leaves out (public-ci.mjs).
+  "scripts/lib/ci-queue-wait.mjs",
   // It names the keys of the caches the Hmux and desktop jobs restore.
   "scripts/lib/main-caches.mjs",
   "scripts/lib/main-merge-queue.mjs",
@@ -207,6 +215,23 @@ const VERIFICATION_AUTHORITY_PATHS = new Set([
   "scripts/run-changed-script-tests.mjs",
   "scripts/run-push-gates.mjs",
 ]);
+
+// The public workflow and the workflows it calls run the checks the modules
+// above choose.
+const CHECK_WORKFLOW_PATHS = new Set([
+  ".github/workflows/dependency-advisories.yml",
+  ".github/workflows/hosted-macos-turn.yml",
+  ".github/workflows/public-repository.yml",
+]);
+
+/**
+ * Whether a change to `path` changes which checks run or what they accept. A
+ * Beta built on such a change waits for main's run of every suite instead of
+ * the merge queue's check, which that change judged itself (#2866).
+ */
+export function decidesChecks(path) {
+  return VERIFICATION_AUTHORITY_PATHS.has(path) || CHECK_WORKFLOW_PATHS.has(path);
+}
 
 const ROOT_DOCUMENTS = new Set([
   "CLAUDE.md",
@@ -259,6 +284,9 @@ const DURE_APP_HMUX_PREFIXES = [
 ];
 // The desktop and the phone link the same ones.
 const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
+
+// The crate `pnpm hmux:mobile` lints with `--all-targets`.
+const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
 
 // The phone's pairing tests start the real `hmux pair start`, built from this
 // workspace, and hold the bytes it exchanges to the phone's own.
@@ -450,15 +478,18 @@ function scopesForKnownPath(path) {
     return ["frontend"];
   }
 
-  // The CLI's SSH reference tests read the backend client's vectors too.
-  if (path.startsWith("crates/dure-app/backend-client/testdata/")) {
-    return ["app-core", "desktop", "frontend", "script-tests"];
+  // The CLI's SSH tests and Hmux's SSH route test read the backend client's vectors too.
+  if (path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX)) {
+    return ["app-core", "desktop", "frontend", "hmux-core", "script-tests"];
   }
   if (path.startsWith("crates/dure-app/")) {
     const scopes = ["app-core", "desktop", "frontend"];
     if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
       scopes.push("hmux-core");
     }
+    // The process crates' tests compile it in, and the phone links hmux-client,
+    // which names the file and compiles it in the phone's own lint.
+    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler");
     return scopes;
   }
   // The sampler lists processes itself since #2235 and links it no more.
@@ -502,11 +533,11 @@ function scopesForKnownPath(path) {
     scopes.push("team-qa");
     return scopes;
   }
-  // The desktop joins a team space through the hub client. The team scenarios
-  // link it as well, and the phone hub and the control plane take it as a
-  // *dev*-dependency, to test a team's host with the client a member's app uses.
+  // The desktop, phone and team scenarios link the hub client, and the phone
+  // hub and the control plane take it as a *dev*-dependency, to test a team's
+  // host with the client a member's app uses.
   if (path.startsWith("crates/dure-hub-client/")) {
-    return ["app-core", "desktop", "hub-client", "team-qa"];
+    return ["app-core", "desktop", "hub-client", "mobile-rust", "team-qa"];
   }
   // QA only: no product links the team scenarios. The control plane and the
   // desktop take them as a *dev*-dependency: one runs them against the real
@@ -537,14 +568,20 @@ function scopesForKnownPath(path) {
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
+  // The native and WebView tests share notification tap fixtures.
+  if (path.startsWith("mobile/testdata/")) return ["mobile-rust", "mobile-web"];
   // The service's Node suite runs with mobile tests. The phone hub, which the
   // desktop links, sends real signed requests through it in its own tests.
-  if (path.startsWith("mobile/push-service/")) return ["app-core", "desktop", "mobile-web"];
+  if (path.startsWith(PUSH_SERVICE_PREFIX)) return ["app-core", "desktop", "mobile-web"];
   if (path.startsWith("mobile/")) return ["mobile-web"];
 
   if (path.startsWith("hmux/")) {
     const scopes = ["hmux-core"];
     if (isHmuxTestOnlyPath(path)) {
+      // The phone's lint (`pnpm hmux:mobile`) compiles this one crate with its
+      // tests, without the features of a computer: a test there that uses what
+      // only a computer's build has breaks it (#3381, #3449).
+      if (path.startsWith(HMUX_MOBILE_LINTED_CRATE_PREFIX)) scopes.push("hmux-mobile-compat");
       return scopes;
     }
     if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
@@ -610,6 +647,108 @@ export function classifyChangedPaths(paths, evidence = {}) {
     for (const scope of pathScopes) scopes.add(scope);
   }
   return canonicalScopeSet(scopes);
+}
+
+// What the tests of the three largest suites cover themselves: their own code, and
+// the files elsewhere that they start, read or compile in.
+const SUITE_OWNS = Object.freeze({
+  "app-core": (path) =>
+    path.startsWith("crates/dure-app/") ||
+    // The bundled plugins' manifests, and what the `dure` CLI runs and reads.
+    path.startsWith("plugins/") ||
+    ((CLI_SCRIPT_PATHS.has(path) || CLI_SCRIPT_PREFIXES.some((prefix) => path.startsWith(prefix))) &&
+      ![SCRIPT_TEST_SUFFIX, ".d.mts"].some((suffix) => path.endsWith(suffix))) ||
+    // The phone hub is the other end of this protocol.
+    path.startsWith("crates/dure-hub-protocol/") ||
+    path.startsWith(PUSH_SERVICE_PREFIX) ||
+    APP_CORE_TEST_FIXTURES_IN_QA.has(path) ||
+    APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
+  // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
+  desktop: (path) =>
+    path === FIXTURE_EXECUTABLE_PATH ||
+    ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
+      path.startsWith(prefix),
+    ),
+  "hmux-core": (path) =>
+    path.startsWith("hmux/") ||
+    path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
+    path === FIXTURE_EXECUTABLE_PATH ||
+    path === MANAGED_CLAUDE_HOOK_PATH ||
+    HMUX_TESTED_CLI_PATHS.has(path),
+});
+
+/**
+ * Whether a suite's tests cover a path themselves. Any other path that selects the
+ * suite reaches it through a crate it links or an input it shares.
+ */
+export function suiteOwnsPath(suite, path) {
+  return !isEmptyScopePath(path) && SUITE_OWNS[suite](path);
+}
+
+const CORE_CODE = "crates/dure-app/(?:control-plane/)?(?:src|tests)/";
+const TEAM_CODE = "crates/dure-app/team/src/";
+const CLI_CODE = "cli/lib/";
+const HMUX_CLI_CODE = "hmux/crates/hmux-cli/src/";
+const HMUX_CLIENT_CODE = "hmux/crates/hmux-client/src/";
+const DESKTOP_CODE = "src-tauri/src/";
+/** The ground where a mistake reaches people's data, other versions or their
+ * machines, and a later fix can't take it back (#2866), by area. A merge queue entry
+ * that changes a long part's own files there runs that part's whole tests again,
+ * even when its pull request's own run passed them. Only the long parts' files are
+ * listed: the queue runs every other part's tests anyway. Each entry is the start of
+ * a path. */
+export const SENSITIVE_GROUND = Object.freeze({
+  "saved data and its steps": [
+    "crates/dure-app/(?:sqlite|team-sqlite)/",
+    `${CORE_CODE}(?:storage_|private_record|domain_store)`,
+    `${CLI_CODE}(?:migrate-home|agent-registry-file)`,
+    `${HMUX_CLIENT_CODE}recovery_journal/`,
+    `${DESKTOP_CODE}(?:durable_writes|agent_registry|app_state_snapshot)`,
+  ],
+  "protocols between versions": [
+    "crates/(?:dure-hub-protocol|dure-hub-client)/",
+    "crates/dure-app/protocol/",
+    `${TEAM_CODE}(?:wire|frame)`,
+    `${CLI_CODE}contracts/`,
+    "hmux/crates/(?:hmux-session-protocol|terminal-state-protocol|hmux-runtime-contract)/",
+    `${CORE_CODE}(?:capability_wire|codex_app_server_protocol|compatibility|contract)`,
+  ],
+  "sign-in and accounts": [
+    "crates/dure-app/provider-profile/",
+    `${CLI_CODE}(?:account|login|recovery-accounts|registered-account|run-account|app-selected-account|spawn-credential)`,
+    `${CORE_CODE}(?:provider_sign_in|provider_account|provider_credential|provider_login|listed_sign_ins)`,
+    `${DESKTOP_CODE}(?:accounts|login_|remote_login|remote_accounts|conversation_account|session_credentials|secrets)`,
+  ],
+  "remote access and keys": [
+    "crates/dure-app/(?:phone-hub|backend-client)/",
+    `${TEAM_CODE}(?:identity|invite_link|admission|principal)`,
+    `${CLI_CODE}(?:backend-ssh-|app-ssh-|ssh-)`,
+    "hmux/crates/hmux-ssh-transport/",
+    `${HMUX_CLI_CODE}(?:pairing|key_removal)`,
+    `${HMUX_CLIENT_CODE}(?:managed_authorization|offline_pairing|online_pairing)`,
+    `${CORE_CODE}(?:client_link|client_outbox|host_pass|phone_hub)`,
+    `${DESKTOP_CODE}(?:ssh|remote_|mobile_pairing|hub/|server)`,
+  ],
+  "the updater": [
+    `${CORE_CODE}(?:replacement|previous_backend|service_lifecycle|installation_identity|generation_lock|generation_socket|default_checkpoint)`,
+    `${CLI_CODE}updater-signature`,
+    `${HMUX_CLI_CODE}standalone_upgrade`,
+    `${DESKTOP_CODE}(?:dure_backend_|dure_cli_install)`,
+  ],
+  "starting and stopping sessions": [
+    "crates/dure-app/session-runtime/",
+    "hmux/crates/(?:hmux-runtime|hmux-local-platform)/",
+    "hmux/crates/hmux-host/src/(?:session_host|local_transport|provider_epoch)",
+    `${HMUX_CLIENT_CODE}(?:managed_stop|exited_retirement)`,
+    `${CORE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
+    `${DESKTOP_CODE}(?:spawn|hmux|managed_)`,
+  ],
+});
+const SENSITIVE = new RegExp(`^(?:${Object.values(SENSITIVE_GROUND).flat().join("|")})`);
+
+/** Whether a path is on the sensitive ground (SENSITIVE_GROUND). */
+export function onSensitiveGround(path) {
+  return SENSITIVE.test(path);
 }
 
 /**

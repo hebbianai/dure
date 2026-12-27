@@ -6,12 +6,18 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { readPersonalMessagePage } from "@/lib/team/client/receiptReads";
+import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
+import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
+	TeamAnswers,
 	TeamAttachment,
 	TeamConversation,
+	TeamConversationProgress,
 	TeamListedConversation,
 	TeamLostChange,
 	TeamMessage,
@@ -42,6 +48,9 @@ interface TeamResourceRef {
 
 export type TeamQuery =
 	| { read: "conversations"; after?: ConversationId; limit: number }
+	/** The conversations with the newest messages, newest first. A host
+	 * offers it with `conversations.recent.v1`. */
+	| { read: "recent"; kinds: readonly TeamConversation["kind"][]; after?: TeamRecentPlace; limit: number }
 	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
 	| {
 			read: "thread";
@@ -79,6 +88,10 @@ export type TeamCommand =
 			clientId: string;
 			/** For a reply: the root the window shows it under. */
 			target?: TeamTarget;
+			/** In a direct conversation: the message it answers. */
+			answers?: TeamAnswers;
+			/** In a personal workspace: files that were sent there for it. */
+			attachments?: readonly TeamAttachment[];
 	  }
 	| {
 			do: "edit";
@@ -91,7 +104,12 @@ export type TeamCommand =
 	  }
 	| { do: "delete"; conversation: ConversationId; seq: number; target: TeamTarget; thread?: number }
 	| { do: "react"; conversation: ConversationId; seq: number; emoji: string; on: boolean }
-	| { do: "mark_read"; conversation: ConversationId; seq: number };
+	| { do: "mark_read"; conversation: ConversationId; seq: number }
+	/** Brings one of this backend's agents, by its id here, into a personal
+	 * workspace: the host answers with its principal there. */
+	| { do: "register_agent"; agent: string; managers: readonly PrincipalId[] }
+	/** Puts an agent that is in the workspace into a channel. */
+	| { do: "seat_agent"; conversation: ConversationId; agent: PrincipalId; withManagers: boolean };
 
 /** The message the window shows, by what its author signed: the host's
  * number only says where to look. The device client takes it apart from
@@ -160,6 +178,8 @@ export interface TeamMissing {
 export interface TeamMessagePage {
 	/** Oldest first. */
 	messages: readonly TeamMessage[];
+	/** Quiet interim progress projected for an unanswered direct conversation. */
+	progress?: TeamConversationProgress;
 	/** More lie beyond this page, in the direction asked. */
 	more: boolean;
 	/** The number of the newest message of the page that could not be
@@ -181,6 +201,8 @@ export type TeamAnswer =
 			 * this time: a later list read does. */
 			unasked?: number;
 	  }
+	/** A page of the newest conversations; `next` while more may follow. */
+	| ({ answer: "recent" } & TeamRecentPage)
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
@@ -200,6 +222,7 @@ export type TeamReply =
 	| { reply: "done" }
 	| { reply: "conversation"; id: ConversationId }
 	| { reply: "posted"; seq: number; notDelivered: readonly TeamNotDelivered[] }
+	| { reply: "agent"; principal: PrincipalId }
 	| { reply: "unknown" };
 
 /** A host's refusal, as the notice the view says it with. */
@@ -208,23 +231,6 @@ export interface TeamRefused {
 }
 
 // --- reading what a host sends --------------------------------------------
-
-type Document = Record<string, unknown>;
-
-const record = (value: unknown): Document | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Document)
-		: undefined;
-const text = (value: unknown): value is string => typeof value === "string";
-const count = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const moment = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value);
-const texts = (value: unknown): readonly string[] | undefined =>
-	Array.isArray(value) && value.every(text) ? value : undefined;
-/** Each item `read` can read; an item it cannot is left out. */
-const each = <T>(value: unknown, read: (item: unknown) => T | undefined): T[] =>
-	Array.isArray(value) ? value.flatMap((item) => read(item) ?? []) : [];
 
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 
@@ -251,7 +257,7 @@ function readReaction(value: unknown): TeamReaction | undefined {
 	return doc && text(doc.emoji) && by ? { emoji: doc.emoji, by } : undefined;
 }
 
-function readAttachment(value: unknown): TeamAttachment | undefined {
+export function readAttachment(value: unknown): TeamAttachment | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.mediaType) || !count(doc.bytes))
 		return undefined;
@@ -292,6 +298,8 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const reactions = each(doc.reactions, readReaction);
 	const attachments = each(doc.attachments, readAttachment);
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
+	const ask = readAsk(doc.ask);
+	const answers = readAnswers(doc.answers);
 	return {
 		id: doc.id,
 		conversation: doc.conversation,
@@ -304,11 +312,17 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		clientId: text(doc.clientId) ? doc.clientId : "",
 		createdAtMs: doc.createdAtMs,
 		...(moment(doc.editedAtMs) ? { editedAtMs: doc.editedAtMs } : {}),
-		...(moment(doc.deletedAtMs) ? { deletedAtMs: doc.deletedAtMs } : {}),
+		// A window shows that it was deleted, not when: a time that can't be
+		// read must not bring it back.
+		...(typeof doc.deletedAtMs === "number"
+			? { deletedAtMs: moment(doc.deletedAtMs) ? doc.deletedAtMs : doc.createdAtMs }
+			: {}),
 		replies: count(doc.replies) ? doc.replies : 0,
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
 		...(notDelivered.length ? { notDelivered } : {}),
+		...(ask ? { ask } : {}),
+		...(answers ? { answers } : {}),
 	};
 }
 
@@ -320,7 +334,9 @@ function readNotificationPref(value: unknown): TeamNotificationPref | undefined 
 	const doc = record(value);
 	if (!doc) return undefined;
 	const level = text(doc.level) && LEVELS.has(doc.level) ? (doc.level as TeamNotificationPref["level"]) : "unknown";
-	return { level, ...(moment(doc.mutedUntilMs) ? { mutedUntilMs: doc.mutedUntilMs } : {}) };
+	// Held at the latest time and not left out: without an end, the mute is over.
+	const until = typeof doc.mutedUntilMs === "number" ? Math.min(doc.mutedUntilMs, LATEST_MS) : undefined;
+	return { level, ...(moment(until) ? { mutedUntilMs: until } : {}) };
 }
 
 function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "key"> | undefined {
@@ -412,6 +428,8 @@ function readReply(value: unknown): TeamReply | TeamRefused {
 			return count(doc.seq)
 				? { reply: "posted", seq: doc.seq, notDelivered: each(doc.notDelivered, readNotDelivered) }
 				: UNREADABLE;
+		case "agent":
+			return text(doc.principal) ? { reply: "agent", principal: doc.principal } : UNREADABLE;
 		case undefined:
 			return UNREADABLE;
 		default:
@@ -459,13 +477,55 @@ function readShownMessage(value: unknown): TeamMessage | undefined {
 	const shownAs = record(value)?.shownAs;
 	if (!message) return undefined;
 	if (shownAs === "removed")
-		return { ...message, body: "", mentions: [], reactions: [], attachments: [], shownAs };
+		return {
+			...message,
+			body: "",
+			mentions: [],
+			reactions: [],
+			attachments: [],
+			ask: undefined,
+			answers: undefined,
+			shownAs,
+		};
 	return shownAs === "signed" || shownAs === "agent" ? { ...message, shownAs } : undefined;
 }
 
 /** A device client's read (`{ read: { answer, with }, keyUse }`). */
 export function readShown(value: unknown): TeamAnswer | TeamRefused {
-	const doc = record(record(value)?.read);
+	return readAnswer(record(value)?.read, readShownMessage);
+}
+
+/** How a host's own message is shown where nobody signs: by whom it is
+ * from, as the host says (`TeamMessage.shownAs`). */
+export type TeamMark = (message: TeamMessage) => "local" | "agent";
+
+/** A host's own answer (`{ answer, with }`), as a personal workspace's host
+ * gives it: nothing in it is signed, so each message is shown as `mark`
+ * says. */
+export function readHostAnswer(value: unknown, mark: TeamMark): TeamAnswer | TeamRefused {
+	return readAnswer(value, (item) => readMarked(item, mark));
+}
+
+function readMarked(value: unknown, mark: TeamMark): TeamMessage | undefined {
+	const message = readMessage(value);
+	return message && { ...message, shownAs: mark(message) };
+}
+
+/** A host's refusal in its own form (`{ refused, why }`), as the view's. */
+export function readHostRefusal(value: unknown): TeamRefused {
+	return readRefusal(value) ?? UNREADABLE;
+}
+
+/** A host's own reply (`{ reply, ... }`), or its refusal. */
+export function readHostReply(value: unknown): TeamReply | TeamRefused {
+	return readReply(value);
+}
+
+function readAnswer(
+	value: unknown,
+	readOne: (item: unknown) => TeamMessage | undefined,
+): TeamAnswer | TeamRefused {
+	const doc = record(value);
 	const body = record(doc?.with);
 	switch (doc?.answer) {
 		case "conversations": {
@@ -481,19 +541,13 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
 		}
+		case "recent":
+			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
-			// A page is of one conversation, the place it was checked in.
 			const place = record(body.place)?.id;
 			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
-			return {
-				answer: "messages",
-				// A message that did not come checked is not shown.
-				messages: each(body.messages, readShownMessage),
-				more: body.more === true,
-				...(count(body.missing) ? { missing: body.missing } : {}),
-				...(checked ? { checked } : {}),
-			};
+			return readPersonalMessagePage(body, readOne, checked);
 		}
 		case "granted":
 			return { answer: "granted", actions: texts(doc?.with) ?? [] };
@@ -675,7 +729,8 @@ export function readTeamError(value: unknown): TeamRefused {
 	const doc = record(value);
 	if (!doc || !text(doc.code)) return UNREADABLE;
 	if (doc.code === "team_refused") return readRefusal(doc.refusal) ?? { refused: { reason: "refused" } };
-	if (doc.code === "team_unreachable") return { refused: { reason: "unavailable" } };
+	if (doc.code === "team_unreachable")
+		return { refused: { reason: "unavailable", ...(text(doc.profile) ? { profile: doc.profile } : {}) } };
 	if (doc.code === "team_not_confirmed" && text(doc.because))
 		return { refused: { reason: `presence.${doc.because}` } };
 	if (doc.code === "team_too_many_unsent" && count(doc.unsent))
@@ -704,15 +759,8 @@ export function readNews(value: unknown): TeamNews {
 				news: "watched",
 				watched: {
 					gap: doc.gap === true,
-					events: doc.events.map((item) => {
-						const event = readEvent(item);
-						// A message event's message came checked, or not at all.
-						if ("message" in event) {
-							const message = readShownMessage(item);
-							return message ? { ...event, message } : { event: "unknown" as const };
-						}
-						return event;
-					}),
+					// A message event's message came checked, or not at all.
+					events: readEvents(doc.events, readShownMessage),
 					...(missing.length ? { missing } : {}),
 					...(checked ? { checked } : {}),
 				},
@@ -724,6 +772,41 @@ export function readNews(value: unknown): TeamNews {
 		default:
 			return { news: "other" };
 	}
+}
+
+function readEvents(
+	events: readonly unknown[],
+	readOne: (item: unknown) => TeamMessage | undefined,
+): TeamEvent[] {
+	return events.map((item) => {
+		const event = readEvent(item);
+		if ("message" in event) {
+			const message = readOne(item);
+			return message ? { ...event, message } : { event: "unknown" as const };
+		}
+		return event;
+	});
+}
+
+/** A host's own watch page (`{ answer: "watched", with }`), where nobody
+ * signs: what it tells, with each message shown as `mark` says, and where
+ * to go on from. */
+export function readHostWatched(
+	value: unknown,
+	mark: TeamMark,
+): { watched: TeamWatched; cursor: string; more: boolean } | TeamRefused {
+	const doc = record(value);
+	const body = record(doc?.with);
+	if (doc?.answer !== "watched" || !body || !Array.isArray(body.events) || !text(body.cursor))
+		return UNREADABLE;
+	return {
+		watched: {
+			gap: body.gap === true,
+			events: readEvents(body.events, (item) => readMarked(item, mark)),
+		},
+		cursor: body.cursor,
+		more: body.more === true,
+	};
 }
 
 /** A change the person made that the host has not answered yet: the device
@@ -741,13 +824,20 @@ export interface TeamUnsentChange {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers. */
+	answers?: TeamAnswers;
+	/** The files a post carries. */
+	attachments?: readonly TeamAttachment[];
+	/** For a post that did not go out and stays kept until the person lets go
+	 * of it: why. */
+	notSent?: TeamNotice;
 }
 
 /** What the device keeps of a change until the host answers it: nothing of
  * one that is no message's. */
 export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 	if (command.do === "post") {
-		const { conversation, clientId: message, thread, body, mentions } = command;
+		const { conversation, clientId: message, thread, body, mentions, answers, attachments } = command;
 		return {
 			conversation,
 			change: "post",
@@ -755,6 +845,8 @@ export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 			...(thread === undefined ? {} : { thread }),
 			body,
 			...(mentions.length ? { mentions } : {}),
+			...(answers ? { answers } : {}),
+			...(attachments?.length ? { attachments } : {}),
 		};
 	}
 	if (command.do !== "edit" && command.do !== "delete") return undefined;
@@ -784,7 +876,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	/** The messages whose change the host refused, kept no longer, and why. */
+	/** The messages whose change the host refused, sent again no more, and why. */
 	refused: readonly { message: string; notice: TeamNotice }[];
 	/** Those still not sent: the first got no answer, and the rest wait. */
 	unsent: number;

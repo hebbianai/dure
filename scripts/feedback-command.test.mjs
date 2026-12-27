@@ -1047,7 +1047,7 @@ describe("dure feedback (real subprocess)", () => {
 		}
 		expect(FEEDBACK_HELP).toContain(`${FEEDBACK_BODY_LIMIT} characters`);
 		expect(FEEDBACK_HELP).toContain(`--contact to ${FEEDBACK_CONTACT_LIMIT}`);
-		expect(FEEDBACK_HELP).toContain("must follow a literal -- or arrive via stdin");
+		expect(FEEDBACK_HELP).toContain("Put options before the message or before --");
 		expect(FEEDBACK_HELP).toContain("$EDITOR");
 		expect(FEEDBACK_HELP).toMatch(/Exit codes:\n\s+0 .*\n(.*\n)*\s+1 .*\n(.*\n)*\s+2 /);
 		// The wire accepts "crash"; the CLI deliberately does not, and says so.
@@ -1200,13 +1200,13 @@ describe("dure feedback (real subprocess)", () => {
 		expect(JSON.parse(result.stderr)).toEqual({ error: expect.stringContaining("--kind") });
 	});
 
-	it("pins the semantics of a literal -- appearing after text has already begun: everything (before and after) becomes one body, dashes included", async () => {
+	it("keeps an option quoted inside a message after --", async () => {
 		const { requests, endpoint } = await startFixtureServer((response) => {
 			response.writeHead(201, { "content-type": "application/json" });
 			response.end(JSON.stringify({ id: "gh-995" }));
 		});
 		const home = tempHome();
-		const result = await runCli(["my", "text", "--", "with", "--kind", "inside"], {
+		const result = await runCli(["my", "text", "--", "with --kind inside"], {
 			env: { HOME: home, DURE_HOME: join(home, ".dure"), DURE_FEEDBACK_ENDPOINT: endpoint },
 		});
 		expect(result.code).toBe(0);
@@ -1303,11 +1303,11 @@ describe("classifyFeedbackArgs (options-before-text rule)", () => {
 		});
 	});
 
-	it("treats everything from the first literal -- onward as text, unconditionally", () => {
+	it("keeps unrelated dashes and options quoted inside one argument after --", () => {
 		expect(
-			classifyFeedbackArgs(["--", "the", "--app", "icon", "--help", "disappeared"]),
+			classifyFeedbackArgs(["--", "the", "--app", "icon --help disappeared"]),
 		).toEqual({ outcome: "ok" });
-		expect(classifyFeedbackArgs(["my", "text", "--", "with", "--kind", "inside"])).toEqual({
+		expect(classifyFeedbackArgs(["my", "text", "--", "with --kind inside"])).toEqual({
 			outcome: "ok",
 		});
 	});
@@ -1456,9 +1456,9 @@ describe("classifyFeedbackArgs — options are a closed set, not a position (rou
 		},
 		{
 			label: "literal -- after text has begun",
-			args: ["my", "text", "--", "with", "--kind", "inside"],
+			args: ["my", "text", "--", "with --kind inside"],
 			outcome: "ok",
-			text: ["my", "text", "with", "--kind", "inside"],
+			text: ["my", "text", "with --kind inside"],
 		},
 		{
 			label: "a second literal -- is itself just text",
@@ -1556,4 +1556,35 @@ describe("dure feedback (real subprocess) — round 3 regressions", () => {
 			body: "my text",
 		});
 	});
+});
+
+
+describe("feedback message option placement", () => {
+  it.each(["--json", "--kind", "--contact", "--yes", "-y", "--help", "-h"])(
+    "refuses trailing %s after -- without submitting a report", async (flag) => {
+      const { requests, endpoint } = await startFixtureServer((response) => {
+        response.writeHead(201, { "content-type": "application/json" });
+        response.end(JSON.stringify({ id: "unexpected" }));
+      });
+      const home = tempHome();
+      const result = await runCli(["--", "my report", flag], {
+        env: { HOME: home, DURE_HOME: join(home, ".dure"), DURE_FEEDBACK_ENDPOINT: endpoint },
+      });
+      expect(result.code).toBe(2);
+      expect(result.stderr).toBe(`${flag} came after the message; put options before the message or before --\n`);
+      expect(requests).toEqual([]);
+    });
+
+  it("keeps an option inside the quoted report with leading options", async () => {
+    const { requests, endpoint } = await startFixtureServer((response) => {
+      response.writeHead(201, { "content-type": "application/json" });
+      response.end(JSON.stringify({ id: "quoted-option" }));
+    });
+    const home = tempHome();
+    const result = await runCli(["--json", "-y", "use --json here"], {
+      env: { HOME: home, DURE_HOME: join(home, ".dure"), DURE_FEEDBACK_ENDPOINT: endpoint },
+    });
+    expect(result.code).toBe(0);
+    expect(requests[0].payload.body).toBe("use --json here");
+  });
 });

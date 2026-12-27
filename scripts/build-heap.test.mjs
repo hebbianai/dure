@@ -50,15 +50,16 @@ function run({ megabytes, limitMb, code = 0, release = false }) {
 }
 const needed = (summary) => Number(/needs (\d+) MB/.exec(summary)?.[1]);
 
-test("every build runs the typecheck and the frontend build through the measurement, above the macOS default", () => {
+test("every build runs the typecheck, and the frontend build through the measurement, above the macOS default", () => {
   const { scripts } = JSON.parse(fs.readFileSync("package.json", "utf8"));
-  expect(scripts.typecheck).toBe("node scripts/build-heap.mjs typecheck");
+  // The compiler is a native program: it has no V8 heap to limit or measure.
+  expect(scripts.typecheck).toBe("tsc --noEmit");
   expect(scripts["build:frontend:implementation"]).toBe("node scripts/build-heap.mjs frontend");
   for (const name of ["build:implementation", "build:linux", "build:windows"]) {
     expect(scripts[name], name).toContain("pnpm typecheck");
     expect(scripts[name], name).toContain("pnpm build:frontend");
   }
-  expect(BUILDS.typecheck).toMatchObject({ tool: "node_modules/typescript/bin/tsc", arguments: ["--noEmit"] });
+  expect(Object.keys(BUILDS)).toEqual(["frontend"]);
   expect(BUILDS.frontend).toMatchObject({ tool: "node_modules/vite/bin/vite.js", arguments: ["build"] });
   expect(BUILD_HEAP_MB).toBeGreaterThan(HOSTED_MACOS_DEFAULT_HEAP_MB);
 });

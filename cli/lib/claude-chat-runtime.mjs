@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  BUNDLE_FAULT_REPAIRS,
   resolveBundledClaudeStructuredRuntime,
   resolveBundledClaudeStructuredRuntimePayload,
 } from "./claude-structured-runtime.mjs";
@@ -54,7 +55,7 @@ export async function inspectClaudeChatRuntime({ cliScriptPath, environment = pr
   try {
     payload = resolveBundledClaudeStructuredRuntimePayload({ cliScriptPath });
   } catch (error) {
-    return { state: "unavailable", reason: reasonOf(error) };
+    return { state: "unavailable", reason: reasonOf(error), ...(error?.fault ? { fault: error.fault } : {}) };
   }
   if (payload === null) return { state: "unavailable", reason: "payload_absent" };
   const versions = {
@@ -151,22 +152,36 @@ function notProvisionedGuidance({ reason, room }) {
 const GUIDANCE = Object.freeze({
   current: () => "Claude chats can start on this host.",
   not_provisioned: notProvisionedGuidance,
-  unavailable: ({ reason }) => `Claude chats cannot start on this host (${reason}).`,
+  unavailable: ({ reason, fault }) => {
+    const repair = BUNDLE_FAULT_REPAIRS[fault];
+    return repair
+      ? `Claude chats cannot start on this host: ${repair.problem} (${reason}). ` +
+          `Run ${repair.command} to ${repair.remedy}.`
+      : `Claude chats cannot start on this host (${reason}).`;
+  },
 });
+
+/** The command that makes the runtime ready, when there is one. */
+function fixCommandOf(runtime, ok) {
+  const repair = BUNDLE_FAULT_REPAIRS[runtime.fault];
+  if (repair) return repair.command;
+  return runtime.state === "not_provisioned" && !ok && runtime.room.enough
+    ? "dure backend prepare"
+    : undefined;
+}
 
 /** `dure doctor`'s entry for the runtime, in its dependency shape. A runtime
  * that the first Claude chat can still download is nothing to fix. */
 export function claudeChatRuntimeDependency(runtime) {
   const ok =
     runtime.state === "current" || (runtime.state === "not_provisioned" && downloadsItself(runtime));
+  const fixCommand = fixCommandOf(runtime, ok);
   return {
     id: "claude-chat-runtime",
     label: "Claude chat runtime",
     ok,
     state: runtime.state,
-    ...(runtime.state === "not_provisioned" && !ok && runtime.room.enough
-      ? { fixCommand: "dure backend prepare" }
-      : {}),
+    ...(fixCommand ? { fixCommand } : {}),
     guidance: GUIDANCE[runtime.state](runtime),
     details: runtime,
   };

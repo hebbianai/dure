@@ -31,10 +31,13 @@ pub fn home(prefix: &str) -> TempDir {
 }
 
 /// The command that serves `root`, for a test to adjust before [`start`].
+/// Its `HOME` is `root` too: the backend checks the Claude login there
+/// (#3202), and a test never reads the login of the person running it.
 pub fn serve_command(root: &Path) -> Command {
     let hmux = root.join("hmux");
     let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
     command
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")

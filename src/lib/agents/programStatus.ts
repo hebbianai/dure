@@ -1,3 +1,4 @@
+import { isUnsafeDisplayCharacter } from "@/lib/ui/visibleText";
 import type {
 	HmuxAgentRuntimeState,
 	HmuxProgramStatus,
@@ -83,6 +84,45 @@ export function waitingProgramStatusNotice(
 	if (observed === false || runtime?.lifecycle !== "running") return undefined;
 	const notice = programStatusNotice(runtime.programStatus);
 	return notice?.kind === "error" ? undefined : notice;
+}
+
+/** What a running program reports it is doing, for a surface away from its
+ * terminal that names it as the program's: its own words, without
+ * formatting characters. Nothing once it reports anything but work, nor,
+ * as for a wait, from a snapshot no live stream supports. */
+export function workingProgramMessage(
+	runtime: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> | undefined,
+	observed: boolean | undefined,
+): string | undefined {
+	if (
+		observed === false ||
+		runtime?.lifecycle !== "running" ||
+		runtime.programStatus?.state !== "working"
+	)
+		return undefined;
+	return programReport(runtime.programStatus.message);
+}
+
+/** One line for Work and its phone catalog. Bound it like a notice (280
+ * Unicode code points), before either screen fits it to the space left. */
+export function programReport(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const line: string[] = [];
+	for (const character of value) {
+		if (/\p{White_Space}/u.test(character)) {
+			if (line.length && line[line.length - 1] !== " ") line.push(" ");
+			continue;
+		}
+		if (character === "\ufe0e" || character === "\ufe0f") {
+			if (!line.length || line[line.length - 1] === " ") continue;
+		} else if (isUnsafeDisplayCharacter(character) || /[\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(character)) {
+			continue;
+		}
+		// Only another visible character makes this a cut, not trailing space.
+		if (line.length >= 280) return `${line.slice(0, 279).join("").trimEnd()}…`;
+		line.push(character);
+	}
+	return line.join("").trimEnd() || undefined;
 }
 
 /** Whether a program's message reads as words for its person rather than a

@@ -21,6 +21,8 @@ use agent_orchestration::contract::{DispatchContextReceipt, InboxBacklog};
 use agent_orchestration::domain::SenderSelector;
 use dure_provider_profile::transcript::inbox_wake::{DigestReads, InboxWake};
 
+use crate::utc_minute;
+
 /// A backlog of five or more gets one digest instead of a wake naming one
 /// message. Five is the count at which the Host raises "Unsent text is
 /// holding N messages" for a person (`HELD_PROMPTS_DUE_COUNT`), so a backlog
@@ -84,13 +86,6 @@ fn sender(sender: &SenderSelector) -> String {
         SenderSelector::Label(label) => serde_json::to_string(label).unwrap_or_default(),
         SenderSelector::Unknown => "unknown sender".to_owned(),
     }
-}
-
-fn utc_minute(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
-        || "an unknown time".to_owned(),
-        |time| time.format("%Y-%m-%d %H:%M UTC").to_string(),
-    )
 }
 
 #[cfg(test)]

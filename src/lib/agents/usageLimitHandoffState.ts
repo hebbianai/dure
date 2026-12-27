@@ -1,12 +1,8 @@
-export interface UsageLimitHandoffOutcome {
-	readonly fromName?: string;
-	readonly toName: string;
-	readonly resume?: "accepted" | "not_sent" | "uncertain";
-}
-
 type HandoffResult =
 	| { readonly kind: "pending" }
-	| { readonly kind: "completed"; readonly outcome: UsageLimitHandoffOutcome }
+	/** `continues`: the switch's receipt says the new account goes on with the
+	 * stopped turn. A backend that doesn't do so yet says nothing. */
+	| { readonly kind: "completed"; readonly continues: boolean }
 	| { readonly kind: "failed"; readonly error: string };
 
 interface HandoffAttempt {

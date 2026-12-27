@@ -89,8 +89,11 @@ function ConversationRow({
 	onSelect(): void;
 }) {
 	const { snapshot } = useTeamChannels();
+	const { organization } = useChannelsSelection();
 	const { conversation, unread, mentions } = listed;
 	const partner = dmPartner(snapshot, conversation);
+	// In the person's own workspace a conversation of two is with an agent.
+	const unnamed = organization?.personal ? "agent" : "someone";
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	return (
 		<button
@@ -106,12 +109,12 @@ function ConversationRow({
 			onClick={onSelect}
 		>
 			{conversation.kind === "dm" ? (
-				<TeamAvatar principal={partner} size={16} />
+				<TeamAvatar principal={partner} unnamed={unnamed} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<span className="min-w-0 flex-1 truncate">
-				<TeamName name={conversationTitle(snapshot, conversation)} />
+				<TeamName name={conversationTitle(snapshot, conversation)} unnamed={unnamed} />
 				{unread > 0 && <span className="sr-only">, {t("team.sidebar.unread")}</span>}
 			</span>
 			{mentions > 0 && (
@@ -172,7 +175,11 @@ function StartDirectMessage({
 						<TeamAvatar principal={principal} size={16} />
 						<span className="min-w-0 flex-1 truncate">{principal.name}</span>
 						<span className="shrink-0 text-meta text-muted-foreground">
-							{teamPrincipalLine(snapshot, principal)}
+							{teamPrincipalLine(
+								snapshot,
+								principal,
+								snapshot.organizations.find((each) => each.id === organization),
+							)}
 						</span>
 					</DropdownMenuItem>
 				))}
@@ -380,29 +387,33 @@ export function TeamChannelsPane({
 							)}
 							{rows(channels)}
 						</ConversationSection>
-						<ConversationSection
-							label={t("team.sidebar.directMessages")}
-							action={
-								may.openDirectMessage && (
-									<StartDirectMessage
-										organization={organization.id}
-										onRefused={(notice) => setDmNotice(organization.id, notice)}
-										onOpened={(conversation, here) => {
-											if (!here) return;
-											setDmNotice(organization.id, undefined);
-											select(conversation);
-										}}
-									/>
-								)
-							}
-						>
-							{dmNotice && (
-								<div className="px-2 pb-1">
-									<TeamInlineNotice notice={dmNotice} />
-								</div>
-							)}
-							{rows(dms)}
-						</ConversationSection>
+						{/* In the personal workspace, while it has none: nothing goes
+						    there yet (#2651). */}
+						{!(organization.personal && dms.length === 0 && !dmNotice) && (
+							<ConversationSection
+								label={t("team.sidebar.directMessages")}
+								action={
+									may.openDirectMessage && (
+										<StartDirectMessage
+											organization={organization.id}
+											onRefused={(notice) => setDmNotice(organization.id, notice)}
+											onOpened={(conversation, here) => {
+												if (!here) return;
+												setDmNotice(organization.id, undefined);
+												select(conversation);
+											}}
+										/>
+									)
+								}
+							>
+								{dmNotice && (
+									<div className="px-2 pb-1">
+										<TeamInlineNotice notice={dmNotice} />
+									</div>
+								)}
+								{rows(dms)}
+							</ConversationSection>
+						)}
 					</div>
 				)}
 			</SidebarScrollArea>

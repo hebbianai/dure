@@ -1,4 +1,5 @@
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { hostProgramAtRest } from "@/lib/agents/hostPromptAdmission";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
@@ -9,9 +10,8 @@ import {
 } from "../../../cli/lib/agent-transcript.mjs";
 
 export interface NativeConversationViewAvailabilityV1 {
-	/** This pane can offer the observer Conversation at all: a local
-	 * Claude, Codex or Pi terminal, judged from what is known at mount rather
-	 * than from the runtime binding a freshly launched Agent records later. */
+	/** Offer Conversation for local terminals the transcript reader supports,
+	 * even before a fresh launch records its conversation identity. */
 	offered: boolean;
 	/** The Conversation can be shown now: a live managed terminal whose
 	 * recorded conversation belongs to the running generation. */
@@ -98,7 +98,9 @@ export function nativeConversationRecord(
 			source: live.source,
 			runtime: live.runtime,
 			terminalEpoch: live.runtime.terminalEpoch,
-			working: state === "working",
+			working:
+				state === "working" &&
+				!hostProgramAtRest(live.runtime.programStatus?.state),
 		};
 	}
 	if (!offered || state !== "exited") return undefined;

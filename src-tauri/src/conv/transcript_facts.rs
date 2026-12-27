@@ -11,11 +11,11 @@ use super::{
     claude_branch, claude_metadata, claude_session_settings, claude_turn, codex_branch,
     codex_interaction_kind, codex_is_subagent, codex_session_meta, codex_session_settings,
     codex_subagent_reference, codex_turn, recent_turns_from_bounded_windows, record,
-    remote_prefix_with_size, remote_record,
-    remote_suffix_with_size, Candidate, CodexSubagentReference, ConversationInteractionKind,
-    ConversationTurnPreview, RemoteLocations, RemoteRecord, MAX_REMOTE_PREFIX_BYTES,
-    MAX_REMOTE_SUFFIX_BYTES, MAX_SESSION_BYTES,
+    remote_prefix_with_size, remote_record, remote_suffix_with_size, Candidate,
+    CodexSubagentReference, ConversationInteractionKind, ConversationTurnPreview, RemoteLocations,
+    RemoteRecord, MAX_REMOTE_PREFIX_BYTES, MAX_REMOTE_SUFFIX_BYTES, MAX_SESSION_BYTES,
 };
+use crate::ssh::files::Files;
 use crate::{
     conv::{
         claude_session_title::named_title,
@@ -28,7 +28,6 @@ use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, bounded_windows, TranscriptWindows,
 };
 use serde_json::Value;
-use ssh2::Sftp;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -130,6 +129,10 @@ impl TranscriptOutcome {
 }
 
 impl TranscriptFacts {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
     /// The conversation's record on this computer.
     pub(super) fn local_candidate(&self, mtime: u64) -> Option<Candidate> {
         record(
@@ -248,7 +251,7 @@ pub(super) fn local_codex(cache: &TranscriptCache, path: &Path) -> Option<Transc
 /// be read.
 pub(super) fn remote(
     cache: &TranscriptCache,
-    sftp: &Sftp,
+    sftp: &Files,
     host_id: &str,
     path: &Path,
     (size, mtime): (u64, u64),

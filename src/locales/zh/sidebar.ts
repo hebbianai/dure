@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "（空）",
 	"sidebar.fileTree.loadFailedRetry": "加载失败 — 重试",
 	"sidebar.fileTree.noFiles": "没有文件",
-	"sidebar.fileTree.revealInFinder": "在 Finder 中显示",
 	"sidebar.fileTree.search": "搜索文件",
 	"sidebar.fileTree.searchResults": "文件搜索结果",
 	"sidebar.files.allFiles": "所有文件",
@@ -46,5 +45,9 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "{count} 个更新需要处理",
 	"sidebar.rail.hideSidebar": "隐藏侧边栏",
 	"sidebar.rail.showSidebar": "显示侧边栏",
+	"sidebar.rail.more": "更多",
+	"sidebar.rail.moreEmpty": "所有视图均已显示。右键点击图标即可隐藏。",
+	"sidebar.rail.hide": "隐藏",
+	"sidebar.rail.hideWhenNothingWaits": "没有等待事项时隐藏",
 	"sidebar.recentFiles.title": "最近文件",
 };

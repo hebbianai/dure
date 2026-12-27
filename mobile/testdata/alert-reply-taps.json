@@ -1,0 +1,4 @@
+{
+  "invalid": { "conversation": "cnv-1" },
+  "unconfirmed": { "conversation": "cnv-1", "unsent": { "text": "{words}", "clientId": "alert-1-9" } }
+}

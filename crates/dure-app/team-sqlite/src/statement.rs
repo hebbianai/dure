@@ -102,8 +102,29 @@ macro_rules! message_where {
         concat!(
             "SELECT id, conversation, seq, thread_root, author, on_behalf_of, body, mentions,
                     client_id, created_at_ms, edited_at_ms, deleted_at_ms, replies,
-                    not_delivered, reactions, device, sent_at_ms, signed
+                    not_delivered, reactions, device, sent_at_ms, signed, ask, answers
              FROM message WHERE ",
+            $condition
+        )
+    };
+}
+
+macro_rules! upload_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT id, conversation, uploader, member, client_id, name, media_type, bytes, sha256,
+                    created_at_ms, attached_to
+             FROM upload WHERE ",
+            $condition
+        )
+    };
+}
+
+macro_rules! decision_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT number, project, question, answer, asked_by, decided_at_ms, conversation, seq
+             FROM decision WHERE ",
             $condition
         )
     };
@@ -213,6 +234,14 @@ statements! {
            AND +channel.name_looks = looks_like(?6)
          ORDER BY given.object_id LIMIT ?7";
     DM_BETWEEN = "SELECT id FROM conversation WHERE party = ?1 AND other_party = ?2";
+    /// The direct conversations someone is a party to, newest message first:
+    /// it walks the newest-first index and keeps theirs.
+    DIRECT_NEWEST =
+        "SELECT id, kind, visibility, name, party, other_party, last_seq, purged_through, last_at_ms
+         FROM conversation
+         WHERE kind = 'dm' AND (last_at_ms, id) < (?2, ?3) AND (party = ?1 OR other_party = ?1)
+         ORDER BY last_at_ms DESC, id DESC
+         LIMIT ?4";
     PUT_CONVERSATION =
         "INSERT INTO conversation (id, organization_id, kind, visibility, name, name_looks,
                                    party, other_party, last_seq, purged_through)
@@ -234,6 +263,9 @@ statements! {
     MESSAGE = message_where!("conversation = ?1 AND seq = ?2");
     MESSAGE_BY_ID = message_where!("id = ?1");
     MESSAGE_BY_CLIENT = message_where!("author = ?1 AND client_id = ?2");
+    LAST_MESSAGE_BY = message_where!(
+        "conversation = ?1 AND author = ?2 ORDER BY seq DESC LIMIT 1"
+    );
     /// The messages under one root, or with none, the top-level ones.
     MESSAGES_AFTER = message_where!(
         "conversation = ?1 AND thread_root IS ?2 AND seq > ?3 ORDER BY seq LIMIT ?4"
@@ -249,21 +281,151 @@ statements! {
     ADD_MESSAGE =
         "INSERT INTO message (id, conversation, seq, thread_root, author, on_behalf_of, body,
                               mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms,
-                              replies, not_delivered, reactions, device, sent_at_ms, signed)
+                              replies, not_delivered, reactions, device, sent_at_ms, signed,
+                              ask, answers)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18)";
+                 ?18, ?19, ?20)";
     /// Only the message after the newest one becomes the newest.
-    MOVE_LAST_SEQ = "UPDATE conversation SET last_seq = ?2 WHERE id = ?1 AND last_seq = ?2 - 1";
+    MOVE_LAST_SEQ =
+        "UPDATE conversation SET last_seq = ?2, last_at_ms = ?3 WHERE id = ?1 AND last_seq = ?2 - 1";
     COUNT_REPLY = "UPDATE message SET replies = replies + 1 WHERE conversation = ?1 AND seq = ?2";
     EDIT_MESSAGE =
         "UPDATE message SET body = ?3, edited_at_ms = ?4, signed = ?5
          WHERE conversation = ?1 AND seq = ?2";
     DELETE_MESSAGE =
         "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
-                            sent_at_ms = NULL,
+                            sent_at_ms = NULL, ask = NULL, answers = NULL, secret_used_at_ms = NULL, secret_offer = NULL, secret_wait = NULL,
                             signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
+    /// Only the approval on this exact card, and only once. A removed
+    /// message or a failed update cannot authorize delivery.
+    USE_SECRET =
+        "UPDATE message SET secret_used_at_ms = ?2,
+            secret_wait = json_set(secret_wait, '$.end', 'used', '$.endedAtMs', ?2)
+         WHERE id = ?1 AND secret_used_at_ms IS NULL AND deleted_at_ms IS NULL
+         AND json_extract(secret_wait, '$.end') IS NULL
+         AND json_extract(ask, '$.response.kind') = 'secret'
+         AND json_extract(ask, '$.state') = 'answered'";
+    WAITING_SECRETS =
+        "SELECT id, json_extract(secret_wait, '$.deadlineMs') FROM message
+         WHERE secret_wait IS NOT NULL AND json_extract(secret_wait, '$.end') IS NULL";
+    SECRET_WAIT =
+        "SELECT secret_wait, json_extract(ask, '$.settledAtMs') FROM message
+         WHERE conversation = ?1 AND seq = ?2 AND secret_wait IS NOT NULL";
+    END_WAIT =
+        "UPDATE message SET secret_wait = json_set(secret_wait, '$.end', ?2, '$.endedAtMs', ?3, '$.told', ?4)
+         WHERE id = ?1 AND secret_wait IS NOT NULL AND json_extract(secret_wait, '$.end') IS NULL";
+    UNTOLD =
+        "SELECT m.conversation, m.seq, coalesce(n.name, a.agent)
+         FROM message m JOIN conversation c ON c.id = m.conversation
+         JOIN agent a ON a.principal = CASE WHEN m.secret_offer IS NULL THEN m.author
+             WHEN m.author = c.party THEN c.other_party ELSE c.party END
+         LEFT JOIN home_agent_name n ON n.agent = a.agent
+         WHERE json_extract(m.secret_wait, '$.told') = 0
+         ORDER BY m.conversation, m.seq LIMIT ?1";
+    SEEN_END =
+        "UPDATE message SET secret_wait = json_set(secret_wait, '$.told', 1)
+         WHERE conversation = ?1 AND seq = ?2 AND json_extract(secret_wait, '$.told') = 0";
+    AGE_ENDS =
+        "UPDATE message SET secret_wait = json_set(secret_wait, '$.told', 1)
+         WHERE json_extract(secret_wait, '$.told') = 0 AND json_extract(secret_wait, '$.endedAtMs') < ?1";
+    /// Keep the latest use readable by the first step-18 reader. Only
+    /// timed offers also append to the bounded list, oldest first.
+    RELEASE_OFFER =
+        "UPDATE message SET secret_offer = json_set(
+            CASE WHEN secret_wait IS NULL THEN secret_offer ELSE
+              json_set(secret_offer,
+                '$.earlier', coalesce(json_extract(secret_offer, '$.earlier'), 0)
+                    + (coalesce(json_array_length(secret_offer, '$.uses'), 0) >= ?4),
+                '$.uses', json_insert(
+                    CASE WHEN json_array_length(secret_offer, '$.uses') >= ?4
+                         THEN json_remove(json_extract(secret_offer, '$.uses'), '$[0]')
+                         ELSE coalesce(json_extract(secret_offer, '$.uses'), '[]') END,
+                    '$[#]', json_object('atMs', ?2, 'command', ?3)))
+            END, '$.command', ?3, '$.usedAtMs', ?2)
+         WHERE id = ?1 AND deleted_at_ms IS NULL AND secret_offer IS NOT NULL
+         AND json_extract(secret_wait, '$.end') IS NULL
+         AND (secret_wait IS NOT NULL OR json_extract(secret_offer, '$.usedAtMs') IS NULL)";
+    SECRET_OFFER =
+        "SELECT secret_offer, secret_wait FROM message WHERE id = ?1 AND deleted_at_ms IS NULL
+         AND secret_offer IS NOT NULL";
+    USED_SECRETS =
+        "SELECT seq, json_extract(ask, '$.settledAtMs'), secret_used_at_ms FROM message
+         WHERE conversation = ?1 AND seq BETWEEN ?3 AND ?4 AND secret_used_at_ms IS NOT NULL
+         ORDER BY seq DESC LIMIT ?2";
+    SET_ASK = "UPDATE message SET ask = ?3 WHERE conversation = ?1 AND seq = ?2";
+    /// The questions that wait, oldest first.
+    OPEN_ASKS = "SELECT seq FROM open_ask WHERE conversation = ?1 ORDER BY seq LIMIT ?2";
+    /// One question waits, asked by the message's author.
+    OPEN_ASK =
+        "INSERT INTO open_ask (conversation, seq, author, by_ms)
+         SELECT conversation, seq, author, ?3 FROM message WHERE conversation = ?1 AND seq = ?2
+         ON CONFLICT (conversation, seq) DO UPDATE SET by_ms = excluded.by_ms";
+    /// One no longer does.
+    CLOSE_ASK = "DELETE FROM open_ask WHERE conversation = ?1 AND seq = ?2";
+    /// The questions that wait whose time came by then, soonest first. It
+    /// reads all of `open_ask`, which holds only the questions still open.
+    DUE_ASKS = "SELECT conversation, seq FROM open_ask WHERE by_ms <= ?1 ORDER BY by_ms LIMIT ?2";
+    /// When the next question that waits after then has its time, read as
+    /// [`DUE_ASKS`] is.
+    NEXT_DUE = "SELECT min(by_ms) AS by_ms FROM open_ask WHERE by_ms > ?1";
     SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";
+
+    /// A file received for a conversation, by its id there, or by the
+    /// request its uploader sent it with.
+    UPLOAD = upload_where!("conversation = ?1 AND id = ?2");
+    UPLOAD_BY_CLIENT = upload_where!("uploader = ?1 AND client_id = ?2");
+    ADD_UPLOAD =
+        "INSERT INTO upload (id, conversation, uploader, member, client_id, name, media_type,
+                             bytes, sha256, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+    /// Only a file that no message carries yet is attached to one.
+    ATTACH_UPLOAD =
+        "UPDATE upload SET attached_to = ?3, position = ?4
+         WHERE conversation = ?1 AND id = ?2 AND attached_to IS NULL";
+    /// The files a message carries, in its order.
+    FILES_OF_MESSAGE =
+        "SELECT id, name, media_type, bytes, sha256 FROM upload
+         WHERE conversation = ?1 AND attached_to = ?2 ORDER BY position";
+    /// Takes the files a message carries with it, and says which they were.
+    DROP_FILES_OF_MESSAGE =
+        "DELETE FROM upload WHERE conversation = ?1 AND attached_to = ?2 RETURNING id";
+    /// Only a file that no message carries goes for having waited.
+    DROP_UPLOAD = "DELETE FROM upload WHERE conversation = ?1 AND id = ?2 AND attached_to IS NULL";
+
+    /// What the person decided for a project, oldest first; one by its
+    /// number, or by the question it came from.
+    DECISIONS = decision_where!("project = ?1 ORDER BY number LIMIT ?2");
+    DECISION = decision_where!("number = ?1");
+    DECISION_FROM = decision_where!("conversation = ?1 AND seq = ?2");
+    /// The highest number a decision was given, also one taken away since.
+    LAST_DECISION = "SELECT decided FROM organization WHERE one = 1";
+    DECIDED = "UPDATE organization SET decided = max(decided, ?1) WHERE one = 1";
+    ADD_DECISION =
+        "INSERT INTO decision (number, project, question, answer, asked_by, decided_at_ms,
+                               conversation, seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+    DROP_DECISION = "DELETE FROM decision WHERE number = ?1";
+    /// The files of a conversation that no message carries and that came
+    /// before a time, oldest first.
+    STALE_UPLOADS =
+        "SELECT id FROM upload
+         WHERE conversation = ?1 AND attached_to IS NULL AND created_at_ms < ?2
+         ORDER BY created_at_ms LIMIT ?3";
+    /// The next conversation after one that holds a file no message
+    /// carries: one step for each such conversation, whatever else is kept.
+    UNATTACHED_AFTER =
+        "SELECT conversation FROM upload INDEXED BY upload_unattached
+         WHERE attached_to IS NULL AND conversation > ?1 ORDER BY conversation LIMIT 1";
+    /// What a member keeps, in kibibytes counted file by file. A file whose
+    /// bytes made room for newer ones counts no more.
+    STORED_KIBIBYTES =
+        "SELECT COALESCE(SUM((bytes + 1023) / 1024), 0) FROM upload
+         WHERE member = ?1 AND made_room_at_ms IS NULL";
+    /// Drops what someone forgotten received that no message carries.
+    FORGET_UPLOADS = "DELETE FROM upload WHERE member = ?1 AND attached_to IS NULL RETURNING id";
+    /// Whether a file's row is kept. Its bytes are kept only with it.
+    UPLOAD_KEPT = "SELECT 1 FROM upload WHERE id = ?1";
 
     MENTIONS_AFTER =
         "SELECT COUNT(*) FROM (

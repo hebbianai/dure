@@ -15,6 +15,7 @@ import {
 	AGENT_RUNTIME_REPAIR_STEPS,
 	type AgentRuntimeRepairPresentationV1,
 } from "@/lib/agents/agentRuntimeRepair";
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
@@ -25,6 +26,8 @@ import {
 	nonNegativeInteger,
 	asRecord as record,
 } from "@/lib/payloadGuards";
+import type { Provider } from "@/types";
+import { preparationCheck } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 
 import { t } from "@/lib/i18n";
 
@@ -35,15 +38,14 @@ const ID_LIMIT = 512;
 interface StructuredAgentPaneRecoveryV1 {
 	/** The account the handoff policy chose from fresh usage, by name. */
 	readonly switchAccountTarget: string | null;
-	/** A local provider sign-in in the pane's dock (not for remote panes). */
-	readonly signIn: boolean;
-	/** The failure was already answered by an account handoff. */
-	readonly handedOff: {
-		readonly fromName?: string;
-		readonly toName: string;
-		/** The failed message can be sent again with one click. */
-		readonly resend: boolean;
-	} | null;
+	/** The button that signs the Agent's login in again, in words that name it
+	 * and its computer when that is another one; null when the pane can't. */
+	readonly signIn: string | null;
+	/** The login's folder on its remote backend, when it signs in there in the
+	 * dialog of the surface that asks; null when the pane runs the sign-in. */
+	readonly signInDirectory: string | null;
+	/** The failure was already answered by a move to another account. */
+	readonly answered: boolean;
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
@@ -53,6 +55,21 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** Every account move recovery made for the conversation, on the failed
 	 * item it answered, oldest first. */
 	readonly moves: readonly StructuredAgentPaneMoveV1[];
+	/** Another provider the failed turn can go on with, as the same agent,
+	 * once no account of its own has room (#2857); `moving` while the
+	 * person's press is out. */
+	readonly goOnWith: {
+		readonly provider: Provider;
+		readonly moving: boolean;
+	} | null;
+	/** Why the person's press didn't move the agent, in words, and where to.
+	 * Not `failed` while the move may still go ahead: under way, or not learnt
+	 * in time (#2662). */
+	readonly moveFailure: {
+		readonly provider: Provider;
+		readonly reason: string;
+		readonly failed: boolean;
+	} | null;
 }
 
 /** Why recovery keeps a conversation on its own account, and that
@@ -123,6 +140,15 @@ export interface StructuredAgentPanePresentationV1 {
 	readonly accountMovesLocked: boolean;
 	readonly accountBusy: boolean;
 	readonly accountFailure: string | null;
+	/** The account a switch the backend already admitted waits to start
+	 * on, while `accountFailure` says it is under way (#2662). */
+	readonly waitingAccountId?: string | null;
+	/** Whether choosing the account the agent still runs on keeps it and
+	 * ends that switch, or its backend needs an update for that (#3836). */
+	readonly waitingKeepsCurrent?: boolean;
+	/** The account a switch that `accountFailure` says failed was moving
+	 * to; null for the provider's own login (#2662). */
+	readonly failedAccountId?: string | null;
 	readonly runtimeSwitchLocked: boolean;
 	/** A View switch the pane runs is in flight. */
 	readonly runtimeSwitchBusy: boolean;
@@ -146,8 +172,11 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "new_conversation" }
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
-	| { readonly kind: "resend_last_message" }
+	| { readonly kind: "recovery_move_provider" }
 	| { readonly kind: "sign_in" }
+	/** The Agent's login was signed in again on its backend, in the dialog of
+	 * the surface that says so. */
+	| { readonly kind: "signed_in" }
 	| { readonly kind: "resume_runtime_repair" };
 
 /** What a command reports back instead of throwing: a refused View switch
@@ -214,13 +243,18 @@ function parseRecovery(
 		!hasOnlyKeys(candidate, [
 			"switchAccountTarget",
 			"signIn",
-			"handedOff",
+			"signInDirectory",
+			"answered",
 			"continuesAtMs",
 			"held",
 			"moves",
+			"goOnWith",
+			"moveFailure",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
-		typeof candidate.signIn !== "boolean" ||
+		!nullableText(candidate.signIn) ||
+		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
+		typeof candidate.answered !== "boolean" ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -229,35 +263,62 @@ function parseRecovery(
 		return undefined;
 	const held = parseHeld(candidate.held);
 	const moves = parseMoves(candidate.moves);
-	if (held === undefined || !moves) return undefined;
-	let handedOff: StructuredAgentPaneRecoveryV1["handedOff"] = null;
-	if (candidate.handedOff !== null) {
-		const handoff = record(candidate.handedOff);
-		if (
-			!handoff ||
-			!hasOnlyKeys(handoff, ["fromName", "toName", "resend"]) ||
-			(handoff.fromName !== undefined &&
-				!boundedText(handoff.fromName, ID_LIMIT)) ||
-			!boundedText(handoff.toName, ID_LIMIT) ||
-			typeof handoff.resend !== "boolean"
-		)
-			return undefined;
-		handedOff = {
-			...(handoff.fromName !== undefined
-				? { fromName: handoff.fromName as string }
-				: {}),
-			toName: handoff.toName,
-			resend: handoff.resend,
-		};
-	}
+	const goOnWith = parseGoOnWith(candidate.goOnWith);
+	const moveFailure = parseMoveFailure(candidate.moveFailure);
+	if (
+		held === undefined ||
+		!moves ||
+		goOnWith === undefined ||
+		moveFailure === undefined
+	)
+		return undefined;
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
-		signIn: candidate.signIn,
-		handedOff,
+		signIn: candidate.signIn as string | null,
+		signInDirectory: candidate.signInDirectory as string | null,
+		answered: candidate.answered,
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,
+		goOnWith,
+		moveFailure,
 	};
+}
+
+function provider(value: unknown): value is Provider {
+	return PROVIDER_IDS.some((id) => id === value);
+}
+
+function parseGoOnWith(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["goOnWith"] | undefined {
+	if (value === null) return null;
+	const move = record(value);
+	return move &&
+		hasOnlyKeys(move, ["provider", "moving"]) &&
+		provider(move.provider) &&
+		typeof move.moving === "boolean"
+		? { provider: move.provider, moving: move.moving }
+		: undefined;
+}
+
+function parseMoveFailure(
+	value: unknown,
+): StructuredAgentPaneRecoveryV1["moveFailure"] | undefined {
+	if (value === null) return null;
+	const failure = record(value);
+	return failure &&
+		hasOnlyKeys(failure, ["provider", "reason", "failed"]) &&
+		provider(failure.provider) &&
+		boundedText(failure.reason) &&
+		failure.reason.length > 0 &&
+		typeof failure.failed === "boolean"
+		? {
+				provider: failure.provider,
+				reason: failure.reason,
+				failed: failure.failed,
+			}
+		: undefined;
 }
 
 function parseMoveSide(
@@ -336,6 +397,9 @@ function parseRuntimeRepair(
 		!hasOnlyKeys(candidate, [
 			"change",
 			"cause",
+			"check",
+			"account",
+			"previousAccount",
 			"steps",
 			"resuming",
 			"resumeFailed",
@@ -350,6 +414,10 @@ function parseRuntimeRepair(
 			candidate.cause === null ||
 			oneOf(AGENT_RUNTIME_REPAIR_CAUSES, candidate.cause)
 		) ||
+		// Only a check the app words, which has no other text to mirror.
+		!(candidate.check === null || preparationCheck(candidate.check)) ||
+		!nullableText(candidate.account) ||
+		!nullableText(candidate.previousAccount) ||
 		!Array.isArray(candidate.steps) ||
 		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
@@ -362,6 +430,9 @@ function parseRuntimeRepair(
 	return {
 		change: candidate.change,
 		cause: candidate.cause,
+		check: candidate.check as string | null,
+		account: candidate.account as string | null,
+		previousAccount: candidate.previousAccount as string | null,
 		steps: [...candidate.steps],
 		resuming: candidate.resuming,
 		resumeFailed: candidate.resumeFailed,
@@ -387,6 +458,12 @@ export function parseStructuredAgentPanePresentation(
 		candidate?.schemaVersion !== 1 ||
 		PRESENTATION_FLAGS.some((flag) => typeof candidate[flag] !== "boolean") ||
 		!nullableText(candidate.accountFailure) ||
+		(candidate.waitingAccountId !== undefined &&
+			!nullableText(candidate.waitingAccountId)) ||
+		(candidate.waitingKeepsCurrent !== undefined &&
+			typeof candidate.waitingKeepsCurrent !== "boolean") ||
+		(candidate.failedAccountId !== undefined &&
+			!nullableText(candidate.failedAccountId)) ||
 		!nullableText(candidate.conversationFailure)
 	)
 		return undefined;
@@ -399,6 +476,15 @@ export function parseStructuredAgentPanePresentation(
 		accountMovesLocked: candidate.accountMovesLocked as boolean,
 		accountBusy: candidate.accountBusy as boolean,
 		accountFailure: candidate.accountFailure as string | null,
+		...(candidate.waitingAccountId !== undefined && {
+			waitingAccountId: candidate.waitingAccountId as string | null,
+		}),
+		...(typeof candidate.waitingKeepsCurrent === "boolean" && {
+			waitingKeepsCurrent: candidate.waitingKeepsCurrent,
+		}),
+		...(candidate.failedAccountId !== undefined && {
+			failedAccountId: candidate.failedAccountId as string | null,
+		}),
 		runtimeSwitchLocked: candidate.runtimeSwitchLocked as boolean,
 		runtimeSwitchBusy: candidate.runtimeSwitchBusy as boolean,
 		newConversation: candidate.newConversation as boolean,
@@ -412,8 +498,9 @@ const PLAIN_COMMANDS = new Set([
 	"new_conversation",
 	"dismiss_conversation_failure",
 	"recovery_switch_account",
-	"resend_last_message",
+	"recovery_move_provider",
 	"sign_in",
+	"signed_in",
 	"resume_runtime_repair",
 ]);
 

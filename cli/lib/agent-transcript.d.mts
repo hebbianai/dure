@@ -74,7 +74,7 @@ export type ProviderTranscriptSource = {
 
 /** A conversation whose native CLI transcript this desktop reads itself. */
 export type NativeAgentTranscriptSource = ProviderTranscriptSource & {
-  provider: "claude" | "codex" | "pi";
+  provider: "claude" | "codex" | "pi" | "antigravity";
 };
 
 export type NativeAgentTranscriptSourceResolution =
@@ -133,6 +133,16 @@ export type AgentTranscriptEntryV1 =
         | "goal_continuation"
         | "pending_answer"
         | "session_exited";
+      text: string;
+    }
+  | {
+      id: string;
+      /** 0 when the request names no time. */
+      createdAtMs: number;
+      /** What the agent waits for a person to answer now. */
+      kind: "pending_request";
+      /** `unknown` is a kind this reader doesn't know. */
+      request: "permission" | "question" | "unknown";
       text: string;
     }
   | {

@@ -13,7 +13,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -21,7 +22,8 @@ import type { Agent } from "@/types";
 const initial = {
 	store: useStore.getState(),
 	attention: useAgentAttention.getState(),
-	work: useWorkViewStore.getState(),
+	work: useWorkConversationStore.getState(),
+	workSide: useWorkSideStore.getState(),
 	sidebar: useWindowSidebarStore.getState(),
 };
 const disposers: (() => void)[] = [];
@@ -30,7 +32,8 @@ afterEach(() => {
 	for (const dispose of disposers.splice(0).reverse()) dispose();
 	useStore.setState(initial.store, true);
 	useAgentAttention.setState(initial.attention, true);
-	useWorkViewStore.setState(initial.work, true);
+	useWorkConversationStore.setState(initial.work, true);
+	useWorkSideStore.setState(initial.workSide, true);
 	useWindowSidebarStore.setState(initial.sidebar, true);
 });
 
@@ -125,11 +128,12 @@ describe("PaneWorkersChip", () => {
 			name: `${t("workspace.pane.workersWithoutPane.one")} · ${needYou}`,
 		});
 
-		useWorkViewStore.getState().setManagedOpen(false);
+		useWorkSideStore.setState({ byRow: new Map() });
 		fireEvent.click(one);
-		expect(useWorkViewStore.getState()).toMatchObject({
-			selected: "lead",
-			managedOpen: true,
+		expect(useWorkConversationStore.getState().selected).toBe("local\nlead");
+		expect(useWorkSideStore.getState().byRow.get("local\nlead")).toEqual({
+			open: true,
+			tab: "team",
 		});
 		expect(useWindowSidebarStore.getState().tab).toBe("work");
 

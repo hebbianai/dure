@@ -615,6 +615,7 @@ fn report_worker_state(
     hmux_client::ManagedAgentStateReporter::new(
         &fixture.state.hmux_identity.runtime_executable_path,
         &fixture.hmux.root,
+        hmux_client::ReportWait::Patient,
     )
     .with_discovery_root(&fixture.hmux.discovery)
     .report_agent_state_for_fence(
@@ -665,14 +666,17 @@ async fn replace_worker_native(
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
                 model: None,
                 effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await

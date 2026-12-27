@@ -1,5 +1,4 @@
-//! Where a libssh2 session goes, the stream it runs over, and the keys it
-//! must be offered.
+//! Where a Host's connection goes, and the keys its endpoint must offer.
 //!
 //! A Host registered from an SSH config alias goes where `ssh -G <alias>`
 //! says, through the alias's route (`hmux_ssh_transport::SshRoute`). Any other
@@ -9,29 +8,15 @@
 
 use super::accepted::{DureKeys, Said};
 use super::known_hosts;
-use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, Located,
-    NotLocated, OpenSsh, Presentation, ProxyRoute, RejectedKey, RouteChange, RouteProcess,
-    SavedAlias, SavedHost, ShownKey, SshEndpoint, SshTransportError, UntrustedJumpHost,
+    filed_in, Destination, KnownHost, LearnedRoute, Located, NotLocated, OpenSsh, ProxyRoute,
+    RouteChange, SavedAlias, SavedHost, SshEndpoint, SshTransportError, UntrustedJumpHost,
 };
 use serde::{Deserialize, Serialize};
-use ssh2::Session;
-use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// How long dialling, and resolving an alias before it, may take.
+/// How long resolving an alias may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The host key algorithms libssh2 is asked to use, best first.
-const HOST_KEY_PREFERENCE: [&str; 6] = [
-    "ssh-ed25519",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "rsa-sha2-512",
-    "rsa-sha2-256",
-];
 
 /// The Host a request describes, which saved what it `reached` through its
 /// SSH config alias and logs in with `auth`.
@@ -124,7 +109,7 @@ impl Local {
 
     /// The keys the endpoint must offer, when `ssh` can get that far. A jump
     /// host `ssh` would refuse is named first, with the command that enrols it.
-    fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
+    pub(super) fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
         if let Some(jump_host) = self.untrusted_jump_host(&located.destination)? {
             let UntrustedJumpHost { known_host, why, .. } = jump_host;
             let refusal = known_hosts::refusal(&known_host, true, &why);
@@ -155,10 +140,7 @@ impl Local {
         }
     }
 
-    /// The keys a Host's endpoint must offer. The russh trust command and
-    /// every libssh2 connection that carries no fingerprints both take this
-    /// one lookup, so a Host trusted for remote Hmux is trusted here too.
-    #[cfg(not(windows))]
+    /// The keys a Host's endpoint must offer.
     pub(crate) fn host_fingerprints(
         &self,
         saved: SavedHost<'_>,
@@ -167,246 +149,6 @@ impl Local {
         let located = self.locate(saved, ssh_config_alias)?;
         self.pins(&located)
     }
-}
-
-/// What a session was given: its stream's route, the keys its endpoint must
-/// offer, and the account to authenticate as.
-pub(super) struct Attached {
-    proxy: Option<RouteProcess>,
-    target: String,
-    pins: Vec<String>,
-    /// The refusal of another machine, where an alias leads to another place
-    /// than the Host was saved with.
-    moved: Option<String>,
-    /// What is noted about the key presented at the end of the alias.
-    presentation: Option<Presentation>,
-    known_host: KnownHost,
-    /// The host key algorithms the session asks for, in their order.
-    asked: Vec<&'static str>,
-    user: String,
-}
-
-impl Attached {
-    /// `failure`, with what the route's proxy said, when the stream is one.
-    pub(super) fn explain(&self, failure: String) -> String {
-        match &self.proxy {
-            Some(proxy) => proxy.explain(failure),
-            None => failure,
-        }
-    }
-
-    /// Refuses an endpoint whose key is not pinned.
-    pub(super) fn verify(&self, session: &Session) -> Result<(), String> {
-        let (key, _) = session
-            .host_key()
-            .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
-        let fingerprint = super::host_key_fingerprint(key);
-        let pinned = self.pins.contains(&fingerprint);
-        if let Some(presentation) = &self.presentation {
-            presentation.note(&fingerprint, pinned);
-        }
-        if pinned {
-            return Ok(());
-        }
-        if let Some(moved) = &self.moved {
-            return Err(moved.clone());
-        }
-        // The pins may come from a lookup that known_hosts has changed since.
-        let shown = HostKey::from_wire(key).map_or_else(ShownKey::default, ShownKey::from);
-        let case = RejectedKey::of(&self.known_host, &shown, &self.asked);
-        // Kept before it is printed; left out where it could not be kept.
-        let printed = match &self.known_host.accepted_in_dure {
-            Some(file) if !matches!(case, RejectedKey::OnFile { .. }) => {
-                super::accepted::keep_rejected_key(file, &self.known_host.entry, &fingerprint)
-            }
-            _ => true,
-        };
-        if let RejectedKey::Untrusted { known_host, why } = &case {
-            return Err(known_hosts::refusal(known_host, false, why));
-        }
-        let rejected = SshTransportError::HostKeyRejected {
-            target: self.target.clone(),
-            fingerprint: if printed { fingerprint } else { String::new() },
-            advice: Some(case.advice()),
-        };
-        Err(format!("ssh host key rejected: {rejected}"))
-    }
-
-    pub(super) fn user(&self) -> &str {
-        &self.user
-    }
-}
-
-/// Gives `session` its stream, the Host's route when it has one, and the order
-/// to ask for host keys in. Nothing is dialled for a Host whose key is not
-/// pinned.
-pub(super) fn attach(
-    session: &mut Session,
-    opts: &SshOptions,
-    local: &Local,
-) -> Result<Attached, String> {
-    let endpoint = SshEndpoint {
-        host: opts.host.clone(),
-        port: opts.port.unwrap_or(22),
-    };
-    let saved = saved_host(
-        &endpoint,
-        &opts.user,
-        saved_alias(&opts.known_hosts_name, &opts.route_digest),
-        opts.auth.as_deref(),
-    );
-    let alias = opts.ssh_config_alias.as_deref();
-    let located = local.locate(saved, alias)?;
-    let pins = match &located.same_machine {
-        // Also for pins from a lookup the alias has moved since.
-        Some(keys) => keys.clone(),
-        None if opts.host_key_fingerprints.is_empty() => local.pins(&located)?,
-        None => opts.host_key_fingerprints.clone(),
-    };
-    // Pins carried in the request were trusted when they were read, and a
-    // Dure line the person's own files stand in for goes now too.
-    local.remember(&located.known_host.entry, Said::Trusted(&pins));
-    local.retire_superseded(&located.known_host);
-    let moved = located.same_machine.as_ref().and(alias);
-    let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
-    let presentation = alias.map(|alias| located.destination.presentation(alias, saved));
-    let Located {
-        mut destination,
-        known_host,
-        ..
-    } = located;
-    let known_types = known_hosts::types_of(&pins, || {
-        // Only to learn the types: a Host with none keeps the usual order.
-        let _ = known_hosts::fingerprints(&known_host);
-    });
-    let (proxy, asked) = open_stream(session, &mut destination, &known_types)?;
-    Ok(Attached {
-        proxy,
-        target: format!(
-            "{}:{}",
-            destination.endpoint.host, destination.endpoint.port
-        ),
-        pins,
-        moved,
-        presentation,
-        known_host,
-        asked,
-        user: destination.user,
-    })
-}
-
-/// Asks `session` for host keys of `known_types` first and gives it its
-/// stream: the route's proxy, or the endpoint dialled. Returns the proxy and
-/// the host key algorithms asked for, in their order.
-pub(super) fn open_stream(
-    session: &mut Session,
-    destination: &mut Destination,
-    known_types: &[String],
-) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
-    let mut preference = HOST_KEY_PREFERENCE;
-    ask_for_known_types_first(&mut preference, known_types);
-    open_asking(session, destination, &preference, CONNECT_TIMEOUT)
-}
-
-/// [`open_stream`] asking only for host keys of `key_type`, such as
-/// `ssh-rsa`. None where this client can't ask for that type.
-pub(super) fn open_stream_for_type(
-    session: &mut Session,
-    destination: &mut Destination,
-    key_type: &str,
-    limit: Duration,
-) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
-    let preference = HOST_KEY_PREFERENCE
-        .into_iter()
-        .filter(|algorithm| algorithm_key_type(algorithm) == key_type)
-        .collect::<Vec<_>>();
-    if preference.is_empty() {
-        return Err(format!("Dure can't ask for a {key_type} host key"));
-    }
-    open_asking(session, destination, &preference, limit.min(CONNECT_TIMEOUT))
-}
-
-/// The key types this client can ask for, in its order.
-pub(super) fn asked_key_types() -> Vec<&'static str> {
-    let mut types = Vec::new();
-    for algorithm in HOST_KEY_PREFERENCE {
-        let key_type = algorithm_key_type(algorithm);
-        if !types.contains(&key_type) {
-            types.push(key_type);
-        }
-    }
-    types
-}
-
-/// `name` as one of the host key algorithms this client asks for.
-pub(super) fn known_algorithm(name: &str) -> Option<&'static str> {
-    HOST_KEY_PREFERENCE.into_iter().find(|algorithm| *algorithm == name)
-}
-
-fn algorithm_key_type(algorithm: &'static str) -> &'static str {
-    match algorithm {
-        "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
-        other => other,
-    }
-}
-
-fn open_asking(
-    session: &mut Session,
-    destination: &mut Destination,
-    preference: &[&'static str],
-    dial_limit: Duration,
-) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
-    session
-        .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
-        .map_err(|error| format!("host key preference: {error}"))?;
-    // Not every build of the library asks for each of them.
-    let supported = session.supported_algs(ssh2::MethodType::HostKey);
-    let asked = preference
-        .iter()
-        .copied()
-        .filter(|name| supported.as_ref().map_or(true, |names| names.contains(name)))
-        .collect();
-    let proxy = match destination.open().map_err(|error| error.to_string())? {
-        Some(proxy) => {
-            let process = proxy.process();
-            session.set_tcp_stream(proxy);
-            Some(process)
-        }
-        None => {
-            session.set_tcp_stream(dial(&destination.endpoint, dial_limit)?);
-            None
-        }
-    };
-    Ok((proxy, asked))
-}
-
-/// The first address of the endpoint's name that answers, tried in turn as
-/// `ssh` tries them, all within `limit`.
-fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
-    use std::net::ToSocketAddrs;
-    let SshEndpoint { host, port } = endpoint;
-    let addresses = (host.as_str(), *port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}:{port}: {e}"))?;
-    let deadline = Instant::now() + limit;
-    let mut failure = "no address".to_string();
-    for address in addresses {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        match TcpStream::connect_timeout(&address, left) {
-            Ok(tcp) => {
-                tcp.set_nodelay(true).ok();
-                // Without it the session still works; a link that goes quiet
-                // is then noticed only when the OS's retransmissions give up.
-                super::liveness::bound_unacknowledged(&tcp).ok();
-                return Ok(tcp);
-            }
-            Err(error) => failure = error.to_string(),
-        }
-    }
-    Err(format!("connect {host}:{port}: {failure}"))
 }
 
 /// Removes the folders that routes of a process which ended first left, and
@@ -571,8 +313,8 @@ impl<'a> From<&'a LearnedRoute> for RouteLearned<'a> {
     }
 }
 
-/// Tells the windows of `app` each route a connection, libssh2 or russh,
-/// learns for a Host saved before Dure kept one.
+/// Tells the windows of `app` each route a connection learns for a Host saved
+/// before Dure kept one.
 pub(crate) fn tell_windows_of_learned_routes(app: &tauri::AppHandle) {
     use tauri::Emitter as _;
     let app = app.clone();

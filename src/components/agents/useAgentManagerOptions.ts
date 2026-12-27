@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRowTitles } from "@/components/agents/useAgentRowFacts";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
@@ -14,6 +14,7 @@ import {
 	agentManagerCandidateDetails,
 	agentManagerCandidates,
 } from "@/lib/agents/relations/agentManagerOptions";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useStore } from "@/store";
 
 export interface AgentManagerOption {
@@ -27,9 +28,10 @@ export function useAgentManagerOptions(
 	agentIds: readonly string[],
 ): AgentManagerCandidates<AgentManagerOption> {
 	const agents = useStore((state) => state.agents);
+	const projects = useStore((state) => state.projects);
 	const relations = useAgentRelations();
-	const displayStates = useAgentAttention((state) => state.displayStates);
-	const { moving, manager, topLevel, overridden, likely, rest } = useMemo(
+	const displayStates = useAgentAttention(listedDisplayStates);
+	const found = useMemo(
 		() =>
 			agentManagerCandidates(
 				agentIds,
@@ -37,10 +39,15 @@ export function useAgentManagerOptions(
 				relations,
 				displayStates,
 				agentManagerBackendProfileId,
+				projectIndexFor(projects).repositoryId,
 			),
-		[agentIds, agents, relations, displayStates],
+		[agentIds, agents, projects, relations, displayStates],
 	);
-	const candidates = useMemo(() => [...likely, ...rest], [likely, rest]);
+	const { likely, rest, here } = found;
+	const candidates = useMemo(
+		() => [...likely, ...rest, ...here],
+		[likely, rest, here],
+	);
 	const ids = useMemo(() => candidates.map((agent) => agent.id), [candidates]);
 	const titles = useAgentRowTitles(ids);
 	const activityAt = useAgentsActivityAt(candidates);
@@ -53,7 +60,7 @@ export function useAgentManagerOptions(
 				name: agent.name,
 				branch: agent.branch,
 				worktreePath: agent.worktreePath,
-				activityAt: activityAt.get(agent.id),
+				activityAt: activityAt.get(agent),
 			})),
 		);
 		const option = ({ id }: { id: string }): AgentManagerOption => ({
@@ -63,20 +70,16 @@ export function useAgentManagerOptions(
 			detail: details.get(id),
 		});
 		return {
-			moving,
-			manager,
-			topLevel,
-			overridden,
+			...found,
 			likely: likely.map(option),
 			rest: rest.map(option),
+			here: here.map(option),
 		};
 	}, [
-		moving,
-		manager,
-		topLevel,
-		overridden,
+		found,
 		likely,
 		rest,
+		here,
 		candidates,
 		ids,
 		titles,

@@ -8,11 +8,13 @@
 
 mod admit;
 mod agents;
+mod ask;
 mod asked;
 mod audit;
 mod channel_members;
 mod command;
 mod decide;
+mod decisions;
 mod deliver;
 mod directory;
 mod entries;
@@ -33,6 +35,7 @@ mod post;
 mod query;
 mod react;
 mod read;
+mod recent;
 mod retention;
 mod search;
 mod serve;
@@ -40,6 +43,7 @@ mod signed;
 mod staged;
 mod watch;
 
+pub use ask::{AskTo, MAX_OPEN_ASKS};
 pub use audit::AuditPage;
 pub use channel_members::{ChannelMember, ChannelMembersPage};
 pub use command::{
@@ -62,12 +66,16 @@ pub use join::{
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use page::{MAX_PAGE_BYTES, MAX_PAGE_ITEMS};
-pub use query::{Answer, MessagePage, Query, answer};
+pub use query::{
+    Answer, ConversationProgress, MessagePage, MessageReceipt, MessageStatus, Query, answer,
+};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
+pub use recent::{Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentCursor, RecentPage};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use serve::{
-    Served, serve_command, serve_framed_command, serve_framed_query, serve_join, serve_query,
+    Served, serve_command, serve_framed_command, serve_framed_query, serve_held_command,
+    serve_join, serve_query,
 };
 pub use signed::{SignedDelete, SignedEdit, SignedPost};
 pub use watch::{CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, Watched, log_keeps};

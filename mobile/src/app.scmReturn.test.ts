@@ -173,7 +173,10 @@ beforeEach(() => {
 	);
 });
 afterEach(() => {
+	// Let go of the terminal fields' caret polls, as app.test.ts does.
+	(document.activeElement as HTMLElement | null)?.blur();
 	dispose?.();
+	document.dispatchEvent(new Event("selectionchange"));
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
@@ -193,9 +196,9 @@ async function openTerminal(): Promise<HTMLElement> {
 	document.body.replaceChildren(root);
 	dispose = startApp(root);
 	await vi.waitFor(() =>
-		expect(document.querySelector(".list__open")).not.toBeNull(),
+		expect(document.querySelector(".work-row__open")).not.toBeNull(),
 	);
-	const row = [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+	const row = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
 		.find(button => button.textContent?.includes(transport.title));
 	if (!row) throw new Error("Missing QA session");
 	row.click();
@@ -254,9 +257,9 @@ it("waits for visible geometry when the initial viewport arrives under Git", asy
 	document.body.replaceChildren(root);
 	dispose = startApp(root);
 	await vi.waitFor(() =>
-		expect(document.querySelector(".list__open")).not.toBeNull(),
+		expect(document.querySelector(".work-row__open")).not.toBeNull(),
 	);
-	pick<HTMLButtonElement>(".list__open").click();
+	pick<HTMLButtonElement>(".work-row__open").click();
 	await vi.waitFor(() => expect(transport.pending).toBeTypeOf("function"));
 	const terminal = pick(".session__terminal");
 	pick<HTMLButtonElement>(".session__icon--connection").click();
@@ -392,7 +395,7 @@ it("keeps Git sheet drafts and blocks sidebar navigation until the sheet closes"
 
 it("releases the selected attachment when the sidebar opens settings", async () => {
 	await openTerminal();
-	pick<HTMLButtonElement>(".workspace__list .home__settings").click();
+	pick<HTMLButtonElement>(".workspace__list .work-foot__settings").click();
 	await vi.waitFor(() => expect(document.querySelector(".session__terminal")).toBeNull());
 	expect(transport.detach).toHaveBeenCalledOnce();
 });
@@ -401,7 +404,7 @@ it("detaches before pairing through the sidebar's Settings and Computers", async
 	const terminal = await openTerminal();
 	const detached = deferred();
 	transport.detach.mockReturnValueOnce(detached.promise);
-	pick<HTMLButtonElement>(".workspace__list .home__settings").click();
+	pick<HTMLButtonElement>(".workspace__list .work-foot__settings").click();
 	expect(transport.detach).toHaveBeenCalledExactlyOnceWith("attach-scm");
 	expect(pick(".session__terminal")).toBe(terminal);
 	expect(document.querySelector('.settings__row[data-row="computers"]')).toBeNull();
@@ -424,8 +427,8 @@ it.each([
 	transport.detach.mockReturnValueOnce(detached.promise);
 	transport.beforeAttach.mockReturnValueOnce(attached.promise);
 	pick<HTMLButtonElement>(action === "settings"
-		? ".workspace__list .home__settings" : ".session__header .icon-tap").click();
-	pick<HTMLButtonElement>(".workspace__list .list__open:not(:disabled)").click();
+		? ".workspace__list .work-foot__settings" : ".session__header .icon-tap").click();
+	pick<HTMLButtonElement>(".workspace__list .work-row__open:not(:disabled)").click();
 	expect(transport.attaches).toBe(2);
 	if (completion === "attached") {
 		attached.resolve();

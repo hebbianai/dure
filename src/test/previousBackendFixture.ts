@@ -17,6 +17,7 @@ export function previousBackendFixture(
 	backend: Partial<PreviousBackend> | null = {},
 	end: PreviousBackendEnd | null = null,
 	startingCurrent = false,
+	updatingData = false,
 ): ShownPreviousBackend {
 	return {
 		appVersion: "0.2.144",
@@ -36,5 +37,6 @@ export function previousBackendFixture(
 		underWay:
 			UNDER_WAY.includes(end) || (end === null && backend?.beingEnded === true),
 		startingCurrent,
+		updatingData,
 	};
 }

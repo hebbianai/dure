@@ -1,9 +1,11 @@
+import type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
 import type {
 	AgentExecutionProfileV1,
 	AgentInteractionBindingV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { Provider } from "@/lib/agents/providerContracts";
+import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureBackendIdentity } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
@@ -18,6 +20,20 @@ import type {
 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 export type AgentRuntimeInteractionProfileV1 = RuntimeInteractionProfile;
+
+export type { AgentRuntimeAtRestV1 } from "@/lib/agents/agentRuntimeAtRestTypes";
+
+/** What a request that asked to wait came to: applied at once, or kept by
+ * the backend until the agent rests. */
+export type DureAgentRuntimeAtRestAnswerV1 =
+	| { kind: "applied"; result: DureAgentRuntimeTransitionResultV1 }
+	| {
+			kind: "waits";
+			atRest: AgentRuntimeAtRestV1;
+			/** The busy reason the same request would have been refused for. */
+			reasonCode: string;
+			routeAuthority: DureBackendRouteAuthorityV1;
+	  };
 
 interface RuntimeTransitionProjectionV1 {
 	agentId: string;
@@ -36,9 +52,15 @@ export interface StructuredRuntimeTransitionProjectionV1
 	binding?: AgentInteractionBindingV1;
 }
 
+export interface ScheduleNotice {
+	readonly state: "failed" | "uncertain";
+	readonly revision: number;
+}
+
 export interface NativeRuntimeTransitionProjectionV1
 	extends RuntimeTransitionProjectionV1 {
 	interactionProfile: "native_cli";
+	scheduleNotice?: ScheduleNotice;
 	sessionId: string;
 	workspaceId: string;
 	launchIdempotencyKey: string | null;
@@ -69,6 +91,9 @@ export type DureAgentRuntimeTransitionResultV1 =
 		selectionRevision: number;
 		transitionLineage?: RuntimeTransitionLineageV1;
 		projectionContext?: DureAgentRuntimeProjectionContextV1;
+		/** Why the source's turn had stopped, when the change tells its new
+		 * session or Chat to continue that turn (#2790). */
+		continuesTurnStoppedBy?: TurnFailureReason;
 	};
 
 type AgentRuntimeTransitionStageV1 =
@@ -89,6 +114,8 @@ export interface DureAgentRuntimeSourceSnapshotV1 {
 	readonly selectionRevision: number;
 	readonly interactionProfile: AgentRuntimeInteractionProfileV1;
 	readonly launchSelection: DureAgentRuntimeLaunchSelectionV1;
+	/** The account it ran on; omitted by rolling legacy backends (#2733). */
+	readonly executionProfile?: AgentExecutionProfileV1;
 }
 
 interface DureAgentRuntimeRepairRequiredV1
@@ -96,6 +123,10 @@ interface DureAgentRuntimeRepairRequiredV1
 	state: "repair_required";
 	failureKind: DureAgentRuntimeTargetFailureKindV1;
 	providerCode: string;
+	/** The check of the account's folder that the target's login failed,
+	 * as a backend since #3845 names it beside a `credential_unavailable`
+	 * failure (#2662). Absent from older backends and other failures. */
+	failureCheck?: string;
 }
 
 export interface DureAgentRuntimeIntentSelectionV1 {
@@ -139,6 +170,11 @@ export type DureAgentRuntimeInspectResultV1 =
 			agentId: string;
 			operationId: string;
 			stage: "admitted" | "stopped";
+			/** Whether an explicit successor may restart this source in place.
+			 * Omitted by rolling legacy backends. */
+			closedBy?: "runtime_stop" | "agent_removal";
+			/** The conversation the stopped source retained, if it started one. */
+			providerConversationRef?: string;
 			/** Present on current backends. Their absence identifies a rolling
 			 * legacy backend whose closed source cannot yet be restarted safely. */
 			source?: DureAgentRuntimeSourceSnapshotV1;
@@ -149,10 +185,17 @@ export type DureAgentRuntimeInspectResultV1 =
 	| (RuntimeTransitionObservationV1 &
 			(
 				| { state: "transitioning"; stage: AgentRuntimeTransitionStageV1 }
-				| { state: "dormant"; stage: "source_stopped" }
+				| { state: "dormant"; stage: "source_stopped"; restingSinceMs?: number; providerConversationRef?: string }
 			))
 	| DureAgentRuntimeRepairRequiredV1
-	| ({ state: "stable" } & DureAgentRuntimeTransitionResultV1);
+	| ({
+			state: "stable";
+			/** The change the backend keeps for the agent's rest, or the one
+			 * that ended without applying (#3902). Absent when it keeps none:
+			 * every read this app makes is of the runtime projection, which
+			 * names it. */
+			atRest?: AgentRuntimeAtRestV1;
+	  } & DureAgentRuntimeTransitionResultV1);
 
 type DureAgentRuntimeAdmittedTransitionV1 = Extract<
 	DureAgentRuntimeInspectResultV1,
@@ -177,4 +220,4 @@ export type DureAgentRuntimeProjectionInspectResultV1 =
 	| ({
 			state: "stable";
 			projectionContext: DureAgentRuntimeProjectionContextV1;
-	  } & DureAgentRuntimeTransitionResultV1);
+	  } & Extract<DureAgentRuntimeInspectResultV1, { state: "stable" }>);

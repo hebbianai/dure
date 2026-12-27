@@ -4,7 +4,6 @@ import {
 	agentRelationEdges,
 	agentRelationsOf,
 	agentRelationsOfState,
-	isManagedByAnAgent,
 } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	type PastSession,
@@ -438,7 +437,7 @@ describe("a lead in a plain shell pane", () => {
 
 describe("relation facts read from the store", () => {
 	const fromShell = { sessionId: "s-shell", workspaceId: "ws" };
-	const state = (patch: Partial<Parameters<typeof isManagedByAnAgent>[0]> = {}) => ({
+	const state = (patch: Partial<Parameters<typeof agentRelationsOfState>[0]> = {}) => ({
 		agents: [
 			agent("lead", "s-lead"),
 			agent("managed", "s-managed", { sessionId: "s-lead", workspaceId: "ws" }),
@@ -466,7 +465,6 @@ describe("relation facts read from the store", () => {
 			},
 		},
 		spaces: [{ id: "d1", name: "Space" }],
-		sessionAgent: {},
 		...patch,
 	});
 
@@ -610,14 +608,4 @@ describe("relation facts read from the store", () => {
 		expect(relations.managerOf("worker")).toBe("agent-converted");
 	});
 
-	it("counts an agent as managed by an agent only when one follows it", () => {
-		expect(isManagedByAnAgent(state(), "managed")).toBe(true);
-		expect(isManagedByAnAgent(state(), "solo")).toBe(false);
-		// A person typed `dure run` into the plain shell: they lead it.
-		expect(isManagedByAnAgent(state(), "worker")).toBe(false);
-		// A provider running in the shell started it.
-		expect(
-			isManagedByAnAgent(state({ sessionAgent: { "term-1": "claude" } }), "worker"),
-		).toBe(true);
-	});
 });

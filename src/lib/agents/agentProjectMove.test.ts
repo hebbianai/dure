@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgentLaunchHolds } from "@/lib/agents/agentLaunchHolds";
 import { prepareAgentProjectMove } from "@/lib/agents/agentProjectMove";
+import { DureAgentRuntimeChangeInProgress } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { inspectChangeOver } from "@/test/dureAgentRuntimeFixtures";
 
 const f = vi.hoisted(() => ({
 	checkpoint: vi.fn(),
 	intent: vi.fn(),
 	resolveRoute: vi.fn(),
 	source: {} as Record<string, unknown>,
+	context: undefined as Record<string, unknown> | undefined,
 	project: vi.fn(),
 	inspect: vi.fn(),
+	inspectChange: vi.fn(),
 	transition: vi.fn(),
 	preview: vi.fn(),
 	apply: vi.fn(),
@@ -41,6 +47,8 @@ vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	transitionAgentRuntime: f.transition,
+}));
+vi.mock("@/lib/agents/agentRuntimeActionObservation", () => ({
 	observeAgentRuntimeAction: async (
 		_id: string,
 		observe: (value: string) => void,
@@ -54,13 +62,16 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 			},
 			checkpoint: f.checkpoint,
 			observation: f.source,
+			projectionContext: f.context,
 		};
 	},
 }));
-vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
-	createDureAgentRuntimeClient: () => ({ inspectExact: f.inspect }),
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
+	...(await original<object>()),
+	createDureAgentRuntimeClient: () => ({ inspectChange: f.inspectChange }),
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	resolveSelectedDureBackendRouteAuthority: f.resolveRoute,
 }));
 vi.mock("@/lib/ipc/dureAgentProjectMove", () => ({
@@ -100,14 +111,26 @@ const committed = () => ({
 	routeAuthority: authority,
 	providerConversationRef: "conversation-1",
 	selectionRevision: 8,
+	workspaceId: "workspace-2",
+	transitionLineage: { operationId: "move-1" },
 	projectionContext: {
 		workspaceMove: { operationId: "move-1" },
 		workspace: { workspaceId: "workspace-2", projectId: "new", rootPath: "/new" },
 	},
 });
 
+/** The backend's own answer, which started nothing the read doesn't show. */
+const refused = (code: string, details?: Record<string, unknown>) =>
+	new DureBackendRequestError(
+		code,
+		code,
+		{ kind: "operation", disposition: "terminal" },
+		details,
+	);
+
 beforeEach(() => {
 	vi.resetAllMocks();
+	f.inspectChange.mockImplementation(inspectChangeOver(f.inspect));
 	f.source = {
 		state: "stable",
 		selectionRevision: 7,
@@ -117,6 +140,7 @@ beforeEach(() => {
 	f.resolveRoute.mockResolvedValue(authority);
 	f.agent.pendingCmd = undefined;
 	f.agent.pendingCredentialSwitch = undefined;
+	f.context = undefined;
 	f.projects.mockResolvedValue({
 		projects: [{ id: "new", displayName: "New" }],
 		complete: true,
@@ -128,6 +152,21 @@ beforeEach(() => {
 });
 
 describe("desktop project moves through the runtime owner", () => {
+	it("leaves the agent's own project out of the destinations (#2662)", async () => {
+		f.projects.mockResolvedValue({
+			projects: [
+				{ id: "old", displayName: "Old" },
+				{ id: "new", displayName: "New" },
+			],
+			complete: true,
+		});
+		f.context = {
+			workspace: { workspaceId: "workspace-1", projectId: "old", rootPath: "/old" },
+		};
+		const move = await prepareAgentProjectMove("agent-1");
+		expect(move.projects).toEqual([{ id: "new", displayName: "New" }]);
+		expect(move.complete).toBe(true);
+	});
 	it("previews without relabeling and projects only the inspected committed operation", async () => {
 		const move = await prepareAgentProjectMove("agent-1");
 		const reviewed = await move.preview("new");
@@ -135,6 +174,20 @@ describe("desktop project moves through the runtime owner", () => {
 		await move.apply(reviewed);
 		expect(f.apply).toHaveBeenCalledWith(reviewed, authority);
 		expect(f.project).toHaveBeenCalledWith("agent-1", committed());
+	});
+	it("holds the picks of launch settings while it runs, also when it fails (#4171)", async () => {
+		const held = () => Object.keys(useAgentLaunchHolds.getState());
+		const move = await prepareAgentProjectMove("agent-1");
+		const reviewed = await move.preview("new");
+		expect(held()).toEqual([]);
+		f.apply.mockImplementation(async () => {
+			expect(held()).toEqual([JSON.stringify(["owner", "agent-1"])]);
+			throw new Error("response lost");
+		});
+		f.inspect.mockResolvedValue({ ...committed(), selectionRevision: 9 });
+		await expect(move.apply(reviewed)).rejects.toThrow("response lost");
+		expect(f.apply).toHaveBeenCalledOnce();
+		expect(held()).toEqual([]);
 	});
 	it("converges a lost response without a second launch or preview", async () => {
 		f.apply.mockRejectedValue(new Error("response lost"));
@@ -249,8 +302,8 @@ it.each(["repair_required", "transitioning", "stable"])(
 			state === "repair_required"
 				? "repair_required"
 				: state === "stable"
-					? "not_submitted"
-					: "unconfirmed",
+					? "not_changed"
+					: "under_way",
 		);
 		expect(f.apply).toHaveBeenCalledOnce();
 		expect(f.preview).toHaveBeenCalledOnce();
@@ -377,12 +430,20 @@ it.each([
 			},
 		},
 	},
+	// Another move into the same project: its workspace is named for it.
+	{
+		workspaceId: "workspace-3",
+		projectionContext: {
+			...committed().projectionContext,
+			workspace: { workspaceId: "workspace-3", projectId: "new", rootPath: "/new" },
+		},
+	},
 ])(
 	"does not project an unrelated stable destination: %j",
 	async (replacement) => {
 		const move = await prepareAgentProjectMove("agent-1");
 		f.inspect.mockResolvedValue({ ...committed(), ...replacement });
-		expect(await move.status(plan())).toBe("unconfirmed");
+		expect(await move.status(plan())).toBe("unknown");
 		expect(f.project).not.toHaveBeenCalled();
 	},
 );
@@ -419,7 +480,97 @@ it.each(["codex", "claude"] as const)(
 			...result,
 			interactionSessionId: "different-interaction",
 		});
-		expect(await move.status(reviewed)).toBe("unconfirmed");
+		expect(await move.status(reviewed)).toBe("unknown");
 		expect(f.project).not.toHaveBeenCalled();
 	},
 );
+
+describe("an apply the backend refused, read after (#2662)", () => {
+	it("started nothing when the runtime reads as it was, and keeps why", async () => {
+		const answer = refused("provider_credential_profile_unavailable", {
+			reasonCode: "credential_file_untrusted",
+		});
+		f.apply.mockRejectedValue(answer);
+		f.inspect.mockResolvedValue({ ...committed(), selectionRevision: 7 });
+		const move = await prepareAgentProjectMove("agent-1");
+		await expect(move.apply(await move.preview("new"))).rejects.toMatchObject({
+			code: "provider_credential_profile_unavailable",
+			details: { reasonCode: "credential_file_untrusted" },
+			submitted: false,
+		});
+		expect(f.apply).toHaveBeenCalledOnce();
+		expect(f.inspectChange).toHaveBeenCalledOnce();
+		expect(f.project).not.toHaveBeenCalled();
+	});
+	it("says a move the backend still drives is under way, with its stage, and keeps the backend's answer", async () => {
+		const answer = refused("provider_credential_profile_unavailable");
+		f.apply.mockRejectedValue(answer);
+		f.inspect.mockResolvedValue({
+			routeAuthority: authority,
+			state: "transitioning",
+			stage: "admitted",
+			operationId: "move-1",
+		});
+		const move = await prepareAgentProjectMove("agent-1");
+		const error = await move
+			.apply(await move.preview("new"))
+			.catch((failure: unknown) => failure);
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeInProgress);
+		expect(error).toMatchObject({
+			code: answer.code,
+			message: answer.message,
+			outcome: "under_way",
+			stage: "admitted",
+		});
+		expect(f.project).not.toHaveBeenCalled();
+	});
+	it.each([
+		["parked", { state: "repair_required", operationId: "move-1" }],
+		["changed since", { ...committed(), selectionRevision: 9 }],
+	])("stays the backend's answer when the move is %s", async (_case, observed) => {
+		const answer = refused("provider_credential_profile_unavailable");
+		f.apply.mockRejectedValue(answer);
+		f.inspect.mockResolvedValue({ routeAuthority: authority, ...observed });
+		const move = await prepareAgentProjectMove("agent-1");
+		await expect(move.apply(await move.preview("new"))).rejects.toBe(answer);
+		expect(f.project).not.toHaveBeenCalled();
+	});
+	it("keeps the backend's answer when the read after it fails", async () => {
+		const answer = refused("provider_credential_profile_unavailable");
+		f.apply.mockRejectedValue(answer);
+		f.inspect.mockRejectedValue(new Error("backend unavailable"));
+		const move = await prepareAgentProjectMove("agent-1");
+		await expect(move.apply(await move.preview("new"))).rejects.toBe(answer);
+	});
+	it("trusts no read as it was after a request lost on its way", async () => {
+		const lost = new DureBackendRequestError(
+			"client_project_move_failed",
+			"lost",
+			{ kind: "transport" },
+		);
+		f.apply.mockRejectedValue(lost);
+		f.inspect.mockResolvedValue({ ...committed(), selectionRevision: 7 });
+		const move = await prepareAgentProjectMove("agent-1");
+		await expect(move.apply(await move.preview("new"))).rejects.toBe(lost);
+	});
+	it("ends with the move when the runtime shows it done", async () => {
+		f.apply.mockRejectedValue(refused("provider_credential_profile_unavailable"));
+		const move = await prepareAgentProjectMove("agent-1");
+		await move.apply(await move.preview("new"));
+		expect(f.project).toHaveBeenCalledWith("agent-1", committed());
+	});
+	it("waits out a move under way that then shows it done", async () => {
+		f.apply.mockRejectedValue(refused("provider_credential_profile_unavailable"));
+		const move = await prepareAgentProjectMove("agent-1");
+		const reviewed = await move.preview("new");
+		f.inspect.mockResolvedValueOnce({
+			routeAuthority: authority,
+			state: "transitioning",
+			stage: "admitted",
+			operationId: "move-1",
+		});
+		await move.apply(reviewed);
+		expect(f.inspectChange).toHaveBeenCalledTimes(2);
+		expect(f.project).toHaveBeenCalledWith("agent-1", committed());
+	});
+});

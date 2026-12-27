@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { addAgent, adoptAgent } from "@/lib/agents/agentRegistration";
+import { addAgent } from "@/lib/agents/agentRegistration";
 import {
 	AgentLaunchCredentialUnavailableError,
+	agentAccountLabel,
 	agentAccountName,
 	agentCredentialReferenceId,
+	credentialAccountName,
 	initialAgentLaunchAccountId,
 	resolveAgentLaunchCredential,
 } from "@/lib/agents/agentLaunchCredential";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import type { AccountProfile, Project } from "@/types";
 
@@ -74,10 +77,18 @@ describe("agent runtime credential authority", () => {
 });
 
 describe("agentAccountName", () => {
-	const accounts = [{ id: "acc-work", name: "Work" }];
-	const on = (reference_id: string) =>
+	const accounts: AccountProfile[] = [
+		{
+			id: "acc-work",
+			provider: "claude",
+			name: "Work",
+			dir: "/home/me/.dure/accounts/claude-work",
+		},
+	];
+	const on = (reference_id: string, serverLogins = false) =>
 		agentAccountName(
 			{
+				provider: "claude",
 				executionProfile: {
 					kind: "credential_reference",
 					reference_id,
@@ -85,15 +96,60 @@ describe("agentAccountName", () => {
 				},
 			},
 			accounts,
+			serverLogins,
 		);
 
-	it("names a listed account, and one this app does not list by its ID", () => {
+	it("names a listed account, and none for the provider's own login", () => {
 		expect(on("acc-work")).toBe("Work");
-		// Never the provider's own login, which is another account.
-		expect(on("claude-team")).toBe("claude-team");
 		expect(
-			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
+			agentAccountName(
+				{ provider: "claude", executionProfile: { kind: "provider_default" } },
+				accounts,
+				false,
+			),
 		).toBeUndefined();
+	});
+
+	it("names a login that goes by its folder's name as the account that uses the folder (#3901)", () => {
+		expect(on("claude-work")).toBe("Work");
+	});
+
+	it("names a login no account lists by its registration, and by its ID where that names no folder (#3901)", () => {
+		// Never the provider's own login, which is another account, and as
+		// the Work row and the account control name it.
+		expect(on("claude-team")).toBe("team");
+		expect(on("acc-gone")).toBe("acc-gone");
+		// Another provider's folder is no registration of this one's.
+		expect(on("codex-team")).toBe("codex-team");
+	});
+
+	it("keeps an ID on a remote backend, whose folders are its own (#3901)", () => {
+		// That backend's "claude-work" is no account of this computer's for
+		// having its folder's name, and nothing here registered its logins.
+		expect(on("claude-work", true)).toBe("claude-work");
+		expect(on("claude-team", true)).toBe("claude-team");
+		// The account with that very ID is named there, as before.
+		expect(on("acc-work", true)).toBe("Work");
+	});
+
+	it("goes by its ID where only a reference is known: nothing says whose folder it names", () => {
+		expect(credentialAccountName("claude-work", accounts)).toBe("claude-work");
+		expect(credentialAccountName("acc-work", accounts)).toBe("Work");
+	});
+});
+
+describe("agentAccountLabel (#3901)", () => {
+	const label = (id: string) => (id === "acc-work" ? "Work" : id);
+
+	it("names the login an agent runs on by its label, and its provider's own as Default", () => {
+		expect(agentAccountLabel({ credentialId: "acc-work" }, label)).toBe("Work");
+		expect(
+			agentAccountLabel({ executionProfile: { kind: "provider_default" } }, label),
+		).toBe(t("common.default"));
+	});
+
+	it("names none for an agent that recorded neither: unknown is not the default", () => {
+		expect(agentAccountLabel({}, label)).toBeUndefined();
 	});
 });
 
@@ -216,8 +272,8 @@ describe("addAgent initial credential binding", () => {
 	});
 });
 
-describe("adoptAgent runtime binding", () => {
-	it("adopts an SSH-project session onto the remote managed runtime", async () => {
+describe("addAgent runtime binding", () => {
+	it("starts an SSH-project agent on the remote managed runtime", async () => {
 		useStore.setState({
 			projects: [
 				{
@@ -234,12 +290,11 @@ describe("adoptAgent runtime binding", () => {
 			activeAccounts: {},
 		});
 
-		const agent = await adoptAgent({
+		const agent = await addAgent({
 			projectId: "project-ssh",
+			name: "feature",
 			provider: "codex",
-			worktreePath: "/srv/repo/.worktrees/feature",
-			branch: "feature",
-			resume: true,
+			useWorktree: false,
 		});
 
 		expect(agent.runtimeBinding).toMatchObject({
@@ -250,6 +305,5 @@ describe("adoptAgent runtime binding", () => {
 			createIdempotencyKey: agent.id,
 			commandBridgeNonce: `bridge_${agent.id}`,
 		});
-		expect(agent.started).toBe(true);
 	});
 });

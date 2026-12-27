@@ -2,24 +2,10 @@
 
 use super::*;
 
-/// The stand-in is written by a short-lived writer process. A child that
-/// another test thread forks meanwhile would otherwise inherit this process's
-/// writable descriptor, and Linux refuses to run a file open for writing
-/// (`ETXTBSY`).
 pub(super) fn wrapper(script: &str) -> (tempfile::TempDir, SystemSsh) {
     let directory = tempfile::tempdir().unwrap();
     let program = directory.path().join("ssh-fixture");
-    let status = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#,
-            "writer",
-        ])
-        .arg(format!("#!/bin/sh\n{script}\n"))
-        .arg(&program)
-        .status()
-        .unwrap();
-    assert!(status.success(), "write the ssh stand-in: {status}");
+    crate::fixture_executable::write_fixture_executable(&program, format!("#!/bin/sh\n{script}\n"));
     let ssh = SystemSsh {
         program: program.to_str().unwrap().into(),
         connect_timeout_seconds: 10,

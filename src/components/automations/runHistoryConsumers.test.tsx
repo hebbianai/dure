@@ -547,3 +547,49 @@ it("keeps the old graph retired after the selected Run fails and recovers on ref
 	expect(screen.queryByRole("alert")).toBeNull();
 	expect(f.calls("inspect")[2][1].body.body.runId).toBe("second");
 });
+
+it("folds the skipped runs into a line that says why, with no code beside the words (#3460)", async () => {
+	const f = fixture("schedule");
+	const run = (idempotencyKey: string, errorCode: string) => ({
+		schemaVersion: 2,
+		scheduleId: "daily",
+		scheduleRevision: 1,
+		idempotencyKey,
+		launchState: "failed",
+		trigger: { kind: "scheduled", scheduledForMs: 60_000 },
+		createdAtMs: 1,
+		updatedAtMs: 1,
+		errorCode,
+	});
+	const runs = [
+		run("newer", "schedule_skipped_folder_question"),
+		run("older", "schedule_skipped_folder_question"),
+		run("broken", "worktree_failed"),
+	];
+	f.invokeCommand.mockImplementation(async (_command, args) => ({
+		schemaVersion: 1,
+		routeAuthority: local,
+		backendId: local.backend.id,
+		backendGeneration: local.backend.generation,
+		result: args.operation.endsWith(".inspect")
+			? {
+					schemaVersion: 1,
+					occurrence: runs.find((each) => each.idempotencyKey === args.body.idempotencyKey),
+					resultMarkdown: null,
+				}
+			: { schemaVersion: 1, occurrences: runs },
+	}));
+	render(f.view());
+	await screen.findByRole("heading", { name: /^Skipped: / });
+	const lines = screen.getAllByRole("button", { name: /Scheduled/ });
+	expect(lines).toHaveLength(2);
+	expect(lines[0].textContent).toContain("2 runs");
+	expect(screen.queryByText("schedule_skipped_folder_question")).toBeNull();
+	cleanup();
+	// The line stands for each run in it.
+	render(f.view(local, "older"));
+	await screen.findByRole("heading", { name: /^Skipped: / });
+	expect(screen.getByRole("button", { name: /Skipped/ }).getAttribute("aria-pressed")).toBe("true");
+	fireEvent.click(screen.getAllByRole("button", { name: /Scheduled/ })[1]);
+	expect(await screen.findByText("worktree_failed")).toBeTruthy();
+});

@@ -20,12 +20,18 @@ dure-app-protocol = { path = "../protocol" }
 # Removing the temporary folders a process that ended left.
 dure-private-files = { path = "../private-files" }
 getrandom = "0.4"
+hmux-client = { path = "../../../hmux/crates/hmux-client" }
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "net", "process", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+core-foundation = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

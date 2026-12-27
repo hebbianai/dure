@@ -1,8 +1,9 @@
 name: Windows desktop installer
 
 # A pull request builds it only with the label "ci: macos" (the plan job). Nothing
-# else checks the Windows app, the merge queue included, so a scheduled run builds
-# main every night and opens an issue when that fails.
+# else builds the Windows app, starts it, or runs its own Rust tests and lint, the
+# merge queue included, so a scheduled run does all of it for main every night and
+# opens an issue when that fails.
 on:
   schedule:
     # 03:17 in Seoul, off the hour.
@@ -16,6 +17,10 @@ on:
         type: string
   pull_request:
     branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below, it
+    # cancels the run still going, which GitHub leaves going otherwise and which
+    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    types: [opened, synchronize, reopened, closed]
     paths:
       - .cargo/config.toml
       - .github/workflows/windows-desktop.yml
@@ -61,8 +66,9 @@ jobs:
   # skips every job below a skipped one, however far below.
   plan:
     name: Decide whether to build
+    # A closed pull request's run builds nothing: every job below needs this one.
     if: >-
-      ${{ github.event.pull_request.user.login != 'dependabot[bot]' &&
+      ${{ github.event.action != 'closed' && github.event.pull_request.user.login != 'dependabot[bot]' &&
       (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -244,17 +250,41 @@ jobs:
         shell: pwsh
         run: |
           & "$env:GITHUB_WORKSPACE\scripts\qa\windows-desktop-smoke.ps1" -Mode VerifyAndStop
-      - name: Hand files to a terminal that runs ssh.exe
-        # With a real ssh.exe in a real Hmux terminal (#2469). A build of a
-        # commit from before this test has none to run.
-        if: ${{ hashFiles('hmux/crates/hmux-runtime/tests/windows_native_runtime/session_files.rs') != '' }}
+      - name: Test the Hmux runtime on Windows
+        # Real Hosts and terminals, one of them running a real ssh.exe (#2469).
+        # No other check runs these tests on Windows (#4365). A dispatch that
+        # names another commit may build one from before they passed.
+        if: ${{ inputs.ref == '' }}
         # A hung ssh.exe must not hold the job.
         timeout-minutes: 15
+        env:
+          # The runtime links the terminal core.
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
         run: >-
           cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
-          --test windows_native_runtime session_files
+          --bin hmux-runtime --test windows_native_runtime -- --test-threads=1
+      # The Rust tests and lint of the desktop app's Windows program, as
+      # `pnpm app:windows:verify` runs them. No other check runs them, and once
+      # neither passed with nobody told (#3951). A dispatch that names another
+      # commit may build one from before they passed. They run after a failed step
+      # too, so one night reports every fault.
+      - name: Test the desktop app's Windows program
+        if: ${{ !cancelled() && inputs.ref == '' }}
+        timeout-minutes: 30
+        env:
+          DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure
+      - name: Lint the desktop app's Windows program
+        if: ${{ !cancelled() && inputs.ref == '' }}
+        timeout-minutes: 20
+        env:
+          DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --bin dure -- -D warnings
 
-  # Nothing else builds the Windows app on main, so a failed night opens an issue.
+  # Nothing else builds or tests the Windows app on main, so a failed night opens
+  # an issue.
   report:
     name: Report a failed night
     needs: [plan, macos-turn, supply, build]
@@ -271,5 +301,6 @@ jobs:
       title: The nightly Windows installer build of main failed
       body: >-
         The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        of ${{ github.sha }} did not finish with a working Windows installer. Pull requests build it only with the
-        label "ci: macos", so any change since the last good night can be the cause.
+        of ${{ github.sha }} did not finish. It builds the Windows installer, starts the installed app and a terminal
+        in it, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
+        requests run it only with the label "ci: macos", so any change since the last good night can be the cause.

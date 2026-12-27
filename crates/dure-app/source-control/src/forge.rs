@@ -20,7 +20,8 @@
 //!
 //! `gh` already stores, refreshes and scopes the person's credentials. When it
 //! is not signed in, that is its own reason rather than a 401 this code would
-//! have to interpret. Nothing here holds a token.
+//! have to interpret. The observer resolves a token for each request through
+//! `gh`, passes it only in that child's environment, and never caches it.
 
 use std::ffi::OsStr;
 use std::future::Future;
@@ -34,6 +35,9 @@ use serde::de::DeserializeOwned;
 use crate::Budget;
 
 mod head_pull_requests;
+mod host;
+
+pub use host::repository_host;
 
 pub use head_pull_requests::{
     ForgeRateLimit, HeadPullRequest, HeadPullRequestQuery, HeadPullRequests, MAX_HEAD_BRANCHES,
@@ -411,22 +415,13 @@ mod tests {
     mod stand_in {
         use super::*;
 
-        /// A stand-in `gh` written by a short-lived writer process, so no
-        /// thread of this test binary ever holds the file open for writing
-        /// when another thread's child execs it (`ETXTBSY` on Linux).
+        /// A stand-in `gh`.
         fn stand_in(directory: &Path, script: &str) -> Forge {
             let path = directory.join("gh");
-            let status = std::process::Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#,
-                    "writer",
-                ])
-                .arg(format!("#!/bin/sh\n{script}\n"))
-                .arg(&path)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            crate::fixture_executable::write_fixture_executable(
+                &path,
+                format!("#!/bin/sh\n{script}\n"),
+            );
             Forge::at(path)
         }
 

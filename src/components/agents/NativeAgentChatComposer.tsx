@@ -1,78 +1,30 @@
 import { SquareTerminal } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useId } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
-import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import {
+	ChatComposerReason,
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
-import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
+import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
+import {
+	NativeAgentRequestCards,
+	useNativeAgentRequests,
+} from "@/components/agents/NativeAgentRequestCards";
 import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
-import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
+import { useNativeAgentPromptSend } from "@/components/agents/useNativeAgentPromptSend";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
-import { useStartCurrentBackend } from "@/components/agents/useStartCurrentBackend";
 import { Button } from "@/components/ui/button";
-import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { approvalUnshown, pendingApproval } from "@/lib/agents/approvalRequest";
-import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
-import { useBackendFailureContext } from "@/lib/agents/chat/backendFailure";
-import {
-	nativeAgentApprovalCardRequest,
-	nativeAgentApprovalChoice,
-	nativeAgentApprovalDecisions,
-} from "@/lib/agents/chat/nativeAgentApproval";
-import {
-	nativeAgentChatDraftIdentity,
-	nativeAgentChatPendingAfterSend,
-	nativeAgentChatSeenUnconfirmed,
-	nativeAgentPromptBackendProfileId,
-} from "@/lib/agents/chat/nativeAgentChat";
-import {
-	nativeAgentChatComposerReason,
-	nativeAgentChatComposerState,
-} from "@/lib/agents/chat/nativeAgentComposer";
-import {
-	nativeAgentDraftAfterSend,
-	nativeAgentPromptText,
-} from "@/lib/agents/chat/nativeAgentDraft";
-import {
-	nativeAgentQuestionCardRequest,
-	nativeAgentQuestionOption,
-	presentNativeAgentAnswerError,
-} from "@/lib/agents/chat/nativeAgentPendingRequest";
-import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
-import {
-	answerableQuestion,
-	pendingQuestion,
-} from "@/lib/agents/questionRequest";
-import {
-	nativeAgentInputFailure,
-	nativeAgentInputFailureOver,
-	nativeAgentInputMayHaveBeenWritten,
-	presentNativeAgentInputFailure,
-} from "@/lib/agents/chat/nativeAgentInputFailure";
-import {
-	describeExternalFileDropError,
-	preparedFilePaths,
-} from "@/lib/files/externalFileDrop";
-import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
-import {
-	answerNativeAgentApproval,
-	answerNativeAgentQuestion,
-	sendNativeAgentPrompt,
-} from "@/lib/ipc/dureAgentNativeInput";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
-import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
-import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
-import { isFullWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -85,13 +37,18 @@ import type { Agent } from "@/types";
  * terminal. Everything else waits with its reason
  * and the way to the terminal, and a turn that only a Host on the current
  * build would take a message during offers that rehost through the agent's
- * pane. Images pasted
- * and files dropped in attach as in every chat composer
+ * pane. Files pasted
+ * or dropped in attach as in every chat composer
  * (usePromptAttachments); a send saves them where the session's program
  * reads them, as a paste into its terminal does, and the prompt references
- * them (nativeAgentPromptText). The caller
+ * them (nativeAgentPromptText). The launch pills of the pane that owns the
+ * agent's launch selection sit in its control row, as in every chat
+ * composer; where they don't reach, their place says they are in the
+ * agent's pane and opens it. The caller
  * owns the runtime-owned state (`chat`), so a sent prompt outlives this
- * composer; the draft lives in the shared chat draft store. */
+ * composer; the draft lives in the shared chat draft store. The send itself,
+ * with its gate and what it notes of a sent prompt, is
+ * `useNativeAgentPromptSend`. */
 export function NativeAgentChatComposer({
 	agent,
 	runtime,
@@ -99,7 +56,11 @@ export function NativeAgentChatComposer({
 	chat,
 	notices,
 	paneId,
+	launchSelection,
 	onContinueInTerminal,
+	placeholder,
+	ariaLabel,
+	hideRequestCards = false,
 }: {
 	agent: Agent;
 	runtime: HmuxAgentRuntimeState;
@@ -111,32 +72,53 @@ export function NativeAgentChatComposer({
 	/** The pane that presents this agent in this window, through which the
 	 * composer can rehost it; absent where it has none. */
 	paneId?: string;
+	/** The launch selection of the pane that owns the agent's runtime, which
+	 * runs its commands; absent where none is offered. The view gives way to
+	 * the terminal while a runtime transition it knows of runs, so the pills
+	 * here lock only for a pending account switch. A busy owner refuses a pick
+	 * it can't run, as it does from the toolbar. */
+	launchSelection?: AgentLaunchSelectionSurface;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
+	/** Optional placeholder override, used where the composer sits beside
+	 * another conversation box. */
+	placeholder?: string;
+	/** Optional accessible name override so assistive technology distinguishes
+	 * this box from an adjacent conversation box even after text is typed. */
+	ariaLabel?: string;
+	/** Suppresses the inline request card when the host surface pins that same
+	 * answerable card at the top of the panel. */
+	hideRequestCards?: boolean;
 }) {
 	const reasonId = useId();
-	const terminalEpoch = runtime.terminalEpoch;
-	const count = runtime.turnCompletedCount;
+	// The approval or question the agent waits on, shown until this chat's
+	// answer to it reached the terminal, on the card every surface shows.
+	const requests = useNativeAgentRequests(agent, runtime, chat);
+	// A request only the terminal answers: the card says so and leads there,
+	// so the composer need not repeat it.
+	const { answersHere, answersInTerminal } = requests;
+	const send = useNativeAgentPromptSend({
+		agent,
+		runtime,
+		state,
+		chat,
+		requestAnswersHere: answersHere,
+	});
 	const {
-		snapshot,
-		pending,
-		livePending,
-		setPending,
-		sendError,
-		setSendError,
+		chatDraft,
+		sessionBinding,
+		terminalEpoch,
 		sending,
-		setSending,
-		requestAnswer,
-		setRequestAnswer,
-	} = chat;
-	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
-	const inputWhileWorking = useNativeAgentInputWhileWorking(agent);
+		composer,
+		reason,
+		error,
+		current,
+		attachmentError,
+		setAttachmentError,
+		sendable,
+	} = send;
 	const draft = chatDraft.draft.text;
-	const sessionBinding = isHmuxPaneBinding(agent.runtimeBinding)
-		? agent.runtimeBinding
-		: undefined;
-	const [attachmentError, setAttachmentError] = useState<string>();
 	const attachments = usePromptAttachments({
 		attachments: chatDraft.draft.attachments,
 		setAttachments: chatDraft.setAttachments,
@@ -146,289 +128,35 @@ export function NativeAgentChatComposer({
 			sessionBinding && !sending && !chatDraft.moving
 				? `${agent.id}:${terminalEpoch}:${chatDraft.epoch}`
 				: null,
-		imageName: (ext) => `pasted-image.${ext}`,
-		onText: (text) => chatDraft.setText((current) => current + text),
 		onError: setAttachmentError,
 		onAttach: () => setAttachmentError(undefined),
 		onReadyToSubmit: () => void submit(),
 	});
-
-	// A send that came back unconfirmed kept its draft; once the prompt is
-	// seen the draft goes, so Send cannot queue it a second time.
-	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending);
-	useEffect(() => {
-		if (seenUnconfirmed === undefined) return;
-		chatDraft.updateDraft((current) =>
-			nativeAgentDraftAfterSend(current, seenUnconfirmed.draft),
-		);
-		setPending(
-			pending.map((prompt) =>
-				prompt === seenUnconfirmed ? { ...prompt, unconfirmed: false } : prompt,
-			),
-		);
-	}, [seenUnconfirmed]);
-
-	// The approval or question the agent waits on, shown until this chat's
-	// answer to it reached the terminal.
-	const shown = <T extends { readonly attentionId: string }>(
-		pending: T | undefined,
-	) => (pendingRequestShown(pending, requestAnswer) ? pending : undefined);
-	const approval = shown(pendingApproval(runtime));
-	const question = shown(pendingQuestion(runtime));
-	const asked = approval ?? question;
-	const answerable = question && answerableQuestion(question.request);
-	const answersHere =
-		(approval !== undefined && approval.request.choices.length > 0) ||
-		answerable !== undefined;
-	// The card then says so and leads there; the composer need not repeat it.
-	const answersInTerminal = asked !== undefined && !answersHere;
-	const cardPlace = { agentId: agent.id, terminalEpoch };
-	// What the card leaves to the terminal, said beside its answers in plain
-	// words: the way there is the control row's, right under the card.
-	const unshown = approval ? approvalUnshown(approval.request) : undefined;
-	const answerHere =
-		asked && requestAnswer?.attentionId === asked.attentionId
-			? requestAnswer
-			: undefined;
-	const answerError =
-		answerHere?.state === "failed" && answerHere.failure
-			? presentNativeAgentAnswerError(answerHere.failure)
-			: undefined;
-	const composer = nativeAgentChatComposerState({
-		runtime,
-		state,
-		sending,
-		pending: livePending,
-		inputWhileWorking,
-		requestAnswersHere: answersHere,
-	});
-	const reason = nativeAgentChatComposerReason(composer);
-	const rehostSource = managedAgentBuildRehostSource(agent);
+	const updateAgentId = managedAgentBuildRehostSource(agent);
 	// The reason heads the box with its remedy where the remedy can be
 	// asked for here; otherwise it is the control row's one quiet line.
-	const rehostOffer =
-		reason?.remedy === "rehost" && rehostSource && paneId
-			? { source: rehostSource, paneId }
+	const rehostStrip =
+		reason?.remedy === "rehost" && updateAgentId && paneId
+			? { agentId: updateAgentId, paneId }
 			: undefined;
-	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
-	const backend = useBackendFailureContext(backendProfileId, sendError?.atMs);
-	// A send the backend failed is over once the backend answers again.
-	const sendErrorOver =
-		sendError !== undefined && nativeAgentInputFailureOver(sendError, backend);
-	useEffect(() => {
-		if (sendErrorOver) setSendError(undefined);
-	}, [sendErrorOver, setSendError]);
-	const error =
-		sendError && !sendErrorOver
-			? presentNativeAgentInputFailure(sendError, backend, isFullWindow())
-			: undefined;
-	const current = useStartCurrentBackend(error?.startCurrent);
-	const sendable =
-		composer.kind === "ready" &&
-		!chatDraft.moving &&
-		(draft.trim() !== "" || attachments.attachments.length > 0);
 
-	// The prompt a send writes for the draft it takes: its files saved first
-	// where the session's program reads them and the conversation can show
-	// them, routed as a paste into its terminal is.
-	const promptFor = async (sent: AgentChatDraft) => {
-		if (sent.attachments.length === 0) return sent.text;
-		if (!sessionBinding) throw new Error("session_file_session_unavailable");
-		const paths = preparedFilePaths(
-			await saveTerminalSessionAttachments(sessionBinding, terminalEpoch, [
-				...sent.attachments,
-			]),
-			sent.attachments.length,
-		);
-		return nativeAgentPromptText(sent.text, paths);
-	};
-
-	// Drafting is always open; only submission waits for a prompt that takes
-	// it. The draft is read-only for the short in-flight send so the text that
-	// clears on success is exactly the text that was written.
 	const submit = async () => {
 		// A paste still being read joins the send once it lands.
 		if (attachments.deferSubmit()) return;
-		const taken = chatDraft.draft;
-		if (
-			composer.kind !== "ready" ||
-			chatDraft.moving ||
-			!chatDraft.mayEdit() ||
-			(!taken.text.trim() && taken.attachments.length === 0)
-		) {
-			return;
-		}
-		setSendError(undefined);
-		current.reset();
-		setAttachmentError(undefined);
-		setSending(true);
-		let text: string;
-		try {
-			text = await promptFor(taken);
-		} catch (cause) {
-			setAttachmentError(describeExternalFileDropError(cause, t));
-			setSending(undefined);
-			return;
-		}
-		const sent = {
-			text,
-			draft: taken,
-			sentAtMs: Date.now(),
-			turnCompletedCountBefore: count,
-			whileWorking: composer.whileWorking === true,
-		};
-		const renderedRevision = runtime.revision;
-		try {
-			const receipt = await sendNativeAgentPrompt(
-				{
-					agentId: agent.id,
-					backendProfileId,
-					expectedTerminalEpoch: terminalEpoch,
-				},
-				text,
-			);
-			// The Host may have admitted it at another state than the one
-			// shown: a turn that started meanwhile queues it too.
-			setPending(
-				nativeAgentChatPendingAfterSend(livePending, snapshot, {
-					...sent,
-					whileWorking:
-						sent.whileWorking ||
-						(receipt.admittedRevision !== undefined &&
-							receipt.admittedRevision !== renderedRevision),
-				}),
-			);
-			chatDraft.updateDraft((current) =>
-				nativeAgentDraftAfterSend(current, taken),
-			);
-		} catch (cause) {
-			const failure = nativeAgentInputFailure(cause);
-			setSendError(failure);
-			if (nativeAgentInputMayHaveBeenWritten(failure)) {
-				setPending(
-					nativeAgentChatPendingAfterSend(livePending, snapshot, {
-						...sent,
-						unconfirmed: true,
-					}),
-				);
-			}
-		} finally {
-			setSending(undefined);
-		}
+		await send.submit();
 	};
-
-	// One answer per request: the Host refuses a second one anyway, and the
-	// card stays answerable after a failure only to say why and offer the
-	// terminal.
-	const target = {
-		agentId: agent.id,
-		backendProfileId,
-		expectedTerminalEpoch: terminalEpoch,
-	};
-	const sendAnswer = async (
-		attentionId: string,
-		send: () => Promise<unknown>,
-	) => {
-		if (answerHere?.state === "sending") return;
-		setRequestAnswer({ attentionId, state: "sending" });
-		try {
-			await send();
-			setRequestAnswer({ attentionId, state: "sent" });
-		} catch (cause) {
-			setRequestAnswer({
-				attentionId,
-				state: "failed",
-				failure: nativeAgentInputFailure(cause),
-			});
-		}
-	};
-	const answerApproval = (value: unknown) => {
-		const choice = approval && nativeAgentApprovalChoice(approval.request, value);
-		if (!approval || !choice) return;
-		void sendAnswer(approval.attentionId, () =>
-			answerNativeAgentApproval(
-				target,
-				approval.attentionId,
-				choice,
-				// "Always allow" names the rule its card showed.
-				...(choice === "approve_always"
-					? [{ alwaysRule: approval.request.alwaysRule }]
-					: []),
-			),
-		);
-	};
-	const answerQuestion = (value: unknown) => {
-		const option = answerable && nativeAgentQuestionOption(answerable, value);
-		if (!question || !answerable || !option) return;
-		void sendAnswer(question.attentionId, () =>
-			answerNativeAgentQuestion(
-				target,
-				question.attentionId,
-				answerable.question,
-				option,
-			),
-		);
-	};
-	// Why the last answer did not land, or where the request is answered.
-	const notice = (inTerminal: string) =>
-		answersInTerminal ? (
-			<AnswerInTerminal
-				message={t(inTerminal)}
-				onContinueInTerminal={onContinueInTerminal}
-			/>
-		) : (
-			answerError && (
-				<ChatAlert className="items-center" role="alert">
-					<ActionErrorText presentation={answerError} />
-					{onContinueInTerminal && (
-						<Button
-							type="button"
-							variant="outline"
-							size="xs"
-							className={CHAT_QUIET_ACTION}
-							onClick={onContinueInTerminal}
-						>
-							{t("agents.nativeChat.answer.openTerminal")}
-						</Button>
-					)}
-				</ChatAlert>
-			)
-		);
 
 	return (
 		<ChatComposerShell
 			onSubmit={() => void submit()}
 			notices={
 				<>
-					{approval && (
-						<div className="mb-2">
-							<AgentPendingRequestCard
-								pending={nativeAgentApprovalCardRequest(approval, cardPlace)}
-								permissionDecisions={nativeAgentApprovalDecisions(
-									approval.request,
-								)}
-								alwaysRule={approval.request.alwaysRule}
-								busy={answerHere?.state === "sending"}
-								onAnswer={answerApproval}
-								aside={
-									unshown &&
-									t(`agents.nativeChat.approval.unshown.${unshown}`)
-								}
-								notice={notice("agents.nativeChat.approval.inTerminal")}
-							/>
-						</div>
-					)}
-					{question && (
-						<div className="mb-2">
-							<AgentPendingRequestCard
-								pending={nativeAgentQuestionCardRequest(question, cardPlace)}
-								busy={answerHere?.state === "sending"}
-								onAnswer={answerQuestion}
-								answersElsewhere={!answerable}
-								questionDeclinable={false}
-								notice={notice("agents.nativeChat.question.inTerminal")}
-							/>
-						</div>
+					{!hideRequestCards && (
+						<NativeAgentRequestCards
+							requests={requests}
+							onContinueInTerminal={onContinueInTerminal}
+							className="mb-2"
+						/>
 					)}
 					{notices}
 					{error && (
@@ -437,11 +165,19 @@ export function NativeAgentChatComposer({
 							tone={current.started || error.over ? "neutral" : "destructive"}
 							role="alert"
 							action={
-								error.retry &&
-								(current.app ? (
+								// What the backend could not take is sent again; for the
+								// rest the terminal shows what holds it and takes the words.
+								!error.retry ? (
+									onContinueInTerminal && !answersInTerminal && (
+										<Button type="button" size="xs" variant="outline" onClick={onContinueInTerminal}>
+											{t("agents.nativeChat.answer.openTerminal")}
+										</Button>
+									)
+								) : (current.app ? (
 									<StartCurrentBackend
 										app={current.app}
 										starting={current.starting}
+										updatingData={current.updatingData}
 										inTheWay={current.inTheWay}
 										onStart={current.start}
 									/>
@@ -465,11 +201,11 @@ export function NativeAgentChatComposer({
 			}
 			header={
 				<>
-					{reason && rehostOffer && (
+					{reason && rehostStrip && (
 						<NativeAgentRehostNotice
 							id={reasonId}
 							message={reason.text}
-							{...rehostOffer}
+							{...rehostStrip}
 						/>
 					)}
 					<ChatComposerAttachments
@@ -485,6 +221,8 @@ export function NativeAgentChatComposer({
 			input={{
 				...attachments.inputProps,
 				value: draft,
+				...(placeholder ? { placeholder } : {}),
+				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
 				onValueChange: (value) => {
 					setAttachmentError(undefined);
 					chatDraft.setText(value);
@@ -495,6 +233,12 @@ export function NativeAgentChatComposer({
 			}}
 			controls={
 				<>
+					{launchSelection && (
+						<NativeAgentLaunchControls
+							agent={agent}
+							surface={launchSelection}
+						/>
+					)}
 					{onContinueInTerminal && !answersInTerminal && (
 						<ToolbarControl
 							label={t("agents.finalResponse.continueInTerminal")}
@@ -502,44 +246,22 @@ export function NativeAgentChatComposer({
 							onClick={onContinueInTerminal}
 						/>
 					)}
-					{reason && !rehostOffer && !answersInTerminal && (
-						<TextShimmer
+					{reason && !rehostStrip && !answersInTerminal && (
+						<ChatComposerReason
 							id={reasonId}
-							role="status"
 							// The transcript shows a working agent's one live line;
 							// here only a send in flight moves.
 							active={
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
 							}
-							className="min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
-						</TextShimmer>
+						</ChatComposerReason>
 					)}
 				</>
 			}
 			action={<ChatComposerSendButton disabled={!sendable} />}
 		/>
-	);
-}
-
-/** Where a request shown above is answered, and the way there. */
-function AnswerInTerminal({
-	message,
-	onContinueInTerminal,
-}: {
-	message: string;
-	onContinueInTerminal?: () => void;
-}) {
-	return (
-		<div className="flex flex-wrap items-center justify-end gap-2">
-			<p className="min-w-0 flex-1 leading-4 text-foreground">{message}</p>
-			{onContinueInTerminal && (
-				<Button type="button" size="sm" onClick={onContinueInTerminal}>
-					{t("agents.nativeChat.answer.openTerminal")}
-				</Button>
-			)}
-		</div>
 	);
 }

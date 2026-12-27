@@ -34,18 +34,25 @@ pub struct Subject {
 /// Why the person is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Occasion {
-    /// The agent waits for an approval, or its turn failed. `answer` is the
+    /// The agent waits for an approval. `answer` is the
     /// request Allow once and Deny on the alert answer, when the phone can.
-    Approval { answer: Option<PushApproval> },
+    Approval {
+        answer: Option<PushApproval>,
+    },
+    Failure,
     /// A question, a dialog or held prompts.
     Question,
     /// The provider's sign-in.
     SignIn,
     /// The turn finished. `reply` is where a text reply on the alert goes.
-    TurnFinished { reply: Option<PushReply> },
-    /// The agent sent a notice (`dure notify`), by its id. Only the hub's own
-    /// notices raise one, apart from every other alert.
-    Notice(PushId),
+    TurnFinished {
+        reply: Option<PushReply>,
+    },
+    /// A notice (`dure notify`), with the id its phones read it by: an
+    /// agent's, whose id is also the place a tap opens, or that of a command
+    /// relayed from a server, whose words this computer keeps. Only the
+    /// hub's own notices raise one, apart from every other alert.
+    Notice(Option<PushId>),
 }
 
 impl Occasion {
@@ -54,6 +61,7 @@ impl Occasion {
     pub fn kind(&self) -> PushKind {
         match self {
             Self::Approval { .. } => PushKind::Approval,
+            Self::Failure => PushKind::Failure,
             Self::Question | Self::SignIn => PushKind::Input,
             Self::TurnFinished { .. } => PushKind::Done,
             Self::Notice(_) => PushKind::Message,
@@ -75,10 +83,6 @@ pub enum Producer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     Muted,
-    /// Another agent manages it, and the person hears from that one.
-    ManagedAgent,
-    /// A dispatched worker: its lead follows its turns and questions.
-    DispatchedWorker,
     /// The person turned messages from agents off.
     MessagesOff,
 }
@@ -108,19 +112,15 @@ pub enum Raised {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AgentFacts {
     pub muted: bool,
-    pub dispatched_worker: bool,
-    /// Another agent manages it.
-    pub managed: bool,
 }
 
 /// The person's choices the hub holds, as the screen last told them
 /// (`FromScreen::AlertRules`). A rule a screen or a record does not name is
-/// off.
+/// off. The finished turns of managed agents an older one names are left:
+/// a finished turn alerts nothing by itself (#3124).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AlertRules {
-    /// Tell of the finished turns of agents another agent manages.
-    pub managed_agent_done: bool,
     /// Tell of agents' notices (`dure notify`): the desktop's "Messages from
     /// agents". Off until a screen says it is on, so a screen that predates
     /// it sends no notice to a phone, as before.
@@ -139,13 +139,6 @@ pub fn held_by_rules(occasion: &Occasion, facts: AgentFacts, rules: AlertRules) 
     if matches!(occasion, Occasion::Notice(_)) && !rules.agent_messages {
         return Some(Held::MessagesOff);
     }
-    let finished = matches!(occasion, Occasion::TurnFinished { .. });
-    if facts.dispatched_worker && (finished || *occasion == Occasion::Question) {
-        return Some(Held::DispatchedWorker);
-    }
-    if facts.managed && finished && !rules.managed_agent_done {
-        return Some(Held::ManagedAgent);
-    }
     None
 }
 
@@ -159,6 +152,7 @@ impl Alert {
             PushKind::Approval => Occasion::Approval {
                 answer: event.approval().cloned(),
             },
+            PushKind::Failure => Occasion::Failure,
             PushKind::Input => Occasion::Question,
             PushKind::Done => Occasion::TurnFinished {
                 reply: event.reply().cloned(),
@@ -181,10 +175,8 @@ impl Alert {
         let (approval, reply, notice) = match &self.occasion {
             Occasion::Approval { answer } => (answer.clone(), None, None),
             Occasion::TurnFinished { reply } => (None, reply.clone(), None),
-            // Only an agent's notice is kept for its phones to read: a
-            // command's has nothing to look up.
-            Occasion::Notice(notice) => (None, None, self.about.as_ref().map(|_| notice.clone())),
-            Occasion::Question | Occasion::SignIn => (None, None, None),
+            Occasion::Notice(notice) => (None, None, notice.clone()),
+            Occasion::Failure | Occasion::Question | Occasion::SignIn => (None, None, None),
         };
         PushEvent::new(
             self.occasion.kind(),

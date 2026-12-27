@@ -43,7 +43,7 @@ test("extension publication preserves settings, history, enablement and other ex
   const hooks = JSON.parse(fs.readFileSync(path.join(root, ".gemini/extensions/dure-lifecycle-v1/hooks/hooks.json"))).hooks;
   assert.equal(hooks.BeforeAgent.length, 1);
   assert.equal(execFileSync("/bin/sh", ["-c", hooks.BeforeAgent[0].hooks[0].command],
-    { env: { PATH: process.env.PATH }, input: "{}", encoding: "utf8" }), "{}", "ordinary Gemini has no Dure reporter");
+    { env: { PATH: process.env.PATH }, encoding: "utf8" }), "{}", "ordinary Gemini has no Dure reporter");
 });
 
 test("Dure channels select their own reporter without modifying the shared extension", (t) => {

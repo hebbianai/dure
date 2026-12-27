@@ -6,12 +6,12 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
+
+pub(crate) mod handover;
 
 use crate::{
     BACKEND_ID, BackendShutdownTarget, ControlPlaneError, PersistedReplacementIntent,
@@ -37,7 +37,21 @@ const TRANSITION_TIMEOUT: Duration = Duration::from_millis(200);
 /// something a person has to know.
 const USUAL_WAIT: Duration = Duration::from_secs(60);
 
-const MAX_ANSWER_BYTES: u64 = 64 * 1024;
+/// Only the integration fixtures that deliberately stop a process shorten
+/// its waits. They run a debug build of the executable; a release build has no
+/// deadline override.
+pub(crate) fn wait_limit(normal: Duration) -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(ms) = std::env::var("DURE_TEST_REPLACEMENT_WAIT_MS") {
+        return normal.min(Duration::from_millis(
+            ms.parse().expect("fixture wait in ms"),
+        ));
+    }
+    normal
+}
+
+/// An answer that carries the Hosts of the most agents (#2843) is within it.
+const MAX_ANSWER_BYTES: u64 = 128 * 1024;
 
 const KEPT: (&str, &str) = ("control-plane.", ".replaced.json");
 
@@ -181,13 +195,28 @@ struct Progress {
 
 /// How far a backend is with the replacement that put it in its place.
 #[derive(Debug, Default)]
-pub(crate) struct Replacement(Mutex<Progress>);
+pub(crate) struct Replacement {
+    progress: Mutex<Progress>,
+    /// The backend this one replaces, as it was proven while this one was
+    /// staged: the only process it takes Hosts from (`handover`).
+    replaced: OnceLock<handover::Proven>,
+}
 
 impl Replacement {
+    /// How far a backend is, which proved at staging that the one it
+    /// replaces is the process `replaced`, when it could.
+    pub(crate) fn of(replaced: Option<handover::Proven>) -> Self {
+        let replacement = Self::default();
+        if let Some(process) = replaced {
+            let _ = replacement.replaced.set(process);
+        }
+        replacement
+    }
+
     fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
         // One at a time: looking holds a lock for a moment, which another look
         // would take for the process that served it.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether every backend that the one at `current` replaced is gone.
@@ -268,19 +297,30 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
             if Instant::now() >= next {
                 let waits_for = state.replacement.progress().waits_for.clone();
                 if let Some(generation) = waits_for {
-                    let refusal = tokio::select! {
-                        refusal = ask_to_stop(&state.descriptor, root, &generation) => refusal,
+                    // Hosts come only from the one it replaced itself.
+                    let proven = state
+                        .replacement
+                        .replaced
+                        .get()
+                        .filter(|_| generation == source);
+                    let (refusal, carried) = tokio::select! {
+                        asked = ask_to_stop(&state.descriptor, root, &generation, proven) => asked,
                         () = state.wait_for_mutation_authority() => return,
                     };
+                    if !carried.is_empty() {
+                        state
+                            .credential_aware_workflow_launcher
+                            .take_carried_hosts(carried);
+                    }
                     state.replacement.progress().refusal = refusal;
                 }
                 next = Instant::now() + pause;
-                pause = (pause * 2).min(LONGEST_PAUSE);
+                pause = (pause * 2).min(wait_limit(LONGEST_PAUSE));
             }
         } else if let Some(why) = ends_unused(
             root,
             source,
-            &state.descriptor.generation,
+            &state.descriptor,
             Instant::now() >= staged_until,
         ) {
             state.replacement.progress().ended_unused = Some(why);
@@ -292,14 +332,26 @@ pub(crate) async fn finish(state: Arc<ServiceState>) {
 }
 
 /// Why the backend `own`, staged to replace `source`, will never be in its
-/// place: another one will be, or it is too `late`. From then on nothing can
-/// switch to it any more. None while it is there.
-pub(crate) fn ends_unused(root: &Path, source: &str, own: &str, late: bool) -> Option<String> {
+/// place: another one will be, an earlier process of it was, or it is too
+/// `late`. From then on nothing can switch to it any more. None while it is
+/// there.
+pub(crate) fn ends_unused(
+    root: &Path,
+    source: &str,
+    own: &ServiceDescriptor,
+    late: bool,
+) -> Option<String> {
     let why = || {
         let current = read_descriptor(&root.join("control-plane.json"));
-        let current = current.ok().flatten()?.generation;
-        if current == own {
+        let current = current.ok().flatten()?;
+        if current == *own {
             return None;
+        }
+        let (current, own) = (current.generation, own.generation.as_str());
+        // This process holds the lock of its generation, so the one that was
+        // switched to has ended (#3831).
+        if current == own {
+            return Some("an earlier process of it was switched to".into());
         }
         // A staged one gets there only while `source` is the current backend
         // and the intent to replace that one is for it.
@@ -324,7 +376,7 @@ pub(crate) fn ends_unused(root: &Path, source: &str, own: &str, late: bool) -> O
     with_descriptor_transition_within(root, TRANSITION_TIMEOUT, |_| {
         let why = why();
         if why.is_some() {
-            remove_file(&candidate_descriptor_path(root, own))?;
+            remove_file(&candidate_descriptor_path(root, &own.generation))?;
         }
         Ok(why)
     })
@@ -341,20 +393,30 @@ fn remove_file(path: &Path) -> io::Result<()> {
 
 /// Asks the replaced backend `generation` to stop, as a CLI did before. It never
 /// sends a signal: ending one that hung is for a person to decide. The code with
-/// which it refused, when it did.
+/// which it refused, when it did, and the Hosts its agents run in, when
+/// `proven` answered (`handover`).
 pub(crate) async fn ask_to_stop(
     current: &ServiceDescriptor,
     root: &Path,
     generation: &str,
-) -> Option<String> {
+    proven: Option<&handover::Proven>,
+) -> (
+    Option<String>,
+    Vec<crate::workflow_launch::started_hosts::Carried>,
+) {
     let kept = kept_descriptor(root, generation);
     let (schema_version, socket_path) = match kept.as_ref() {
         Some(kept) => (kept.schema_version, kept.socket_path.clone()),
         None => {
             let schema_version = SERVICE_DESCRIPTOR_SCHEMA_VERSION;
-            let runtime_root = backend_runtime_root::from_durable(root).ok()?;
+            let Ok(runtime_root) = backend_runtime_root::from_durable(root) else {
+                return (None, Vec::new());
+            };
             let socket_path = runtime_root.control_plane_socket(schema_version, generation);
-            (schema_version, socket_path.ok()?)
+            let Ok(socket_path) = socket_path else {
+                return (None, Vec::new());
+            };
+            (schema_version, socket_path)
         }
     };
     let body = if schema_version == 1 {
@@ -362,22 +424,19 @@ pub(crate) async fn ask_to_stop(
     } else {
         match intended_target(current, root, generation, kept.as_ref()) {
             Ok(target) => json!({ "schemaVersion": 2, "mode": "replace", "target": target }),
-            Err(_) => return Some("replacement_intent_unavailable".into()),
+            Err(_) => return (Some("replacement_intent_unavailable".into()), Vec::new()),
         }
     };
     let line = request_line(generation, "finish-replacement", "backend.shutdown", &body);
-    let asked = async {
-        let mut stream = UnixStream::connect(&socket_path).await?;
-        stream.write_all(line.as_bytes()).await?;
-        let mut answer = Vec::new();
-        stream
-            .take(MAX_ANSWER_BYTES)
-            .read_to_end(&mut answer)
-            .await?;
-        Ok::<_, io::Error>(answer)
-    };
-    match tokio::time::timeout(STOP_ANSWER_TIMEOUT, asked).await {
-        Ok(Ok(answer)) => refusal_code(&answer),
+    let asked = handover::exchange(&socket_path, &line, proven, MAX_ANSWER_BYTES);
+    let refusal = match tokio::time::timeout(wait_limit(STOP_ANSWER_TIMEOUT), asked).await {
+        Ok(Ok((answer, from_proven))) => {
+            let carried = match from_proven {
+                true => handover::hosts_in(&answer),
+                false => Vec::new(),
+            };
+            return (refusal_code(&answer), carried);
+        }
         // Without a lock file, a socket that nobody serves is all there is to
         // see of a backend that ended.
         Ok(Err(error))
@@ -390,7 +449,8 @@ pub(crate) async fn ask_to_stop(
             None
         }
         _ => None,
-    }
+    };
+    (refusal, Vec::new())
 }
 
 /// The code of an answer that isn't a yes.

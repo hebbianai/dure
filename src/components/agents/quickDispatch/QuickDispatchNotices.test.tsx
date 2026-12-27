@@ -124,6 +124,25 @@ describe("QuickDispatchNotices", () => {
 		expect(line()).toEqual([t("agents.quickDispatch.progress.starting")]);
 	});
 
+	it("gives a folder to delete its own line, to select whole", async () => {
+		const folder = "/home/dev/My Dure/cli-2.1.346/linux-x64-gnu";
+		render(<QuickDispatchNotices dialogOpen={false} />);
+		await act(() => fail(t("agents.quickDispatch.claudeChangedHere", { folder })));
+
+		const path = screen.getByText((_, node) => node?.tagName === "CODE");
+		expect(path.textContent).toBe(folder);
+		expect(path.hasAttribute("data-selectable")).toBe(true);
+		expect([...path.children].filter(({ tagName }) => tagName === "SPAN").map((name) => name.textContent)).toEqual([
+			"/",
+			"home/",
+			"dev/",
+			"My Dure/",
+			"cli-2.1.346/",
+			"linux-x64-gnu",
+		]);
+		expect(line()[0]).toContain(t("agents.quickDispatch.claudeChangedHere", { folder }).split("\n")[0]);
+	});
+
 	it("says why a start failed until it is closed or New agent has it", async () => {
 		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
 

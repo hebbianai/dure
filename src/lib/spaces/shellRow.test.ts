@@ -5,6 +5,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { PROVIDERS } from "@/types";
 import {
 	type ShellMarkFacts,
+	shellPaneMark,
 	shellPaneSession,
 	shellPaneState,
 	shellPaneTitle,
@@ -71,28 +72,41 @@ describe("a plain shell pane's mark", () => {
 	it("rests while it runs and nothing reports on it", () => {
 		expect(shellPaneState(pane, facts())).toBe("waiting");
 		expect(shellPaneState(pane, facts({ sessionAgent: {} }))).toBe("waiting");
+		expect(shellPaneMark(pane, facts())).toEqual({
+			state: "waiting",
+			reported: false,
+		});
+		expect(shellPaneMark(pane, facts({ sessionAgent: {} }))).toEqual({
+			state: "waiting",
+			reported: false,
+		});
 	});
 
 	it("shows the Host's state for the provider running in it", () => {
 		const runtime = (state: HmuxAgentRuntimeState) =>
 			facts({ sessionAgentRuntimeState: { s1: state } });
 		expect(shellPaneState(pane, runtime(reported("working")))).toBe("working");
+		expect(shellPaneMark(pane, runtime(reported("waiting")))).toEqual({
+			state: "waiting",
+			reported: true,
+		});
 		expect(
 			shellPaneState(pane, runtime(reported("waiting", "approval_required"))),
 		).toBe("blocked");
 		// What a provider no longer found there reported is not its state.
 		expect(
-			shellPaneState(pane, {
+			shellPaneMark(pane, {
 				...runtime(reported("working")),
 				sessionAgent: { s1: null },
 			}),
-		).toBe("waiting");
+		).toEqual({ state: "waiting", reported: false });
 	});
 
 	it("is hollow once the Host lists its session ended, whatever was last reported", () => {
-		expect(shellPaneState(pane, facts({ endedSessions: ended }))).toBe(
-			"exited",
-		);
+		expect(shellPaneMark(pane, facts({ endedSessions: ended }))).toEqual({
+			state: "exited",
+			reported: true,
+		});
 		expect(
 			shellPaneState(
 				pane,
@@ -104,7 +118,7 @@ describe("a plain shell pane's mark", () => {
 		).toBe("exited");
 		// A pane bound to no Hmux Session has none to end.
 		expect(
-			shellPaneState({ sessionId: "s1" }, facts({ endedSessions: ended })),
-		).toBe("waiting");
+			shellPaneMark({ sessionId: "s1" }, facts({ endedSessions: ended })),
+		).toEqual({ state: "waiting", reported: false });
 	});
 });

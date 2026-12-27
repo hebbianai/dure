@@ -6,7 +6,8 @@ use super::native_account_recovery_tests::{
     Adopted, NativeRecovery, current_generation, native_recovery_adopted, record_full_window,
 };
 use super::native_publication_tests::{
-    PublicationServer, publication_state, publish_fixture_descriptor, run_cli,
+    PublicationServer, publication_state, publish_fixture_descriptor, record_in_session_settings,
+    run_cli,
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
@@ -51,7 +52,7 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
         source,
         accounts,
         ..
-    } = native_recovery_adopted(key, Some(CONVERSATION), Adopted::ByFirstBinding).await;
+    } = native_recovery_adopted(key, Adopted::ByFirstBinding).await;
     let wakes = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
     state.workflow_prompt_deliverer = Arc::new(wakes.clone());
     publish_fixture_descriptor(&mut state);
@@ -97,10 +98,10 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
     if end == End::Exited {
         state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
         record_full_window(&state, now_ms().unwrap() + 60 * 60 * 1000);
+        kill(&before.provider_process);
     } else {
-        kill(&before.host_process);
+        kill_with_its_host(&before);
     }
-    kill(&before.provider_process);
     RealHmux::assert_exited(&before).await;
     let lifecycle = match end {
         End::Exited => hmux_client::SessionLifecycle::Exited,
@@ -246,11 +247,13 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
         .filter(|event| event["kind"]["kind"] == "interaction_opened")
         .count();
     assert_eq!(opened, 2, "{inbox}");
-    // The unread wake of the ended session stands for both for two minutes.
-    // Then the lead is woken where it runs now.
-    assert_eq!(wakes.requests().len(), 1);
+    // Moving the inbox to the resumed session re-queues the old session's
+    // unread wake so it no longer blocks the new session (#2429); the new
+    // result wakes `current` right away.
+    assert_eq!(wakes.requests().len(), 2);
     assert_eq!(wakes.requests()[0].session, source);
-    assert_eq!(queued_for, std::slice::from_ref(&current));
+    assert_eq!(wakes.requests()[1].session, current);
+    assert!(queued_for.is_empty());
 
     hmux.stop(&current);
     hmux.stop(&worker);
@@ -311,8 +314,7 @@ impl UnseenLead {
     /// Its Host and provider die at once, as in a reboot.
     async fn is_lost(&self) {
         let before = self.hmux.session(&self.session);
-        kill(&before.host_process);
-        kill(&before.provider_process);
+        kill_with_its_host(&before);
         RealHmux::assert_exited(&before).await;
     }
 
@@ -566,6 +568,41 @@ async fn a_lead_lost_in_a_reboot_before_its_conversation_was_recorded_is_named_n
     unseen.went_on(&resumed).await;
 }
 
+/// Hmux replays the command it recorded at the launch, which named no model
+/// (#4180). The CLI asks the control plane for the one to replay instead, so
+/// this needs its program too.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux and DURE_QA_CONTROL_PLANE_BIN; use scripts/qa/hmux-control-plane-smoke.mjs --all"]
+async fn a_lead_lost_in_a_reboot_goes_on_with_the_model_it_last_used() {
+    std::env::var_os("DURE_QA_CONTROL_PLANE_BIN").expect("a built control plane");
+    let unseen = UnseenLead::start().await;
+    unseen.names_its_conversation();
+    let root = &unseen.hmux.root;
+    let (model, effort) = record_in_session_settings(root, "codex");
+    let launched = root.join("resumed-arguments");
+    write_fixture_executable(
+        root.join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexec sleep 300\n",
+            launched.display()
+        ),
+    );
+    unseen.is_lost().await;
+    let server = PublicationServer::start(Arc::clone(&unseen.state));
+    let (ok, resumed) = unseen.resume(&["--agent", unseen.lead.as_str()]).await;
+    drop(server);
+    assert!(ok, "{resumed}");
+    unseen.went_on(&resumed).await;
+    let arguments = fs::read_to_string(launched).unwrap();
+    let arguments: Vec<&str> = arguments.lines().collect();
+    for expected in [["--model", model], effort, ["resume", CONVERSATION]] {
+        assert!(
+            arguments.windows(2).any(|pair| pair == expected),
+            "{expected:?} is not in {arguments:?}"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn someone_who_means_another_agent_gets_one_beside_a_lost_lead() {
@@ -589,13 +626,26 @@ async fn someone_who_means_another_agent_gets_one_beside_a_lost_lead() {
 
 /// Ends one process this fixture's own Host recorded.
 fn kill(process: &hmux_client::ProcessDescriptor) {
-    assert_ne!(
-        hmux_client::probe_local_process_generation(process).unwrap(),
-        hmux_client::LocalProcessGenerationStatus::Absent
-    );
+    assert!(!is_gone(process));
+    assert!(sends_kill(process));
+}
+
+/// Ends a Host and its provider, which can end by itself once its Host is gone.
+fn kill_with_its_host(session: &hmux_client::SessionDescriptor) {
+    kill(&session.host_process);
+    let provider = &session.provider_process;
+    assert!(is_gone(provider) || sends_kill(provider) || is_gone(provider));
+}
+
+fn is_gone(process: &hmux_client::ProcessDescriptor) -> bool {
+    hmux_client::probe_local_process_generation(process).unwrap()
+        == hmux_client::LocalProcessGenerationStatus::Absent
+}
+
+fn sends_kill(process: &hmux_client::ProcessDescriptor) -> bool {
     let pid = libc::pid_t::try_from(process.process_id).unwrap();
     assert!(pid > 1);
-    // SAFETY: `kill` takes no pointers, and the process above is the exact
+    // SAFETY: `kill` takes no pointers, and the caller just saw the exact
     // generation the fixture started.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    unsafe { libc::kill(pid, libc::SIGKILL) == 0 }
 }

@@ -2,7 +2,9 @@ import { useEffect } from "react";
 import { DesktopBar } from "@/components/workspace/DesktopBar";
 import { LazyNativeSearchDialog } from "@/components/search/LazyNativeSearchDialog";
 import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
+import { QuickMessagePromptSender } from "@/components/quickMessage/QuickMessagePromptSender";
 import { LazyFeedbackDialog } from "@/components/feedback/LazyFeedbackDialog";
+import { AgentProjectMoveDialogHost } from "@/components/agents/AgentProjectMove";
 import { AgentRemovalDialogHost } from "@/components/agents/AgentRemovalDialogHost";
 import { SshRegistrationDialog } from "@/components/ssh/SshRegistrationDialog";
 import { Sidebar } from "@/components/sidebar/Sidebar";
@@ -22,18 +24,18 @@ import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgent
 import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
-import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
-import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
+import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
+import { installSessionsPaneRevealListener } from "@/lib/sessions/sessionsPaneTarget";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
 import { startPreviousBackendWatch } from "@/lib/platform/previousBackend";
 import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
-import { installChatHandoverWatch } from "@/lib/agents/chatHandoverRuntime";
+import { installSavedChangeHandOver } from "@/lib/agents/agentRuntimeAtRestHandOver";
 import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/desktopVisibilityLeaseRuntime";
 import { replayDesktopCloseIntents } from "@/lib/workspace/desktop/desktopCloseIntent";
 import { replayPaneCloseIntents } from "@/lib/workspace/pane/paneCloseIntent";
@@ -47,8 +49,8 @@ import { scheduleIdlePrefetch } from "@/lib/editor/editorChunkPrefetch";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { startFocusCtxBroadcast } from "@/lib/scm/focusCtxBroadcast";
 import { startSelectedAccountPublication } from "@/lib/agents/selectedAccountPublication";
-import { startGitStatusPoller } from "@/lib/scm/status/gitStatusPoller";
 import { returnPopoutPanels } from "@/lib/workspace/window/popout";
+import { startPopoutWindowReopening } from "@/lib/workspace/window/popoutWindowReopening";
 import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
@@ -79,12 +81,14 @@ import {
   useWindowMainView,
   useWindowSidebarStore,
 } from "@/lib/sidebar/windowSidebarStore";
+import { shownMainView } from "@/lib/sidebar/sidebarTabs";
 import {
   initialDesktopId,
   isFullWindow,
   isMainWindow,
-  rememberedMainDesktopId,
+  openingSpaceId,
   rememberMainDesktopId,
+  startSpaceWindowRequests,
   startWebviewKeyboardFocus,
   startWindowSync,
   useNativeShellGlass,
@@ -93,16 +97,15 @@ import {
 import { withdrawMainWindowFacts } from "@/lib/workspace/window/mainWindowMirror";
 import { useStore } from "@/store";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
-import { useHubFileDiff } from "@/components/hub/useHubFileDiff";
-import { useHubGitStatus } from "@/components/hub/useHubGitStatus";
+import { HubSessionBridge } from "@/components/hub/HubSessionBridge";
 import { useFleetHmuxCurrency } from "@/components/hub/useFleetHmuxCurrency";
 import { useHubResume } from "@/components/hub/useHubResume";
 import { useHubLaunchOffer } from "@/components/hub/useHubLaunchOffer";
-import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { useHubSessionAccount } from "@/components/hub/useHubSessionAccount";
+import { useHubAgentRemove } from "@/components/hub/useHubAgentRemove";
 import { useHubAgentSetting } from "@/components/hub/useHubAgentSetting";
-import { hubPublishLaunchOffer, hubSetSidebarLayout } from "@/lib/ipc/system";
+import { hubPublishLaunchOffer } from "@/lib/ipc/system";
 
 function useBackendCompatibility() {
   // 일회성 검사가 아니라 주기 감시 — dev에선 프론트만 리로드되어 skew가
@@ -131,11 +134,6 @@ function useAgentTracker() {
 /** Runs started while this app is closed use the accounts selected here. */
 function useSelectedAccountPublication() {
   useEffect(() => (isMainWindow() ? startSelectedAccountPublication() : undefined), []);
-}
-
-/** Source-control hints run one worktree at a time, outside presentation work. */
-function useGitPoller() {
-  useEffect(() => (isMainWindow() ? startGitStatusPoller() : undefined), []);
 }
 
 /** Cmd/Ctrl+, → 설정 열기 (macOS 표준 관례). Sidebar가 settingsBus 요청을
@@ -173,11 +171,7 @@ export default function App() {
   const activeSpaceId = useStore((s) => s.activeSpaceId);
   const activeVisible = visibleActiveDesktopId(spaces, activeSpaceId);
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
-  const storedMainView = useWindowMainView();
-  // Channels is the main view only while the team space shows.
-  const channelsShown = useChannelsTabShown();
-  const mainView =
-    storedMainView === "channels" && !channelsShown ? "spaces" : storedMainView;
+  const mainView = shownMainView(useWindowMainView(), useChannelsTabShown());
   // 언어: 모듈 전역에 반영하고 루트 key 리마운트로 전체 UI에 전파.
   // bare-root 창들도 같은 훅을 써야 한다 — 창마다 i18n 전역이 별개다.
   const lang = useAppLanguage();
@@ -187,19 +181,14 @@ export default function App() {
   usePreviousBackend();
   useProviderLaunchDefaultsProjection();
   useSelectedAccountPublication();
-  // 사이드바 묶음을 허브에게 알린다. 사이드바 컴포넌트가 아니라 여기 거는 이유는
-  // 접어 둔 채로 세션을 옮긴 사람의 폰이 옛 묶음을 계속 보게 되기 때문이다.
-  useHubSidebarLayout(hubSetSidebarLayout);
   useHubLaunchOffer(hubPublishLaunchOffer);
   useHubStartAgent();
   useHubSessionAccount();
   useHubAgentSetting();
-  useHubGitStatus();
-  useHubFileDiff();
+  useHubAgentRemove();
   useFleetHmuxCurrency();
   useHubResume();
   useHmuxControlPlaneCensus();
-  useGitPoller();
   useTerminalFontShortcut();
   useClosePaneShortcut();
   useDesignModeShortcut();
@@ -220,6 +209,10 @@ export default function App() {
   // 소스 제어 별도 창의 follow 모드용 포커스 컨텍스트 방송 (slds).
   // 메인 창만 — popout 데스크탑 창도 App을 렌더하는데, 거기서도 방송하면
   // 마운트 시 초기 null이 방송을 덮어 SCM follow 창이 리셋된다(리뷰 지적).
+  useEffect(() => {
+    if (!isMainWindow()) return;
+    return installSessionsPaneRevealListener();
+  }, []);
   useEffect(() => {
     if (!isMainWindow()) return;
     return startFocusCtxBroadcast();
@@ -295,14 +288,12 @@ export default function App() {
   // 새 창은 웹뷰가 키보드 first responder가 아닌 채로 뜬다 → 입력 자체가 안 됨.
   useEffect(() => startWebviewKeyboardFocus(), []);
   useEffect(() => {
-    // 보조 창은 URL로 지정된 데스크탑을 우선하고, 메인 창은 마지막 선택을
-    // 복원한다. activeDesktopId 자체는 비영속으로 유지해 창끼리 간섭하지 않는다.
-    const explicit = initialDesktopId();
-    const mainWindow = explicit === null;
+    // A full window opens on the Space its address names and the main window
+    // on the one it last showed (openingSpaceId). The active Space itself is
+    // not saved, so that windows do not change each other's.
+    const mainWindow = initialDesktopId() === null;
     const state = useStore.getState();
-    const candidate = explicit ?? rememberedMainDesktopId();
-    const target =
-      state.spaces.find((space) => space.id === candidate)?.id ?? state.spaces[0]?.id;
+    const target = openingSpaceId(state.spaces);
     // Restoring the remembered Space is not a person going to it: a window
     // that last showed Work opens on Work.
     if (target && target !== state.activeSpaceId) state.setActiveSpace(target, "mount");
@@ -315,6 +306,8 @@ export default function App() {
       }
     });
   }, []);
+  useEffect(() => (isMainWindow() ? startPopoutWindowReopening() : undefined), []);
+  useEffect(() => startSpaceWindowRequests(), []);
   // 각 workspace 창이 화면에 보이는 desktop을 짧은 lease로 게시한다. 자동
   // rehost는 live 창 하나라도 fresh lease가 없으면 fail-closed로 멈춘다.
   useEffect(() => installDesktopVisibilityLeasePublisher(), []);
@@ -356,23 +349,17 @@ export default function App() {
     if (!isMainWindow()) return;
     return installDeferredCredentialSwitchWatch();
   }, []);
-  // A Terminal → Chat move requested while the agent worked runs at its next
-  // idle turn boundary, from the same main-window owner as credential intents.
+  // A change this app saved for a backend-run agent before its backend kept
+  // such changes is handed to that backend once (#3902).
   useEffect(() => {
     if (!isMainWindow()) return;
-    return installChatHandoverWatch();
+    return installSavedChangeHandOver();
   }, []);
-  // Whether each Run was given its Agent's name, read once from its backend
-  // and kept on the Agent from the one main-window owner.
+  // Local Agents whose Host is gone (after a reboot) are restored from the one
+  // main window, with or without a pane.
   useEffect(() => {
     if (!isMainWindow()) return;
-    return installAgentRunNameRuntime();
-  }, []);
-  // 구형 managed Host는 exact idle/off-screen generation만 메인 창 한 곳에서
-  // journal-first로 점진 교체한다. credential switch와 visible pane은 제외된다.
-  useEffect(() => {
-    if (!isMainWindow()) return;
-    return installAutomaticManagedRehostService();
+    return installAutomaticManagedRebootRecoveryService();
   }, []);
   // Dure가 만든 구형 standalone 일반 shell은 off-screen + idle 상태에서만
   // managed local-shell로 승격한다. 외부/imported standalone은 건드리지 않는다.
@@ -401,7 +388,7 @@ export default function App() {
   // 살려 재전환을 즉시 처리하고, 아직 방문하지 않은 인접 화면만 idle에 준비한다.
   // 창 최상단 한 줄이 chrome 전용이다 — 워드마크·사이드바 토글에 이어 데스크탑
   // 탭까지 그 줄이 담고(2070:32171), 워크스페이스는 그 아래에서 시작한다.
-  return (
+  const shell = (
     <div
       key={lang}
       className={cn(
@@ -520,15 +507,26 @@ export default function App() {
         </div>
       </div>
       <AgentRemovalDialogHost />
+      <AgentProjectMoveDialogHost />
       <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
       <LazyFeedbackDialog />
       <Toaster brief={false} />
+      {/* Draws nothing: the composer of the agent the quick message box
+          writes to, while the box is open with one chosen (#3098). */}
+      <QuickMessagePromptSender />
       {/* dev 게이트를 두지 않는다 — 내 앱을 열어 짚는 경로(B단계)는 프로덕션
           기능이고 그 캡처도 이 카드로 돌아온다. 우리 UI를 짚는 ⌥⇧D만
           useDesignModeShortcut에서 dev로 막는다. */}
       <DesignModeLayer />
     </div>
+  );
+
+  return (
+    <>
+      {shell}
+      <HubSessionBridge />
+    </>
   );
 }

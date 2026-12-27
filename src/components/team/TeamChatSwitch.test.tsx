@@ -98,6 +98,9 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 			case "hub_team_list":
 				if (state.listFails) throw { code: "team_unreachable" };
 				return hosts ? [{ organization: "org_harbor", name: "Harbor", state: "active", founded: true }] : [];
+			// A backend from before the personal workspace (#2651).
+			case "hub_personal":
+				throw { code: "team_hosting_failed", because: "update" };
 			case "plugin:team|joins":
 			case "hub_team_forgettable":
 			case "hub_devices":

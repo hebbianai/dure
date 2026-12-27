@@ -16,12 +16,14 @@ export function BackendServerSelect({
 	onChange,
 	label,
 	disabled,
+	labelOf,
 }: {
 	profiles: DureBackendProfileChoice[];
 	value?: string;
 	onChange: (id: string) => void;
 	label: string;
 	disabled?: boolean;
+	labelOf?: (profile: DureBackendProfileChoice) => string;
 }) {
 	const id = useId();
 	return (
@@ -33,9 +35,11 @@ export function BackendServerSelect({
 				<SelectContent>
 					{profiles.map((profile) => (
 						<SelectItem key={profile.id} value={profile.id}>
-							{profile.kind === "local"
-								? t("common.backend.thisComputer")
-								: profile.id}
+							{labelOf
+								? labelOf(profile)
+								: profile.kind === "local"
+									? t("common.backend.thisComputer")
+									: profile.id}
 						</SelectItem>
 					))}
 				</SelectContent>

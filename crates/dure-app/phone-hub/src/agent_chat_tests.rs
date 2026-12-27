@@ -70,6 +70,7 @@ impl ChatBackend for Scripted {
         body: Value,
         _within: Duration,
         origin: Option<AgentInputOriginV1>,
+        _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
             profile_id.to_string(),
@@ -194,7 +195,7 @@ fn page(active: bool) -> Value {
             "rows": [
                 row(4, json!({"type": "message", "role": "user", "markdown": "Fix the build"})),
                 row(5, json!({"type": "reasoning", "text": "private thoughts"})),
-                row(6, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "running", "input": {"command": SECRET}, "output": null})),
+                row(6, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "running", "input": null, "output": null})),
                 row(7, json!({"type": "tool_input", "json_text": SECRET})),
                 row(8, json!({"type": "tool", "tool_call_id": "call-1", "name": "Bash", "state": "completed", "input": {"command": SECRET}, "output": "secret output"})),
                 row(9, json!({"type": "message", "role": "assistant", "markdown": "Done."})),
@@ -311,7 +312,9 @@ fn backend(
 /// does: an input write answered with a receipt is kept under the input's ID
 /// for `inspect_input`, as is anything a test keeps in `kept` itself, and the
 /// queue takes no ID that already has a turn effect ("this input already has
-/// a turn effect", `dure-app-sqlite`'s `enqueue_agent_turn`).
+/// a turn effect", `dure-app-sqlite`'s `enqueue_agent_turn`). Its backend
+/// predates `deliver_input`, so the app sends that to it no more than an
+/// older backend would; [`deciding`] is one that has it.
 fn conversation(
     active: bool,
     kept: Kept,
@@ -328,6 +331,7 @@ fn conversation(
         {
             Err(failure("agent_conversation_conflict"))
         }
+        "agent_conversation.deliver_input" => Err(failure("backend_transport_capability_missing")),
         other => {
             let answer = writes(other, body)?;
             if let Some(kind) = kept_as(other) {
@@ -359,6 +363,7 @@ fn layout() -> Arc<LayoutState> {
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
             name: None,
+            rest: None,
         }],
         ..Default::default()
     });
@@ -383,10 +388,17 @@ fn shown(result: HubAgentChatTimelineResult) -> AgentChatTimeline {
     result.timeline.expect("a timeline")
 }
 
+thread_local! {
+    /// The permission of the phone this test plays.
+    static PAIRED: std::cell::RefCell<crate::permission::PhonePermission> =
+        std::cell::RefCell::new(crate::permission::PhonePermission::always());
+}
+
 /// The frame the hub writes for one request, served the way `server.rs`
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
-    answer_request(sink, |_| route, &request)
+    let permission = PAIRED.with_borrow(Clone::clone);
+    answer_request(sink, |_| route, &request, &permission)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -488,7 +500,15 @@ fn only_this_desktops_box_is_served() {
 
 #[test]
 fn other_requests_are_not_chat_requests() {
-    assert!(answer_request(None, |_| BoxRoute::Local, &HubRequest::Catalog).is_none());
+    assert!(
+        answer_request(
+            None,
+            |_| BoxRoute::Local,
+            &HubRequest::Catalog,
+            &crate::permission::PhonePermission::always()
+        )
+        .is_none()
+    );
 }
 
 /// The phone names what the catalog gave it; an agent the sidebar did not
@@ -509,9 +529,10 @@ fn an_agent_without_a_chat_is_not_found() {
 }
 
 /// Dure's notices cross as the messages they are, with the notice beside
-/// them (#2012, #1799): a child's results by name and outcome token, and who a
-/// remote message is from. An older phone ignores the notice and shows the
-/// message as it did.
+/// them (#2012, #1799, #2790): a child's results by name and outcome token,
+/// who a remote message is from, an account move by why its turn had stopped,
+/// and a later kind by its summary. An older phone ignores the notice and
+/// shows the message as it did.
 #[test]
 fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let framed =
@@ -539,6 +560,25 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                 "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3",
             }},
         }, "markdown": framed})
+        ),
+        row(
+            6,
+            json!({"type": "notice", "notice": {
+            "kind": "account_move",
+            "parts": [],
+            "revision": "account-move",
+            "stoppedBy": "usage_limit",
+            "summary": "Moved to another account after a usage limit. The agent continues.",
+        }, "markdown": "Your previous turn stopped at a usage limit."})
+        ),
+        row(
+            7,
+            json!({"type": "notice", "notice": {
+            "kind": "a_later_kind",
+            "parts": [],
+            "revision": "later-1",
+            "summary": "Something a later Dure says.",
+        }, "markdown": "Later."})
         ),
     ]);
     // The remote message waits for a turn to take it up, as the person's
@@ -594,6 +634,22 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                     },
                 },
             ),
+            message(
+                6,
+                "Your previous turn stopped at a usage limit.",
+                AgentChatItemNotice::AccountMove {
+                    stopped_by: Some("usage_limit".to_string()),
+                    summary: "Moved to another account after a usage limit. The agent continues."
+                        .to_string(),
+                },
+            ),
+            message(
+                7,
+                "Later.",
+                AgentChatItemNotice::Other {
+                    summary: "Something a later Dure says.".to_string(),
+                },
+            ),
         ]
     );
     // On the wire: the message an older phone reads, the notice beside it.
@@ -606,6 +662,243 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
         wire["notice"]["sender"]["remote"]["profile_id"],
         "build-box"
     );
+}
+
+#[test]
+fn a_queued_remote_message_crosses_with_its_notice() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let mut read = page(false);
+    read["page"]["rows"] = json!([]);
+    read["page"]["liveText"] = json!([]);
+    read["page"]["queuedInputs"]["inputs"] = json!([
+        {
+            "clientMessageId": "person-1",
+            "sequence": 1,
+            "preview": "run the tests"
+        },
+        {
+            "clientMessageId": "remote-1",
+            "sequence": 2,
+            "preview": "The build is green.",
+            "notice": {
+                "kind": "remote_message",
+                "parts": [],
+                "revision": "remote-message",
+                "sender": {
+                    "label": "claude-3 on build-box",
+                    "remote": {
+                        "profileId": "build-box",
+                        "agentId": "agent-3",
+                        "name": "claude-3"
+                    }
+                }
+            }
+        }
+    ]);
+    let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+        panic!("a page")
+    };
+    let timeline = project(&chat_binding, *page, &BTreeSet::new());
+    assert_eq!(timeline.queued.len(), 2);
+    assert_eq!(timeline.queued[0].preview, "run the tests");
+    assert_eq!(timeline.queued[0].notice, None);
+    assert_eq!(timeline.queued[1].preview, "The build is green.");
+    assert!(matches!(
+        &timeline.queued[1].notice,
+        Some(AgentChatItemNotice::RemoteMessage { sender })
+            if sender.remote.as_ref().is_some_and(|r| r.profile_id == "build-box" && r.name.as_deref() == Some("claude-3"))
+    ));
+}
+
+#[test]
+fn a_move_to_another_provider_reads_by_its_own_sentence_on_the_phone() {
+    let codex = dure_app::ProviderIdV1::new("codex").unwrap();
+    let moved = dure_app::AgentNoticeV1::provider_move(
+        codex,
+        Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
+    );
+    assert_eq!(
+        chat_notice(&moved),
+        Some(AgentChatItemNotice::Other {
+            summary: "Moved to Codex after a usage limit. The agent continues.".to_owned()
+        })
+    );
+    assert!(matches!(
+        chat_notice(&dure_app::AgentNoticeV1::account_move(
+            dure_app::AgentTurnFailureReasonV1::UsageLimit
+        )),
+        Some(AgentChatItemNotice::AccountMove {
+            stopped_by: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
+    for kind in ["remote_message", "child_results", "account_move"] {
+        let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+        let mut notice = row(
+            4,
+            json!({
+                "type": "notice", "notice": if kind == "remote_message" {
+                    json!({"kind": kind, "parts": [], "revision": "remote-message", "sender": {"label": "builder"}})
+                } else if kind == "child_results" {
+                    json!({"kind": kind, "parts": [{"name": "builder", "outcome": "turn_completed"}], "revision": "child-result"})
+                } else {
+                    serde_json::to_value(dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit)).unwrap()
+                }, "markdown": "The build is green."
+            }),
+        );
+        notice["item"]["clientMessageId"] = json!("remote-1");
+        notice["item"]["turnId"] = json!("running-turn");
+        let shown = |rows: Value, queued: Value| {
+            let mut read = page(false);
+            read["page"]["rows"] = rows;
+            read["page"]["liveText"] = json!([]);
+            read["page"]["queuedInputs"]["inputs"] = queued;
+            let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+                panic!("a page")
+            };
+            project(&chat_binding, *page, &BTreeSet::new())
+        };
+        let steered = shown(json!([notice]), json!([]));
+        let mut unconfirmed = row(
+            5,
+            json!({
+                "type": "provider_evidence", "namespace": "dure.delivery", "kind": "unconfirmed",
+                "value": {"queuedClientMessageId": "remote-1-queued"}
+            }),
+        );
+        unconfirmed["item"]["clientMessageId"] = json!("remote-1-queued");
+        let restored = shown(json!([notice, unconfirmed]), json!([]));
+        assert_eq!(restored.items, steered.items);
+        assert!(restored.queued.is_empty());
+        assert!(shown(json!([unconfirmed]), json!([])).items.is_empty());
+        let mut queued_notice = notice.clone();
+        queued_notice["item"]["turnId"] = json!("next-turn");
+        assert_eq!(
+            steered.items,
+            shown(json!([queued_notice]), json!([])).items
+        );
+        let AgentChatItem::Message {
+            notice: Some(shown_notice),
+            held: false,
+            ..
+        } = &steered.items[0]
+        else {
+            panic!("a visible notice");
+        };
+        assert!(matches!(
+            (kind, shown_notice),
+            ("remote_message", AgentChatItemNotice::RemoteMessage { .. })
+                | ("child_results", AgentChatItemNotice::ChildResults { .. })
+                | ("account_move", AgentChatItemNotice::AccountMove { .. })
+        ));
+
+        let waiting = shown(
+            json!([notice]),
+            json!([{
+                "clientMessageId": "remote-1-queued", "sequence": 5, "preview": "The build is green."
+            }]),
+        );
+        assert!(waiting.items.is_empty());
+        assert_eq!(waiting.queued.len(), 1);
+        let mut fallback = row(5, json!({"type": "queued_input", "state": "dispatched"}));
+        fallback["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["cursor"]["sequence"] = json!(6);
+        let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
+        assert_eq!(taken.items.len(), 1);
+        assert!(taken.queued.is_empty());
+        notice["item"]["body"] = json!({
+            "type": "provider_evidence", "namespace": "dure.delivery", "kind": "refused_steer",
+            "value": {"queuedClientMessageId": "remote-1-queued"}
+        });
+        assert!(shown(json!([notice]), json!([])).items.is_empty());
+        assert_eq!(
+            shown(json!([notice, queued_notice]), json!([])).items,
+            taken.items
+        );
+    }
+}
+
+/// A person's message that joined a running turn as a steer its provider
+/// refused waits, and then runs, under its second ID. The journal keeps the
+/// steer's row in the turn that never took it.
+#[test]
+fn a_follow_up_refused_as_a_steer_crosses_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let at = |sequence: i64, turn: Option<&str>, id: &str, body: Value| {
+        let mut row = row(sequence, body);
+        row["item"]["clientMessageId"] = json!(id);
+        row["item"]["turnId"] = json!(turn);
+        row
+    };
+    let said = |markdown: &str| json!({"type": "message", "role": "user", "markdown": markdown});
+    let shown = |rows: Value, queued: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = rows;
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = queued;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let running = Some("running-turn");
+    let began = at(
+        3,
+        running,
+        "first-1",
+        json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+    );
+    let first = at(4, running, "first-1", said("Run the tests."));
+    let steer = at(5, running, "follow-1", said("And the linter."));
+    let steered = shown(json!([began, first, steer]), json!([]));
+    assert_eq!(steered.items.len(), 2, "both messages while nothing waits");
+
+    let waiting = shown(
+        json!([began, first, steer]),
+        json!([{
+            "clientMessageId": "follow-1-queued", "sequence": 6, "preview": "And the linter."
+        }]),
+    );
+    assert_eq!(waiting.items, steered.items[..1]);
+    assert_eq!(waiting.queued.len(), 1);
+
+    let fallback = at(
+        6,
+        None,
+        "follow-1-queued",
+        json!({"type": "queued_input", "state": "dispatched"}),
+    );
+    let again = at(
+        7,
+        Some("follow-1-queued"),
+        "follow-1-queued",
+        said("And the linter."),
+    );
+    let taken = shown(json!([began, first, steer, fallback, again]), json!([]));
+    assert_eq!(taken.items.len(), 2);
+    assert_eq!(taken.items[0], steered.items[0]);
+    assert!(matches!(
+        &taken.items[1],
+        AgentChatItem::Message { sequence: 7, .. }
+    ));
+    assert!(taken.queued.is_empty());
+
+    // A page that ends before the row that says what became of the copy:
+    // that it was queued is proof enough, for a refused steer stays out
+    // whatever became of its copy.
+    let queued = at(
+        6,
+        None,
+        "follow-1-queued",
+        json!({"type": "queued_input", "state": "queued"}),
+    );
+    let older = shown(json!([began, first, steer, queued]), json!([]));
+    assert_eq!(older.items, steered.items[..1]);
 }
 
 #[test]
@@ -661,7 +954,8 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(
         timeline.queued,
         vec![AgentChatQueued {
-            preview: "then run lint".to_string()
+            preview: "then run lint".to_string(),
+            notice: None,
         }]
     );
     let read = backend.body_of("agent_conversation.read");
@@ -737,11 +1031,31 @@ fn tool_inputs_and_reasoning_never_cross() {
 /// A backend whose newest page holds `rows` and names `latest_failure` (an
 /// item id) as the conversation's latest failure, with no turn running.
 fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> Arc<Scripted> {
+    backend_with_page(rows, json!([]), None, latest_failure)
+}
+
+/// The same, with `live_text` a failure left behind, and `waiting` the one
+/// input in the conversation's queue.
+fn backend_with_page(
+    rows: Vec<Value>,
+    live_text: Value,
+    waiting: Option<&'static str>,
+    latest_failure: Option<&'static str>,
+) -> Arc<Scripted> {
     Scripted::new(move |operation, _| match operation {
         "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
         "agent_conversation.read" => {
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
+            read["page"]["liveText"] = live_text.clone();
+            read["page"]["queuedInputs"]["inputs"] = waiting.map_or_else(
+                || json!([]),
+                |waiting| {
+                    json!([{
+                        "clientMessageId": waiting, "sequence": 4, "preview": "Fix the build",
+                    }])
+                },
+            );
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -752,6 +1066,48 @@ fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> 
         }
         other => unreachable!("{other}"),
     })
+}
+
+#[test]
+fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
+    for (resumable, next) in [
+        (true, "Check the thread in Codex before asking again."),
+        (false, "Start a new agent to go on."),
+    ] {
+        client_loss_crosses(resumable, next);
+    }
+}
+
+fn client_loss_crosses(resumable: bool, next: &str) {
+    let lost = dure_app::CodexCloudContactLostV1::new(
+        "Dure restarted while the turn was running.",
+        resumable,
+    );
+    let mut read = page(false);
+    read["page"]["binding"]["providerId"] = json!("codex");
+    read["page"]["rows"] = json!([
+        row(
+            9,
+            json!({"type":"lifecycle","state":"session_exited","detail":null})
+        ),
+        of_prompt(
+            10,
+            "message-a",
+            json!({"type":"lifecycle","state":"session_exited",
+            "detail":serde_json::to_string(&lost).unwrap()})
+        ),
+    ]);
+    let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
+    let timeline = project(&page.binding.clone(), page, &BTreeSet::new());
+    assert!(timeline.latest_failure.is_none());
+    assert!(
+        matches!(timeline.items.as_slice(), [
+        AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
+        AgentChatItem::Error { sequence: 10, message: shown, .. }
+    ] if *shown == format!("{} {}", dure_app::CODEX_CLOUD_CONTACT_LOST, lost.next_step()) && shown.ends_with(next)),
+        "{:?}",
+        timeline.items
+    );
 }
 
 /// A failed turn crosses as the desktop records it (#2010): its reason, what
@@ -766,6 +1122,11 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         "value": {"error": "unknown", "status": 400, "requiredRuntimeVersion": "2.1.290"},
     });
     let rows = vec![
+        of_prompt(
+            3,
+            "message-a",
+            json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+        ),
         of_prompt(4, "message-a", said("user", "Fix the build")),
         of_prompt(5, "message-a", cause),
         of_prompt(
@@ -840,6 +1201,51 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         })
     );
 
+    // Once the agent had begun, also when the failure cut its first answer
+    // off, or while the turn's start is above the page, the failure is named
+    // without the message, so no phone offers to send it again: that would
+    // repeat what the agent did (#1230).
+    let mut begun = rows.clone();
+    begun[2]["item"]["body"] = said("assistant", "I'll look at the build first.");
+    let cut_off = page(false)["page"]["liveText"].clone();
+    for (rows, live_text) in [
+        (begun, json!([])),
+        (rows.clone(), cut_off),
+        (rows[1..].to_vec(), json!([])),
+    ] {
+        let timeline = shown(read(
+            &chats(&backend_with_page(rows, live_text, None, Some("item-7"))),
+            "agent-1",
+            None,
+            None,
+        ));
+        assert_eq!(
+            timeline.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: None,
+            })
+        );
+    }
+
+    // Whatever failed, the failure is named without its message while
+    // anything waits in the queue, as the desktop holds its Retry then: a
+    // copy of that message, which the agent would be given twice, or
+    // anything else, such as a message the person wrote later, which would
+    // run before it. (A turn its runtime's replacement cut is not named at
+    // all while its copy waits: `a_message_queued_again_crosses_once`.)
+    for waits in ["message-a-queued", "message-d"] {
+        let waiting = backend_with_page(rows.clone(), json!([]), Some(waits), Some("item-7"));
+        let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
+        assert_eq!(
+            timeline.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: None,
+            })
+        );
+    }
+
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(
         &chats(&backend_with_rows(rows, Some("item-1"))),
@@ -848,6 +1254,484 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         None,
     ));
     assert_eq!(timeline.latest_failure, None);
+}
+
+/// A follow-up that its provider refused as a steer never was in the failed
+/// turn it had joined: it waits, or waited, under its second ID. Once it no
+/// longer waits, the turn holds only its message and the phone may send that
+/// again, as the desktop offers to retry it (#3633).
+#[test]
+fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let copy = |sequence, state: &str| {
+        let mut copy = row(sequence, json!({"type": "queued_input", "state": state}));
+        copy["item"]["clientMessageId"] = json!("message-b-queued");
+        copy
+    };
+    let turn = |more: Vec<Value>| {
+        // A provider that names no turn on its failure wrote this one.
+        let mut failed = row(
+            9,
+            json!({"type": "lifecycle", "state": "turn_failed", "detail": "provider_error"}),
+        );
+        failed["item"]["clientMessageId"] = json!("message-a");
+        [
+            vec![
+                of_prompt(
+                    3,
+                    "message-a",
+                    json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+                ),
+                of_prompt(4, "message-a", said("user", "Fix the build")),
+                of_prompt(5, "message-b", said("user", "Also run lint")),
+            ],
+            more,
+            vec![failed],
+        ]
+        .concat()
+    };
+    // `named` is the message the store names for the failure.
+    let latest = |rows: Vec<Value>, waiting: Value, named: Option<&str>| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = waiting;
+        read["page"]["latestFailure"] = json!({
+            "itemId": "item-9", "createdAtMs": 9, "reason": "provider_error", "userInput": named,
+        });
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new()).latest_failure
+    };
+    let failure = |user_input: Option<&str>| {
+        Some(AgentChatLatestFailure {
+            sequence: 9,
+            user_input: user_input.map(str::to_string),
+        })
+    };
+    let waits = |message: &str, preview: &str| json!([{"clientMessageId": message, "sequence": 6, "preview": preview}]);
+    let left = || vec![copy(6, "queued"), copy(7, "canceled")];
+
+    // The follow-up left the queue unsent: the turn holds only its message.
+    assert_eq!(
+        latest(turn(left()), json!([]), Some("Fix the build")),
+        failure(Some("Fix the build"))
+    );
+    // While it waits, no message crosses, as the desktop holds its Retry:
+    // with the copy's own row on the page or by the queue alone.
+    for rows in [turn(vec![copy(6, "queued")]), turn(vec![])] {
+        let waiting = waits("message-b-queued", "Also run lint");
+        assert_eq!(latest(rows, waiting, Some("Fix the build")), failure(None));
+    }
+    // Nor while a message the person wrote later waits: it would run before
+    // the one sent again.
+    assert_eq!(
+        latest(
+            turn(left()),
+            waits("message-c", "Then the docs"),
+            Some("Fix the build")
+        ),
+        failure(None)
+    );
+    // The store names the newest message under the turn's ID: the follow-up,
+    // where the failure's row carries that ID. The phone is given the message
+    // that opened the turn.
+    let mut carries = turn(left());
+    carries.last_mut().unwrap()["item"]["turnId"] = json!("turn-a");
+    assert_eq!(
+        latest(carries, json!([]), Some("Also run lint")),
+        failure(Some("Fix the build"))
+    );
+    // A turn the store names no message for gets none.
+    assert_eq!(latest(turn(left()), json!([]), None), failure(None));
+    // What the agent had begun is not repeated.
+    let begun = [
+        left(),
+        vec![of_prompt(
+            8,
+            "message-a",
+            said("assistant", "I'll look at the build first."),
+        )],
+    ]
+    .concat();
+    assert_eq!(
+        latest(turn(begun), json!([]), Some("Fix the build")),
+        failure(None)
+    );
+    // A follow-up the turn took is the turn's: sent again alone, the message
+    // would leave it out.
+    assert_eq!(
+        latest(turn(vec![]), json!([]), Some("Fix the build")),
+        failure(None)
+    );
+}
+
+/// A message its provider never read waits again under its second ID
+/// (#3633), and crosses once: among the queued inputs while it waits, then in
+/// the turn that runs it. Of the turn that was cut, the session's end crosses.
+/// A copy that left the queue unsent would show nowhere, so the cut turn's
+/// message and its failure cross again, and the phone may send the message
+/// again.
+#[test]
+fn a_message_queued_again_crosses_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, state: &str| {
+        of_prompt(
+            sequence,
+            "message-a-queued",
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let cut = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        row(
+            4,
+            life(
+                "session_exited",
+                json!(r#"{"code":null,"signal":"SIGKILL"}"#),
+            ),
+        ),
+        of_prompt(
+            5,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+    ];
+    let with = |more: Vec<Value>| [cut.clone(), more].concat();
+    // A page of `rows`: the copy is in the queue while it `waits`, and the cut
+    // turn's failure is the conversation's latest while nothing ran since.
+    let crossed = |rows: Vec<Value>, waits: bool, latest: bool| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = if waits {
+            json!([{"clientMessageId": "message-a-queued", "sequence": 6, "preview": "Fix the build"}])
+        } else {
+            json!([])
+        };
+        if latest {
+            read["page"]["latestFailure"] = json!({
+                "itemId": "item-5", "createdAtMs": 1, "reason": "runtime_replaced",
+                "userInput": "Fix the build",
+            });
+        }
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let ended = AgentChatItem::Status {
+        sequence: 4,
+        state: AgentChatStatus::SessionExited,
+        reason: None,
+        client_message_id: None,
+    };
+    let message = |sequence, id: &str| AgentChatItem::Message {
+        sequence,
+        role: AgentChatRole::User,
+        text: "Fix the build".to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some(id.to_string()),
+        notice: None,
+    };
+
+    // It waits: the queue says so, with the copy's own row on the page or not.
+    for rows in [with(vec![copy(6, "queued")]), cut.clone()] {
+        let waiting = crossed(rows, true, true);
+        assert_eq!(waiting.items, std::slice::from_ref(&ended));
+        assert_eq!(waiting.latest_failure, None);
+        assert_eq!(waiting.queued.len(), 1);
+    }
+
+    // A turn took it.
+    let taken = crossed(
+        with(vec![
+            copy(6, "queued"),
+            copy(7, "dispatched"),
+            of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+            of_prompt(9, "message-a-queued", said("user", "Fix the build")),
+            of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+        ]),
+        false,
+        false,
+    );
+    assert_eq!(taken.items, [ended.clone(), message(9, "message-a-queued")]);
+    assert!(taken.queued.is_empty());
+
+    // It left the queue unsent: as its last row says, and on a page of older
+    // rows that ends before that row, where only the queue could have said
+    // that the message shows elsewhere.
+    for rows in [
+        with(vec![copy(6, "queued"), copy(7, "canceled")]),
+        with(vec![copy(6, "queued")]),
+    ] {
+        let withdrawn = crossed(rows, false, true);
+        assert_eq!(
+            withdrawn.items,
+            [
+                message(3, "message-a"),
+                ended.clone(),
+                AgentChatItem::Status {
+                    sequence: 5,
+                    state: AgentChatStatus::TurnFailed,
+                    reason: Some("runtime_replaced".to_string()),
+                    client_message_id: Some("message-a".to_string()),
+                },
+            ]
+        );
+        assert_eq!(
+            withdrawn.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 5,
+                user_input: Some("Fix the build".to_string()),
+            })
+        );
+    }
+}
+
+/// A second message had joined the turn before its provider ended unread,
+/// and both wait again (#3633): each crosses once, where it waits and then
+/// where it runs. A message whose copy left the queue unsent shows nowhere
+/// else, and crosses where it was written.
+#[test]
+fn messages_of_one_cut_turn_queued_again_cross_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, id: &str, state: &str| {
+        of_prompt(
+            sequence,
+            id,
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let (first, second) = ("message-a-queued", "message-b-queued");
+    let cut = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(4, "message-b", said("user", "And the lint")),
+        row(
+            5,
+            life(
+                "session_exited",
+                json!(r#"{"code":null,"signal":"SIGKILL"}"#),
+            ),
+        ),
+        of_prompt(
+            6,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        copy(7, first, "queued"),
+        copy(8, second, "queued"),
+    ];
+    // A page of the cut turn and `more`, with `waiting` in the queue.
+    let crossed = |more: Vec<Value>, waiting: &[&str]| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array([cut.clone(), more].concat());
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = waiting
+            .iter()
+            .zip(7..)
+            .map(|(id, sequence)| json!({"clientMessageId": id, "sequence": sequence, "preview": "…"}))
+            .collect();
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new()).items
+    };
+    let ended = AgentChatItem::Status {
+        sequence: 5,
+        state: AgentChatStatus::SessionExited,
+        reason: None,
+        client_message_id: None,
+    };
+    let message = |sequence, id: &str, text: &str| AgentChatItem::Message {
+        sequence,
+        role: AgentChatRole::User,
+        text: text.to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some(id.to_string()),
+        notice: None,
+    };
+
+    // Both wait.
+    assert_eq!(
+        crossed(Vec::new(), &[first, second]),
+        std::slice::from_ref(&ended)
+    );
+
+    // A turn took the first, and the second joined it.
+    let taken = crossed(
+        vec![
+            copy(9, first, "dispatched"),
+            of_prompt(10, first, life("turn_started", Value::Null)),
+            of_prompt(11, first, said("user", "Fix the build")),
+            copy(12, second, "dispatched"),
+            of_prompt(13, second, said("user", "And the lint")),
+            of_prompt(14, first, life("turn_completed", Value::Null)),
+        ],
+        &[],
+    );
+    assert_eq!(
+        taken,
+        [
+            ended.clone(),
+            message(11, first, "Fix the build"),
+            message(13, second, "And the lint"),
+        ]
+    );
+
+    // The person took the second back out of the queue.
+    assert_eq!(
+        crossed(vec![copy(9, second, "canceled")], &[first]),
+        [message(4, "message-b", "And the lint"), ended.clone()]
+    );
+
+    // They took the first back: its turn crosses as it failed, and the
+    // second still shows only where it waits.
+    assert_eq!(
+        crossed(vec![copy(9, first, "canceled")], &[second]),
+        [
+            message(3, "message-a", "Fix the build"),
+            ended,
+            AgentChatItem::Status {
+                sequence: 6,
+                state: AgentChatStatus::TurnFailed,
+                reason: Some("runtime_replaced".to_string()),
+                client_message_id: Some("message-a".to_string()),
+            },
+        ]
+    );
+}
+
+/// Where Dure could not tell whether the agent had begun on a cut turn's
+/// message, the copy is Dure's notice of the cut with the message inside it
+/// (#3633). The notice's words are the agent's: the turn that runs the copy
+/// crosses with the message alone, also on a page that starts below the cut
+/// turn's message, and so does the message a failed turn offers to send again.
+/// A provider that came back may say again that the cut turn ended, as
+/// stopped: nobody stopped it, so that row stays here too.
+#[test]
+fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let life =
+        |state: &str, detail: Value| json!({"type": "lifecycle", "state": state, "detail": detail});
+    let copy = |sequence, state: &str| {
+        of_prompt(
+            sequence,
+            "message-a-queued",
+            json!({"type": "queued_input", "state": state}),
+        )
+    };
+    let notice = dure_app::cut_notice_with_messages(&["Fix the build"]);
+    let rows = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(
+            4,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        of_prompt(5, "message-a", life("turn_canceled", Value::Null)),
+        copy(6, "queued"),
+        copy(7, "dispatched"),
+        of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(9, "message-a-queued", said("user", &notice)),
+        of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+    ];
+    let projected = |rows: Vec<Value>, failure: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = json!([]);
+        read["page"]["latestFailure"] = failure;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let crossed = |rows: Vec<Value>| projected(rows, Value::Null).items;
+    let message = |text: &str| AgentChatItem::Message {
+        sequence: 9,
+        role: AgentChatRole::User,
+        text: text.to_string(),
+        truncated: false,
+        held: false,
+        client_message_id: Some("message-a-queued".to_string()),
+        notice: None,
+    };
+
+    assert_eq!(crossed(rows.clone()), [message("Fix the build")]);
+    assert_eq!(crossed(rows[2..].to_vec()), [message("Fix the build")]);
+
+    // A second message had joined the cut turn: the notice holds both, and
+    // they cross once, in the order sent, a blank line between them.
+    let both = dure_app::cut_notice_with_messages(&["Fix the build", "And the lint"]);
+    let two = vec![
+        of_prompt(2, "message-a", life("turn_started", Value::Null)),
+        of_prompt(3, "message-a", said("user", "Fix the build")),
+        of_prompt(4, "message-b", said("user", "And the lint")),
+        of_prompt(
+            5,
+            "message-a",
+            life("turn_failed", json!("runtime_replaced")),
+        ),
+        copy(6, "queued"),
+        copy(7, "dispatched"),
+        of_prompt(8, "message-a-queued", life("turn_started", Value::Null)),
+        of_prompt(9, "message-a-queued", said("user", &both)),
+        of_prompt(10, "message-a-queued", life("turn_completed", Value::Null)),
+    ];
+    assert_eq!(
+        crossed(two.clone()),
+        [message("Fix the build\n\nAnd the lint")]
+    );
+
+    // The turn the notice began failed with nothing of the agent's in it.
+    let mut failed = rows;
+    failed[8] = of_prompt(
+        10,
+        "message-a-queued",
+        life("turn_failed", json!("provider_error")),
+    );
+    let failure = json!({
+        "itemId": failed[8]["item"]["itemId"], "createdAtMs": 10,
+        "reason": "provider_error", "userInput": notice,
+    });
+    assert_eq!(
+        projected(failed, failure).latest_failure,
+        Some(AgentChatLatestFailure {
+            sequence: 10,
+            user_input: Some("Fix the build".to_string()),
+        })
+    );
+
+    // The turn a notice of two messages began failed so: they were sent
+    // apart, and are not sent again as one.
+    let mut failed = two;
+    failed[8] = of_prompt(
+        10,
+        "message-a-queued",
+        life("turn_failed", json!("provider_error")),
+    );
+    let failure = json!({
+        "itemId": failed[8]["item"]["itemId"], "createdAtMs": 10,
+        "reason": "provider_error", "userInput": both,
+    });
+    assert_eq!(
+        projected(failed, failure).latest_failure,
+        Some(AgentChatLatestFailure {
+            sequence: 10,
+            user_input: None,
+        })
+    );
 }
 
 /// A provider's words that could carry a credential or a path, such as
@@ -1066,6 +1950,49 @@ fn skipped_hooks_cross_as_their_row() {
     );
 }
 
+/// What a Codex Chat's runtime runs at (#2718) stays on the desktop: the
+/// hub, this one and one that predates the row, draws nothing for it,
+/// leaves the messages around it whole, and counts it as no activity.
+#[test]
+fn a_chats_turn_settings_stay_on_the_desktop() {
+    let settings = |phase: &str| {
+        json!({"type": "provider_evidence", "namespace": "provider.codex",
+            "kind": "turn_settings",
+            "value": {"phase": phase, "model": "gpt-5.4", "effort": "high"}})
+    };
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            row(7, settings("started")),
+            row(8, said("assistant", "Done.")),
+            row(9, settings("ran")),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [AgentChatItem::Message {
+            sequence: 8,
+            role: AgentChatRole::Agent,
+            text: "Done.".to_string(),
+            truncated: false,
+            held: false,
+            client_message_id: None,
+            notice: None,
+        }]
+    );
+    let mark = |kind: &str, created_at_ms: i64| crate::row_state::TimelineMark {
+        kind: kind.into(),
+        state: None,
+        created_at_ms,
+    };
+    assert_eq!(
+        crate::row_state::chat_activity_at(&[mark("message", 8), mark("provider_evidence", 9),]),
+        Some(8)
+    );
+}
+
 /// A compaction crosses as its own row, as the desktop chat draws it. It and
 /// the person's messages name their prompt, so the phone draws a typed
 /// `/compact` as that row across every page it holds. Evidence that does not
@@ -1158,6 +2085,329 @@ fn an_older_page_is_read_before_the_named_item_on_the_current_epoch() {
     assert_eq!(read["limit"], MAX_AGENT_CHAT_ITEMS);
 }
 
+/// A backend that decides where a message goes: `answer` answers
+/// `agent_conversation.deliver_input`, its conversation keeps no queued copy
+/// of an earlier press, and it takes no other write.
+fn deciding(
+    active: bool,
+    answer: impl Fn(&Value) -> Result<Value, BackendFailure> + Send + Sync + 'static,
+) -> Arc<Scripted> {
+    Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(active)})),
+        "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+        "agent_conversation.deliver_input" => answer(body),
+        other => panic!("{other} was asked"),
+    })
+}
+
+/// `deliver_input`'s answer that `body`'s message went as `delivery`, with
+/// the record the conversation keeps of it: a turn effect or a queued input
+/// in that state, for `turn`.
+fn decided(body: &Value, delivery: &str, (kind, state): (&str, &str), turn: &str) -> Value {
+    let text = |name: &str| body[name].as_str().expect("sent").to_string();
+    let sent = intent(turn, &text("clientMessageId"), &text("input"));
+    let mut receipt = match kind {
+        "turn" => receipt(&sent, state),
+        _ => queued(&sent),
+    }["receipt"]
+        .take();
+    receipt["state"] = json!(state);
+    json!({"schemaVersion": 1, "delivery": delivery, "input": {"kind": kind, "receipt": receipt}})
+}
+
+/// The backend decides where a message goes, and the phone hears where: one
+/// request under the press's IDs, which names no runtime and is the person's.
+/// The hub reads no page to choose for it, only whether an earlier press left
+/// a queued copy under its own second ID.
+#[test]
+fn a_message_goes_where_the_backend_decides() {
+    for (delivery, record, turn, heard) in [
+        (
+            "started",
+            ("turn", "accepted"),
+            "phone-turn-press-1",
+            AgentChatDelivery::Started,
+        ),
+        (
+            "steered",
+            ("turn", "accepted"),
+            "turn-a",
+            AgentChatDelivery::Steered,
+        ),
+        (
+            "queued",
+            ("queued", "queued"),
+            "phone-turn-press-1",
+            AgentChatDelivery::Queued,
+        ),
+        (
+            "relaunching",
+            ("queued", "queued"),
+            "phone-turn-press-1",
+            AgentChatDelivery::Relaunching,
+        ),
+    ] {
+        let backend = deciding(true, move |body| Ok(decided(body, delivery, record, turn)));
+        let result = send(&chats(&backend), "press-1", "Run the tests\r\nplease");
+        assert_eq!(
+            result.state,
+            AgentChatActionState::Done,
+            "{delivery}: {result:?}"
+        );
+        assert_eq!(result.delivery, Some(heard), "{delivery}");
+        assert_eq!(
+            backend.operations(),
+            [
+                "agent_conversation.inspect",
+                "agent_conversation.inspect_input",
+                "agent_conversation.deliver_input"
+            ]
+        );
+        assert_eq!(
+            backend.body_of("agent_conversation.deliver_input"),
+            json!({
+                "schemaVersion": 1,
+                "interactionSessionId": "interaction-1",
+                "turnId": "phone-turn-press-1",
+                "clientMessageId": "phone-message-press-1",
+                "input": "Run the tests\nplease",
+                "requestedAtMs": 1_700_000_000_000_i64,
+            })
+        );
+        assert_eq!(
+            backend.origins.lock().unwrap().last(),
+            Some(&(
+                "agent_conversation.deliver_input".to_string(),
+                Some(AgentInputOriginV1::Person)
+            ))
+        );
+    }
+}
+
+/// A press whose answer was lost is sent again under the same IDs and text,
+/// by this hub or by one started again since: the backend looks it up and
+/// sends nothing twice. Until its provider confirms it, the phone is told so.
+#[test]
+fn a_press_sent_again_names_the_same_message() {
+    let asked = Mutex::new(0);
+    let backend = deciding(false, move |body| {
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        Ok(match *asked {
+            1 | 2 => decided(
+                body,
+                "unconfirmed",
+                ("turn", "prepared"),
+                "phone-turn-press-1",
+            ),
+            _ => decided(body, "started", ("turn", "accepted"), "phone-turn-press-1"),
+        })
+    });
+    let first = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(first.state, AgentChatActionState::Unknown, "{first:?}");
+    let restarted = chats(&backend);
+    let again = send(&restarted, "press-1", "hi");
+    assert_eq!(again.state, AgentChatActionState::Unknown, "{again:?}");
+    let confirmed = send(&restarted, "press-1", "hi");
+    assert_eq!(
+        confirmed.delivery,
+        Some(AgentChatDelivery::Started),
+        "{confirmed:?}"
+    );
+    let bodies = backend.bodies_of("agent_conversation.deliver_input");
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies.iter().all(|body| *body == bodies[0]), "{bodies:?}");
+}
+
+/// The person withdrew the queued message, so the agent never heard it: a
+/// press sent again is not confirmed, as today, and nothing is sent again.
+#[test]
+fn a_press_whose_queued_message_was_withdrawn_is_not_confirmed() {
+    let backend = deciding(true, |body| {
+        Ok(decided(
+            body,
+            "withdrawn",
+            ("queued", "canceled"),
+            "phone-turn-press-1",
+        ))
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.state, AgentChatActionState::Unknown, "{result:?}");
+    assert_eq!(
+        backend.bodies_of("agent_conversation.deliver_input").len(),
+        1
+    );
+}
+
+/// An approval that waits is the person's to answer: a message to the agent
+/// goes to the backend, and the approval still waits.
+#[test]
+fn a_message_leaves_a_waiting_approval_alone() {
+    let backend = deciding(true, |body| {
+        Ok(decided(body, "steered", ("turn", "accepted"), "turn-a"))
+    });
+    let chats = chats(&backend);
+    let result = send(&chats, "press-1", "use the other folder");
+    assert_eq!(
+        result.delivery,
+        Some(AgentChatDelivery::Steered),
+        "{result:?}"
+    );
+    let waiting = shown(read(&chats, "agent-1", None, None)).pending;
+    assert!(
+        matches!(waiting[0].kind, AgentChatPendingKind::Permission { .. }),
+        "{waiting:?}"
+    );
+    let asked = backend.operations();
+    assert!(
+        !asked
+            .iter()
+            .any(|operation| operation == "agent_conversation.answer_pending")
+    );
+}
+
+/// The provider refused the turn the message started: the phone hears its
+/// reason, as it does today.
+#[test]
+fn a_turn_the_backend_says_was_refused_is_refused_with_the_providers_reason() {
+    let backend = deciding(false, |body| {
+        Ok(decided(
+            body,
+            "refused",
+            ("turn", "failed"),
+            "phone-turn-press-1",
+        ))
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.code, Some(AgentChatRefusal::Rejected), "{result:?}");
+    assert_eq!(result.detail.as_deref(), Some("usage_limit: Try later"));
+}
+
+/// Only an answer about this message confirms it: not one about another ID,
+/// conversation or text, nor a word this hub does not know. The second ID a
+/// steer its provider refused queues the message under is its own.
+#[test]
+fn only_an_answer_about_this_message_confirms_it() {
+    /// A case's name, how it changes the answer, and what the phone hears.
+    type Case = (&'static str, fn(&mut Value), AgentChatActionState);
+    let cases: [Case; 5] = [
+        (
+            "its second ID",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["clientMessageId"] =
+                    json!("phone-message-press-1-queued");
+            },
+            AgentChatActionState::Done,
+        ),
+        (
+            "another ID",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["clientMessageId"] =
+                    json!("phone-message-press-2");
+            },
+            AgentChatActionState::Unknown,
+        ),
+        (
+            "another conversation",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["interactionSessionId"] =
+                    json!("interaction-2");
+            },
+            AgentChatActionState::Unknown,
+        ),
+        (
+            "other text",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["input"] = json!("bye");
+            },
+            AgentChatActionState::Unknown,
+        ),
+        (
+            "an unknown word",
+            |answer| answer["delivery"] = json!("teleported"),
+            AgentChatActionState::Unknown,
+        ),
+    ];
+    for (case, change, state) in cases {
+        let backend = deciding(true, move |body| {
+            let mut answer = decided(body, "queued", ("queued", "queued"), "phone-turn-press-1");
+            change(&mut answer);
+            Ok(answer)
+        });
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(result.state, state, "{case}: {result:?}");
+    }
+}
+
+/// An app that does not know `deliver_input`, or a backend that does not
+/// declare it, sends nothing, and the message goes by today's rule. Any other
+/// refusal is the answer.
+#[test]
+fn a_message_takes_todays_rule_only_where_deliver_input_was_not_sent() {
+    for code in NOT_SENT {
+        let backend = Scripted::new(move |operation, body| match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+            "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(false)})),
+            "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+            "agent_conversation.deliver_input" => Err(failure(code)),
+            "agent_conversation.start_turn" => Ok(receipt(body, "accepted")),
+            other => panic!("unexpected {other}"),
+        });
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(
+            result.delivery,
+            Some(AgentChatDelivery::Started),
+            "{code}: {result:?}"
+        );
+        assert_eq!(
+            backend.body_of("agent_conversation.start_turn")["clientMessageId"],
+            "phone-message-press-1"
+        );
+    }
+    // Refused, nothing was sent; otherwise it may have been.
+    let refused = Some(AgentChatActionState::Refused);
+    for (code, state, refusal) in [
+        (
+            "agent_conversation_runtime_unavailable",
+            refused,
+            Some(AgentChatRefusal::RuntimeUnavailable),
+        ),
+        // The agent or its conversation was removed.
+        (
+            "agent_conversation_not_found",
+            refused,
+            Some(AgentChatRefusal::AgentNotFound),
+        ),
+        // The press's ID names other text.
+        (
+            "agent_conversation_conflict",
+            refused,
+            Some(AgentChatRefusal::Rejected),
+        ),
+        (
+            SCREEN_UNREACHABLE,
+            refused,
+            Some(AgentChatRefusal::Unavailable),
+        ),
+        (
+            "agent_conversation_store_failed",
+            Some(AgentChatActionState::Unknown),
+            None,
+        ),
+        (
+            "backend_transport_unavailable",
+            Some(AgentChatActionState::Unknown),
+            None,
+        ),
+    ] {
+        let backend = deciding(false, move |_| Err(failure(code)));
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(Some(result.state), state, "{code}: {result:?}");
+        assert_eq!(result.code, refusal, "{code}");
+    }
+}
+
 #[test]
 fn a_message_starts_a_turn_when_none_runs() {
     let backend = backend(false, |operation, body| match operation {
@@ -1231,11 +2481,18 @@ impl ChatBackend for Slow {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.given.lock().unwrap().push(within);
         std::thread::sleep(self.each);
-        self.backend
-            .request(profile_id, operation, body, within, origin)
+        self.backend.request(
+            profile_id,
+            operation,
+            body,
+            within,
+            origin,
+            crate::permission::Asks::Reads,
+        )
     }
 
     fn subscribe(
@@ -1279,6 +2536,7 @@ fn only_a_phones_message_is_marked_as_the_persons() {
     read(&acting_chats, "agent-1", None, None);
 
     let writes = [
+        "agent_conversation.deliver_input",
         "agent_conversation.start_turn",
         "agent_conversation.steer_turn",
         "agent_conversation.enqueue_turn",
@@ -1297,7 +2555,9 @@ fn only_a_phones_message_is_marked_as_the_persons() {
             }
         }
     }
-    assert_eq!(marked, writes);
+    // Each send asks `deliver_input` first, which these backends predate.
+    let [deliver, start, steer, enqueue] = writes;
+    assert_eq!(marked, [deliver, start, deliver, steer, enqueue]);
     let asked = acting.operations();
     for action in [
         "agent_conversation.interrupt_turn",
@@ -1466,15 +2726,17 @@ fn a_retried_press_reports_the_message_it_already_sent() {
         backend.operations(),
         [
             "agent_conversation.inspect",
-            "agent_conversation.read",
             "agent_conversation.inspect_input",
+            "agent_conversation.deliver_input",
             "agent_conversation.inspect_input"
         ]
     );
 }
 
 /// A press whose message went into the queue finds its queued copy there,
-/// beside the steer the provider refused.
+/// beside the steer the provider refused. It looks before it asks
+/// `deliver_input`, which does not look under the phone's second ID, so a
+/// press made before an update is not delivered again after it.
 #[test]
 fn a_retried_press_reports_its_queued_copy() {
     let backend = retried(true, |kept| {
@@ -1495,11 +2757,16 @@ fn a_retried_press_reports_its_queued_copy() {
         backend.body_of("agent_conversation.inspect_input")["clientMessageId"],
         "phone-queued-press-1"
     );
-    assert!(
-        !backend
-            .operations()
-            .contains(&"agent_conversation.enqueue_turn".to_string())
-    );
+    let asked = backend.operations();
+    for write in [
+        "agent_conversation.deliver_input",
+        "agent_conversation.enqueue_turn",
+    ] {
+        assert!(
+            !asked.iter().any(|operation| operation == write),
+            "{asked:?}"
+        );
+    }
 }
 
 /// The press ended before its message reached the queue: the steer the
@@ -1584,6 +2851,7 @@ fn a_refused_write_whose_record_cannot_be_read_is_unknown() {
             }
         }
         "agent_conversation.steer_turn" => Err(failure("agent_conversation_conflict")),
+        "agent_conversation.deliver_input" => Err(failure("backend_transport_capability_missing")),
         other => panic!("unexpected {other}"),
     });
     let result = send(&chats(&backend), "press-1", "hi");
@@ -1793,6 +3061,54 @@ fn a_question_is_answered_by_question_id() {
 }
 
 #[test]
+fn a_connector_is_reconnected_or_declined_from_the_phone() {
+    let asks_to_reconnect = || {
+        let mut page = page(true);
+        page["page"]["pendingRequests"][1]["request"]["payload"] = json!({
+            "presentation": {"description": "Reconnect GitHub on ChatGPT."},
+            "reconnect": {"connector": "GitHub", "url": "https://chatgpt.com/apps/github/connector_1"},
+        });
+        page
+    };
+    let backend = Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": asks_to_reconnect()})),
+        "agent_conversation.answer_pending" => answered(body),
+        other => panic!("unexpected {other}"),
+    });
+    let chats = chats(&backend);
+    let timeline = shown(read(&chats, "agent-1", None, None));
+    assert_eq!(
+        timeline.pending[1].kind,
+        AgentChatPendingKind::Reconnect {
+            connector: "GitHub".to_string(),
+            message: Some("Reconnect GitHub on ChatGPT.".to_string()),
+            url: "https://chatgpt.com/apps/github/connector_1".to_string(),
+        }
+    );
+    for (reconnected, decision) in [(true, "allow"), (false, "deny")] {
+        let result = answer(
+            &chats,
+            "request-2",
+            AgentChatAnswer::Reconnect { reconnected },
+        );
+        assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+        let sent = backend.bodies_of("agent_conversation.answer_pending");
+        assert_eq!(
+            sent.last().unwrap()["answer"],
+            json!({"decision": decision})
+        );
+    }
+    // It allows no other request.
+    let permission = answer(
+        &chats,
+        "request-1",
+        AgentChatAnswer::Reconnect { reconnected: true },
+    );
+    assert_eq!(permission.code, Some(AgentChatRefusal::InvalidRequest));
+}
+
+#[test]
 fn a_request_no_longer_pending_is_not_found() {
     let backend = backend(true, |_, _| unreachable!());
     let result = answer(
@@ -1877,6 +3193,7 @@ const PACE: WatchPace = WatchPace {
 fn watch(backend: &Arc<Scripted>, phone: &mut Phone, pace: WatchPace) {
     serve_watch(
         phone,
+        None,
         Some(&chats(backend)),
         BoxRoute::Local,
         "agent-1",
@@ -1952,6 +3269,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
         let mut phone = Phone::staying();
         serve_watch(
             &mut phone,
+            None,
             chats.map(|chats| chats as &dyn AgentChatSink),
             route,
             agent_id,
@@ -1993,7 +3311,7 @@ fn a_watch_that_cannot_open_is_refused_with_its_reason() {
     );
 }
 
-/// The listener serves a watch on a paired phone's TLS stream like any other
+/// The hub serves a watch on a paired phone's TLS stream like any other
 /// request — the greeting, the ack, then the signals — and closes it when the
 /// subscription ends.
 #[test]
@@ -2027,4 +3345,37 @@ fn a_paired_phone_watches_over_tls() {
         "nothing follows the end of the subscription"
     );
     assert!(released.load(Ordering::Acquire));
+}
+
+/// A removed phone sends no message, stops no turn and answers nothing, neither yes nor
+/// no, also where it was removed while its request was looked into.
+#[test]
+fn a_removed_phone_writes_nothing_to_a_chat() {
+    let backend = backend(true, |operation, _| match operation {
+        "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+        written => panic!("{written} for a phone that was removed"),
+    });
+    let chats = chats(&backend);
+    PAIRED.set(crate::permission::PhonePermission::given_while(|| false));
+    let answers = [true, false].map(|allow| {
+        let shown = Some(AllowShown {
+            scope: "once".to_string(),
+            partial: false,
+            rule: None,
+            files: false,
+        });
+        answer(
+            &chats,
+            "request-1",
+            AgentChatAnswer::Permission { allow, shown },
+        )
+    });
+    let others = [
+        send(&chats, "send-1", "go on"),
+        interrupt(&chats, "stop-1", "turn-a"),
+    ];
+    for result in answers.iter().chain(&others) {
+        assert_ne!(result.state, AgentChatActionState::Done, "{result:?}");
+    }
+    assert!(!backend.operations().is_empty(), "each was looked into");
 }

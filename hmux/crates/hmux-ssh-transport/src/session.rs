@@ -1,8 +1,8 @@
 //! Establishing the SSH session and the exec channel, with russh.
 //!
-//! russh rather than ssh2 for two reasons that are both about where this code
-//! has to run. ssh2 is a C library — the desktop builds it with vendored
-//! OpenSSL — and a phone build cannot carry that. And ssh2 takes a
+//! russh rather than libssh2 for two reasons that are both about where this
+//! code has to run. libssh2 is a C library that brings OpenSSL, and a phone
+//! build cannot carry that. And it takes a
 //! session-wide lock on every read and write, so one blocking read starves
 //! every other channel on the same session; a client that attaches to several
 //! sessions at once would serialize on it.
@@ -13,30 +13,32 @@
 //! is verified against `aarch64-apple-ios` and `aarch64-linux-android`.
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
+use crate::dialer::{OpenDeadline, OpenFailure};
 use crate::error::SshTransportError;
 use crate::route::{
     Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
 };
+use crate::sign_in::{SignedIn, sign_in};
 pub use hmux_client::gateway_invocation::GatewayLogin;
 use russh::client::{Handle, Msg};
-use russh::keys::{
-    Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
-    decode_secret_key,
-};
-use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKeyOrCertificate, decode_secret_key};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, kex};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-/// The host-key preference shared by the direct russh client and system
-/// OpenSSH operations that mint its pins.
+/// The host-key preference a phone asks with, shared with the system OpenSSH
+/// operations that mint its pins. A computer's asks the same but for the last
+/// ([`host_key_algorithms`]).
 const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ed25519,
     Algorithm::Ecdsa {
@@ -75,7 +77,7 @@ pub fn openssh_host_key_algorithms() -> String {
 /// is asked for first, so without this one that is known only by its RSA key
 /// would show another and look like a stranger. OpenSSH orders its own list
 /// the same way.
-pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
+fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
     algorithms.sort_by_key(|algorithm| {
         let key_type = key_type_of(algorithm.as_ref());
         !known.iter().any(|known| known == key_type)
@@ -83,7 +85,8 @@ pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[S
 }
 
 /// The type of the keys a host key algorithm proves.
-pub(crate) fn key_type_of(algorithm: &str) -> &str {
+#[must_use]
+pub fn key_type_of(algorithm: &str) -> &str {
     match algorithm {
         "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
         other => other,
@@ -111,22 +114,59 @@ pub fn host_key_type_rank(key_type: &str) -> Option<usize> {
         .position(|algorithm| key_type_of(algorithm.as_ref()) == key_type)
 }
 
-/// The host key algorithms to ask for, those of `known_types` first.
-fn algorithms_for(known_types: &[String]) -> Vec<Algorithm> {
-    let mut algorithms = HOST_KEY_ALGORITHMS.to_vec();
+/// The host key algorithms a connection asks for, those of `known_types`
+/// first. Only a phone still takes an RSA key's proof signed with SHA-1; the
+/// same key proves itself with SHA-2 to a computer.
+#[must_use]
+pub fn host_key_algorithms(known_types: &[String]) -> Vec<&'static str> {
+    let sha1 = cfg!(any(target_os = "ios", target_os = "android"));
+    let mut algorithms = HOST_KEY_ALGORITHMS
+        .iter()
+        .filter(|algorithm| sha1 || !matches!(algorithm, Algorithm::Rsa { hash: None }))
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>();
     ask_for_known_types_first(&mut algorithms, known_types);
     algorithms
 }
 
-/// A client that asks for host keys of `known_types` first.
-pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
+/// russh's key exchanges, and the NIST curves it knows and leaves off: some
+/// servers offer nothing newer.
+fn key_exchanges() -> Vec<kex::Name> {
+    let mut exchanges = russh::Preferred::DEFAULT.kex.into_owned();
+    let before_finite_field = exchanges
+        .iter()
+        .position(|name| *name == kex::DH_GEX_SHA256)
+        .unwrap_or(0);
+    exchanges.splice(
+        before_finite_field..before_finite_field,
+        [
+            kex::ECDH_SHA2_NISTP256,
+            kex::ECDH_SHA2_NISTP384,
+            kex::ECDH_SHA2_NISTP521,
+        ],
+    );
+    exchanges
+}
+
+/// How often a quiet connection is asked whether it is still there, unless its
+/// config says otherwise. It ends when the question after the third without an
+/// answer is due.
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// A client that asks for host keys proven with `algorithms`, in their order.
+pub(crate) fn client_config(
+    algorithms: &[&str],
+    keepalive_interval: Duration,
+) -> Arc<russh::client::Config> {
+    let asked = algorithms.iter().filter_map(|name| name.parse().ok());
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
-        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_interval: Some(keepalive_interval),
         keepalive_max: 3,
         preferred: russh::Preferred {
-            key: Cow::Owned(algorithms_for(known_types)),
+            kex: Cow::Owned(key_exchanges()),
+            key: Cow::Owned(asked.collect()),
             ..russh::Preferred::default()
         },
         ..russh::client::Config::default()
@@ -151,8 +191,14 @@ pub enum SshAuthentication {
         openssh_pem: String,
         passphrase: Option<String>,
     },
-    /// Sign through the agent selected by `SSH_AUTH_SOCK`.
-    Agent,
+    /// As the person's own `ssh` signs in: with nothing, which some servers
+    /// take, then with each key of their SSH agent where `agent` allows it,
+    /// then with `keys`, OpenSSH-format private keys as text. A key that needs
+    /// a passphrase is passed over.
+    Automatic {
+        agent: bool,
+        keys: Vec<String>,
+    },
     Password(String),
 }
 
@@ -161,14 +207,39 @@ pub enum SshAuthentication {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum CredentialIdentity {
     PublicKey(String),
-    /// A key this transport cannot read. Its open fails before it can
-    /// authenticate, so it never leaves a connection to share.
+    /// A key this transport cannot read, and so never signs in with.
     UnreadableKey,
-    Agent,
+    /// Whether the agent may sign is part of it, so a connection that must not
+    /// use the agent never shares one that may have.
+    Automatic {
+        agent: bool,
+        keys: Vec<CredentialIdentity>,
+    },
     Password,
 }
 
+/// Which key an OpenSSH-format private key is. Its public half is in the
+/// clear, so even an encrypted one is read without its passphrase; a key in
+/// another format is decoded for it.
+fn key_identity(openssh_pem: &str, passphrase: Option<&str>) -> CredentialIdentity {
+    PrivateKey::from_openssh(openssh_pem)
+        .map(|key| key.public_key().clone())
+        .or_else(|_| decode_secret_key(openssh_pem, passphrase).map(|key| key.public_key().clone()))
+        .map_or(CredentialIdentity::UnreadableKey, |key| {
+            CredentialIdentity::PublicKey(key.fingerprint(HashAlg::Sha256).to_string())
+        })
+}
+
 impl SshAuthentication {
+    /// The same login, the person's SSH agent left out.
+    #[must_use]
+    pub(crate) fn without_agent(mut self) -> Self {
+        if let Self::Automatic { agent, .. } = &mut self {
+            *agent = false;
+        }
+        self
+    }
+
     /// Whether it is a private key that a passphrase locks, and none is given.
     #[must_use]
     pub fn needs_passphrase(&self) -> bool {
@@ -212,24 +283,17 @@ impl SshAuthentication {
             .map(|algorithm| key_type_of(algorithm.as_str()).to_string())
     }
 
-    /// Which credential this is. An OpenSSH key keeps its public half in the
-    /// clear, so even an encrypted one is read without its passphrase; a key
-    /// in another format is decoded for it.
+    /// Which credential this is.
     pub(crate) fn identity(&self) -> CredentialIdentity {
         match self {
             Self::PrivateKey {
                 openssh_pem,
                 passphrase,
-            } => PrivateKey::from_openssh(openssh_pem)
-                .map(|key| key.public_key().clone())
-                .or_else(|_| {
-                    decode_secret_key(openssh_pem, passphrase.as_deref())
-                        .map(|key| key.public_key().clone())
-                })
-                .map_or(CredentialIdentity::UnreadableKey, |key| {
-                    CredentialIdentity::PublicKey(key.fingerprint(HashAlg::Sha256).to_string())
-                }),
-            Self::Agent => CredentialIdentity::Agent,
+            } => key_identity(openssh_pem, passphrase.as_deref()),
+            Self::Automatic { agent, keys } => CredentialIdentity::Automatic {
+                agent: *agent,
+                keys: keys.iter().map(|key| key_identity(key, None)).collect(),
+            },
             Self::Password(_) => CredentialIdentity::Password,
         }
     }
@@ -239,7 +303,7 @@ impl fmt::Debug for SshAuthentication {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let method = match self {
             Self::PrivateKey { .. } => "private-key",
-            Self::Agent => "ssh-agent",
+            Self::Automatic { .. } => "automatic",
             Self::Password(_) => "password",
         };
         formatter
@@ -539,7 +603,13 @@ pub struct SshExecConfig {
     /// The command sshd runs. The default is the gateway; it is configurable
     /// because a deployment may install it under a path.
     pub command: String,
+    /// Whether [`Self::command`] names a subsystem of the server instead, such
+    /// as `sftp`.
+    pub subsystem: bool,
     pub connect_timeout: Duration,
+    /// How often a quiet connection is asked whether it is still there. What
+    /// runs over it ends after four times this without an answer.
+    pub keepalive_interval: Duration,
     /// How long a writer waits for a stalled channel to drain before giving
     /// up. `None` waits forever. Bounding it is safe here in a way that
     /// `SO_SNDTIMEO` is not: the wait happens before a frame is admitted, so
@@ -599,7 +669,9 @@ impl SshExecConfig {
             authentication,
             host_key,
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
+            subsystem: false,
             connect_timeout: Duration::from_secs(20),
+            keepalive_interval: KEEPALIVE_INTERVAL,
             write_admission_timeout: None,
             still_wanted: StillWanted::default(),
             gateway: GatewayRequest::default(),
@@ -624,8 +696,14 @@ impl SshExecConfig {
     /// For our own programs, which log in as the person: the desktop app and
     /// the CLI open it for the person, a phone hub for the phone it serves.
     /// Never for a phone's own key: its key's line says what it may do.
+    ///
+    /// The person's SSH agent signs for the person only: opened for a phone,
+    /// an automatic login keeps to its keys.
     #[must_use]
     pub fn opened_for(mut self, login: GatewayLogin) -> Self {
+        if login == GatewayLogin::Phone {
+            self.authentication = self.authentication.without_agent();
+        }
         self.gateway.opened_for = Some(login);
         self.command = self.gateway.command();
         self
@@ -686,39 +764,69 @@ pub(crate) struct ExecChannel {
     pub(crate) prelude: Vec<ChannelEvent>,
 }
 
-/// Which step of opening an exec channel failed. A channel that could not be
-/// opened at all says something about the connection; an exec the server
-/// refused says something about the box.
-pub(crate) enum OpenExecError {
-    ChannelOpen(SshTransportError),
-    Exec(SshTransportError),
-}
+pub(crate) type SessionChannel = (ChannelReadHalf, ChannelWriteHalf<Msg>);
 
+/// Starts the configured command on a channel, which is closed where that
+/// fails: a refused one would keep its place among the server's sessions.
 pub(crate) async fn open_exec(
-    session: &Handle<ClientHandler>,
+    (mut read, write): SessionChannel,
     config: &SshExecConfig,
-) -> Result<ExecChannel, OpenExecError> {
-    let channel = open_exec_channel(session, config)
-        .await
-        .map_err(OpenExecError::ChannelOpen)?;
-
+    deadline: OpenDeadline,
+) -> Result<ExecChannel, SshTransportError> {
     // No `request_pty`, and that is a precondition rather than an omission. A
     // PTY would put a line discipline between the gateway and this stream:
     // ONLCR would rewrite \n inside a frame payload, ^C would be interpreted
     // rather than delivered, and the 8-bit-clean byte stream the frame codec
     // requires would be gone. An exec channel without a PTY is a raw pipe.
-    let (channel, events) = start_exec(channel, config)
-        .await
-        .map_err(OpenExecError::Exec)?;
-    let (read, write) = channel.split();
-    Ok(ExecChannel {
-        reader: RusshChannelReader { read },
-        writer: RusshChannelWriter::new(write),
-        prelude: events,
-    })
+    let starting = start_exec(&mut read, &write, config);
+    let started = tokio::time::timeout_at(deadline.at.into(), starting).await;
+    let late = |_| Err(deadline.expired("opening the SSH exec channel"));
+    match started.unwrap_or_else(late) {
+        Ok(prelude) => Ok(ExecChannel {
+            reader: RusshChannelReader { read },
+            writer: RusshChannelWriter::new(write),
+            prelude,
+        }),
+        Err(error) => {
+            // The caller hears of it first; a dead connection takes no close.
+            tokio::task::spawn_local(async move {
+                let _ = write.close().await;
+            });
+            Err(error)
+        }
+    }
 }
 
 pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
+
+/// How long a connection that has opened channels may take for the next one
+/// before another connection is asked.
+const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+
+/// A connection that serves channels.
+pub(crate) struct ServingSession {
+    session: AuthenticatedSession,
+    /// Whether it has answered for a channel yet. Until then the server may
+    /// still be setting up the login, which can take it longer.
+    answered: Cell<bool>,
+}
+
+impl ServingSession {
+    pub(crate) fn new(session: AuthenticatedSession) -> Self {
+        Self {
+            session,
+            answered: Cell::new(false),
+        }
+    }
+}
+
+impl std::ops::Deref for ServingSession {
+    type Target = AuthenticatedSession;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
 
 /// How long before its deadline a handshake through a proxy gives up: what is
 /// left is for saying where the route stopped, since the caller waits no
@@ -742,6 +850,30 @@ async fn connect_wanted(
     config: &SshExecConfig,
     deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
+    let (session, signed_in) = connect_as(config, &config.authentication, deadline).await?;
+    let SignedIn::HungUpOnAgent(why) = signed_in else {
+        return Ok(session);
+    };
+    drop(session);
+    let key_files = config.authentication.clone().without_agent();
+    match connect_as(config, &key_files, deadline).await {
+        Ok((session, _)) => Ok(session),
+        Err(SshTransportError::Authentication { user, .. }) => {
+            Err(SshTransportError::Authentication {
+                user,
+                agent: Some(why),
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// One connection, and how `authentication` went on it.
+async fn connect_as(
+    config: &SshExecConfig,
+    authentication: &SshAuthentication,
+    deadline: Instant,
+) -> Result<(Handle<ClientHandler>, SignedIn), SshTransportError> {
     let (destination, proxy) = open_route(config, deadline).await?;
     let target = format!(
         "{}:{}",
@@ -753,11 +885,15 @@ async fn connect_wanted(
         offered_key: Arc::clone(&offered_key),
     };
 
+    let client = client_config(
+        &host_key_algorithms(&config.host_key.known_types),
+        config.keepalive_interval,
+    );
     let process = proxy.as_ref().map(ProxyStream::process);
     let connected = match proxy {
         None => {
             russh::client::connect(
-                client_config(&config.host_key.known_types),
+                client,
                 (
                     destination.endpoint.host.as_str(),
                     destination.endpoint.port,
@@ -768,22 +904,9 @@ async fn connect_wanted(
         }
         Some(proxy) => {
             let process = proxy.process();
-            match proxy.into_async() {
-                Ok(stream) => {
-                    let connecting = russh::client::connect_stream(
-                        client_config(&config.host_key.known_types),
-                        stream,
-                        handler,
-                    );
-                    let give_up = deadline
-                        .checked_sub(STOPPED_ROUTE_REPORT)
-                        .unwrap_or(deadline);
-                    match tokio::time::timeout_at(give_up.into(), connecting).await {
-                        Ok(connected) => connected,
-                        Err(_) => return Err(process.never_reached(target, true)),
-                    }
-                }
-                Err(error) => Err(russh::Error::IO(error)),
+            match connect_over(proxy, client, handler, deadline).await {
+                Some(connected) => connected,
+                None => return Err(process.never_reached(target, true)),
             }
         }
     };
@@ -800,20 +923,49 @@ async fn connect_wanted(
                     fingerprint: kept_fingerprint(config, &offered).await,
                     advice: advice_for_rejected_key(config, offered.shown, deadline).await,
                 },
-                None => SshTransportError::Connect {
-                    target,
-                    detail: match &process {
-                        Some(process) => process.explain(&error),
-                        None => error.to_string(),
-                    },
-                },
+                None => SshTransportError::not_connected(target, &error, |error| {
+                    process
+                        .as_ref()
+                        .map_or_else(|| error.to_string(), |process| process.explain(error))
+                }),
             });
         }
     };
 
     config.still_wanted.or_refuse()?;
-    authenticate(&mut session, config, &destination.user, &target).await?;
-    Ok(session)
+    let signed_in = sign_in(
+        &mut session,
+        authentication,
+        &destination.user,
+        &target,
+        deadline,
+    )
+    .await?;
+    Ok((session, signed_in))
+}
+
+/// The SSH handshake over a route's `proxy`. `None` when it goes on for so
+/// long that only the time to say where the route stopped is left.
+pub(crate) async fn connect_over<H>(
+    proxy: ProxyStream,
+    client: Arc<russh::client::Config>,
+    handler: H,
+    deadline: Instant,
+) -> Option<Result<Handle<H>, russh::Error>>
+where
+    H: russh::client::Handler<Error = russh::Error> + Send + 'static,
+{
+    let stream = match proxy.into_async() {
+        Ok(stream) => stream,
+        Err(error) => return Some(Err(russh::Error::IO(error))),
+    };
+    let connecting = russh::client::connect_stream(client, stream, handler);
+    let give_up = deadline
+        .checked_sub(STOPPED_ROUTE_REPORT)
+        .unwrap_or(deadline);
+    tokio::time::timeout_at(give_up.into(), connecting)
+        .await
+        .ok()
 }
 
 /// Refuses the machine that presented `fingerprint` where a Host's alias leads
@@ -921,7 +1073,7 @@ async fn advice_for_rejected_key(
     let openssh = config.host_key.openssh.clone()?;
     let alias = config.route.alias().map(str::to_string);
     let saved = Saved::of(config);
-    let asked = algorithms_for(&config.host_key.known_types);
+    let asked = host_key_algorithms(&config.host_key.known_types);
     let limit = deadline.saturating_duration_since(Instant::now()) / 2;
     let advice = tokio::task::spawn_blocking(move || {
         let (_, known_host) = openssh.locate(saved.host(), alias.as_deref(), limit).ok()?;
@@ -952,169 +1104,81 @@ async fn open_route(
         Ok((destination, proxy))
     })
     .await
-    .map_err(|error| SshTransportError::Runtime(io::Error::other(error)))?
+    .map_err(|error| SshTransportError::runtime(io::Error::other(error)))?
 }
 
-async fn open_exec_channel(
-    session: &Handle<ClientHandler>,
+/// A channel for a command. A server that says nothing about it is not waited
+/// for until `deadline`: a computer that slept finds its connections silent.
+pub(crate) async fn open_session_channel(
+    session: &Rc<ServingSession>,
     config: &SshExecConfig,
-) -> Result<russh::Channel<Msg>, SshTransportError> {
-    session
-        .channel_open_session()
-        .await
-        .map_err(|error| SshTransportError::Exec {
-            command: config.command.clone(),
-            detail: error.to_string(),
-        })
-}
-
-async fn authenticate(
-    session: &mut Handle<ClientHandler>,
-    config: &SshExecConfig,
-    user: &str,
-    target: &str,
-) -> Result<(), SshTransportError> {
-    if matches!(&config.authentication, SshAuthentication::Agent) {
-        return authenticate_with_agent(session, user).await;
-    }
-    let result = match &config.authentication {
-        SshAuthentication::Password(password) => session
-            .authenticate_password(user, password.clone())
-            .await
-            .map_err(|error| SshTransportError::Connect {
-                target: target.to_string(),
-                detail: error.to_string(),
-            })?,
-        SshAuthentication::PrivateKey {
-            openssh_pem,
-            passphrase,
-        } => {
-            let key = decode_secret_key(openssh_pem, passphrase.as_deref()).map_err(|error| {
-                SshTransportError::PrivateKey {
-                    detail: error.to_string(),
-                }
-            })?;
-            // RSA is three signature algorithms wearing one key format, and a
-            // server that has disabled the SHA-1 one refuses an otherwise
-            // valid key, so ask which it will take. Only for RSA: the question
-            // waits up to a second for the server's extension info, and paying
-            // that on every attach with an Ed25519 key would put a second of
-            // latency on the common path for nothing.
-            let hash = if matches!(key.algorithm(), Algorithm::Rsa { .. }) {
-                session
-                    .best_supported_rsa_hash()
-                    .await
-                    .ok()
-                    .flatten()
-                    .flatten()
-            } else {
-                None
-            };
-            session
-                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await
-                .map_err(|error| SshTransportError::Connect {
-                    target: target.to_string(),
-                    detail: error.to_string(),
-                })?
-        }
-        SshAuthentication::Agent => unreachable!("agent authentication returned above"),
-    };
-    if result.success() {
-        Ok(())
+    deadline: OpenDeadline,
+) -> Result<SessionChannel, OpenFailure> {
+    let asked = Rc::clone(session);
+    let mut opening = Box::pin(async move {
+        let opened = asked.channel_open_session().await;
+        asked.answered.set(true);
+        opened
+    });
+    let give_up = if session.answered.get() {
+        deadline.at.min(Instant::now() + SILENCE_LIMIT)
     } else {
-        Err(SshTransportError::Authentication {
-            user: user.to_string(),
-        })
-    }
-}
-
-#[cfg(unix)]
-async fn authenticate_with_agent(
-    session: &mut Handle<ClientHandler>,
-    user: &str,
-) -> Result<(), SshTransportError> {
-    use russh::keys::agent::{AgentIdentity, client::AgentClient};
-
-    let mut agent = AgentClient::connect_env()
-        .await
-        .map_err(|error| SshTransportError::Agent {
-            detail: error.to_string(),
-        })?;
-    let identities =
-        agent
-            .request_identities()
-            .await
-            .map_err(|error| SshTransportError::Agent {
+        deadline.at
+    };
+    match tokio::time::timeout_at(give_up.into(), &mut opening).await {
+        Ok(Ok(channel)) => Ok(channel.split()),
+        Ok(Err(error)) => {
+            let failure = SshTransportError::Exec {
+                command: config.command.clone(),
                 detail: error.to_string(),
-            })?;
-    for identity in identities {
-        let hash = if matches!(identity.public_key().algorithm(), Algorithm::Rsa { .. }) {
-            session
-                .best_supported_rsa_hash()
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-        } else {
-            None
-        };
-        let result = match identity {
-            AgentIdentity::PublicKey { key, .. } => {
-                session
-                    .authenticate_publickey_with(user, key, hash, &mut agent)
-                    .await
-            }
-            AgentIdentity::Certificate { certificate, .. } => {
-                session
-                    .authenticate_certificate_with(user, certificate, hash, &mut agent)
-                    .await
-            }
+            };
+            Err(match error {
+                // More than `MaxSessions`. What runs there already goes on.
+                russh::Error::ChannelOpenFailure(_) => OpenFailure::Full(failure),
+                _ => OpenFailure::ConnectionGone(failure),
+            })
         }
-        .map_err(|error| SshTransportError::Agent {
-            detail: error.to_string(),
-        })?;
-        if result.success() {
-            return Ok(());
+        Err(_) => {
+            // One that the server still opens is closed again.
+            tokio::task::spawn_local(async move {
+                if let Ok(channel) = opening.await {
+                    let _ = channel.close().await;
+                }
+            });
+            let late = deadline.expired("opening the SSH exec channel");
+            Err(if Instant::now() < deadline.at {
+                OpenFailure::Silent(late)
+            } else {
+                OpenFailure::Refused(late)
+            })
         }
     }
-    Err(SshTransportError::Authentication {
-        user: user.to_string(),
-    })
 }
 
-#[cfg(not(unix))]
-async fn authenticate_with_agent(
-    _session: &mut Handle<ClientHandler>,
-    _user: &str,
-) -> Result<(), SshTransportError> {
-    Err(SshTransportError::Agent {
-        detail: "SSH agent authentication is unavailable on this platform".into(),
-    })
-}
-
-async fn start_exec(
-    mut channel: russh::Channel<Msg>,
+/// Starts the configured command on a channel, and returns what arrived before
+/// the server confirmed it.
+pub(crate) async fn start_exec(
+    read: &mut ChannelReadHalf,
+    write: &ChannelWriteHalf<Msg>,
     config: &SshExecConfig,
-) -> Result<(russh::Channel<Msg>, Vec<ChannelEvent>), SshTransportError> {
-    if let Err(given_up) = config.still_wanted.or_refuse() {
-        let _ = channel.close().await;
-        return Err(given_up);
-    }
-    channel
-        .exec(true, config.command.as_bytes())
-        .await
-        .map_err(|error| SshTransportError::Exec {
-            command: config.command.clone(),
-            detail: error.to_string(),
-        })?;
+) -> Result<Vec<ChannelEvent>, SshTransportError> {
+    config.still_wanted.or_refuse()?;
+    let sent = if config.subsystem {
+        write.request_subsystem(true, config.command.as_str()).await
+    } else {
+        write.exec(true, config.command.as_bytes()).await
+    };
+    sent.map_err(|error| SshTransportError::Exec {
+        command: config.command.clone(),
+        detail: error.to_string(),
+    })?;
 
     let mut events = Vec::new();
     loop {
-        let Some(message) = channel.wait().await else {
-            return Err(SshTransportError::Exec {
-                command: config.command.clone(),
-                detail: "the channel closed before the command started".to_string(),
+        let Some(message) = read.wait().await else {
+            // It was sent, so it may have started all the same.
+            return Err(SshTransportError::CommandLost {
+                detail: "the channel closed before the server confirmed the command".to_string(),
             });
         };
         match message {
@@ -1122,7 +1186,11 @@ async fn start_exec(
             ChannelMsg::Failure => {
                 return Err(SshTransportError::Exec {
                     command: config.command.clone(),
-                    detail: "the server refused the exec request".to_string(),
+                    detail: if config.subsystem {
+                        format!("the server has no {} subsystem", config.command)
+                    } else {
+                        "the server refused the exec request".to_string()
+                    },
                 });
             }
             // Nothing should arrive before the confirmation, but a message
@@ -1136,119 +1204,10 @@ async fn start_exec(
         }
     }
 
-    Ok((channel, events))
+    Ok(events)
 }
 
-pub(crate) async fn execute_bounded(
-    config: &SshExecConfig,
-    input: &[u8],
-    maximum_output_bytes: usize,
-    deadline: Instant,
-) -> Result<(Vec<u8>, Vec<u8>, u32), SshTransportError> {
-    let session = connect_authenticated(config, deadline).await?;
-    let channel = open_exec_channel(&session, config).await?;
-    let (mut channel, prelude) = start_exec(channel, config).await?;
-    if !input.is_empty() {
-        channel
-            .data(input)
-            .await
-            .map_err(|error| SshTransportError::Exec {
-                command: config.command.clone(),
-                detail: format!("the command's input could not be sent: {error}"),
-            })?;
-    }
-    // EOF after the input, so a command never waits for bytes that can never
-    // arrive (a forced command included). It is best-effort: a fast command
-    // may have already closed the channel after publishing its complete
-    // result, and the exit-status/stream events below remain the authority
-    // for that outcome.
-    let _ = channel.eof().await;
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut exit_status = None;
-
-    for event in prelude {
-        collect_exec_event(
-            event,
-            &mut stdout,
-            &mut stderr,
-            &mut exit_status,
-            maximum_output_bytes,
-            &config.command,
-        )?;
-    }
-    loop {
-        let event = match channel.wait().await {
-            Some(message) => classify(message),
-            None => Some(ChannelEvent::Ended),
-        };
-        let Some(event) = event else {
-            continue;
-        };
-        let ended = matches!(event, ChannelEvent::Ended);
-        collect_exec_event(
-            event,
-            &mut stdout,
-            &mut stderr,
-            &mut exit_status,
-            maximum_output_bytes,
-            &config.command,
-        )?;
-        if ended {
-            break;
-        }
-    }
-    let status = exit_status.ok_or_else(|| SshTransportError::Exec {
-        command: config.command.clone(),
-        detail: "the remote command closed without an exit status".to_string(),
-    })?;
-    drop(session);
-    Ok((stdout, stderr, status))
-}
-
-fn collect_exec_event(
-    event: ChannelEvent,
-    stdout: &mut Vec<u8>,
-    stderr: &mut Vec<u8>,
-    exit_status: &mut Option<u32>,
-    maximum_output_bytes: usize,
-    command: &str,
-) -> Result<(), SshTransportError> {
-    match event {
-        ChannelEvent::Data(bytes) => append_bounded(stdout, &bytes, "stdout", maximum_output_bytes),
-        ChannelEvent::Diagnostic(bytes) | ChannelEvent::Signalled(bytes) => {
-            append_bounded(stderr, &bytes, "stderr", maximum_output_bytes)
-        }
-        ChannelEvent::Exited(status) => {
-            if exit_status.replace(status).is_some() {
-                return Err(SshTransportError::Exec {
-                    command: command.to_string(),
-                    detail: "the remote command reported multiple exit statuses".to_string(),
-                });
-            }
-            Ok(())
-        }
-        ChannelEvent::EndOfData | ChannelEvent::Ended => Ok(()),
-    }
-}
-
-fn append_bounded(
-    destination: &mut Vec<u8>,
-    bytes: &[u8],
-    stream: &'static str,
-    maximum_output_bytes: usize,
-) -> Result<(), SshTransportError> {
-    if bytes.len() > maximum_output_bytes.saturating_sub(destination.len()) {
-        return Err(SshTransportError::OutputLimit {
-            stream,
-            maximum_bytes: maximum_output_bytes,
-        });
-    }
-    destination.extend_from_slice(bytes);
-    Ok(())
-}
-
-fn classify(message: ChannelMsg) -> Option<ChannelEvent> {
+pub(crate) fn classify(message: ChannelMsg) -> Option<ChannelEvent> {
     match message {
         ChannelMsg::Data { data } => Some(ChannelEvent::Data(data.to_vec())),
         // Stream 2 only. Any other extended stream is not something an Hmux
@@ -1395,18 +1354,53 @@ mod tests {
             .identity(),
             CredentialIdentity::UnreadableKey
         );
-        assert_eq!(
-            SshAuthentication::Agent.identity(),
-            CredentialIdentity::Agent
+        let automatic = |agent, keys: &[&SshAuthentication]| {
+            let keys = keys.iter().map(|key| match key {
+                SshAuthentication::PrivateKey { openssh_pem, .. } => openssh_pem.clone(),
+                other => panic!("not a key: {other:?}"),
+            });
+            SshAuthentication::Automatic {
+                agent,
+                keys: keys.collect(),
+            }
+        };
+        let with_agent = automatic(true, &[&first]);
+        assert_eq!(with_agent.identity(), automatic(true, &[&first]).identity());
+        assert_ne!(
+            with_agent.identity(),
+            automatic(true, &[&second]).identity()
         );
+        assert_ne!(
+            with_agent.identity(),
+            automatic(false, &[&first]).identity(),
+            "a login without the agent shares no connection the agent may have signed"
+        );
+        assert_ne!(with_agent.identity(), first.identity());
         assert_eq!(
             SshAuthentication::Password("one".to_string()).identity(),
             SshAuthentication::Password("two".to_string()).identity()
         );
         assert_ne!(
-            SshAuthentication::Agent.identity(),
+            automatic(true, &[]).identity(),
             SshAuthentication::Password("one".to_string()).identity()
         );
+    }
+
+    #[test]
+    fn the_agent_signs_for_the_person_and_never_for_a_phone() {
+        let opened_for = |login| {
+            let mut config = config();
+            config.authentication = SshAuthentication::Automatic {
+                agent: true,
+                keys: vec!["key".to_string()],
+            };
+            match config.opened_for(login).authentication {
+                SshAuthentication::Automatic { agent, keys } => (agent, keys.len()),
+                other => panic!("another login: {other:?}"),
+            }
+        };
+        assert_eq!(opened_for(GatewayLogin::Person), (true, 1));
+        assert_eq!(opened_for(GatewayLogin::Phone), (false, 1));
     }
 
     #[test]
@@ -1447,8 +1441,12 @@ mod tests {
 
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
-        let config = client_config(&[]);
-        assert_eq!(config.preferred.key.as_ref(), HOST_KEY_ALGORITHMS);
+        let config = client_config(&host_key_algorithms(&[]), KEEPALIVE_INTERVAL);
+        let (sha_1, asked): (Vec<_>, Vec<_>) = HOST_KEY_ALGORITHMS
+            .iter()
+            .partition(|algorithm| algorithm.as_ref() == "ssh-rsa");
+        assert_eq!(config.preferred.key.iter().collect::<Vec<_>>(), asked);
+        assert_eq!(sha_1.len(), usize::from(cfg!(feature = "rsa")));
         let rsa = if cfg!(feature = "rsa") {
             ",rsa-sha2-512,rsa-sha2-256,ssh-rsa"
         } else {
@@ -1469,7 +1467,8 @@ mod tests {
     fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
         let asked = |known: &[&str]| {
             let known = known.iter().map(|known| (*known).to_string());
-            client_config(&known.collect::<Vec<_>>())
+            let algorithms = host_key_algorithms(&known.collect::<Vec<_>>());
+            client_config(&algorithms, KEEPALIVE_INTERVAL)
                 .preferred
                 .key
                 .iter()
@@ -1477,10 +1476,10 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        // One RSA key proves itself with three algorithms.
+        // An RSA key on file proves itself with SHA-2, never with SHA-1.
         assert_eq!(
             asked(&["ssh-rsa"]),
-            "rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-ed25519,ecdsa-sha2-nistp256,\
+            "rsa-sha2-512,rsa-sha2-256,ssh-ed25519,ecdsa-sha2-nistp256,\
              ecdsa-sha2-nistp384,ecdsa-sha2-nistp521"
         );
         assert!(
@@ -1488,7 +1487,7 @@ mod tests {
                 .starts_with("ecdsa-sha2-nistp384,rsa-sha2-512,")
         );
         // An unfamiliar type changes nothing.
-        assert_eq!(asked(&["ssh-future"]), openssh_host_key_algorithms());
+        assert_eq!(asked(&["ssh-future"]), asked(&[]));
     }
 
     /// Two keys of one type are a pool of machines, also for a caller that names a
@@ -1507,7 +1506,11 @@ mod tests {
 
     #[test]
     fn authentication_debug_never_exposes_material() {
-        assert!(format!("{:?}", SshAuthentication::Agent).contains("ssh-agent"));
+        let automatic = SshAuthentication::Automatic {
+            agent: true,
+            keys: vec!["secret".into()],
+        };
+        assert!(!format!("{automatic:?}").contains("secret"));
         let key = SshAuthentication::PrivateKey {
             openssh_pem: "secret".into(),
             passphrase: Some("passphrase".into()),

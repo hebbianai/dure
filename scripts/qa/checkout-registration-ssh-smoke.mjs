@@ -241,7 +241,7 @@ git -C ${quote(`${scope}/repository`)} worktree add -q -b tauri-fixture ${quote(
       ], { environment: { DURE_QA_CHECKOUT_SSH_FIXTURE: fixturePath } });
       assert.equal(tauriObservation.code, 0, tauriObservation.stdout + tauriObservation.stderr);
       await shell('test ! -e "$HOME/.local/bin/hmux-runtime"\n');
-      console.log("Tauri resource upload and libssh2 registration lifetime passed without a runtime");
+      console.log("Tauri resource upload and registration lifetime over SSH passed without a runtime");
       await shell(`set -eu
 ! command -v claude >/dev/null 2>&1
 printf '%s\\n' '#!/bin/sh' 'exec /bin/cat' | sudo tee /usr/local/bin/claude >/dev/null
@@ -280,7 +280,7 @@ if [ -x "$HOME/.local/bin/hmux" ]; then "$HOME/.local/bin/hmux" --json ls; fi
     const report = { ok: !error && cleanupVerified, root, artifacts, observations, tauriObservation, tauriLifecycleObservation,
       cleanupVerified, error: error?.message ?? null,
       boundary: tauriObservation
-        ? "Both Linux helper architectures; ARM64 production Tauri resource/libssh2 and managed lifecycle with mock app handle and shell provider; no WebView/real-provider proof"
+        ? "Both Linux helper architectures; ARM64 production Tauri resource/SSH and managed lifecycle with mock app handle and shell provider; no WebView/real-provider proof"
         : "one-shot Linux helpers over independent Lima SSH calls; no Tauri/WebView/provider proof" };
     fs.writeFileSync(path.join(root, "summary.json"), JSON.stringify(report, null, 2), { mode: 0o600 });
     console.log(JSON.stringify(report));

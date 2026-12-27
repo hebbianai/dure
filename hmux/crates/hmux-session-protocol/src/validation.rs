@@ -647,6 +647,9 @@ fn validate_agent_runtime_state_projection(
             false,
         )?,
     }
+    if projection.attention_since_unix_ms.is_some() && projection.attention_id.is_none() {
+        return Err(inconsistent("agent_runtime_state.attention_since_unix_ms"));
+    }
     if projection.attention != AgentRuntimeAttention::None
         && projection.activity != AgentRuntimeActivity::Waiting
     {
@@ -2019,6 +2022,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2028,6 +2032,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: None,
                 senders,
             }),
@@ -2120,6 +2125,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -2129,6 +2135,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 6,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: Some(draft),
                 senders: Vec::new(),
             }),
@@ -2161,6 +2168,26 @@ mod tests {
             );
         }
 
+        // What an Enter opened holds them without a text to send or clear.
+        // Hosts name it only then, and a reader without the field skips it.
+        let mut opened = held(draft(7, "text".into()));
+        let unsent = serde_json::to_value(&opened).unwrap();
+        assert!(unsent["held_prompts"].get("opened_by_enter").is_none());
+        opened.held_prompts.as_mut().unwrap().opened_by_enter = true;
+        assert!(
+            frame(FrameBody::AgentRuntimeState(opened.clone()))
+                .validate(&FrameLimits::default())
+                .is_err()
+        );
+        opened.held_prompts.as_mut().unwrap().draft = None;
+        assert!(
+            frame(FrameBody::AgentRuntimeState(opened.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        let opened = serde_json::to_value(&opened).unwrap();
+        assert_eq!(opened["held_prompts"]["opened_by_enter"], true);
+
         let state = held(draft(7, "my secret plan".into()));
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(
@@ -2192,6 +2219,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::ApprovalRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2209,6 +2237,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
+                opened_by_enter: false,
                 draft: None,
                 senders: Vec::new(),
             }),
@@ -2231,6 +2260,7 @@ mod tests {
                 dialog: None,
                 dialog_name: None,
                 always: None,
+                reason: None,
             })),
             ..valid.clone()
         };
@@ -2262,6 +2292,7 @@ mod tests {
                     held_prompts: Some(crate::HeldAgentPromptsProjection {
                         count: 0,
                         since_unix_ms: 1_700_000_000_000,
+                        opened_by_enter: false,
                         draft: None,
                         senders: Vec::new(),
                     }),
@@ -2289,6 +2320,15 @@ mod tests {
                     ..valid.clone()
                 },
                 "agent_runtime_state.attention_id",
+            ),
+            (
+                AgentRuntimeStateProjection {
+                    attention: AgentRuntimeAttention::None,
+                    attention_id: None,
+                    attention_since_unix_ms: Some(1_700_000_000_000),
+                    ..valid.clone()
+                },
+                "agent_runtime_state.attention_since_unix_ms",
             ),
         ] {
             let result = frame(FrameBody::AgentRuntimeState(projection.clone()))
@@ -2361,6 +2401,7 @@ mod tests {
                 lifecycle: AgentRuntimeLifecycle::Running,
                 activity: AgentRuntimeActivity::Waiting,
                 attention: AgentRuntimeAttention::None,
+                attention_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 1,
@@ -2570,6 +2611,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2809,6 +2851,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -2955,6 +2998,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::Error,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -3122,6 +3166,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-3".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 4,
@@ -3157,17 +3202,20 @@ mod tests {
                 .get("startup_gate")
                 .is_none()
         );
-        for source in [
-            AgentRuntimeStateSource::OrchestrationEvent,
-            AgentRuntimeStateSource::ControllerInput,
-            AgentRuntimeStateSource::ProcessLifecycle,
+        // The Host raises the gate over a start the provider said nothing of.
+        for (source, settled) in [
+            (AgentRuntimeStateSource::ProcessLifecycle, true),
+            (AgentRuntimeStateSource::OrchestrationEvent, false),
+            (AgentRuntimeStateSource::ControllerInput, false),
         ] {
-            assert!(
-                !AgentRuntimeStateProjection {
+            assert_eq!(
+                AgentRuntimeStateProjection {
                     source,
                     ..signed_out.clone()
                 }
-                .is_settled_startup_gate()
+                .is_settled_startup_gate(),
+                settled,
+                "{source:?}"
             );
         }
         for projection in [
@@ -3197,10 +3245,10 @@ mod tests {
         }
     }
 
-    /// A reader released before `first_run_prompt`, with the reasons it
-    /// knew then, reads the Host's new wait as a plain input wait.
+    /// A reader released before a reason, with the reasons it knew then, reads
+    /// the Host's new wait as a plain input wait.
     #[test]
-    fn a_reader_that_predates_first_run_prompt_reads_it_as_a_plain_wait() {
+    fn a_reader_that_predates_a_reason_reads_it_as_a_plain_wait() {
         #[derive(Debug, serde::Deserialize, Eq, PartialEq)]
         #[serde(rename_all = "snake_case")]
         enum ReleasedAgentInputReason {
@@ -3209,12 +3257,17 @@ mod tests {
             #[serde(other)]
             Unknown,
         }
-        let published = serde_json::to_value(crate::AgentInputReason::FirstRunPrompt).unwrap();
-        assert_eq!(published, serde_json::json!("first_run_prompt"));
-        assert_eq!(
-            serde_json::from_value::<ReleasedAgentInputReason>(published).unwrap(),
-            ReleasedAgentInputReason::Unknown
-        );
+        for (reason, name) in [
+            (crate::AgentInputReason::FirstRunPrompt, "first_run_prompt"),
+            (crate::AgentInputReason::StartHeld, "start_held"),
+        ] {
+            let published = serde_json::to_value(reason).unwrap();
+            assert_eq!(published, serde_json::json!(name));
+            assert_eq!(
+                serde_json::from_value::<ReleasedAgentInputReason>(published).unwrap(),
+                ReleasedAgentInputReason::Unknown
+            );
+        }
     }
 
     #[test]
@@ -3231,6 +3284,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3322,6 +3376,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Waiting,
             attention: AgentRuntimeAttention::InputRequired,
+            attention_since_unix_ms: None,
             attention_id: Some("attention-2".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
@@ -3331,6 +3386,7 @@ mod tests {
             held_prompts: Some(HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: None,
                 senders: Vec::new(),
             }),
@@ -3370,7 +3426,8 @@ mod tests {
     /// A Host that predates "Always allow" reads a request from a newer
     /// reporter, the option and all, as it reads any other (#2078): these
     /// mirror the released shapes, which deny no unknown field. It finds no
-    /// key there that answers the option, so it never types one.
+    /// key there that answers the option, so it never types one. A reporter's
+    /// reason (#2704) it reads past just as well.
     #[test]
     fn a_host_that_predates_always_reads_its_request_and_takes_no_key_for_it() {
         use crate::{
@@ -3433,10 +3490,11 @@ mod tests {
             always: Some(crate::AgentApprovalAlways {
                 rule: "Bash(npm run *)".into(),
             }),
+            reason: Some("Rule Bash from user settings says to ask.".into()),
         };
         assert!(newer.is_valid());
         let sent = serde_json::to_string(&newer).unwrap();
-        assert!(sent.contains(r#""always""#));
+        assert!(sent.contains(r#""always""#) && sent.contains(r#""reason""#));
         let read: ReleasedRequest = serde_json::from_str(&sent).unwrap();
         assert_eq!(read.tool_name, "Bash");
         assert_eq!(
@@ -3481,6 +3539,7 @@ mod tests {
             }),
             dialog_name: Some("approve Bash: cargo test --all".into()),
             always: None,
+            reason: None,
         };
         // A peer that predates the dialog and `whole` sends neither and ignores
         // both, and one that cannot say the request is whole says nothing of it.
@@ -3524,8 +3583,14 @@ mod tests {
                 .validate(&FrameLimits::default())
                 .is_ok()
         );
-        // Diagnostics never print the command.
-        assert!(!format!("{request:?}").contains("cargo test"));
+        // Diagnostics never print the command, or why it is asked.
+        let reasoned = AgentApprovalRequest {
+            reason: Some("Dangerous rm operation".into()),
+            ..request.clone()
+        };
+        assert!(reasoned.is_valid());
+        let printed = format!("{reasoned:?}");
+        assert!(!printed.contains("cargo test") && !printed.contains("Dangerous"));
 
         let invalid_request = |change: fn(&mut AgentApprovalRequest)| {
             let mut request = request.clone();
@@ -3566,6 +3631,12 @@ mod tests {
                     Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES + 1));
             }),
             invalid_request(|request| request.dialog.as_mut().unwrap().name.clear()),
+            invalid_request(|request| request.reason = Some(" ".into())),
+            invalid_request(|request| request.reason = Some("two\nlines".into())),
+            invalid_request(|request| {
+                request.reason =
+                    Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES + 1));
+            }),
             invalid_dialog(|dialog| dialog.keys.clear()),
             invalid_dialog(|dialog| dialog.titles.clear()),
             invalid_dialog(|dialog| dialog.questions = vec![" ".into()]),

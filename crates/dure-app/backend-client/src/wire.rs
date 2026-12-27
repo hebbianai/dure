@@ -9,6 +9,7 @@ use dure_app_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::WipedBytes;
 use crate::{
     DureBackendRouteAuthorityV1, DureBackendTransportError, ProtocolVersion, SelectedProfile,
     compare_version, route_authority, valid_capability, valid_token,
@@ -19,6 +20,17 @@ pub const BACKEND_REQUEST_KIND: &str = "dure.backend.request";
 pub const BACKEND_RESPONSE_KIND: &str = "dure.backend.response";
 pub const BACKEND_ERROR_KIND: &str = "dure.backend.error";
 pub const PERSISTENT_CAPABILITY: &str = "backend.connection.persistent";
+
+/// What a backend serves one request a connection, closing the connection
+/// once it has answered: the value a person gives an agent's command
+/// (`team.personal_secret`, #2843). Its request asks for no persistence
+/// ([`serialize_request_alone`]) and goes on a connection of its own
+/// ([`exchange_alone`](crate::exchange_alone)).
+pub const SERVED_ALONE: [&str; 1] = ["team.personal_secret"];
+
+pub fn served_alone(operation: &str) -> bool {
+    SERVED_ALONE.contains(&operation)
+}
 
 pub const MAX_CLOCK_SKEW_MS: i64 = 60_000;
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -85,6 +97,18 @@ pub fn declared_input_origin(
     })
 }
 
+/// The additional capability for an account-aware start. An older backend
+/// can take the original exact login without this preview input.
+pub fn launch_account_capability(body: &Value) -> &'static str {
+    if body["worktree"]["kind"] == "cloud"
+        || body["executionProfile"]["kind"] != "credential_reference"
+    {
+        "agent_spawn.account_choice.v2"
+    } else {
+        "agent_spawn.account_choice.v1"
+    }
+}
+
 /// One request line for `selected`. `input_origin`, the person's mark on
 /// turn input, goes beside the body ([`declared_input_origin`]).
 pub fn serialize_request(
@@ -95,7 +119,66 @@ pub fn serialize_request(
     required_capabilities: &[&str],
     input_origin: Option<AgentInputOriginV1>,
 ) -> Result<Vec<u8>, DureBackendTransportError> {
-    let mut request = json!({
+    let mut request = request_of(selected, request_id, operation, body, required_capabilities);
+    request.header["connection"] = json!({ "mode": "persistent_v1" });
+    if let Some(origin) = input_origin {
+        request.header["inputOrigin"] = json!(origin);
+    }
+    let mut source = serde_json::to_vec(&request).map_err(|_| invalid_request())?;
+    source.push(b'\n');
+    if source.len() > MAX_REQUEST_BYTES {
+        return Err(too_large());
+    }
+    Ok(source)
+}
+
+fn invalid_request() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_invalid_request",
+        "the backend request could not be serialized",
+    )
+}
+
+fn too_large() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_request_limit",
+        "the backend request exceeded its byte bound",
+    )
+}
+
+/// One bounded line. Borrow the body and reserve the entire frame before
+/// writing any part of it. Wipe it on every exit, including cancellation.
+pub fn serialize_request_alone(
+    selected: &SelectedProfile,
+    request_id: &str,
+    operation: &str,
+    body: &Value,
+    required_capabilities: &[&str],
+) -> Result<WipedBytes, DureBackendTransportError> {
+    let request = request_of(selected, request_id, operation, body, required_capabilities);
+    let mut frame = WipedBytes::encode(&request, MAX_REQUEST_BYTES).map_err(|_| too_large())?;
+    if frame.0.len() >= MAX_REQUEST_BYTES {
+        return Err(too_large());
+    }
+    frame.0.push(b'\n');
+    Ok(frame)
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    #[serde(flatten)]
+    header: Value,
+    body: &'a Value,
+}
+
+fn request_of<'a>(
+    selected: &SelectedProfile,
+    request_id: &str,
+    operation: &str,
+    body: &'a Value,
+    required_capabilities: &[&str],
+) -> Request<'a> {
+    let header = json!({
         "schemaVersion": 1,
         "apiVersion": BACKEND_PROTOCOL_API,
         "kind": BACKEND_REQUEST_KIND,
@@ -106,27 +189,9 @@ pub fn serialize_request(
             "generation": selected.profile.expected.generation,
             "protocol": selected.profile.expected.protocol,
             "requiredCapabilities": required_capabilities
-        },
-        "body": body,
-        "connection": { "mode": "persistent_v1" }
+        }
     });
-    if let Some(origin) = input_origin {
-        request["inputOrigin"] = json!(origin);
-    }
-    let mut source = serde_json::to_vec(&request).map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_invalid_request",
-            "the backend request could not be serialized",
-        )
-    })?;
-    source.push(b'\n');
-    if source.len() > MAX_REQUEST_BYTES {
-        return Err(DureBackendTransportError::new(
-            "backend_transport_request_limit",
-            "the backend request exceeded its byte bound",
-        ));
-    }
-    Ok(source)
+    Request { header, body }
 }
 
 pub fn request_id() -> Result<String, DureBackendTransportError> {

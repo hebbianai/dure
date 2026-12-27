@@ -42,7 +42,7 @@ function requestText(value: unknown, field: string, maximum: number): string {
 }
 
 /** Project locations are app-wide. A local folder is registered as a Run's is,
- * without what the app's own Add does for Codex; Space is request context,
+ * without the trust the app's own Add gives it; Space is request context,
  * never a new membership or pane action. */
 export async function handleCliProjectRegistration(
 	params: Record<string, unknown>,

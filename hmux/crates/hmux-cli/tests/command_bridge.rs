@@ -1,12 +1,16 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     LocalSessionCatalog, MANAGED_CREATE_BROKER_SUBCOMMAND,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateBrokerResponse,
     ManagedCreateRequest, SessionSelector, StandaloneCreateRequest, StandaloneSessionCreator,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -67,8 +71,7 @@ impl Drop for SourceFixture {
 }
 
 fn executable(path: &Path, contents: &str) {
-    fs::write(path, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(path, contents);
 }
 
 fn write_broker_frame(path: &Path, response: &ManagedCreateBrokerResponse) {

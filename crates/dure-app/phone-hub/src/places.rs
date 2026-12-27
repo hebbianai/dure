@@ -135,7 +135,7 @@ pub(super) struct Budget {
     pub(super) aside: usize,
 }
 
-/// The phones' listener, and their relay link.
+/// The phones' relay link.
 pub(super) const PHONES: Budget = Budget {
     unproved: 8,
     main: 8,

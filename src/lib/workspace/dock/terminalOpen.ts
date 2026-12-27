@@ -4,7 +4,9 @@
  * A request names what the pane runs (a local shell, a shell on one SSH host,
  * or whatever the last focused content implies) and `openTerminal` opens it on
  * a mounted Dockview. Callers address a Space through `openTerminalPanel`
- * (mounted only) or `withDesktopDockview` (reveal, then wait for the mount).
+ * (mounted only) or `openTerminalOnDesktop` (wherever the Space is shown). A
+ * terminal that types a command of its own opens on this window's Space, with
+ * `withDesktopDockview` (reveal, then wait for the mount).
  *
  * Local creation is managed-first with a standalone fallback and never a raw
  * PTY (`createLocalTerminal`). The UI entry coalesces retries and StrictMode
@@ -25,6 +27,7 @@ import {
 	hmuxLocalBinding,
 } from "@/lib/terminal/terminalBinding";
 import { showErrorToast } from "@/lib/toast";
+import { withDesktopDockview } from "@/lib/workspace/dock";
 import { findTerminalPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import {
 	getDockview,
@@ -45,6 +48,7 @@ import {
 	type PanelPosition,
 	placementOptions,
 } from "@/lib/workspace/pane/panePlacement";
+import type { SpaceWindowTerminal } from "@/lib/workspace/window/spaceWindow";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -176,6 +180,21 @@ export function openTerminalPanel(
 ): Promise<void> {
 	const api = getDockview(desktopId);
 	return api ? openTerminal(api, request, position) : Promise.resolve();
+}
+
+/** Opens on a Space wherever it is shown: this window goes to it and waits for
+ * its mount, and a Space that is in its own window opens it there. */
+export function openTerminalOnDesktop(
+	desktopId: string,
+	request: SpaceWindowTerminal,
+): void {
+	withDesktopDockview(
+		desktopId,
+		(api) => {
+			void openTerminal(api, request);
+		},
+		{ kind: "open-terminal", terminal: request },
+	);
 }
 
 /** Explicit read-only Hmux observer of a discovered session. A pane already

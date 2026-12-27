@@ -1,7 +1,8 @@
+import type { NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel } from "@tauri-apps/api/core";
-import { agentPromptCommands } from "./agentPromptCommands";
+import { type AnswerOffers, agentPromptCommands } from "./agentPromptCommands";
 import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
@@ -11,7 +12,9 @@ import type { ServerEntry } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
+import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
@@ -60,13 +63,13 @@ export interface PairingOutcome {
  * 언제나 되돌리기 쉽다 — 붙는 데 필요한 값은 Rust 쪽 저장소에만 남는다.
  */
 export interface HubRow {
-  /** 인증서 지문이 곧 신원이다. 주소는 네트워크마다 달라진다. */
-  id: string;
+  id: string; // 인증서 지문이 곧 신원이다. 주소는 네트워크마다 달라진다.
   box_label: string;
   endpoint: string;
   relay_offered: boolean;
   /** A full Host's own hub's account, from its code (#2247); null for a computer. */
   account?: HostAccount | null;
+  offline_since_unix_ms?: number | null;
 }
 
 /**
@@ -81,11 +84,11 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
   fingerprint: string;
 }
 
-/** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
-export interface HubProbe extends ListedBoxes {
-  /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
-  id: string;
-  box_label: string;
+/** Both hub_probe and hub_open return the paired computer's identity and its answer. */
+export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> {
+  /** This computer's clock at reply time. Never kept in the layout. */
+  now_unix_ms?: number;
+  agent_spawn?: { version: 1; capabilities: string[] };
   /** 허브가 이 폰을 무엇으로 인식했는지. 화면이 기억한 값이 아니라 저쪽의 답이다. */
   device_label: string;
   /** QR이 릴레이 주소를 나르고 있었는지. 아니면 같은 네트워크에서만 닿는다. */
@@ -116,71 +119,12 @@ export interface HubProbe extends ListedBoxes {
   newer_phone_feature?: number;
 }
 
-export interface LaunchOfferTarget {
-  id: string;
-  space_label: string;
-  folder_label: string;
-  /** 비어 있으면 짝지은 그 컴퓨터다 — 화면이 자기가 아는 이름을 채운다. */
-  box_label: string;
-  path_hint: string;
-  startable: boolean;
-  /** Older offers retain local worktree support. */
-  worktree_supported?: boolean;
-  /** Reported installation is local to the paired computer. */
-  provider_installation?: "reported" | "check_on_start";
-}
-
-export interface LaunchOfferKind {
-  id: string;
-  label: string;
-  installed: boolean;
-}
-
-export interface LaunchOffer {
-  /**
-   * 노트북 화면이 이 표를 한 번이라도 내려보냈는가.
-   *
-   * 빈 목록과 갈라 읽는다. 방금 켜진 노트북은 기다리면 되고, 폴더가 하나도 없는
-   * 노트북은 거기 가서 등록해야 한다 — 사람이 할 일이 다르다.
-   */
-  published: boolean;
-  targets: LaunchOfferTarget[];
-  kinds: LaunchOfferKind[];
-}
-
-export interface StartAgentOutcome {
-  /** 노트북이 실제로 띄웠는가. 요청이 닿았는가가 아니다. */
-  started: boolean;
-  agent_id: string | null;
-  /** 띄웠어도 없을 수 있다 — 제공자에 따라 세션 id 는 나중에 생긴다. */
-  session_id: string | null;
-  detail: string | null;
-  code: string | null;
-}
-
 /** The computer's answer to a setting change. A refusal is a result: `code` says why. */
 export interface AgentSettingOutcome {
   applied: boolean;
   detail: string | null;
   code: HubAgentSettingRefusal | null;
 }
-
-/** Rust `ConversationRefusal`: why the computer answered without a transcript or did not write a prompt. */
-export type ConversationRefusal =
-  | "session_not_found"
-  | "remote_unsupported"
-  | "unsupported_runtime"
-  | "conversation_unknown"
-  | "transcript_unavailable"
-  | "not_idle"
-  | "attention_pending"
-  | "identity_changed"
-  | "input_draft_pending"
-  | "invalid_request"
-  | "attention_changed"
-  | "probe_timeout"
-  | "unavailable"
-  | "unknown";
 
 /** Rust `HubConversationImageResult`. */
 export interface ConversationImageAnswer {
@@ -226,16 +170,6 @@ export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   detail?: string | null;
 }
 
-/** Rust `HubAgentPromptResult`. */
-export interface AgentPromptAnswer {
-  /** `unknown`: the answer was lost after writing may have started. */
-  state: "written_to_pty" | "refused" | "unknown";
-  record_id?: string | null;
-  terminal_epoch?: string | null;
-  code?: ConversationRefusal | null;
-  detail?: string | null;
-}
-
 /** Rust `AgentChatRefusal`: why the computer did not answer a chat-owned agent's request. */
 type AgentChatRefusal =
   | "agent_not_found"
@@ -267,12 +201,6 @@ export interface AgentChatActionAnswer {
   /** Rust `AgentChatRefusalReason`: what the phone says in its own words instead of `detail`. */
   reason?: string | null;
 }
-
-/** The phone's answer to a pending request. */
-type AgentChatAnswer =
-  /** `shown`: with Allow, how long it holds as the card named it. `files`: it showed those outside (`dure_hub_protocol::allow`). */
-  | { kind: "permission"; allow: boolean; shown?: { scope: string; files?: true } }
-  | { kind: "question"; answers: Record<string, string> };
 
 /** A chat-owned agent, as the computer's `chat_sessions` entry names it. */
 export interface AgentChatTarget {
@@ -575,7 +503,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession, RunsOn {
+export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
@@ -608,8 +536,6 @@ export interface HubProbeSession extends RemoteSession, RunsOn {
    * older computers.
    */
   chat_watch?: boolean;
-  /** The computer answers this session's approvals from the chat card (`AgentApprovalAnswerV1`). Missing from older computers. */
-  approval_answer?: boolean;
   /**
    * The computer asks this session's Host to take a prompt during a turn too
    * (`AgentPromptV1`), as typed input. Missing from older computers, from
@@ -835,42 +761,18 @@ export const ipc = {
       want: want ?? null,
     }),
 
-  /** "새 에이전트" 폼이 고를 수 있는 것들. 폼을 열 때 묻는다. */
-  hubLaunchOffer: (hubId: string) => invoke<LaunchOffer>("hub_launch_offer", { id: hubId }),
+  hubAgentSpawnOffer: (hubId: string, input: { schemaVersion: 1; providerId?: string; executionProfile?: NewInput["executionProfile"] }) =>
+    invoke<NewAnswer<NewOffer>>("hub_agent_spawn_offer", { id: hubId, input }),
+  hubAgentSpawnStart: (hubId: string, input: NewInput) =>
+    invoke<NewAnswer<NewResult>>("hub_agent_spawn_start", { id: hubId, input }),
+  hubAgentSpawnStatus: (hubId: string, input: { schemaVersion: 1; idempotencyKey: string; includeStart: true }) =>
+    invoke<NewAnswer<NewResult>>("hub_agent_spawn_status", { id: hubId, input }),
 
   hubBrowseFolder: (hubId: string, path?: string) =>
     invoke<FolderBrowserOutcome>("hub_browse_folder", { id: hubId, path: path ?? null }),
 
   hubCreateFolder: (hubId: string, parent: string, name: string) =>
     invoke<FolderBrowserOutcome>("hub_create_folder", { id: hubId, parent, name }),
-
-  /**
-   * 에이전트를 하나 띄워 달라고 한다.
-   *
-   * `actionId` 는 **이 누름**의 이름이다. 답이 오는 길이 끊겨 다시 부를 때는 같은
-   * 값을 그대로 넘겨야 한다 — 노트북은 그 이름으로 재시도와 두 번째 누름을
-   * 가른다. 새 값을 지어 주면 그 순간 에이전트가 둘 뜬다.
-   */
-  hubStartAgent: (
-    hubId: string,
-    targetId: string,
-    kindId: string,
-    actionId: string,
-    useWorktree: boolean,
-    branch: string | null,
-    folderPath?: string,
-  ) =>
-    invoke<StartAgentOutcome>("hub_start_agent", {
-      id: hubId,
-      input: {
-        targetId,
-        kindId,
-        actionId,
-        useWorktree,
-        branch,
-        folderPath: folderPath ?? null,
-      },
-    }),
 
   /** Which account a session runs on, and the others the computer would switch it to. */
   hubSessionAccounts: (hubId: string, sessionId: string) =>

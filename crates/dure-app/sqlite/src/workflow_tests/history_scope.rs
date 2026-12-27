@@ -9,8 +9,9 @@ use agent_orchestration::contract::{
     TransitionDeliveryWakeRequest,
 };
 use agent_orchestration::domain::{
-    DecisionAnswer, InteractionRecord, InteractionSender, MessagePurpose, RemoteSender,
-    ResponseSpec, SenderAgentRef, SenderSelector, WakeEffectRef, WakeReasonCode,
+    ChannelOrigin, DecisionAnswer, InteractionRecord, InteractionSender, MessagePurpose,
+    RemoteSender, ResponseSpec, SenderAgentRef, SenderOrigin, SenderSelector, WakeEffectRef,
+    WakeReasonCode,
 };
 use agent_orchestration::ports::ReadEventsStoreRequest;
 
@@ -20,6 +21,8 @@ use crate::orchestration::scope::Scope;
 
 /// Messages the worker read and acknowledged before the inbox under test.
 const SETTLED: usize = 12;
+
+mod operations;
 
 fn worker_grant(context: &DispatchContextReceipt) -> AudienceGrant {
     AudienceGrant {
@@ -37,6 +40,7 @@ fn sender(agent: &str) -> Option<InteractionSender> {
         label: None,
         replace_key: None,
         remote: None,
+        origin: None,
     })
 }
 
@@ -463,18 +467,13 @@ async fn a_wake_reads_nothing_outside_its_inbox() {
         "the wake never reads the settled history"
     );
     assert!(
-        matches!(
-            service
-                .open(message(
-                    &context,
-                    Revision::INITIAL,
-                    "message.after",
-                    None,
-                    5_100
-                ))
-                .await,
-            Err(ServiceError::StorageCorrupt { .. })
-        ),
+        load_state(
+            &mut store.pool.acquire().await.unwrap(),
+            &context.target.authority,
+            Scope::Authority
+        )
+        .await
+        .is_err(),
         "an operation that restores the whole history still reports it"
     );
 
@@ -1024,6 +1023,7 @@ async fn reads_across_dispatches_and_participants_match_the_whole_history() {
         label: None,
         replace_key: Some("status".into()),
         remote: None,
+        origin: None,
     });
     for (index, at_ms) in [(0, 3_000), (1, 3_100)] {
         let opened = service
@@ -1202,5 +1202,58 @@ async fn schema_seventy_eight_opens_and_keeps_a_remote_sender() {
     assert_eq!(
         SenderSelector::of(record.common().sender.as_ref()),
         SenderSelector::Label("an agent on build-box".into())
+    );
+}
+
+/// A Message's sender can name where on this backend it came from, such as
+/// a channel that mentioned the agent (#2651). A store from before opens at
+/// the current version, and such a sender reads back as it was recorded,
+/// beside the label that groups it.
+#[tokio::test]
+async fn schema_eighty_five_opens_and_keeps_a_channel_origin() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("domain.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    sqlx::query("UPDATE store_metadata SET schema_version = 85")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    let (_, context) = first_dispatch(&store, "channel-origin").await;
+    let sender = InteractionSender::from_origin(SenderOrigin::Channel(ChannelOrigin {
+        organization: "org-0123456789abcdef0123456789abcdef".into(),
+        conversation: "res-notes".into(),
+        seq: 7,
+        thread: 3,
+        delivery: "dlv-7".into(),
+        by_owner: true,
+    }));
+    store
+        .interaction_service()
+        .open(message(
+            &context,
+            Revision::INITIAL,
+            "message.team-mention.dlv-7",
+            Some(sender.clone()),
+            1_000,
+        ))
+        .await
+        .unwrap();
+    let (record,): (String,) =
+        sqlx::query_as("SELECT record_json FROM workflow_interactions WHERE interaction_id = ?1")
+            .bind("message.team-mention.dlv-7")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    let record: InteractionRecord = serde_json::from_str(&record).unwrap();
+    assert_eq!(record.common().sender.as_ref(), Some(&sender));
+    assert_eq!(
+        SenderSelector::of(record.common().sender.as_ref()),
+        SenderSelector::Label("a channel mention".into())
     );
 }

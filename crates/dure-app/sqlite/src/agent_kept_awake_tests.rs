@@ -1,0 +1,137 @@
+use dure_app::{
+    AgentRecordV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore, OperationIdV1, ProjectIdV1,
+    ProjectRecordV1, ProviderIdV1, WorkspaceIdV1, WorkspaceRecordV1,
+};
+use tempfile::TempDir;
+
+use super::*;
+
+fn agent(id: &str) -> AgentIdV1 {
+    AgentIdV1::new(id).unwrap()
+}
+
+/// A store that knows the Agents `agent-a` and `agent-b`.
+async fn store(root: &TempDir) -> SqliteDomainStore {
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: "/workspace/project".into(),
+            display_name: "Project".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: "/workspace/project".into(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    for id in ["agent-a", "agent-b"] {
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent(id),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+                display_name: id.into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+    }
+    store
+}
+
+/// Whether the two stay awake.
+async fn kept(store: &SqliteDomainStore) -> (bool, bool) {
+    (
+        store.agent_kept_awake(&agent("agent-a")).await.unwrap(),
+        store.agent_kept_awake(&agent("agent-b")).await.unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn the_last_choice_holds_for_that_agent_alone() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    assert_eq!(kept(&store).await, (false, false));
+    for keep in [true, true, false, false, true] {
+        store
+            .keep_agent_awake(&agent("agent-a"), keep)
+            .await
+            .unwrap();
+        assert_eq!(kept(&store).await, (keep, false));
+    }
+}
+
+#[tokio::test]
+async fn a_finished_removal_deletes_the_choice_and_takes_none_after() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    for id in ["agent-a", "agent-b"] {
+        store.keep_agent_awake(&agent(id), true).await.unwrap();
+    }
+    // The stopped close a removal leaves before its cleanup finishes; this
+    // test reads no more of its record than whether it finished.
+    sqlx::query(
+        "INSERT INTO agent_runtime_closes (operation_id, idempotency_key, agent_id, state, \
+        journal_revision, record_json, removal_json, created_at_ms, updated_at_ms) \
+        VALUES ('remove-a', 'remove-a', 'agent-a', 'stopped', 2, '{}', '{}', 1, 1)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store
+        .finish_agent_runtime_removal(&OperationIdV1::new("remove-a").unwrap(), 30)
+        .await
+        .unwrap();
+    assert_eq!(kept(&store).await, (false, true));
+    for id in ["agent-a", "agent-unknown"] {
+        assert!(matches!(
+            store.keep_agent_awake(&agent(id), true).await,
+            Err(DomainStoreErrorV1::NotFound { .. })
+        ));
+    }
+}
+
+/// A store from before gains the table and keeps an Agent awake.
+#[tokio::test]
+async fn schema_ninety_seven_gains_the_agents_kept_awake() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("store.sqlite");
+    let store = store(&root).await;
+    let mut connection = store.pool.acquire().await.unwrap();
+    for statement in [
+        "DROP TABLE agents_kept_awake",
+        "UPDATE store_metadata SET schema_version = 97, min_reader_version = 97, \
+        min_writer_version = 97",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    drop(connection);
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    migrated
+        .keep_agent_awake(&agent("agent-a"), true)
+        .await
+        .unwrap();
+    assert_eq!(kept(&migrated).await, (true, false));
+}

@@ -36,9 +36,18 @@ pub(crate) struct Permissions {
 pub(crate) struct Application {
     pub(crate) response: FrameBody,
     pub(crate) broadcasts: Vec<FrameBody>,
-    /// The conversation the provider continued into, once the Host accepted
-    /// that continuation. Its managed writer claim follows it.
-    pub(crate) continued_conversation: Option<ProviderConversationIdentitySeed>,
+    /// The conversation the provider writes, once the Host accepted it as new.
+    /// Its managed writer claim follows it.
+    pub(crate) observed_conversation: Option<ObservedConversation>,
+}
+
+/// A conversation the Host accepted for its provider.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ObservedConversation {
+    pub(crate) identity: ProviderConversationIdentitySeed,
+    /// The provider continued into it from the conversation it wrote before;
+    /// otherwise it is the first one the provider named in this run.
+    pub(crate) continued: bool,
 }
 
 /// Folds one provider-neutral report into the Host projection. Transport and
@@ -63,7 +72,7 @@ pub(crate) fn apply(
             in_reply_to_request_id: Some(request_id.clone()),
         }),
         broadcasts: Vec::new(),
-        continued_conversation: None,
+        observed_conversation: None,
     };
 
     if report.progress.is_some() && !permissions.progress {
@@ -203,14 +212,14 @@ pub(crate) fn apply(
 
     let identity_only = report.identity_only;
     let reported_conversation_identity = report.conversation_identity.is_some();
-    let continuation = report
-        .conversation_identity
-        .as_ref()
-        .filter(|identity| identity.previous_conversation_id.is_some())
-        .and_then(|identity| {
-            ProviderConversationIdentitySeed::new(&identity.provider_id, &identity.conversation_id)
-                .ok()
-        });
+    let observed = report.conversation_identity.as_ref().and_then(|identity| {
+        ProviderConversationIdentitySeed::new(&identity.provider_id, &identity.conversation_id)
+            .ok()
+            .map(|seed| ObservedConversation {
+                identity: seed,
+                continued: identity.previous_conversation_id.is_some(),
+            })
+    });
     let conversation_identity = report.conversation_identity.map(|identity| {
         let mut observation = ProviderConversationIdentityObservation::new(
             identity.provider_id,
@@ -311,7 +320,7 @@ pub(crate) fn apply(
                 provider_conversation_identity: provider_conversation_identity.map(Box::new),
             }),
             broadcasts,
-            continued_conversation: continuation.filter(|_| identity_changed),
+            observed_conversation: observed.filter(|_| identity_changed),
         },
         Err(SessionHostError::TerminalReplay(
             TerminalReplayError::ProviderConversationIdentityConflict,

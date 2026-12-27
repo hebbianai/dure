@@ -65,16 +65,14 @@ while no release, `main` or merge queue job waits for such a runner.
 
 ## 4. Urgent fixes
 
-[urgent-pull-request.yml](../../.github/workflows/urgent-pull-request.yml) does
-nothing for a fork. After you set the label `ci: urgent`, start its waiting
-checks again with your own `gh` login, from a checkout of `main`:
+The label `ci: urgent` marks a fix that a release or the team waits for, and
+only a maintainer sets it ([rule](ci.md#the-label-for-urgent-fixes)). It changes
+nothing in CI by itself, for a fork as for a branch. Once the checks pass, put
+the pull request next in the merge queue:
 
 ```sh
-GITHUB_REPOSITORY=hebbianai/dure PULL_REQUEST=<number> node scripts/restart-urgent-checks.mjs
+node scripts/enqueue-pull-request.mjs <number> --next
 ```
-
-Remove the label when the pull request closes, as [the urgent
-label](ci-switches.md#the-label-for-urgent-pull-requests) describes.
 
 ## 5. Conflicts
 

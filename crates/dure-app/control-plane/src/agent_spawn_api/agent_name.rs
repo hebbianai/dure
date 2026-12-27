@@ -12,7 +12,9 @@ const APP_ADD_AGENT_KEY_PREFIX: &str = "add-agent:";
 /// the first 12 hex digits of the key's SHA-256. Every producer that names
 /// a Run itself from its key does it this way: schedule occurrences,
 /// workflow steps, and (`defaultAgentRunName` in `cli/lib/agent-run.mjs`)
-/// `dure run`, `dure runs resume` and Slack threads.
+/// `dure run` and `dure runs resume`. Dure Tag, removed in #2969, named its
+/// Slack threads' Runs the same way, so those agents' names still read as
+/// made up (the `slack-` vector in testdata/dure-made-up-agent-names-v1.json).
 pub(crate) fn made_up_agent_name(prefix: &str, idempotency_key: &str) -> String {
     format!("{prefix}-{}", key_digest(idempotency_key))
 }
@@ -27,7 +29,7 @@ fn key_digest(idempotency_key: &str) -> String {
 /// Run started before it, shows it all the same: a name Dure made up from
 /// the Run's key ends in that key's digest ([`made_up_agent_name`]), and
 /// the app's Add Agent names its Runs itself. Any other name was given.
-pub(super) fn agent_name_supplied(request: &AgentSpawnPreviewRequestV1) -> bool {
+pub(crate) fn agent_name_supplied(request: &AgentSpawnPreviewRequestV1) -> bool {
     name_supplied(
         request.agent_name_supplied,
         &request.idempotency_key,

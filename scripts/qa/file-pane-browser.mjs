@@ -77,6 +77,7 @@ try {
       invoke: async (command, args) => {
         if (command.startsWith("plugin:event|")) return 1;
         if (command === "find_file_candidates") return [];
+        if (command.startsWith("file_draft")) return null;
         if (command !== "read_file") throw new Error(`Unexpected native command: ${command}`);
         window.__FILE_READS__.push(args.path);
         const content = window.__FILE_DOCUMENTS__[args.path];

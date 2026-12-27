@@ -131,7 +131,9 @@ impl Watching for Watch {
 
     fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
         let closer = Watch::closer(self).ok()?;
-        Some(Box::new(move || closer.close()))
+        Some(Box::new(move || {
+            closer.close();
+        }))
     }
 }
 

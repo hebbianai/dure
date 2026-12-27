@@ -1,3 +1,4 @@
+import { resumableCloudThread } from "@/lib/agents/chat/finalCloudChat";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 
 /** Shared provider presentation for headers and Spaces. Structured timelines
@@ -10,11 +11,40 @@ interface ConversationPresentation {
 	activityAt?: number;
 	/** What the agent was last told, on one line. */
 	prompt?: string;
+	/** Observed execution place when a structured chat session runs in the cloud. */
+	place?: "cloud";
+	missingCloudThread?: boolean;
 }
 
 const presentations = new Map<string, ConversationPresentation>();
 const listeners = new Set<() => void>();
 let revision = 0;
+let batchDepth = 0;
+let batchDirty = false;
+
+function notify(): void {
+	if (batchDepth > 0) {
+		batchDirty = true;
+		return;
+	}
+	revision += 1;
+	for (const listener of listeners) listener();
+}
+
+/** Coalesce multiple presentation updates in one synchronous turn into a single
+ * revision increment and listener fan-out. */
+export function batchConversationPresentation(fn: () => void): void {
+	batchDepth += 1;
+	try {
+		fn();
+	} finally {
+		batchDepth -= 1;
+		if (batchDepth === 0 && batchDirty) {
+			batchDirty = false;
+			notify();
+		}
+	}
+}
 
 export function publishConversationTitle(
 	agentId: string,
@@ -26,14 +56,43 @@ export function publishConversationTitle(
 		...presentations.get(agentId),
 		title: normalized,
 	});
-	revision += 1;
-	for (const listener of listeners) listener();
+	notify();
 }
 
 export function conversationTitle(
 	agentId: string | undefined,
 ): string | undefined {
 	return agentId ? presentations.get(agentId)?.title : undefined;
+}
+
+export function publishConversationPlace(
+	agentId: string,
+	place: "cloud" | undefined,
+	missingCloudThread = false,
+): void {
+	const previous = presentations.get(agentId);
+	if (
+		previous?.place === place &&
+		!!previous?.missingCloudThread === missingCloudThread
+	)
+		return;
+	presentations.set(agentId, { ...previous, place, missingCloudThread });
+	notify();
+}
+
+/** Only an observed cloud conversation can rule out a Chat restart here. */
+export function cannotResumeCloudChat(agent: { id: string; provider: string }): boolean {
+	const observed = presentations.get(agent.id);
+	return (
+		observed?.place === "cloud" &&
+		!resumableCloudThread(agent.provider, !observed.missingCloudThread)
+	);
+}
+
+export function conversationPlace(
+	agentId: string | undefined,
+): "cloud" | undefined {
+	return agentId ? presentations.get(agentId)?.place : undefined;
 }
 
 /** Complete native snapshots replace file-derived presentation. Exact identity
@@ -60,6 +119,7 @@ export function publishConversationMetadata(
 		activityAt:
 			Number.isFinite(parsedAt) && parsedAt >= 0 ? parsedAt : undefined,
 		prompt: metadata.prompt,
+		...(previous?.place ? { place: previous.place, missingCloudThread: previous.missingCloudThread } : {}),
 	};
 	if (
 		previous?.conversationId === next.conversationId &&
@@ -69,8 +129,7 @@ export function publishConversationMetadata(
 	)
 		return;
 	presentations.set(agentId, next);
-	revision += 1;
-	for (const listener of listeners) listener();
+	notify();
 }
 
 export function conversationPrompt(

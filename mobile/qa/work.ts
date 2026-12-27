@@ -1,0 +1,284 @@
+/**
+ * The phone's Work list for design captures (#3089), with the made-up agents
+ * of `workFixture.ts`. `&lang=en|ko` as the other pages, and `?scene=`
+ * - `list` (default): the list as a drawer over login-fix's conversation,
+ *   as the app opens on the last conversation;
+ * - `working`: the three pinned agents at work, the last with unconfirmed progress;
+ * - `first`: the list alone, as on a phone with no conversation yet;
+ * - `finished`: a quiet agent, with `&open` and `&light` for captures;
+ * - `search`: Search open, with `&search=<words>` typed and
+ *   `&scope=waiting|working|pinned` taken;
+ * - `servers`: the list at what agents on two servers the laptop reaches
+ *   said (#2824), one of them with a long name;
+ * - `computers`: the computers sheet over the list, a server the laptop
+ *   brings not answering since an hour ago (#2824), `&away=<name>` its name,
+ *   or with `&down=laptop` the laptop itself not answering, and so its servers;
+ * - `some`: the list with that server not answering, as the foot says it;
+ * - `asks`: the list alone with a terminal agent's question (#2011), or with
+ *   `&answer=sending|failed` its answer on the way or not sent, or with
+ *   `&lines=1` a question of several lines;
+ * - `open`: login-fix's conversation itself, its back counting what waits on the list.
+ * The page lays the list out as `app.ts` does, in the same workspace.
+ */
+import "../src/styles.css";
+import "./device.css";
+import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import { renderRemoveAgentConfirm } from "../src/agentRemove";
+import { renderFailedStart } from "../src/workFailedStart";
+import { renderAgentChatScreen } from "../src/agentChatView";
+import { endLine } from "../src/secretEnds";
+import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
+import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
+import { element } from "../src/dom";
+import { t } from "../src/i18n";
+import { incomingWaits, renderIncoming } from "../src/incomingBanner";
+import { createTalkView } from "../src/talkView";
+import { watchTextSize } from "../src/textSize";
+import { placeId } from "../src/personalPlaces";
+import { drawerParts, waitingElsewhere } from "../src/workDrawer";
+import { projectWork, workItemName, workItems } from "../src/workList";
+import { needsYouKey } from "../src/workWaits";
+import { applyQaLanguage } from "./language";
+import { ASKING, LIMITED, OPEN_TALK, RESTING, WORKING, workFixture } from "./workFixture";
+
+const query = new URLSearchParams(location.search);
+applyQaLanguage(query);
+watchTextSize();
+const ko = document.documentElement.lang === "ko";
+const scene = query.get("scene") ?? "list";
+const failed = scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
+/** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
+const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
+const now = Date.now();
+const MINUTE = 60_000;
+const scope = query.get("scope");
+/** What an agent on a server said, as the laptop reaches it. */
+function onServer(box: string, label: string, agent: string, minutes: number, words: string): RecentSource {
+	const row = {
+		conversation: `cnv-${agent}`,
+		kind: "dm" as const,
+		with: [{ principal: `prn-${agent}`, kind: "agent" as const, agentId: agent, name: agent }],
+		newest: { seq: 4, atMs: now - minutes * MINUTE, author: `prn-${agent}`, text: words, files: 0 },
+		unread: 0,
+		asking: 0,
+		lastReadSeq: 4,
+	};
+	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
+}
+const fixture = workFixture(ko, now,
+	scene === "finished" ? {
+		"certificate-check": { minutes: 1440, settled: "terminal" },
+		"help-ko": { minutes: 1500, settled: "chat" },
+		"search-index": { minutes: 1620, settled: "cloud", name: "cloud-index",
+			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
+	} :
+	scene === "working" ? WORKING : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
+if (query.has("light")) document.documentElement.classList.add("qa-light");
+const servers = [
+	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
+	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
+];
+/** The computers sheet's rows: the laptop with its two servers, one of which
+ * stopped answering an hour ago, and the studio. */
+const sheet = sheetComputers({
+	hubs: [
+		{ id: "laptop", box_label: "MacBook Pro", endpoint: "", relay_offered: false },
+		{ id: "studio", box_label: "Studio", endpoint: "", relay_offered: false },
+	],
+	hubSessions: { laptop: { reachable: query.get("down") !== "laptop" }, studio: { reachable: true } },
+	servers: [],
+	hostChecks: {},
+	places: [
+		{ id: servers[0].id, label: servers[0].label, reachable: true, readAtMs: now },
+		{ id: placeId("laptop", "gpu"), label: query.get("away") ?? "gpu-01", reachable: false, readAtMs: now - 64 * MINUTE },
+	],
+});
+/** The conversation the list stands over. */
+const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
+let model: CensusModel = {
+	...fixture,
+	...(failed ? { said: fixture.said?.map((source) => source.id !== "laptop" ? source : {
+		...source,
+		...(scene === "failed-away" ? { reachable: false } : {}),
+		rows: [...source.rows, {
+			conversation: "cnv-failed", kind: "dm" as const,
+			with: [{ principal: "prn-notes", kind: "agent" as const, agentId: "notes", name: "release-draft", provider: "codex" as const, project: "Atlas" }],
+			newest: { seq: 1, atMs: now - MINUTE, author: "me", text: "Release notes", files: 0 },
+			unread: 0, lastReadSeq: 1,
+			failedStart: { stage: "runtime_launch" as const, startFailedAtMs: now - MINUTE, reason: "agent_runtime_workspace_unavailable" },
+		}],
+	}) } : {}),
+	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
+	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
+	...(scene === "search"
+		? {
+				search: {
+					query: query.get("search") ?? "",
+					...(scope === "waiting" || scope === "working" || scope === "pinned" ? { scope: { kind: scope } } : {}),
+				},
+			}
+		: {}),
+	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
+};
+
+if (scene === "asks" && query.has("lines")) {
+	const asked = fixture.hubs?.flatMap((hub) => hub.sessions).find((session) => session.presentation?.question);
+	const [question] = asked?.presentation?.question?.request.questions ?? [];
+	if (question)
+		Object.assign(question, {
+			question: ko ? "날짜를 어떻게 쓸까요?\n- 화면과 PDF에 모두 적용돼요\n- 지난 청구서는 그대로예요" : "How should dates be written?\n- It applies to the screen and the PDF\n- Past invoices stay as they are",
+		});
+}
+const answered = query.get("answer");
+if (scene === "asks" && (answered === "sending" || answered === "failed")) {
+	const card = workItems(projectWork(model).list).find((item) => item.card?.question)?.card;
+	if (!card?.question) throw new Error("no question to answer");
+	const { attentionId } = card.question;
+	model = {
+		...model,
+		approvalAnswers: {
+			[needsYouKey(card)]:
+				answered === "sending" ? { attentionId, state: answered } : { attentionId, state: answered, problem: "chat.approval.failed" },
+		},
+	};
+}
+
+/** login-fix's conversation, which the list stands over. */
+function conversation(): HTMLElement {
+	const said = (seq: number, author: string, minutes: number, body: string) => ({
+		id: `m-${seq}`,
+		conversation: OPEN_TALK.conversation,
+		seq,
+		author,
+		body,
+		createdAtMs: now - minutes * MINUTE,
+	});
+	const messages = ko
+		? [
+				said(1, "me", 52, "오늘 아침부터 main에서 로그인 테스트가 실패해요. 봐 줄래요?"),
+				said(2, "agent", 31, "찾았어요. 두 창에서 동시에 로그인하면 갱신 토큰이 사라져요."),
+				said(3, "agent", 3, "고치는 방법은 두 가지예요.\n\n- **A**는 옛 토큰을 일주일 유지해요.\n- **B**는 더 단순하지만 모두를 한 번 로그아웃시켜요.\n\n어느 쪽으로 할까요?"),
+			]
+		: [
+				said(1, "me", 52, "The login test fails on main since this morning. Can you look?"),
+				said(2, "agent", 31, "Found it. The refresh token is dropped when two windows sign in at once."),
+				said(3, "agent", 3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
+			];
+	const answer = { answer: "messages", with: { messages, more: false } };
+	const view = createTalkView({
+		row: {
+			conversation: OPEN_TALK.conversation,
+			kind: "dm",
+			with: [{ principal: "agent", kind: "agent", agentId: OPEN_TALK.agent, name: OPEN_TALK.agent }],
+			newest: { seq: 3, atMs: now - 3 * MINUTE, author: "agent", text: "", files: 0 },
+			unread: 0,
+			asking: 0,
+			lastReadSeq: 3,
+		},
+		computer: "MacBook Pro",
+		query: async () => ({ result: { answer } }),
+		command: async () => ({ result: { reply: { reply: "done" } } }),
+		keep: () => {},
+		draft: { read: () => undefined, write: () => {} },
+		copyText: async () => true,
+		showFile: async () => {},
+	});
+	const page = renderAgentChatScreen(
+		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro", waiting: waitingElsewhere(projectWork(model).list, open) },
+		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
+	);
+	// Open, it reads its messages; under the list it stays as it was drawn.
+	if (alone) view.setVisible(true);
+	// A message from another conversation, over this one (`incomingBanner.ts`).
+	const items = workItems(projectWork(model).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
+	const came =
+		scene === "incoming-plain"
+			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
+			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
+	if (alone && scene !== "open" && came) {
+		// Drawn as it arrives: at the time of its message.
+		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
+	}
+	return page;
+}
+
+const root = document.getElementById("root")!;
+const actions: CensusActions = {
+	open: () => {},
+	openTalk: () => {},
+	answerApproval: () => {},
+	answerQuestion: () => {},
+	answerKey: () => {},
+	pair: () => {},
+	settings: () => {},
+	computers: () => {},
+	startNew: () => {},
+	refresh: () => {},
+	hold: () => {},
+	openLink: () => {},
+	dismissPhoneUpdate: () => {},
+	search: (search) => {
+		model = { ...model, search };
+		draw();
+		if (search) root.querySelector<HTMLInputElement>(".work-search__input")?.focus();
+	},
+	typed: (search) => {
+		model = { ...model, search };
+	},
+};
+
+function draw(): void {
+	const view = element("div", "view");
+	if (alone) {
+		const workspace = element("div", "workspace workspace--detail");
+		const detail = element("div", "workspace__detail");
+		detail.append(conversation());
+		workspace.append(detail);
+		view.append(workspace);
+		root.replaceChildren(view);
+		return;
+	}
+	const under = !failed && scene !== "first" && scene !== "asks" && scene !== "working";
+	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
+	const sidebar = element("aside", "workspace__list");
+	sidebar.append(renderHomeScreen(model, actions));
+	if (scene === "stopped" || scene === "unnamed") {
+		const name = scene === "stopped" ? "release-review-and-publishing-assistant" : undefined;
+		const notice = endLine(model.hubs[0].hubLabel, name, () => notice.remove());
+		sidebar.querySelector(".home__pull")?.after(notice);
+	}
+	const detail = element("div", "workspace__detail");
+	const empty = element("section", "workspace__empty");
+	empty.append(element("h1", undefined, t("workspace.selectSession")));
+	detail.append(empty);
+	workspace.append(sidebar, detail);
+	if (under) {
+		const parts = drawerParts(conversation(), OPEN_TALK.agent, () => {});
+		detail.append(parts.behind);
+		workspace.append(parts.peek);
+	}
+	view.append(workspace);
+	if (failed && scene !== "failed") {
+		const start = projectWork(model).list.top.find((row) => row.failedStart)?.failedStart;
+		if (!start) throw new Error("Missing failed start");
+		const shown = scene === "failed-server" ? { ...start, computer: "build box", removable: false } : start;
+		const sheet = renderFailedStart(shown, () => {}, (target) => {
+			sheet.replaceWith(renderRemoveAgentConfirm(target, { cancel: () => {}, confirm: () => {} }));
+		});
+		view.append(sheet);
+		if (scene === "failed-remove") sheet.querySelector<HTMLButtonElement>("[data-remove]")!.click();
+	}
+	if (scene === "computers") view.append(renderComputersSheet(sheet, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, now));
+	root.replaceChildren(view);
+}
+draw();
+if (scene === "finished") {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
+	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();
+	group?.parentElement?.scrollTo(0, group.parentElement.scrollHeight);
+}
+// `row=<agent>` stands that agent's row in the middle.
+const row = query.get("row");
+if (row) root.querySelector(`[data-session-id="${CSS.escape(`s-${row}`)}"]`)?.scrollIntoView({ block: "center" });
+// The servers' rows sort below the pinned and the waiting: the shot starts at them.
+if (scene === "servers") root.querySelector(".work-row__where")?.closest(".work-row")?.scrollIntoView({ block: "center" });

@@ -47,8 +47,9 @@ export function pickDirectionalPane(
 }
 
 /** Cold Spaces have no live groups. Keep their last selected visible grid
- * pane, or the first visible pane, without reviving retained hidden slots. */
-export function visiblePaneFromLayout(layout: unknown): string | undefined {
+ * pane, or the first visible pane, without reviving retained hidden slots.
+ * A requested pane is returned only if it still belongs to a visible grid group. */
+export function visiblePaneFromLayout(layout: unknown, requestedPanel?: string): string | undefined {
 	const snapshot = recordOf(layout);
 	const candidates: { groupId: unknown; panelId: string }[] = [];
 	const visit = (value: unknown): void => {
@@ -63,7 +64,8 @@ export function visiblePaneFromLayout(layout: unknown): string | undefined {
 					(id): id is string => typeof id === "string" && id.length > 0,
 				)
 				: [];
-			const selected = group?.activeView;
+			const selected = requestedPanel ?? group?.activeView;
+			if (requestedPanel && !views.includes(requestedPanel)) return;
 			const panelId =
 				typeof selected === "string" && views.includes(selected)
 					? selected

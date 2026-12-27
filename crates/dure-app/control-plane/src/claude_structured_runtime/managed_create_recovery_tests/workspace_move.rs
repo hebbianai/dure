@@ -83,6 +83,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                 target_execution_profile: source.execution_profile.clone(),
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: 2,
+                target_provider_id: None,
             })
             .await
             .unwrap();
@@ -130,7 +131,9 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                     registered_repository_id: "repository".into(),
                 }),
                 pending_scheduled_prompts: None,
+                continues_turn_stopped_by: None,
                 requested_at_ms: 2,
+                target_provider_id: None,
             })
             .unwrap();
         transition.state = AgentRuntimeTransitionStateV1::RepairRequired;
@@ -143,6 +146,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
         transition.target_failure = Some(AgentRuntimeTargetFailureV1 {
             kind: AgentRuntimeTargetFailureKindV1::TargetInvalid,
             provider_code: "destination_changed".into(),
+            check: None,
         });
         transition.post_start_rejections = 1;
         transition.journal_revision = 4;
@@ -157,13 +161,19 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
             )
             .unwrap();
         let mut exact = descriptor(&prepared.files, target_workspace.workspace_id.as_str());
-        // No native process is controlled: the fixture broker returns the exact
-        // recorded fence, and the adapter independently probes proven absence.
-        exact.host_process.process_id = 1_999_999_999;
-        exact.host_process.start_marker = "1999999999-1".into();
-        exact.provider_process.process_id = 1_999_999_999;
-        exact.provider_process.start_marker = "1999999999-1".into();
-        assert!(relay_generation_is_absent(&exact).unwrap());
+        // The fixture broker returns the exact recorded fence, and the adapter
+        // probes the processes itself: a refused stop leaves cleanup pending
+        // while this stand-in relay still runs.
+        let mut relay = tokio::process::Command::new("/bin/sleep")
+            .arg("600")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let relay_process =
+            hmux_client::exact_local_process_generation(relay.id().unwrap()).unwrap();
+        exact.host_process = relay_process.clone();
+        exact.provider_process = relay_process;
+        assert!(!relay_generation_is_absent(&exact).unwrap());
         prepared.journal.relay_ready(exact.clone());
         prepared.journal.attached(std::process::id());
         // Persist the real post-retire/pre-Hmux-stop crash boundary. A restarted
@@ -256,6 +266,8 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                 .unwrap(),
             )),
         );
+        relay.kill().await.unwrap();
+        assert!(relay_generation_is_absent(&exact).unwrap());
         // Reopen durable binding and provider journal with empty manager slots.
         let store = Arc::new(
             SqliteDomainStore::open(manager.store.database_path())

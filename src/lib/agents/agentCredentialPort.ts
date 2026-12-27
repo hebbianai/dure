@@ -3,9 +3,9 @@
 // pane's account selector runs, bound to the agent and source fences.
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import {
-	applyDeferredCredentialSwitchNow,
-	cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { resolveLegacyAgentPaneTarget } from "@/lib/sessions/managed/managedAgentTarget";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
@@ -25,24 +25,31 @@ function agentSourcePanelId(agent: Agent): string {
 		: resolveLegacyAgentPaneTarget(agent).panelId;
 }
 
-function agentById(agentId: string): Agent {
-	const agent = useStore
-		.getState()
-		.agents.find((candidate) => candidate.id === agentId);
-	if (!agent) throw new Error("client_agent_runtime_transition_unavailable");
-	return agent;
-}
-
 /** Switch, apply or cancel an Agent's account from outside its pane. */
-export function agentCredentialPort(agentId: string) {
+export function agentCredentialPort(agentId: string, backendProfileId?: string) {
+	const target = {
+		agentId,
+		...(backendProfileId !== undefined && { backendProfileId }),
+	};
 	return {
-		switch: async (targetCredentialId: string | null) =>
+		switch: async (
+			targetCredentialId: string | null,
+			options?: {
+				shareConversations?: true;
+				stopAtRevision?: number;
+				keepCurrentLogin?: true;
+			},
+		) =>
 			requestAgentCredentialTransition({
 				agentId,
+				backendProfileId,
 				targetCredentialId,
-				sourcePanelId: agentSourcePanelId(agentById(agentId)),
+				sourcePanelId: agentSourcePanelId,
+				...options,
 			}),
-		applyPending: () => applyDeferredCredentialSwitchNow(agentId),
-		cancelPending: async () => cancelDeferredCredentialSwitch(agentId),
+		// The switch that waits applies with whatever else waits, and is taken
+		// out alone.
+		applyPending: () => applyWaitingChangeNow(target),
+		cancelPending: () => removeFromWaitingChange(target, "account"),
 	};
 }

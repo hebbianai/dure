@@ -91,7 +91,9 @@ where
             reference_id: reference_id.into(),
             credential_generation: Some(generation),
         };
-        let resolved = self.resolve_with_detail(provider_id, &profile).await?;
+        let resolved = self
+            .resolve_with_detail(provider_id, &profile, super::AccountLookup::Registered)
+            .await?;
         let resolved = resolved.ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
         Ok(resolved.directory)
     }

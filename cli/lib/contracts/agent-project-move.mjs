@@ -1,3 +1,5 @@
+import { quoteArgument } from "../dure-command-line.mjs";
+import { moveBackgroundDetails } from "./move-background-details.mjs";
 import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 
 /** The backend owns admission. Desktop and CLI carry the same reviewed plan,
@@ -41,15 +43,70 @@ export function isAgentProjectMoveReceipt(result, plan) {
   }
   // Structured bindings have no Hmux workspace ID. Require the committed
   // workspace and exact journal lineage, rather than trusting the requested cwd.
-  const workspace = result.workspace;
-  const target = plan.workspaceMove.targetWorkspace;
   const sourceSession = plan.sourceAuthority?.binding?.interactionSessionId;
   const binding = receipt.authority.binding;
   return plan.targetInteractionProfile === "structured_protocol" &&
     isDureDomainIdV1(sourceSession) && binding?.interactionSessionId === sourceSession &&
     binding.agentId === plan.source.agentId && binding.providerId === plan.source.providerId &&
     binding.providerConversationRef === plan.providerConversationRef &&
-    receipt.transitionLineage?.operationId === plan.operationId &&
-    workspace?.workspaceId === target.workspaceId && workspace.projectId === target.projectId &&
+    receipt.transitionLineage?.operationId === plan.operationId && isMoveTarget(result.workspace, plan);
+}
+
+/** Whether `workspace` is the one the plan moves its Agent into. */
+function isMoveTarget(workspace, plan) {
+  const target = plan.workspaceMove.targetWorkspace;
+  return workspace?.workspaceId === target.workspaceId && workspace.projectId === target.projectId &&
     workspace.rootPath === target.rootPath;
 }
+
+/** This plan's move as `agentRuntimeChangeOutcome` finds it in a read of the
+ * Agent's runtime, for the CLI and the move dialog alike (#2662). It is done
+ * when the read's receipt passes the same check as the apply's answer and the
+ * Agent is in the destination workspace, which the apply also checks last
+ * (`agent_project_move_target_workspace_mismatch`). The backend names that
+ * workspace for the plan's operation (`move-<operationId>`), so another move
+ * to the same project is not this one. */
+export const agentProjectMoveChange = (plan) => ({
+  sourceRevision: plan.source.revision,
+  ours: (transition) => transition.operationId === plan.operationId,
+  done: ({ receipt, projectionContext }) => isMoveTarget(projectionContext?.workspace, plan) &&
+    isAgentProjectMoveReceipt({ schemaVersion: 1, receipt, workspace: projectionContext.workspace }, plan),
+});
+
+/** Answers to a move's apply that came before anything stopped and leave
+ * only a new preview sure to move the agent: its source changed since the
+ * preview, was busy, or was kept by the stop, whose answer ends the plan
+ * (#2662). */
+const PLAN_ENDED = new Set(["agent_project_move_preview_stale", "agent_runtime_source_busy",
+  "agent_runtime_source_retained"]);
+export const endsAgentProjectMovePlan = (code) => PLAN_ENDED.has(code);
+
+/** Why the backend can't make a move, by its answer's code: the closed list
+ * of causes a person can act on, which the CLI and the move dialog word
+ * alike. Any other code has no cause to name (#2662). */
+const MOVE_REFUSALS = new Map([
+  ["agent_project_move_already_in_project", "already_there"],
+  ["agent_project_move_project_not_registered", "project_not_registered"],
+  ["agent_project_move_history_unavailable", "history_unavailable"],
+  ["agent_project_move_structured_unsupported", "kind_unsupported"],
+  // A Terminal agent of a provider without project moves (provider-adapter).
+  ["conversation_project_move_unsupported", "kind_unsupported"],
+  ["agent_project_move_provider_version_unsupported", "version_unsupported"],
+  ["agent_project_move_provider_version_unavailable", "version_unchecked"],
+  ["agent_project_move_background_session", "background_session"],
+  ["agent_project_move_source_unavailable", "source_changing"],
+]);
+export const agentProjectMoveRefusal = (code) => MOVE_REFUSALS.get(code);
+export const agentProjectMoveRefusalCodes = () => [...MOVE_REFUSALS.keys()];
+
+export { moveBackgroundDetails };
+
+/** The commands that end that session, as a shell reaches the account's
+ * sessions with them: the one that stops it, or while its ID isn't known, the
+ * list to find it in and the stop with a place for the ID. */
+export const moveBackgroundCommands = (details) => {
+  const { accountFolder, backgroundSessionId } = moveBackgroundDetails(details);
+  const claude = accountFolder ? `CLAUDE_CONFIG_DIR=${quoteArgument(accountFolder)} claude` : "claude";
+  return backgroundSessionId ? [`${claude} stop ${backgroundSessionId}`]
+    : [`${claude} agents --json --all`, `${claude} stop <ID>`];
+};

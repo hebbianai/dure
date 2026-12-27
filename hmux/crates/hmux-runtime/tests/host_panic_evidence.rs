@@ -1,9 +1,4 @@
-#![cfg(all(
-    unix,
-    feature = "terminal-state-stream",
-    debug_assertions,
-    target_pointer_width = "64"
-))]
+#![cfg(all(unix, debug_assertions, target_pointer_width = "64"))]
 
 //! A Host that panics must leave evidence a later operator can read. Before
 //! the panic hook existed, a Host's stderr was a null device unless an
@@ -11,9 +6,13 @@
 //! nothing but a poisoned-lock refusal on the next client and a vanished
 //! process.
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -67,15 +66,13 @@ fn a_host_panic_is_recorded_as_a_runtime_diagnostic() {
     .into_iter()
     .map(|(key, value)| format!("export {key}={}\n", shell_quote(&value.to_string_lossy())))
     .collect::<String>();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n{environment}unset HMUX_RUNTIME_LOG\nexec {} \"$@\"\n",
             shell_quote(env!("CARGO_BIN_EXE_hmux-runtime")),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let created = ManagedSessionCreator::new(&wrapper)
         .with_discovery_root(&discovery)
         .create(

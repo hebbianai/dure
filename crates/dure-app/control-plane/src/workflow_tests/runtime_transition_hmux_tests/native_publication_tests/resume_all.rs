@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_pass::{HostPass, HostReader, ProviderConversations};
 use std::process::Command;
 
 fn signal(process_id: u32, name: &str) {
@@ -90,7 +91,9 @@ async fn resume_all_restores_each_agent_after_its_host_ends() {
         let agent = AgentIdV1::new(format!("resume-all-{name}")).unwrap();
         let conversation = format!("conversation-{name}");
         let source = launch_restorable(&state, &hmux, &conversation).await;
-        bind_source_conversation(&state, &agent, &source, Some(&conversation)).await;
+        // Only its Host knows what gamma talks in: nothing sent it a Message.
+        let recorded = (name != "gamma").then_some(conversation.as_str());
+        bind_source_conversation(&state, &agent, &source, recorded).await;
         gone.push((agent, conversation, source));
     }
     let running_agent = AgentIdV1::new("resume-all-running").unwrap();
@@ -109,6 +112,26 @@ async fn resume_all_restores_each_agent_after_its_host_ends() {
     let anonymous = launch_conversation(&state, &hmux, "resume-all-anonymous", None).await;
     bind_source_conversation(&state, &anonymous_agent, &anonymous, None).await;
     wait_for_provider_starts(&starts, 6).await;
+
+    // One Host pass writes down the conversation gamma's Host reports, so it
+    // outlives the Host.
+    HostPass::default()
+        .read(
+            &state,
+            &mut [&mut ProviderConversations as &mut dyn HostReader],
+        )
+        .await
+        .unwrap();
+    let (gamma, conversation, _) = &gone[2];
+    let recorded = state
+        .store
+        .agent_checkpoint_binding_authority(gamma)
+        .await
+        .unwrap()
+        .unwrap()
+        .binding
+        .provider_conversation_id;
+    assert_eq!(recorded.as_ref(), Some(conversation));
 
     let registry = json!({"agents": [
         {"id": "resume-all-alpha", "name": "alpha"}, {"id": "resume-all-beta", "name": "beta"},

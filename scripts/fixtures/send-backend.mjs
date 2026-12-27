@@ -1,5 +1,8 @@
 import { BackendTransportError } from "../../cli/lib/backend-transport.mjs";
+import { agentNameKey } from "../../cli/lib/client-registry.mjs";
+import { DELIVER_INPUT_CAPABILITY } from "../../cli/lib/chat-input.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../../cli/lib/run-agent-selection.mjs";
+import { BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY as LISTS_ASKED_FIRST } from "../../cli/lib/session-query.mjs";
 import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
 
 // A backend as `dure send` asks it about a target the app's Agent list does
@@ -29,10 +32,14 @@ export function runtimeOf(agentId, agent) {
   const projectionContext = { schemaVersion: 1, identity: { kind: "registered" },
     agent: { agentId, providerId: "claude", workspaceId },
     workspace: { workspaceId, projectId, rootPath: "/repo" }, project: { projectId, rootPath: "/repo" } };
-  if (agent.state === "dormant") {
+  // Stopped, and dormant until woken; or restarting: stopped with its wake
+  // granted, as by Update agents' one request.
+  if (agent.state === "dormant" || agent.state === "restarting") {
     return { schemaVersion: 1, state: "transitioning", agentId, ...SLEEP, stage: "source_stopped",
       targetInteractionProfile: interactionProfile, targetExecutionProfile: { kind: "provider_default" },
-      deferredTarget: { state: "waiting" }, projectionContext };
+      deferredTarget: agent.state === "dormant" ? { state: "waiting" }
+        : { state: "requested", operationId: SLEEP.operationId, requestedAtMs: 1 },
+      projectionContext };
   }
   const authority = interactionProfile === "native_cli"
     ? { interactionProfile, authority: { binding: { agentId, sessionId, runtimeKindId: "runtime.hmux" },
@@ -124,9 +131,17 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
  * the provider refused it, so that ID cannot be queued again, and
  * inspect_input reads what became of an ID. `timeline` holds the
  * conversation's rows and running turn; a started turn becomes the running one.
+ * `sessions.list` shows the Sessions it is asked for first, but those in
+ * `gone`, whose programs ended, only as exited. `capabilities` adds to what
+ * the profile expects. With `delivers` it has `agent_conversation.deliver_input`, which steers or
+ * starts a turn, queues while `queues` names the ID's suffix ("" or
+ * "-queued"), and looks up input it has; without, it is an older backend.
+ * With `providerGone` it answers queued input as `relaunching`, as a backend
+ * whose Chat provider isn't running does.
  */
 export function sendBackend({
   agents = {}, runs = [], projects = {}, owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
+  gone = [], capabilities = [], delivers = false, queues, providerGone = false,
 } = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
@@ -140,14 +155,42 @@ export function sendBackend({
     timeline.activeTurn = { turnId: request.body.turnId, clientMessageId: request.body.clientMessageId };
     return accepted(request);
   };
+  const deliver = ({ body }) => {
+    const keep = (kind, state, intent = {}) => {
+      record(kind, { intent: { ...body, runtime: binding.runtime, ...intent }, state });
+    };
+    const kept = () => inputs.get(`${body.clientMessageId}-queued`) ?? inputs.get(body.clientMessageId);
+    if (!kept()) {
+      if (queues !== undefined) keep("queued", "queued", { clientMessageId: `${body.clientMessageId}${queues}` });
+      else if (timeline.activeTurn) keep("turn", "accepted", { turnId: timeline.activeTurn.turnId });
+      else {
+        timeline.activeTurn = { turnId: body.turnId, clientMessageId: body.clientMessageId };
+        keep("turn", "accepted");
+      }
+    }
+    const input = kept();
+    if (input.receipt.intent.input !== body.input) return refusal("agent_conversation_conflict");
+    return { schemaVersion: 1, input, delivery: input.kind === "queued" ? (providerGone ? "relaunching" : "queued")
+      : input.receipt.intent.turnId === body.turnId ? "started" : "steered" };
+  };
   const defaults = {
-    "agent_spawn.list": (request) => ({ schemaVersion: 1, nextCursor: null,
-      runs: runs.filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(request.body.selector))
-        .sort((left, right) => (left.operationId < right.operationId ? -1 : 1)) }),
+    // As the backend lists them: Runs the selector names, if any, after the
+    // cursor, in operation ID order, 64 a page.
+    "agent_spawn.list": ({ body: { selector, after } }) => {
+      const listed = runs.filter((entry) => (selector === undefined ||
+          [entry.agentId, entry.operationId].includes(selector) ||
+          [entry.name, entry.givenName].some((name) => name && agentNameKey(name) === agentNameKey(selector))) &&
+          (after === undefined || entry.operationId > after))
+        .sort((left, right) => (left.operationId < right.operationId ? -1 : 1));
+      const page = listed.slice(0, 64);
+      return { schemaVersion: 1, runs: page, nextCursor: listed.length > 64 ? page.at(-1).operationId : null };
+    },
     "projects.list": () => projectsOf(projects),
     "agent_runtime.projection.inspect": (request) => runtimeOf(request.body.agentId, running[request.body.agentId]),
-    "agent_runtime.wake": ({ body: { agentId, operationId, expectedJournalRevision } }) => {
+    "agent_runtime.wake": ({ body: { agentId, operationId, expectedJournalRevision, message } }) => {
       const agent = running[agentId];
+      // A message finds the agent that another one woke from the same stop.
+      if (message && agent && agent.state === undefined && operationId === SLEEP.operationId) return runtimeOf(agentId, agent);
       if (agent?.state !== "dormant" || operationId !== SLEEP.operationId ||
           expectedJournalRevision !== SLEEP.journalRevision) return refusal("agent_runtime_transition_conflict");
       running[agentId] = { ...agent, state: undefined };
@@ -159,6 +202,10 @@ export function sendBackend({
     [SHOW]: (request) => ({ schemaVersion: 1, session: sessionRow(request.body.sessionId,
       request.body.workspaceId ?? "workspace-chat",
       request.body.sessionId === "claude-chat-relay" ? "agent-chat" : undefined) }),
+    "sessions.list": ({ body: { prioritized = [] } }) => ({ schemaVersion: 1, complete: true,
+      sessions: prioritized.map(({ sessionId, workspaceId }) => ({ ...sessionRow(sessionId, workspaceId),
+        ...(gone.includes(sessionId) ? { health: "exited", lifecycle: "exited", manifestLifecycle: "exited",
+          effectiveLifecycle: "exited" } : {}) })) }),
     "agent_conversation.inspect": (request) => ({ schemaVersion: 1, binding: { ...binding, agentId: request.body.agentId } }),
     "agent_conversation.inspect_input": (request) =>
       ({ schemaVersion: 1, input: inputs.get(request.body.clientMessageId) ?? null }),
@@ -169,13 +216,15 @@ export function sendBackend({
     "agent_conversation.enqueue_turn": (request) => inputs.get(request.body.clientMessageId)?.kind === "turn"
       ? refusal("agent_conversation_conflict")
       : record("queued", { intent: request.body, state: "queued" }),
+    "agent_conversation.deliver_input": deliver,
   };
   return {
     requests, inputs, timeline,
     operations: () => requests.map((request) => request.operation),
-    writes: () => requests.filter((request) => /_turn$/.test(request.operation)),
+    writes: () => requests.filter((request) => /_turn$|\.deliver_input$/.test(request.operation)),
     backend: { profile: { id: "local", transport: { kind: "local" },
-      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE] } }, transportOptions: {} },
+      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE, "sessions.list", LISTS_ASKED_FIRST, ...capabilities, ...(delivers ? [DELIVER_INPUT_CAPABILITY] : [])] } },
+      transportOptions: {} },
     requestBackend: async (_profile, request) => {
       requests.push(request);
       const answer = answers[request.operation] ?? defaults[request.operation];

@@ -9,6 +9,7 @@ import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY, collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { readDelegatedWorkflow } from "../cli/lib/workflow-completion.mjs";
 import { receipt, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { hmuxSession, hostGeneration, installHmuxStub, installRemoteBackendFixture, runSessionCliAsync, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
@@ -371,6 +372,28 @@ const chatCapabilities = ["sessions.show", "agent_spawn.list", "agent_spawn.stat
 const chatBackend = { profile: { id: "local", transport: { kind: "local" },
   expected: { capabilities: [AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY] } } };
 
+test("wait completes only the replacement's turn when a removed Agent used its name", async () => {
+  const old = runOf({ agentId: "agent-old", name: "worker", workspaceId: "workspace-old", updatedAtMs: 3 });
+  const current = runOf({ agentId: "agent-chat", name: "worker", createdAtMs: 2, updatedAtMs: 2 });
+  const f = sendBackend({ runs: [old, current], answers: {
+    "agent_runtime.projection.inspect": ({ body: { agentId } }) => agentId === old.agentId
+      ? { ...runtimeOf(agentId, { state: "closed" }), closedBy: "agent_removal" }
+      : runtimeOf(agentId, { interactionProfile: "structured_protocol" }),
+  } });
+  const observeRun = sequence(["3", "3", "4"].map(chatConversation));
+  const output = vi.fn();
+  const exit = await runWaitCommand(["worker", "--json"], { output, resolveContext: async () => ({
+    backend: chatBackend, requestBackend: f.requestBackend, observeRun, pause: async () => {},
+    listRuns: async ({ selector }) => ({ page: (await f.requestBackend(null, { operation: "agent_spawn.list", body: { selector } })).result }),
+  }) });
+  expect(exit).toBe(0);
+  expect(JSON.parse(output.mock.calls[0][0])).toEqual({ apiVersion: "dure.wait/v1", subject: "response", state: "completed",
+    target: { agentId: current.agentId, operationId: current.operationId, interactionSessionId: "chat-a",
+      timelineEpoch: "timeline-a", afterTurnSequence: "3" },
+    backendId: "local", observation: chatConversation("4"), durationMs: expect.any(Number), exitCode: 0 });
+  expect(observeRun.mock.calls.map(([query]) => query.operationId)).toEqual(Array(3).fill(current.operationId));
+});
+
 test("an exact Session a Chat runtime runs in waits for its agent's next finished turn", async () => {
   const findChatAgent = vi.fn(async () => ({ agentId: "agent-a" }));
   const { result, querySession } = observe([snapshot()], {
@@ -384,6 +407,33 @@ test("an exact Session a Chat runtime runs in waits for its agent's next finishe
   expect(findChatAgent).toHaveBeenCalledExactlyOnceWith({ sessionId: "session-1", workspaceId: "workspace-1" },
     { backend: chatBackend, deadlineMs: 2000 });
   expect(querySession).toHaveBeenCalledTimes(1);
+});
+
+// The beginning of an Agent ID only the backend's Run records name (#2924).
+test.each([
+  ["waits for the one Run it fits", ["970661a0"],
+    { state: "completed", target: { agentId: `agent-970661a0${"0".repeat(24)}` }, observation: { turnCompletedSequence: "4" } }],
+  ["names each Run it fits whole, as --json carries the message too", ["970661a0", "970661ff"], undefined],
+])("dure wait on an ID beginning %s", async (_, heads, expected) => {
+  const run = (head) => ({ ...chatRun, agentId: `agent-${head.padEnd(32, "0")}`, operationId: `spawn-${head.padEnd(32, "0")}` });
+  const listRuns = vi.fn(async ({ cursor }) => ({ page: { runs: cursor ? heads.map(run) : [], nextCursor: null } }));
+  const { result } = observe([], { args: ["970661"], registry: { state: "available", agents: [] },
+    runBackend: async () => chatBackend, listRuns, observeRun: sequence(["3", "3", "4"].map(chatConversation)) });
+  expect(await result).toMatchObject(expected ?? { exitCode: 2, error: { code: "wait_arguments_invalid",
+    message: expect.stringMatching(new RegExp(`^2 Runs match 970661\\. Retry with one of them:\n[^]*dure wait agent-970661a0${"0".repeat(24)}\n` +
+      `[^]*dure wait agent-970661ff${"0".repeat(24)}\n`)) } });
+  // The page after the beginning is read within the wait's request deadline, as the first one.
+  expect(listRuns.mock.calls.map(([{ selector, cursor, deadlineMs }]) => [selector, cursor, deadlineMs]))
+    .toEqual([["970661", undefined, 2500], [undefined, "spawn-970661", 2500]]);
+});
+
+test("dure wait on an ID beginning keeps the backend's code when the page after it cannot be read", async () => {
+  const listRuns = vi.fn(async ({ cursor }) => (cursor ? { error: { code: "runs_response_invalid" } }
+    : { page: { runs: [], nextCursor: null } }));
+  const { result } = observe([], { args: ["970661"], registry: { state: "available", agents: [] },
+    runBackend: async () => chatBackend, listRuns });
+  expect(await result).toMatchObject({ error: { code: "runs_response_invalid",
+    message: "The backend's Run records are unavailable." } });
 });
 
 test("a terminal Session's baseline is read before the backend says it runs no Chat runtime", async () => {

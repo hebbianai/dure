@@ -1,0 +1,414 @@
+import { Paperclip, Pin, Play, RotateCw, TriangleAlert } from "lucide-react";
+import { memo, useCallback, useSyncExternalStore } from "react";
+import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { Titled } from "@/components/ui/tooltip";
+import { useScheduleNotice } from "@/lib/work/scheduleNotice";
+import { Button } from "@/components/ui/button";
+import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
+import { useWorkRowAccount } from "@/components/work/useWorkRowAccount";
+import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
+import { useWorkResume } from "@/components/work/useWorkResume";
+import { WorkRowHoverCard } from "@/components/work/WorkRowHoverCard";
+import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
+import { currentLang, subscribeLang, t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidUnreachable } from "@/lib/platform/backendStatus";
+import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import { dayLabel } from "@/lib/team/teamTime";
+import { clockTime, daysBefore } from "@/lib/ui/moment";
+import { cn } from "@/lib/utils";
+import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
+import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
+import { rowAgentNow } from "@/lib/work/rowAgentNow";
+import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
+import type { WorkListChoices } from "@/lib/work/workSections";
+
+/** The newest words, "You: …" when they are the person's own. */
+function rowWords(row: WorkRow): string | undefined {
+	if (!row.direct) return undefined;
+	const { newest } = row.direct;
+	return newestIsReaders(row.direct)
+		? t("work.conversations.yours", { text: newest.text })
+		: newest.text;
+}
+
+/** What an ended or unreachable agent's row says, by whether the person's
+ * message waits. */
+const AWAY_WORDS = {
+	notRunning: [
+		"work.conversations.notRunning",
+		"work.conversations.notRunningMessageWaits",
+	],
+	exitedUnexpectedly: [
+		"agents.row.unexpectedExit",
+		"work.conversations.unexpectedExitMessageWaits",
+	],
+	unreached: [
+		"work.conversations.unreachable",
+		"work.conversations.unreachableMessageWaits",
+	],
+} as const;
+
+/** What the row says of its agent, from what the line under its conversation
+ * says of it (`useAppAgentNow`) as `rowAgentNow` picks it, with whether
+ * Settings → Backends says its backend reaches nothing and whether its
+ * provider exited on its own (`useNeedsPerson`): `words` in place of
+ * the newest words (a working one's time in whole minutes), or `state` for
+ * the row's accessible name alone. */
+function useAgentWords(
+	row: WorkRow,
+	markedUnread: boolean,
+	need: NeedsPerson | undefined,
+): { words?: string; state?: string; ended?: true; resting?: true } {
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
+	const wordsWait =
+		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
+	const unreachable = useBackendCompatibilityStore(
+		saidUnreachable(row.agent?.profile),
+	);
+	const now = rowAgentNow(
+		useAppAgentNow(
+			row.agent?.id,
+			messageWaits ? row.direct?.newest.atMs : undefined,
+		),
+		{
+			words: row.direct !== undefined,
+			messageWaits,
+			wordsWait,
+			unreachable,
+			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
+		},
+	);
+	const time = useWorkedFor(
+		now?.kind === "responding" ? now.sinceMs : undefined,
+	);
+	const resting = useRestingText(
+		now && now.kind !== "responding" ? now.restingSinceMs : undefined,
+	);
+	if (!now) return {};
+	if (now.kind !== "responding") {
+		const said = !resting
+			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+			: now.messageWaits
+				? t("work.conversations.restingMessageWaits")
+				: resting;
+		const ended = now.kind === "unreached" ? {} : { ended: true as const };
+		return {
+			...(now.inPlace ? { words: said } : { state: said }),
+			...ended,
+			...(resting ? { resting: true as const } : {}),
+		};
+	}
+	const word = t(
+		now.unconfirmed
+			? "agents.progress.unconfirmed"
+			: AGENT_STATUS_MARK[now.display].labelKey,
+	);
+	return { words: time ? `${word} · ${time}` : word };
+}
+
+/** Today's time, else the day. */
+function rowTime(atMs: number, nowMs: number): string {
+	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
+}
+
+interface WorkConversationRowProps {
+	readonly row: WorkRow;
+	readonly menu: {
+		names: readonly string[];
+		choices: WorkListChoices;
+		shortId(id: string): string;
+	};
+	/** It stands under its lead, the row before it. */
+	readonly under: boolean;
+	/** Indented beneath a folder, connection, or section heading. */
+	readonly indented?: boolean;
+	/** Single-line compact row without the message preview line. */
+	readonly compact?: boolean;
+	/** A pinned one shows its pin: not under the heading that says so. */
+	readonly pinMark: boolean;
+	readonly markedUnread: boolean;
+	readonly selected: boolean;
+	/** Local calendar day token so memoized rows update after midnight. */
+	readonly day?: number;
+	/** UI language token so memoized rows update on language switch. */
+	readonly lang?: string;
+	onSelect?(): void;
+	onSelectRow?(row: WorkRow): void;
+}
+
+/** Single conversation row in the Work sidebar list. Supports both full preview
+ * rows and compact single-line density while preserving hover cards, menus,
+ * drag-to-open-beside, and Resume actions. */
+export const MemoWorkConversationRow = memo(function WorkConversationRowContent({
+	row,
+	menu,
+	under,
+	indented = false,
+	compact = false,
+	pinMark,
+	markedUnread,
+	selected,
+	need,
+	day,
+	lang,
+	onSelect,
+	onSelectRow,
+}: WorkConversationRowProps & { readonly need: NeedsPerson | undefined }) {
+	// Keep day and lang consumed in render; React.memo compares them as props so
+	// timestamps ("Yesterday") and localized copy update without unmemoizing.
+	void day;
+	void lang;
+	const name = useRowName(row);
+	const notice = useScheduleNotice(row.agent?.app, name);
+	const handleSelect = useCallback(() => {
+		if (onSelectRow) onSelectRow(row);
+		else onSelect?.();
+	}, [onSelectRow, onSelect, row]);
+	const opens = useOpenBesideRow(row, handleSelect);
+	const session = useAgentAttention((state) =>
+		row.agent ? state.displayStates[row.agent.id] : undefined,
+	);
+	// Its request is still its lead's to answer: the row stays where it is.
+	const waitsForLead = useAgentAttention((state) =>
+		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,
+	);
+	const account = useWorkRowAccount(row, session, need?.signIn === true);
+	const said = useAgentWords(row, markedUnread, need);
+	const failedStart = useFailedStart(row);
+	const folderWaits = useStartWaits(row);
+	const retrying = useFailedStarts((state) => state.busy.has(row.key));
+	// A failed child is listed only while it needs a sign-in.
+	const startWords = row.child
+		? "agents.row.signInExit"
+		: row.startWaits
+			? "work.conversations.notStartedMessageWaits"
+			: "work.conversations.notStarted";
+	const words = failedStart
+		? t(startWords)
+		: folderWaits
+			? t("work.conversations.folderWaits")
+			: waitsForLead && !row.waits
+				? t("work.conversations.waitsForLead")
+				: (said.words ?? rowWords(row));
+	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
+	// and first in its menu.
+	const app = said.ended ? row.agent?.app : undefined;
+	const { resume, resuming } = useWorkResume(app);
+	const profile = row.direct?.source.profile;
+	const retry =
+		failedStart && !failedStart.onlyRemove && profile !== undefined
+			? () => void useFailedStarts.getState().retry(row.key, profile)
+			: undefined;
+	const goOn = resume ?? retry;
+	const files = row.direct?.newest.files ?? 0;
+	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
+	const waits = row.waits || markedUnread;
+	const paddingLeft = indented
+		? under
+			? "pl-8"
+			: "pl-5"
+		: under
+			? "pl-6"
+			: "pl-2";
+
+	return (
+		<WorkRowMenu row={row} {...menu} {...(resume ? { onResume: resume } : {})}>
+			<WorkRowHoverCard row={row} name={name}>
+				<div className="group/work-row relative">
+					<button
+						type="button"
+						aria-current={selected || undefined}
+						data-under={under || undefined}
+						data-compact={compact || undefined}
+						className={cn(
+							"flex w-full min-w-0 gap-2 rounded-md pr-2 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+							compact ? "items-center py-1" : "items-start py-1.5",
+							paddingLeft,
+							selected
+								? "bg-glass-tint-selected text-foreground"
+								: "group-hover/work-row:bg-glass-tint-hover",
+						)}
+						{...opens}
+					>
+						{/* An agent this app doesn't list shows the provider its backend
+						    names, if it names one, and the same dot while it waits. */}
+						<AgentActivityGlyph
+							agent
+							size={14}
+							provider={workRowProvider(row)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
+							className="h-4 items-center"
+						/>
+						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+							<span className="flex min-w-0 items-center gap-1.5">
+								{/* Beside an account the name keeps its own width, and
+								    the account takes what is left (#3901). */}
+								<span
+									data-slot="work-row-name"
+									className={cn(
+										"min-w-0 truncate text-xs",
+										!account && "flex-1",
+										waits || selected
+											? "font-medium text-foreground"
+											: "text-foreground/90",
+									)}
+								>
+									{name}
+								</span>
+								{account && <RowAccount account={account} />}
+								{said.state && <span className="sr-only">, {said.state}</span>}
+								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
+								{pinMark && row.agent?.pinned !== undefined && (
+									<Pin
+										aria-label={t("spaces.pane.pinned")}
+										className="size-3 shrink-0 text-muted-foreground"
+									/>
+								)}
+								{notice && (
+									<Titled title={notice.message}>
+										<TriangleAlert role="img" aria-label={notice.message} className="size-3 shrink-0 text-status-warn" />
+									</Titled>
+								)}
+								{row.direct?.notSent && (
+									<TriangleAlert
+										aria-label={t("work.conversations.notSent")}
+										className="size-3 shrink-0 text-status-error"
+									/>
+								)}
+								{files > 0 && (
+									<Paperclip
+										aria-label={t("work.conversations.files", { count: files })}
+										className="size-3 shrink-0 text-muted-foreground"
+									/>
+								)}
+								{compact && unread > 0 && <UnreadMark count={unread} />}
+								{row.atMs !== undefined && (
+									<time
+										className={cn(
+											"shrink-0 text-meta text-muted-foreground tabular-nums",
+											goOn &&
+												"group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0",
+										)}
+									>
+										{rowTime(row.atMs, Date.now())}
+									</time>
+								)}
+								{/* Room for Resume where no time stands. */}
+								{goOn && row.atMs === undefined && (
+									<span aria-hidden="true" className="w-3.5 shrink-0" />
+								)}
+							</span>
+							{!compact && (words || unread > 0) && (
+								<span className="flex min-w-0 items-start gap-2">
+									<span
+										className={cn(
+											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
+											waits
+												? "line-clamp-2 text-foreground/90"
+												: "truncate text-muted-foreground",
+										)}
+									>
+										{words}
+									</span>
+									{unread > 0 && <UnreadMark count={unread} />}
+								</span>
+							)}
+						</span>
+					</button>
+					{goOn && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon-xs"
+							title={t(resume ? "common.resumeContinue" : "common.retry")}
+							aria-busy={resuming || retrying || undefined}
+							className={cn(
+								"invisible absolute right-1 text-muted-foreground group-focus-within/work-row:visible group-hover/work-row:visible",
+								compact ? "top-0" : "top-0.5",
+							)}
+							onClick={goOn}
+						>
+							{resume ? <Play className="fill-current" /> : <RotateCw />}
+						</Button>
+					)}
+				</div>
+			</WorkRowHoverCard>
+		</WorkRowMenu>
+	);
+});
+
+export function WorkConversationRow(props: WorkConversationRowProps) {
+	const need = useNeedsPerson().get(props.row.agent?.id ?? "");
+	const day = useLocalDayTick();
+	const lang = useSyncExternalStore(subscribeLang, currentLang, currentLang);
+	return (
+		<MemoWorkConversationRow
+			{...props}
+			need={need}
+			day={props.day ?? day}
+			lang={props.lang ?? lang}
+		/>
+	);
+}
+
+/** The account a row names (#3901), in the accent of what waits for the
+ * person only when they must act on it. Its box has no width of its own and
+ * cancels the gap before it, so the name is laid out as if no account were
+ * there: the account gets only the room the name leaves, is cut first, and
+ * shows nothing in less room than a few letters take. A screen reader hears
+ * it either way. */
+function RowAccount({ account }: { account: RowAccountNamed }) {
+	return (
+		<>
+			<span
+				data-slot="work-row-account"
+				className="@container -ml-1.5 flex min-w-0 flex-1 justify-end"
+			>
+				<Titled title={account.why}>
+					<span
+						aria-hidden="true"
+						data-acts={account.acts || undefined}
+						className={cn(
+							"hidden min-w-0 truncate pl-1.5 text-meta @min-[3rem]:block",
+							account.acts ? "text-status-warn" : "text-muted-foreground",
+						)}
+					>
+						{account.text}
+					</span>
+				</Titled>
+			</span>
+			<span className="sr-only">, {account.why}</span>
+		</>
+	);
+}
+
+/** How many words the person has not read yet, under the row's time in the
+ * accent of the timeline's "New" line, from two up (#2970). One unread has no
+ * second sign: the dot on the row's mark says it already. A screen reader
+ * hears the number with "unread" either way. */
+function UnreadMark({ count }: { count: number }) {
+	const said = (
+		<span className="sr-only">
+			, {t("work.conversations.unread", { count })}
+		</span>
+	);
+	if (count < 2) return said;
+	return (
+		<span className="flex h-4 shrink-0 items-center">
+			<span
+				aria-hidden="true"
+				className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
+			>
+				{count > 99 ? "99+" : count}
+			</span>
+			{said}
+		</span>
+	);
+}

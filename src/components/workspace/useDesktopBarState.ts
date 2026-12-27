@@ -3,16 +3,23 @@
 // component consumes the returned values and keeps rendering only. Each
 // selector stays its own useStore subscription so rerender semantics match
 // the previous inline wiring exactly.
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
-import { useWindowMainView } from "@/lib/sidebar/windowSidebarStore";
+import { showsSpaceTabs, shownMainView } from "@/lib/sidebar/sidebarTabs";
+import { useWindowMainView, useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
 export function useDesktopBarState() {
   const spaces = useStore((s) => s.spaces);
   const activeSpaceId = useStore((s) => s.activeSpaceId);
-  // The Space on screen: none while the Work view is in front of the deck,
-  // so no tab reads as shown; clicking one brings it forward.
-  const shownSpaceId = useWindowMainView() === "spaces" ? activeSpaceId : undefined;
+  // Whether a Space is on screen, by the rule the main area follows: not
+  // while Work or Channels is in front of the deck. The tabs show only then.
+  const tabsShown = showsSpaceTabs(
+    shownMainView(useWindowMainView(), useChannelsTabShown()),
+  );
+  const shownSpaceId = tabsShown ? activeSpaceId : undefined;
+  // Going to a Space from Work or Channels brings the deck, and its tabs, forward.
+  const showSpaces = useWindowSidebarStore((s) => s.showSpaces);
   const setActiveSpace = useStore((s) => s.setActiveSpace);
   const addSpace = useStore((s) => s.addSpace);
   const renameSpace = useStore((s) => s.renameSpace);
@@ -25,7 +32,9 @@ export function useDesktopBarState() {
   return {
     spaces,
     activeSpaceId,
+    tabsShown,
     shownSpaceId,
+    showSpaces,
     setActiveSpace,
     addSpace,
     renameSpace,

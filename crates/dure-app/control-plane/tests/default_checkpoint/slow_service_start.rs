@@ -63,8 +63,8 @@ fn a_staged_upgrade_waits_for_a_slow_successor_it_started() {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");

@@ -108,14 +108,14 @@ describe("timelineRows", () => {
 				message(1, "theo", DAY, { deletedAtMs: DAY, body: "" }),
 				message(2, "theo", DAY + MINUTE),
 				message(3, "theo", DAY + 2 * MINUTE, {
-					question: {
+					ask: {
 						response: {
 							kind: "select",
 							options: [{ id: "a", label: "A" }],
 							minSelections: 1,
 							maxSelections: 1,
 						},
-						answerers: ["mina"],
+						state: "open",
 					},
 				}),
 			],

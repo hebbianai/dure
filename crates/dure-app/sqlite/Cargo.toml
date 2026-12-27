@@ -20,7 +20,7 @@ sha2 = "0.10"
 # Features: the bundled SQLite and unlock-notify, as the 0.8 `sqlite` feature
 # enabled; no extension loading or (de)serialization.
 sqlx ={ version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 tempfile = "3"

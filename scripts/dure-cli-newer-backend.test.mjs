@@ -27,6 +27,7 @@ import {
   selectBackendProfileForRequest,
 } from "../cli/lib/local-backend.mjs";
 import { localBackendErrorReport } from "../cli/lib/local-backend-error.mjs";
+import { GENERATION_RUNNING_STATUS } from "../cli/lib/local-backend-service-wait.mjs";
 import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
 
 const cleanups = [];
@@ -75,6 +76,8 @@ async function fixture({
   // before that question.
   waitsForPrevious = null,
   knowsWait = true,
+  // Whether a process holds the generation's lock, until `endOwner()`.
+  generationRuns = false,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -101,10 +104,12 @@ async function fixture({
   const log = join(root, "commands.jsonl");
   writeFileSync(log, "");
   const serveExit = join(root, "serve-exited");
+  const generationHeld = join(root, "generation-held");
+  if (generationRuns) writeFileSync(generationHeld, "");
   writeFileSync(
     controlPlane,
     `#!${process.execPath}
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const receipts = ${JSON.stringify({
       identity: {
@@ -129,6 +134,8 @@ if (process.argv[2] === 'serve' && serveMs) {
     try { writeFileSync(${JSON.stringify(serveExit)}, ''); } catch {}
     process.exit(0);
   }, serveMs);
+} else if (process.argv[2] === 'await-generation-stopped') {
+  process.exit(existsSync(${JSON.stringify(generationHeld)}) ? ${GENERATION_RUNNING_STATUS} : 0);
 } else {
   console.log(JSON.stringify(receipts[process.argv[2]]));
   process.exit(receipts[process.argv[2]] ? 0 : 9);
@@ -175,13 +182,14 @@ if (process.argv[2] === 'serve' && serveMs) {
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
-    socket.on("data", (chunk) => {
+    socket.on("data", async (chunk) => {
       source += chunk.toString();
       if (!source.includes("\n")) return;
       const request = JSON.parse(source.trim());
       requests.push(request);
-      // onRequest answers false to answer nothing, or { error } to refuse.
-      let answer = onRequest?.({ descriptor, writeDescriptor, socket });
+      // onRequest answers false to answer nothing, or { error } to refuse; a
+      // promise answers late.
+      let answer = await onRequest?.({ descriptor, writeDescriptor, socket });
       if (answer === false) return;
       const asksForItsWait = request.operation === "backend.release" && request.body.waitsForPrevious === true;
       if (asksForItsWait && !knowsWait) {
@@ -240,6 +248,7 @@ if (process.argv[2] === 'serve' && serveMs) {
     log,
     closeBackend: () => new Promise((resolve) => server.close(resolve)),
     reopenBackend: listen,
+    endOwner: () => rmSync(generationHeld),
     serveLaunches: () => readFileSync(log, "utf8").split("\n").filter(Boolean)
       .map((line) => JSON.parse(line)).filter((args) => args[0] === "serve"),
     serveExited: () => existsSync(serveExit),
@@ -1003,6 +1012,89 @@ describe("joining a backend whose request slots are all in use", () => {
     expect(state.requests.slice(pings).map((request) => request.operation)).toEqual(Array(4).fill("backend.ping"));
     expect(readFileSync(state.log, "utf8")).toBe("");
   }, 15_000);
+});
+
+// A busy computer's backend accepts no connection for a while once its queue is
+// full, and the endpoint then refuses as one without a process does (#3957).
+describe("an owner that runs and refuses connections", () => {
+  const refusing = async (options) => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, generationRuns: true, ...options,
+    });
+    await state.closeBackend();
+    return state;
+  };
+  const probes = (state) => readFileSync(state.log, "utf8").includes("await-generation-stopped");
+
+  it("is joined once it accepts again, and nothing is started beside it", async () => {
+    const state = await refusing();
+    const selection = state.select();
+    await waitUntil(() => probes(state));
+    await state.reopenBackend();
+    expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.serveLaunches()).toEqual([]);
+  }, 20_000);
+
+  it("gets longer than 3 s to answer a request it accepted", async () => {
+    let answersAfterMs = 4_000;
+    const state = await refusing({
+      onRequest: async () => {
+        await new Promise((resolve) => setTimeout(resolve, answersAfterMs));
+        answersAfterMs = 0;
+      },
+    });
+    const selection = state.select();
+    await waitUntil(() => probes(state));
+    await state.reopenBackend();
+    expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
+    // The slow request, which was not given up, then the join's own.
+    expect(state.requests.map((request) => request.operation)).toEqual(["backend.ping", "backend.ping"]);
+    expect(state.serveLaunches()).toEqual([]);
+  }, 20_000);
+
+  it("is joined although it refuses again between two requests", async () => {
+    let refusesAgain = true;
+    const state = await refusing({
+      onRequest: () => {
+        if (!refusesAgain) return;
+        refusesAgain = false;
+        void state.closeBackend().then(() => setTimeout(state.reopenBackend, 300));
+      },
+    });
+    const selection = state.select();
+    await waitUntil(() => probes(state));
+    await state.reopenBackend();
+    expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.serveLaunches()).toEqual([]);
+  }, 20_000);
+
+  it("is not said to run when it ended during the wait", async () => {
+    const state = await refusing();
+    const selection = state.select().catch((error) => error);
+    await waitUntil(() => probes(state));
+    state.endOwner();
+    const refusal = await selection;
+    expect(refusal.code).toBe("recovering");
+    expect(refusal.message).not.toContain("is running");
+    // The next command starts it.
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    expect(state.serveLaunches()).toHaveLength(1);
+  }, 40_000);
+
+  it("is said to run without answering, not to be switching, when it stays silent", async () => {
+    const state = await refusing();
+    const refusal = await state.select().catch((error) => error);
+    expect(localBackendErrorReport(refusal)).toMatchObject({
+      status: "recovering",
+      retryable: true,
+      error: {
+        code: "recovering",
+        message: "the local backend is running but doesn't answer, as when this computer is overloaded; " +
+          "run the same command again in a minute, or see `dure backend status`",
+      },
+    });
+    expect(state.serveLaunches()).toEqual([]);
+  }, 25_000);
 });
 
 // A slower machine's new control plane can take longer than 4 s to open or

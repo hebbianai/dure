@@ -19,7 +19,7 @@
 use crate::push::FailureNotice;
 use crate::push_sync::PushChallenges;
 use block2::{DynBlock, RcBlock};
-use dure_hub_protocol::push::{ApnsEnvironment, ApnsToken, PUSH_ALERT_CONTEXT_KEY};
+use dure_hub_protocol::push::{ApnsEnvironment, ApnsToken};
 use objc2::{
     define_class, msg_send,
     rc::Retained,
@@ -271,7 +271,7 @@ define_class!(
             }
             // SAFETY: a framework constant, valid for the process lifetime.
             if action.isEqualToString(unsafe { UNNotificationDefaultActionIdentifier }) {
-                crate::push::open_from_alert(app, &payload);
+                crate::push::open_from_alert(app, &payload, is_notice(&request));
             }
             completion.call(());
         }
@@ -336,17 +336,14 @@ fn is_remote(request: &UNNotificationRequest) -> bool {
         .is_some_and(|trigger| trigger.isKindOfClass(UNPushNotificationTrigger::class()))
 }
 
-/// Tells the person an answer from an alert did not land. A tap opens the
-/// agent, as a tap on the alert would: the notice names its computer too.
+/// Tells the person an answer from an alert did not land. A tap opens what a
+/// tap on the alert would ([`FailureNotice::user_info`]).
 fn post_notice(notice: &FailureNotice) {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str("Dure"));
     content.setBody(&NSString::from_str(&notice.body));
     content.setSound(Some(&UNNotificationSound::defaultSound()));
-    let info = serde_json::json!({
-        PUSH_ALERT_CONTEXT_KEY: { "session": notice.session, "hub": notice.hub }
-    });
-    if let Ok(bytes) = serde_json::to_vec(&info) {
+    if let Ok(bytes) = serde_json::to_vec(&notice.user_info()) {
         let data = NSData::with_bytes(&bytes);
         let object = NSJSONSerialization::JSONObjectWithData_options_error(
             &data,

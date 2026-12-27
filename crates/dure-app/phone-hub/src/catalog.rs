@@ -76,6 +76,11 @@ pub fn entry_from(
             &descriptor.provider_id,
             &descriptor.lifecycle,
         ),
+        question_answer: super::conversation::offers_question_answer(
+            &descriptor.session_class,
+            &descriptor.provider_id,
+            &descriptor.lifecycle,
+        ),
         conversation_watch: super::conversation::offers_conversation_watch(
             &descriptor.session_class,
             &descriptor.provider_id,
@@ -137,6 +142,7 @@ pub fn remote_entry_from(
         conversation: false,
         background_work: false,
         approval_answer: false,
+        question_answer: false,
         conversation_watch: false,
         prompt_while_working: false,
         prompt_images: false,
@@ -317,22 +323,26 @@ mod tests {
         assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).paste_images);
     }
 
-    /// Approvals are answered from the chat only where this desktop knows the
-    /// provider's approval prompt: Claude Code for now.
+    /// Approvals and questions are answered from the chat only where this
+    /// desktop knows the provider's dialogs: Claude Code for now.
     #[test]
-    fn only_a_claude_agent_with_a_chat_offers_approval_answers() {
+    fn only_a_claude_agent_with_a_chat_offers_answers() {
+        let answers = |descriptor: &SessionDescriptor| {
+            let entry = entry_from(descriptor, "this-laptop", "이 노트북", None);
+            (entry.approval_answer, entry.question_answer)
+        };
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        assert!(entry_from(&claude, "this-laptop", "이 노트북", None).approval_answer);
+        assert_eq!(answers(&claude), (true, true));
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        assert!(!entry_from(&codex, "this-laptop", "이 노트북", None).approval_answer);
+        assert_eq!(answers(&codex), (false, false));
 
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).approval_answer);
+        assert_eq!(answers(&exited), (false, false));
     }
 
     /// A prompt during a turn is offered only where the provider's prompt
@@ -430,12 +440,17 @@ mod tests {
             held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: vec![entry_from(&descriptor(), "this-laptop", "이 노트북", None)],
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
 
         let framed = encode(&catalog).expect("직렬화");
@@ -484,6 +499,7 @@ mod tests {
             held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: Vec::new(),
@@ -494,6 +510,10 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
 
         let rendered = String::from_utf8_lossy(&encode(&catalog).unwrap()).into_owned();
@@ -509,12 +529,17 @@ mod tests {
             held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
 
         let framed = encode(&catalog).unwrap();

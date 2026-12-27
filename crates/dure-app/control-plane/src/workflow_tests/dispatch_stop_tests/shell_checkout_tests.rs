@@ -668,11 +668,25 @@ async fn failed_shell_launch_does_not_strand_checkout_use(observation: FailedLau
                 apply_body(&preview),
             )
             .await;
-            assert!(matches!(removal, Err(error) if error.code == "checkout_use_in_use"));
-            assert!(seed.checkout.exists());
-            assert_eq!(stop_count.load(Ordering::SeqCst), 0);
+            match removal {
+                Err(error) => {
+                    assert_eq!(error.code, "checkout_use_in_use");
+                    assert!(seed.checkout.exists());
+                    assert_eq!(stop_count.load(Ordering::SeqCst), 0);
+                    eprintln!("orphaned runtime launch remains pending and protects its checkout");
+                }
+                // The launch can end before the removal looks, which only then
+                // may go on.
+                Ok(removed) => assert!(
+                    matches!(
+                        managed_create_ledger::reconcile_identity(&hmux.discovery, &identity)
+                            .unwrap(),
+                        ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
+                    ),
+                    "a pending launch lost its checkout: {removed}"
+                ),
+            }
             removal_preview = Some(preview);
-            eprintln!("orphaned runtime launch remains pending and protects its checkout");
         }
         process_fixture::reconcile_abandoned(&runtime, &hmux.discovery, &identity).await;
         match recovered {

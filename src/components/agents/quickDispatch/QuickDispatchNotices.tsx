@@ -13,6 +13,7 @@ import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDisp
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 
+import { QuickDispatchFailureText } from "./QuickDispatchFailureText";
 import { useQuickDispatchNoticeContext } from "./useQuickDispatch";
 
 /** The words of one start under way, by whether it makes a worktree and
@@ -77,7 +78,7 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 					}}
 				>
 					<span>
-						<WholeWords text={message} />
+						<QuickDispatchFailureText text={message} />
 					</span>
 					{retry && (
 						<span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">

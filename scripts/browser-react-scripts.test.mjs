@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { test } from "vitest";
 
-const source = name => readFileSync(new URL(`../crates/dure-app/control-plane/src/browser_engine/runtime/react/${name}.js`, import.meta.url), "utf8");
+const source = name => readFileSync(new URL(`../crates/dure-app/browser-engine/src/runtime/react/${name}.js`, import.meta.url), "utf8");
 
 test.each(["tree", "suspense"])("%s restores the actual hook receiver after renderer failure", async name => {
   const emit = function () { assert.equal(this, hook); };

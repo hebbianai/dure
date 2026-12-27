@@ -9,12 +9,21 @@ use std::os::unix::fs::PermissionsExt;
 #[test]
 fn hosts_are_created_with_the_person_s_environment() {
     let directory = tempfile::tempdir().unwrap();
-    let runtime = directory.path().join("hmux-runtime");
-    let observed = directory.path().join("environment");
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let image_usr = root.join("image/usr");
+    let owd = root.join("owd");
+    let home = root.join("home");
+    for folder in [&image_usr, &owd, &home] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::env::set_current_dir(&image_usr).unwrap();
+
+    let runtime = root.join("hmux-runtime");
+    let observed = root.join("environment");
     std::fs::write(
         &runtime,
         format!(
-            "#!/bin/sh\nenv > '{}'\ncat >/dev/null\nexit 17\n",
+            "#!/bin/sh\n{{ printf 'PROBE_CWD=%s\\n' \"$(pwd -P)\"; env; }} > '{}'\ncat >/dev/null\nexit 17\n",
             observed.display()
         ),
     )
@@ -34,6 +43,7 @@ fn hosts_are_created_with_the_person_s_environment() {
         ),
         ("DURE_TEST_LAUNCHER_ONLY".into(), None),
     ]);
+    launcher_environment::record_working_directories(vec![owd.clone(), home.clone()]);
 
     let request = ManagedCreateRequest::new(
         "create-1",
@@ -47,10 +57,10 @@ fn hosts_are_created_with_the_person_s_environment() {
         80,
     )
     .unwrap();
-    // The runtime only notes its environment, so no session comes back.
+    // The runtime only notes its environment and cwd, so no session comes back.
     assert!(
         ManagedSessionCreator::new(&runtime)
-            .create(request)
+            .create(request.clone())
             .is_err()
     );
     let environment = std::fs::read_to_string(&observed).unwrap();
@@ -61,4 +71,16 @@ fn hosts_are_created_with_the_person_s_environment() {
             .iter()
             .any(|line| line.starts_with("DURE_TEST_LAUNCHER_ONLY="))
     );
+    assert!(lines.contains(&format!("PROBE_CWD={}", owd.display()).as_str()));
+
+    // Once OWD is removed, the broker falls back to HOME rather than image/usr.
+    std::fs::remove_dir(&owd).unwrap();
+    assert!(
+        ManagedSessionCreator::new(&runtime)
+            .create(request)
+            .is_err()
+    );
+    let fallback = std::fs::read_to_string(&observed).unwrap();
+    let fallback_lines = fallback.lines().collect::<Vec<_>>();
+    assert!(fallback_lines.contains(&format!("PROBE_CWD={}", home.display()).as_str()));
 }

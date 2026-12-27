@@ -39,6 +39,10 @@ agent at work (§5). Rare, softly diffused, low-saturation color belongs to
 expressive brand surfaces such as onboarding, empty states, and marketing, not
 code or output. Avoid vivid bounded color blocks.
 
+Provider marks keep their official brand colours, tuned for comparable contrast
+in light and dark; monochrome marks use the foreground tone. Keep their badge
+surfaces neutral and their status dots distinct from the mark's colour.
+
 Dark mode translates the same hierarchy: use dark gray rather than pure-black
 surface paint, reserve near-white for anchors, and express elevation through
 slightly brighter surfaces. Tune functional and brand colors for comparable

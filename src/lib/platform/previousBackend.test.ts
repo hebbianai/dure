@@ -100,4 +100,31 @@ describe("what this computer's row shows", () => {
 		// It is healthy: the new one didn't start for a reason of its own.
 		expect(previousBackendInTheWay(shown({ state: "answers" }))).toBe(false);
 	});
+
+	it("shows updatingData while the local store upgrades, unless an older backend is still in the way", () => {
+		expect(previousBackendView(shown(null, null, false, true))).toEqual({
+			line: "updatingData",
+			failedCheck: null,
+			endable: null,
+			details: false,
+		});
+		expect(previousBackendView(shown({}, "starting", false, true))).toEqual({
+			line: "updatingData",
+			failedCheck: null,
+			endable: null,
+			details: false,
+		});
+		expect(previousBackendView(shown({}, "notStarted", false, true))).toEqual({
+			line: "updatingData",
+			failedCheck: null,
+			endable: null,
+			details: false,
+		});
+		// A hung older backend in the way keeps its own recovery actions.
+		expect(previousBackendView(shown({}, null, false, true))).toMatchObject({
+			line: "state.hung",
+			endable: TOKEN,
+			details: true,
+		});
+	});
 });

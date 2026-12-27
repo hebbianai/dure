@@ -2,9 +2,9 @@
 //! alone never establishes completion or authorizes recovery of browser input.
 
 use super::{BackendDispatchError, OperationIdV1};
-use crate::browser_engine::runtime::capture::{CapturedFile, MAX_ARTIFACT_BYTES};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dure_app::{OperationReceiptStateV1, OperationReceiptV1};
+use dure_browser_engine::runtime::capture::{CapturedFile, MAX_ARTIFACT_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -50,7 +50,7 @@ impl BrowserResults {
         &self,
         operation: OperationIdV1,
         page: &hmux_session_protocol::browser_resource::BrowserPageIdentity,
-        result: &mut crate::browser_engine::runtime::BrowserActionResult,
+        result: &mut dure_browser_engine::runtime::BrowserActionResult,
     ) -> Result<(), BackendDispatchError> {
         if let Some(payload) = result
             .response

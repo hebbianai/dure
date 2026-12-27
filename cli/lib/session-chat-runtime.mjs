@@ -28,9 +28,11 @@ export async function sessionChatAgent({ sessionId, workspaceId }, {
 }
 
 /** Whether a row of a Hmux listing may run a Chat runtime it does not name: a
- * live Session the app names no Agent for. */
+ * live non-shell Session the app names no Agent for. Plain `local-shell`
+ * sessions never host a Chat runtime. */
 function mayRunChatRuntime(session) {
   return !session.chatRuntime && session.liveness.state === "alive" &&
+    session.provider?.id !== "local-shell" &&
     session.clientProjection.agents.length === 0;
 }
 

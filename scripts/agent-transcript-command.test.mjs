@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   collectBackendAgentTranscript,
   formatBackendAgentTranscript,
+  listedTranscriptAgent,
 } from "../cli/lib/agent-transcript-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
@@ -163,6 +164,20 @@ describe("agent transcript CLI adapter", () => {
       .toBe("More than 2 Runs are named worker, too many to read which are in project site now. Retry with one of them:");
   });
 
+  it("says that a Run without a conversation has not launched, and where to see why (#3896)", async () => {
+    const refusal = (launchState) => {
+      const run = runOf({ agentId: "agent-1", name: "worker", launchState });
+      const f = sendBackend({ answers: { "agent_spawn.list": { schemaVersion: 1, runs: [run], nextCursor: null },
+        "agent_conversation.inspect": { schemaVersion: 1, binding: null } } });
+      return collectBackendAgentTranscript({ selector: "worker", registry: { state: "absent", agents: [] },
+        backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend }).catch(({ message }) => message);
+    };
+    const none = "This Agent has no structured conversation transcript.";
+    expect(await refusal("retry_required")).toBe(`${none} Its launch has not succeeded (retry_required): see why with ` +
+      "dure runs show agent-1 --backend local.");
+    expect(await refusal("succeeded")).toBe(none);
+  });
+
   it("refuses a Run in another workspace than --workspace names", async () => {
     const requestBackend = vi.fn().mockResolvedValueOnce({
       result: {
@@ -239,5 +254,69 @@ describe("agent transcript CLI adapter", () => {
 
     expect(transcript.binding.agentId).toBe("agent-2");
     expect(requestBackend.mock.calls[1][1].body).toEqual({ schemaVersion: 1, agentId: "agent-2" });
+  });
+});
+
+// --workspace takes the beginning of a workspace ID, as the refusals here
+// show it, and one that fits several Agents' workspaces selects none (#2924).
+describe("transcript --workspace by the beginning of a workspace ID", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const listedAgent = (head, workspace) => ({ id: `agent-${part(head)}`, name: "worker", project: "qa",
+    sessionId: `session-${part(head)}`, runtimeBinding: { source: "local", workspaceId: `workspace-${part(workspace)}` } });
+
+  it("selects the Agent of the app's list in the one workspace it fits, and names the others by 8 characters", () => {
+    const registry = { agents: [listedAgent("aaaaaaaa", "5e5e5e01"), listedAgent("bbbbbbbb", "7a7a7a01")] };
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "5e5e5e" }).agent?.id).toBe(`agent-${part("aaaaaaaa")}`);
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "workspace-7a7a7a" }).agent?.id)
+      .toBe(`agent-${part("bbbbbbbb")}`);
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "c0ffee" }).error.split("\n")).toEqual([
+      "No agent 'worker' found in workspace 'c0ffee'.",
+      "Found 2 agent(s) with that name in other workspaces:",
+      "  qa/worker (aaaaaaaa workspace=5e5e5e01)",
+      "  qa/worker (bbbbbbbb workspace=7a7a7a01)",
+    ]);
+  });
+
+  it("selects none of the Agents of two workspaces it fits, naming each by the characters that tell them apart", () => {
+    const registry = { agents: [listedAgent("aaaaaaaa", "5e5e5e01"), listedAgent("bbbbbbbb", "5e5e5e02")] };
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "5e5e5e" }).error.split("\n")).toEqual([
+      "'worker' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:",
+      "  qa/worker (aaaaaaaa workspace=5e5e5e01)",
+      "  qa/worker (bbbbbbbb workspace=5e5e5e02)",
+    ]);
+    // --json keeps whole IDs in the refusal it prints as text.
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "5e5e5e", short: false }).error.split("\n").slice(1))
+      .toEqual([`  qa/worker (agent-${part("aaaaaaaa")} workspace=workspace-${part("5e5e5e01")})`,
+        `  qa/worker (agent-${part("bbbbbbbb")} workspace=workspace-${part("5e5e5e02")})`]);
+    // Each name it prints selects that Agent alone.
+    expect(listedTranscriptAgent(registry, "aaaaaaaa", {}).agent?.id).toBe(`agent-${part("aaaaaaaa")}`);
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "5e5e5e02" }).agent?.id)
+      .toBe(`agent-${part("bbbbbbbb")}`);
+  });
+
+  it("selects none of the backend's Runs in two workspaces it fits, retried by 8 characters", async () => {
+    const run = (head, workspace) => runOf({ agentId: `agent-${part(head)}`, operationId: `spawn-${part(head)}`,
+      name: "worker", workspaceId: `workspace-${part(workspace)}` });
+    const f = sendBackend({ runs: [run("aaaaaaaa", "5e5e5e01"), run("bbbbbbbb", "5e5e5e02")] });
+    const refused = await collectBackendAgentTranscript({ selector: "worker", workspaceId: "5e5e5e",
+      registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend })
+      .catch((error) => error);
+    expect(refused.code).toBe("run_selector_ambiguous");
+    expect(refused.message.split("\n")).toEqual([
+      "2 Runs match worker in workspaces that begin with 5e5e5e. Retry with one of them:",
+      "  worker\tqa\tsucceeded", "    dure transcript aaaaaaaa --workspace 5e5e5e --backend local",
+      "  worker\tqa\tsucceeded", "    dure transcript bbbbbbbb --workspace 5e5e5e --backend local",
+    ]);
+    expect(f.requests.some((request) => request.operation === "agent_conversation.inspect")).toBe(false);
+    const whole = await collectBackendAgentTranscript({ selector: "worker", workspaceId: "5e5e5e", short: false,
+      registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend })
+      .catch((error) => error);
+    expect(whole.message).toContain(`    dure transcript agent-${part("aaaaaaaa")} --workspace 5e5e5e --backend local\n`);
+    // The command it printed reads that one Agent.
+    await collectBackendAgentTranscript({ selector: "bbbbbbbb", workspaceId: "5e5e5e",
+      registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend })
+      .catch(() => {});
+    expect(f.requests.filter((request) => request.operation === "agent_conversation.inspect")
+      .map((request) => request.body.agentId)).toEqual([`agent-${part("bbbbbbbb")}`]);
   });
 });

@@ -3,10 +3,13 @@ import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions } f
 import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
+import { agentDisplayName, agentNamedBackend, agentPlacement, candidateDetails, matchingAgents, placedOnHostOnly }
+  from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { inspectAgentRuntime, resolveRunAgent } from "./run-agent-selection.mjs";
+import { checkedChoice, inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { CLOUD_NOT_RESUMABLE, cloudResumeRefusal } from "./run-launch.mjs";
+import { shortForm } from "./short-id.mjs";
 
 /** The month from which a plain `dure stop` keeps the Agent (#2424). */
 const STOP_KEEPS_AGENT_FROM = "2027-01";
@@ -47,9 +50,6 @@ const NOTICE = { code: "agent_stop_will_keep_agent", month: STOP_KEEPS_AGENT_FRO
 
 const refusal = (code, message, details) => Object.assign(new Error(message), { code, ...details });
 
-/** The backend to name in a command for a listed Agent, if its entry names one. */
-const namedBackend = (agent) => (placedOnHostOnly(agent) ? undefined : agentPlacement(agent) ?? LOCAL_BACKEND);
-
 /** The one Agent in the app's list that a selector means, undefined when the
  * list names none, and the backend to ask: the one the list places it on, or
  * this computer's for an Agent it places nowhere, unless --backend names one.
@@ -79,7 +79,7 @@ function agentsInPane(registry, targetPanelId) {
 }
 
 function onOtherBackend(agent, backendId) {
-  const placed = namedBackend(agent);
+  const placed = agentNamedBackend(agent);
   return refusal("agent_on_other_backend", `${agentDisplayName(agent) ?? agent.id} doesn't run on backend ${backendId}. ` +
     `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.`);
 }
@@ -89,15 +89,17 @@ const ambiguous = (selector, listed, retry) =>
     candidates: listed.map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
       project: typeof agent.project === "string" ? agent.project : null,
       providerId: typeof agent.provider === "string" ? agent.provider : null, state: "not_inspected",
-      retry: retry(agent.id, namedBackend(agent)) })) });
+      ...candidateDetails(agent),
+      retry: retry(agent.id, agentNamedBackend(agent)) })) });
 
 /** The Agent a selector names, on the backend that runs it, by its exact ID
  * from here on: a name could mean another Agent to the next reader. `agent` is
  * undefined, with the reason in `error`, when that backend runs none, and
  * `backend` is undefined when no backend runs the Agent at all. */
-async function stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry }) {
-  const { agent: entry, elsewhere = [], backendId } = listed;
-  const known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
+async function stopTarget({ listed, selector, byPane, registry, resolveBackend, requestBackend, retry }) {
+  const { elsewhere = [], backendId } = listed;
+  let entry = listed.agent;
+  let known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
   let backend;
   try {
     backend = await resolveBackend(backendId);
@@ -105,6 +107,12 @@ async function stopTarget({ listed, selector, registry, resolveBackend, requestB
   } catch (error) {
     if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) return known;
     throw error;
+  }
+  if (entry && !byPane) {
+    const choice = await checkedChoice({ selector, agent: entry, requestBackend, resolveBackend: async () => backend, strict: true,
+      retry: (agentId) => retry(agentId, backend.profile.id) });
+    if (choice.error) throw refusal(choice.error.code, choice.error.message, { candidates: choice.error.candidates });
+    if (!choice.agent) entry = known = undefined;
   }
   const resolved = await resolveRunAgent({ selector: entry?.id ?? selector, registry, backend, requestBackend,
     retry: (agentId) => retry(agentId, backend.profile.id) });
@@ -140,11 +148,19 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   /** The commands for this exact Agent, on the backend asked about it. A name
    * gets none: the app could take it for another Agent than the one meant. */
   const commands = (id, backend) => ({ keep: ["stop", id, "--keep", ...on(backend)], remove: ["remove", id, ...on(backend), "--yes"] });
+  // A beginning becomes the whole ID it selects, and a word that names one
+  // Agent and begins another's ID selects neither, as for dure remove. With
+  // the list read in part, any selector but an exact ID is refused below.
+  const whole = targetPanelId || !shortForm(selector) || ["partial", "invalid"].includes(registry?.state) ? {}
+    : await resolveBackend(backendId).then((backend) => wholeAgentId({ selector, registry, backend, requestBackend,
+      retry: (agentId) => retry(agentId, backendId) })).catch(() => ({}));
+  if (whole.error) return refuse(whole.error);
+  selector = whole.agentId ?? selector;
   let listed;
   let target;
   try {
     listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
-    target = await stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry });
+    target = await stopTarget({ listed, selector, byPane: Boolean(targetPanelId), registry, resolveBackend, requestBackend, retry });
   } catch (error) {
     const failure = failureOf(error);
     if (keep || !isBackendRequestError(error)) return refuse(failure);
@@ -155,7 +171,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   const named = id && { agent: { id, name } };
   if (keep) {
     if (!backend) return refuse({ code: "agent_not_on_backend", message: `No Dure backend runs ${name}, so it can't be stopped and kept.` }, named);
-    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on }) : refuse(error);
+    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on, agent }) : refuse(error);
   }
   const next = commands(id, backend?.profile.id);
   // Nothing in the list or on the backend has this name, or only a Run whose
@@ -183,7 +199,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
 
 /** Ends the session of an Agent that still exists. The backend answers a stop
  * of a removed Agent with the removal it recorded, which keeps nothing. */
-async function keepAgent({ backend, requestBackend, base, refuse, named, on }) {
+async function keepAgent({ backend, requestBackend, base, refuse, named, on, agent }) {
   const { id, name } = named.agent;
   const resume = ["runs", "resume", id, ...on(backend.profile.id)];
   try {
@@ -203,7 +219,8 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on }) {
       return refuse({ code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
         "Agent before retrying." }, named);
     }
-    return { ...base, ok: true, kept: true, ...named, next: { resume: [...resume, "--confirm-restart"],
+    const refused = await cloudResumeRefusal({ run: agent, backend, requestBackend }, observation, { stopping: true });
+    return { ...base, ok: true, kept: true, ...named, next: { ...(!refused && { resume: [...resume, "--confirm-restart"] }),
       remove: ["remove", id, ...on(backend.profile.id), "--yes"] } };
   } catch (failure) {
     return refuse(failureOf(failure, backend), named);
@@ -226,7 +243,7 @@ export function formatAgentStopReport(report, name) {
   const label = report.agent?.name ?? name;
   const command = (words) => dureCommandLine(words);
   if (report.ok && report.kept) return [`${label} stopped. The Agent is kept, with its manager, children, goal and unread messages.`,
-    `Start it again: ${command(report.next.resume)}`,
+    report.next.resume ? `Start it again: ${command(report.next.resume)}` : CLOUD_NOT_RESUMABLE,
     `Remove it: ${command(report.next.remove)}`].join("\n");
   if (report.next) return [`${report.error.code}: ${report.error.message}`,
     `End only its session and keep it: ${command(report.next.keep)}`,

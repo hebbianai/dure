@@ -82,6 +82,8 @@ export interface ConversationImage {
   attached?: true;
   /** What the phone calls a picture attached as a file (`ChatFile.label`); never sent. */
   label?: string;
+  /** The id of a file that came with a message (`talkFiles.ts`), which names it wherever it is kept; never sent. */
+  file?: string;
 }
 
 /**

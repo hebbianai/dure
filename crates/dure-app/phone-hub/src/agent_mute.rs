@@ -13,6 +13,7 @@
 //! What the backend holds, where anybody set it there. Otherwise what the
 //! screen last said, as for an agent another backend runs.
 
+use crate::permission::PhonePermission;
 use dure_hub_protocol::agent_setting::HubAgentSettingResult;
 use dure_hub_protocol::catalog::{HubCatalog, SessionPresentation};
 use std::time::Duration;
@@ -28,9 +29,15 @@ pub trait AgentMutes: Send + Sync {
     /// Whether `agent_id` is muted, where anybody set that here.
     fn held(&self, agent_id: &str) -> Option<bool>;
 
-    /// Sets it within `within`. `None` for an agent this backend doesn't run:
-    /// whoever does is asked instead.
-    fn set(&self, agent_id: &str, muted: bool, within: Duration) -> Option<HubAgentSettingResult>;
+    /// Sets it within `within`, asking `permission` right before it writes. `None`
+    /// for an agent this backend doesn't run: whoever does is asked instead.
+    fn set(
+        &self,
+        agent_id: &str,
+        muted: bool,
+        within: Duration,
+        permission: &PhonePermission,
+    ) -> Option<HubAgentSettingResult>;
 }
 
 /// Say on each row of this box's own agents whether it is muted, and offer to
@@ -79,7 +86,13 @@ mod tests {
             }
         }
 
-        fn set(&self, _: &str, _: bool, _: Duration) -> Option<HubAgentSettingResult> {
+        fn set(
+            &self,
+            _: &str,
+            _: bool,
+            _: Duration,
+            _: &PhonePermission,
+        ) -> Option<HubAgentSettingResult> {
             None
         }
     }
@@ -118,6 +131,7 @@ mod tests {
             // The last one runs on another backend and is listed here too.
             chat_sessions: vec![chat("muted", true), chat("loud", false)],
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: vec![
@@ -128,6 +142,10 @@ mod tests {
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
         // Saying it twice offers it once.
         for _ in 0..2 {

@@ -1,18 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-	renderHomeScreen,
-	type CensusModel,
-	type CensusActions,
-} from "./censusView";
-import {
-	loadHomeViewOptions,
-	saveHomeViewOptions,
-} from "./homeViewPreferences";
-import { t } from "./i18n";
+import { recoveryText } from "./agentRowText";
+import type { CensusModel } from "./censusView";
+import { homeRows, sessionLimitResetMs } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
-import { projectHome } from "./homeProjection";
-import type { SpacesGrouping } from "@/lib/spaces/spacesViewOptions";
-import { renderSessionSwitcher } from "./sessionSwitcher";
+import { renderSessionScreen } from "./sessionScreen";
 
 const now = 1_700_000_000_000;
 function session(
@@ -48,7 +39,8 @@ function session(
 			cwd: `/repo/${id}`,
 			detail: `Detail ${id}`,
 			displayState: id === "two" ? "blocked" : "working",
-			git: { worktree: 51, committed: 2, ahead: 0, behind: 6 },
+			// An older desktop still sends the Git marks the rows lost (#2906).
+			...{ git: { worktree: 51, committed: 2, ahead: 0, behind: 6 } },
 		},
 	};
 }
@@ -91,413 +83,17 @@ function fixture(): CensusModel {
 	};
 }
 let model: CensusModel;
-const noop = () => {};
-let actions: CensusActions;
-function draw() {
-	document.body.replaceChildren(renderHomeScreen(model, actions));
-}
-/**
- * An item inside one axis's card — the same label can sit in two axes. The
- * card opens from its row when it is not already the open one.
- */
-function clickIn(facet: string, label: string) {
-	if (!document.querySelector(`.home-menu__card[data-facet="${facet}"]`)) {
-		const row = document.querySelector<HTMLButtonElement>(`[data-row="${facet}"]`);
-		if (!row) throw new Error(`Missing row ${facet}`);
-		row.click();
-	}
-	const button = [
-		...document.querySelectorAll<HTMLButtonElement>(
-			`.home-menu__card[data-facet="${facet}"] button`,
-		),
-	].find((node) => node.textContent === label);
-	if (!button) throw new Error(`Missing ${label} in ${facet}`);
-	button.click();
-}
 
-function click(label: string) {
-	const button = [
-		...document.querySelectorAll<HTMLButtonElement>("button"),
-	].find(
-		(node) =>
-			node.textContent === label || node.getAttribute("aria-label") === label,
-	);
-	expect(button, label).toBeDefined();
-	button?.click();
-}
-function titles() {
-	return [...document.querySelectorAll(".session-row__title")].map(
-		(node) => node.textContent,
-	);
-}
-
-function pinSession(id: string, pinned = true) {
-	const row = model.hubs[0].sessions.find(session => session.session_id === id)!;
-	row.presentation = { ...row.presentation, pinned };
-}
-
-it("keeps desktop-pinned panes first only inside their selected Space", () => {
-	pinSession("three");
-	draw();
-	expect(titles()).toEqual(["one"]);
-	expect(document.querySelector(".list__heading")).toBeNull();
-	click("Personal");
-	expect(titles()).toEqual(["three", "two"]);
-	expect(document.querySelector(".list__heading")?.textContent).toContain(t("spaces.pane.pinned"));
-	expect(document.querySelector(".session-row__meta")?.textContent).not.toContain("Personal");
-	click("Work");
-	expect(titles()).toEqual(["one"]);
-	click("Personal");
-	pinSession("three", false);
-	draw();
-	expect(titles()).toEqual(["two", "three"]);
-	expect(document.querySelector(".list__heading")).toBeNull();
-});
-
-it.each<SpacesGrouping>([
-	"space", "repository", "environment", "location", "updated", "status",
-])("keeps pins first within the selected %s group in Home and the switcher", (groupBy) => {
-	const [one, two, three] = model.hubs[0].sessions;
-	two.presentation = { ...one.presentation, pinned: true };
-	three.presentation = {
-		...three.presentation,
-		activityAt: now - 7 * 24 * 60 * 60_000,
-		displayState: "error",
-		pinned: true,
-	};
-	model = {
-		...model,
-		layout: {
-			...model.layout,
-			placements: {
-				...model.layout.placements,
-				two: { ...model.layout.placements.one, order: 1 },
-			},
-		},
-	};
-	const options = { ...loadHomeViewOptions(), groupBy };
-	const groups = projectHome(model, options, now).groups;
-	const selected = groups.find(group => group.rows.some(view => view.row.sessionId === "one"))!;
-	expect(selected.rows.map(view => view.row.sessionId)).toEqual(["two", "one"]);
-	model = { ...model, desktop: selected.key, viewOptions: options };
-	draw();
-	const switcher = renderSessionSwitcher(groups, options, "one", undefined, now, noop);
-	for (const container of [document, switcher]) {
-		expect([...container.querySelectorAll(".session-row__title")].map(row => row.textContent))
-			.toEqual(["two", "one"]);
-		expect(container.querySelector(".list__heading")?.textContent).toContain(t("spaces.pane.pinned"));
-	}
-	pinSession("two", false);
-	draw();
-	expect(titles()).toEqual(["one", "two"]);
-	expect(document.querySelector(".list__heading")).toBeNull();
-});
-
-it("applies filters before showing pins and preserves ordering within the pinned band", () => {
-	pinSession("one");
-	pinSession("three");
-	model = {
-		...model,
-		desktop: "Personal",
-		layout: {
-			...model.layout,
-			placements: { ...model.layout.placements, one: { ...model.layout.placements.one, desktop: "Personal" } },
-		},
-		viewOptions: { ...loadHomeViewOptions(), orderBy: "updated" },
-	};
-	draw();
-	expect(titles()).toEqual(["one", "three", "two"]);
-	expect(projectHome(model, model.viewOptions!, now).groups.find(group => group.key === "Personal")?.rows.map(view => view.row.sessionId)).toEqual(["one", "three", "two"]);
-	expect(document.querySelector(".home__empty")).toBeNull();
-	model = { ...model, viewOptions: {
-		...model.viewOptions!, filters: { ...model.viewOptions!.filters, source: ["provider:codex"] },
-	} };
-	draw();
-	expect(titles()).toEqual(["three", "two"]);
-});
-
-it("keeps switcher pins inside their Space and opens their original target", () => {
-	pinSession("three");
-	const options = loadHomeViewOptions();
-	const open = vi.fn();
-	const switcher = renderSessionSwitcher(projectHome(model, options, now).groups, options, "one", undefined, now, open);
-	expect([...switcher.querySelectorAll(".session-row__title")].map(row => row.textContent)).toEqual(["one"]);
-	switcher.querySelector<HTMLButtonElement>('[data-group="Personal"]')!.click();
-	expect([...switcher.querySelectorAll(".session-row__title")].map(row => row.textContent)).toEqual(["three", "two"]);
-	switcher.querySelector<HTMLButtonElement>('[data-session-id="three"]')!.click();
-	expect(open).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "three" }));
-	switcher.querySelector<HTMLButtonElement>('[data-group="Work"]')!.click();
-	expect([...switcher.querySelectorAll(".session-row__title")].map(row => row.textContent)).toEqual(["one"]);
-	const currentPinned = renderSessionSwitcher(projectHome(model, options, now).groups, options, "three", undefined, now, open);
-	expect(currentPinned.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Personal");
-});
-
-it("renders only pinned matches in the switcher and keeps unavailable pins disabled", () => {
-	pinSession("three");
-	const defaults = loadHomeViewOptions();
-	const options = { ...defaults, filters: { ...defaults.filters, environment: ["ssh"] as const } };
-	const projected = projectHome(model, options, now);
-	expect(projected.groups).toHaveLength(1);
-	expect(projected.groups[0].key).toBe("Personal");
-	expect(projected.groups[0].rows).toHaveLength(1);
-	const switcher = renderSessionSwitcher(projected.groups, options, "three", undefined, now, vi.fn());
-	expect(switcher.querySelector('[data-session-id="three"]')?.getAttribute("aria-current")).toBe("true");
-	const row = model.hubs[0].sessions.find(session => session.session_id === "three")!;
-	row.ready = false;
-	row.lifecycle = "exited";
-	model = { ...model, desktop: "Personal" };
-	draw();
-	expect(document.querySelector<HTMLButtonElement>('[data-session-id="three"]')?.disabled).toBe(true);
-});
 beforeEach(() => {
 	localStorage.clear();
 	vi.useFakeTimers();
 	vi.setSystemTime(now);
 	model = fixture();
-	actions = {
-		open: noop,
-		pair: noop,
-		settings: noop,
-		refresh: noop,
-		hold: noop,
-		selectDesktop: (desktop) => {
-			model = { ...model, desktop };
-			draw();
-		},
-		viewMenu: (viewMenu) => {
-			model = { ...model, viewMenu };
-			draw();
-		},
-		changeView: (viewOptions) => {
-			saveHomeViewOptions(viewOptions);
-			model = {
-				...model,
-				viewOptions,
-				desktop:
-					model.viewOptions?.groupBy === viewOptions.groupBy
-						? model.desktop
-						: undefined,
-			};
-			draw();
-		},
-	};
 });
 afterEach(() => {
 	vi.useRealTimers();
 	localStorage.clear();
 	document.body.replaceChildren();
-});
-
-it("defaults to Space and changes the chip axis through the menu, persisting the choice", () => {
-	draw();
-	expect(titles()).toEqual(["one"]);
-	click(t("spaces.pane.viewOptions"));
-	clickIn("grouping", t("spaces.pane.groupByRepository"));
-	expect(loadHomeViewOptions().groupBy).toBe("repository");
-	// The sheet has no close button: the scrim dismisses it, as it does 추가.
-	document.querySelector<HTMLElement>(".home-menu")?.click();
-	expect(
-		[...document.querySelectorAll(".tab")].map((node) => node.textContent),
-	).toEqual(["Dure", "Other"]);
-	expect(titles()).toEqual(["one", "two"]);
-	click("Other");
-	expect(titles()).toEqual(["three"]);
-	model = { ...fixture(), viewOptions: loadHomeViewOptions() };
-	draw();
-	expect(titles()).toEqual(["one", "two"]);
-});
-
-it("orders by observed activity and lets Show hide branch, details, Git, and age", () => {
-	model = {
-		...model,
-		viewOptions: {
-			...loadHomeViewOptions(),
-			groupBy: "repository",
-			orderBy: "updated",
-		},
-	};
-	draw();
-	expect(titles()).toEqual(["two", "one"]);
-	expect(document.querySelector(".session-row__git")?.textContent).toBe(
-		"C2W51↓6",
-	);
-	click(t("spaces.pane.viewOptions"));
-	for (const key of ["branch", "details", "gitStatus", "updated"])
-		clickIn("show", t(`spaces.pane.${key}`));
-	expect(document.querySelector(".session-row__stats")).toBeNull();
-	expect(document.querySelector(".session-row__meta")?.textContent).toBe(
-		"Personal",
-	);
-	clickIn("show", t("common.space"));
-	expect(document.querySelector(".session-row__meta")).toBeNull();
-});
-
-it("persists Space display across Home and the switcher without changing session targets", () => {
-	model = {
-		...model,
-		viewOptions: {
-			...loadHomeViewOptions(),
-			groupBy: "repository",
-			visibleFields: [],
-		},
-	};
-	draw();
-	expect(titles()).toEqual(["one", "two"]);
-	expect(
-		[...document.querySelectorAll(".session-row__meta")].map(
-			(node) => node.textContent,
-		),
-	).toEqual(["Work", "Personal"]);
-	click(t("spaces.pane.viewOptions"));
-	clickIn("show", t("common.space"));
-	expect(loadHomeViewOptions().showSpaces).toBe(false);
-	model = { ...fixture(), viewOptions: loadHomeViewOptions() };
-	draw();
-	expect(titles()).toEqual(["one", "two"]);
-	expect(document.querySelector(".session-row__meta")).toBeNull();
-
-	const options = loadHomeViewOptions();
-	const open = vi.fn();
-	const groups = projectHome(model, options, now).groups;
-	const switcher = renderSessionSwitcher(
-		groups,
-		options,
-		"one",
-		undefined,
-		now,
-		open,
-	);
-	expect(switcher.querySelector(".session-row__meta")).toBeNull();
-	const current = switcher.querySelector<HTMLButtonElement>(
-		'[data-session-id="one"]',
-	)!;
-	expect(current.disabled).toBe(true);
-	expect(current.getAttribute("aria-current")).toBe("true");
-	current.click();
-	expect(open).not.toHaveBeenCalled();
-	switcher.querySelector<HTMLButtonElement>('[data-session-id="two"]')!.click();
-	expect(open).toHaveBeenCalledExactlyOnceWith(groups[0].rows[1].row);
-
-	click(t("spaces.pane.viewOptions"));
-	clickIn("show", t("common.space"));
-	const restored = loadHomeViewOptions();
-	expect(restored.showSpaces).toBe(true);
-	expect(restored.visibleFields).toEqual([]);
-	expect(document.querySelector(".session-row__meta")?.textContent).toBe(
-		"Work",
-	);
-	expect(
-		renderSessionSwitcher(
-			groups,
-			restored,
-			"one",
-			undefined,
-			now,
-			open,
-		).querySelector(".session-row__meta")?.textContent,
-	).toBe("Work");
-});
-
-it.each<{ groupBy: SpacesGrouping; expected: string[] }>([
-	{ groupBy: "space", expected: [t("spaces.pane.environmentLocal")] },
-	{ groupBy: "repository", expected: [t("spaces.pane.environmentLocal"), "Work"] },
-	{ groupBy: "environment", expected: ["Work"] },
-	{ groupBy: "location", expected: ["Work"] },
-])(
-	"omits $groupBy heading metadata in both Home and the switcher",
-	({ groupBy, expected }) => {
-		const options = {
-			...loadHomeViewOptions(),
-			groupBy,
-			visibleFields: ["environment", "machine"] as const,
-		};
-		model = { ...model, viewOptions: options };
-		draw();
-		const switcher = renderSessionSwitcher(
-			projectHome(model, options, now).groups,
-			options,
-			"one",
-			undefined,
-			now,
-			noop,
-		);
-		for (const container of [document, switcher]) {
-			const fields = [
-				...container.querySelectorAll(
-					'[data-session-id="one"] .session-row__field',
-				),
-			].map((node) => node.textContent);
-			expect(fields).toEqual(expected);
-		}
-	},
-);
-
-it("keeps a suppressed Show preference when changing grouping and reloading", () => {
-	model = {
-		...model,
-		viewOptions: {
-			...loadHomeViewOptions(),
-			groupBy: "repository",
-			visibleFields: ["environment"],
-		},
-	};
-	draw();
-	click(t("spaces.pane.viewOptions"));
-	clickIn("grouping", t("spaces.pane.environment"));
-	expect(
-		[...document.querySelectorAll('[data-facet="show"] [role="menuitemcheckbox"]')].some(
-			(node) => node.textContent === t("spaces.pane.environment"),
-		),
-	).toBe(false);
-	expect(loadHomeViewOptions().visibleFields).toEqual(["environment"]);
-	clickIn("grouping", t("spaces.pane.groupByRepository"));
-	model = {
-		...fixture(),
-		viewOptions: loadHomeViewOptions(),
-		viewMenu: "show",
-	};
-	draw();
-	const environment = [
-		...document.querySelectorAll('[data-facet="show"] [role="menuitemcheckbox"]'),
-	].find((node) => node.textContent === t("spaces.pane.environment"));
-	expect(environment?.getAttribute("aria-checked")).toBe("true");
-	expect(document.querySelector(".session-row__meta")?.textContent).toContain(
-		t("spaces.pane.environmentLocal"),
-	);
-});
-
-it("shows a session's age only while it is not working, as the desktop row does", () => {
-	draw();
-	// "one" is working: the loader in its lead says now, so no age beside it.
-	expect(titles()).toEqual(["one"]);
-	expect(document.querySelector(".session-row__updated")).toBeNull();
-	click(t("spaces.pane.viewOptions"));
-	clickIn("grouping", t("spaces.pane.groupByRepository"));
-	document.querySelector<HTMLElement>(".home-menu")?.click();
-	// "two" is blocked, waiting: its age shows; "one" still has none.
-	expect(titles()).toEqual(["one", "two"]);
-	const ages = [...document.querySelectorAll(".session-row")].map(
-		(row) => row.querySelector(".session-row__updated") !== null,
-	);
-	expect(ages).toEqual([false, true]);
-});
-
-it("combines filters and resets a no-match view", () => {
-	model = {
-		...model,
-		viewOptions: { ...loadHomeViewOptions(), groupBy: "repository" },
-	};
-	draw();
-	click(t("spaces.pane.viewOptions"));
-	clickIn("status", t("agents.status.approvalRequired"));
-	expect(titles()).toEqual(["two"]);
-	clickIn("source", "claude");
-	expect(titles()).toEqual([]);
-	expect(document.querySelector(".home__empty")?.textContent).toContain(
-		t("spaces.empty.noMatches"),
-	);
-	click(t("spaces.pane.resetFilters"));
-	expect(titles()).toEqual(["one", "two"]);
 });
 
 it("uses the hub presentation when the preferred attach route is direct SSH", () => {
@@ -513,59 +109,82 @@ it("uses the hub presentation when the preferred attach route is direct SSH", ()
 			},
 		],
 	};
-	const groups = projectHome(
-		model,
-		{ ...loadHomeViewOptions(), groupBy: "environment" },
-		now,
-	).groups;
-	const row = groups.find((group) =>
-		group.rows.some((value) => value.row.sessionId === "three"),
-	)?.rows[0];
+	const row = homeRows(model).rows.find((value) => value.row.sessionId === "three");
 	expect(row?.row.source.kind).toBe("ssh");
 	expect(row?.activityAt).toBe(now - 3600_000);
 	expect(row?.detail).toBe("Detail three");
 });
 
-it("selects a remaining Space when filters remove the current group's rows", () => {
-	draw();
-	click(t("spaces.pane.viewOptions"));
-	clickIn("status", t("agents.status.approvalRequired"));
-	expect(
-		[...document.querySelectorAll(".tab")].map((node) => node.textContent),
-	).toEqual(["Personal"]);
-	expect(titles()).toEqual(["two"]);
+/** #3089: every row stands, whatever Space a computer's sidebar seats it in;
+ * the Spaces home hid one it seated nowhere. Seated rows come first. */
+it("keeps a row no Space seats, after the seated ones", () => {
+	model = {
+		...model,
+		hubs: [{ ...model.hubs[0], sessions: [...model.hubs[0].sessions, session("four", now - 1_000, "claude")] }],
+	};
+	const ids = homeRows(model).rows.map((view) => view.row.sessionId);
+	expect(ids[ids.length - 1]).toBe("four");
+	expect([...ids].sort()).toEqual(["four", "one", "three", "two"]);
+	const unplaced = { ...model, layout: { placements: {}, desktop_order: [] } };
+	expect(homeRows(unplaced).rows).toHaveLength(4);
 });
 
-it("sets a message in the UI font and a path in mono, as the computer says which it is", () => {
-	const mono = (detailSource?: string) => {
-		const hub = fixture().hubs[0];
-		const [session] = hub.sessions;
-		model = {
-			...fixture(),
-			hubs: [
-				{
-					...hub,
-					sessions: [
-						{
-							...session,
-							presentation: {
-								...session.presentation,
-								detail: "the detail",
-								...(detailSource ? { detailSource } : {}),
-							},
-						},
-					],
-				},
-			],
-		} as typeof model;
-		draw();
-		return [...document.querySelectorAll(".session-row__text")]
-			.find((node) => node.textContent === "the detail")
-			?.classList.contains("session-row__text--mono");
+it("reads a reached usage limit for an agent in error and shows it in the session header while in the future (#2170)", () => {
+	const future = now + 600_000;
+	const limited: HubProbeSession = {
+		...session("one", now, "claude"),
+		presentation: { displayState: "error", limitResetsAtMs: future },
 	};
-	expect(mono("activity")).toBe(false);
-	expect(mono("conversation")).toBe(false);
-	expect(mono("location")).toBe(true);
-	// A computer from before this says nothing of it.
-	expect(mono()).toBe(true);
+	const idle: HubProbeSession = {
+		...session("two", now, "claude"),
+		presentation: { displayState: "waiting", limitResetsAtMs: future },
+	};
+	expect(sessionLimitResetMs({ h1: { reachable: true, sessions: [limited, idle] } }, "one")).toBe(future);
+	expect(sessionLimitResetMs({ h1: { reachable: true, sessions: [limited, idle] } }, "two")).toBeUndefined();
+	expect(sessionLimitResetMs({ h1: { reachable: false, sessions: [limited] } }, "one")).toBeUndefined();
+
+	const actions = {
+		back: vi.fn(),
+		transcript: vi.fn(),
+		enableInput: vi.fn(),
+		press: vi.fn(),
+		type: vi.fn(),
+		paste: vi.fn(),
+		nativeKey: vi.fn(),
+		draft: () => "",
+		submit: vi.fn(),
+		runCommand: vi.fn(),
+		togglePanel: vi.fn(),
+		openKeyStrip: vi.fn(),
+		openSourceControl: vi.fn(),
+	};
+	const base = {
+		machineLabel: "MacBook",
+		trail: ["Work", "Dure"],
+		session: limited,
+		attached: {
+			session_id: "one",
+			attestation: "pinned",
+			granted_capabilities: [],
+			withheld_over_relay: [],
+			role: "controller",
+			terminal: {
+				attachment_id: "a-1",
+				terminal_epoch: "e1",
+				through_output_seq: "0",
+				state_revision: "0",
+				initial_delivery_record_count: 0,
+			},
+		},
+		panel: "none" as const,
+		tray: [],
+		history: [],
+		haptics: false,
+	};
+	const withFuture = renderSessionScreen({ ...base, limitResetsAtMs: future, now }, actions);
+	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
+		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
+	);
+	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
+	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
 });

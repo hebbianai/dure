@@ -6,15 +6,16 @@
  */
 
 import type { AttentionNotice, ChatFallback, ChatWait } from "./chat";
-import type { PromptProblem, ReturnReason } from "./chatQueue";
-import type { ComposerPictureProblem } from "./composerPictures";
-import { t } from "./i18n";
+import { compactDurationIn } from "@/lib/ui/compactDuration";
+import type { PromptProblem, Returned } from "./chatQueue";
+import type { ComposerProblem } from "./composerPictures";
+import { currentLanguage, t } from "./i18n";
 import { MAX_PROMPT_PICTURES } from "./promptPictures";
 
 export type ComposerNote =
   | { readonly kind: "problem"; readonly problem: PromptProblem }
-  | { readonly kind: "picture"; readonly problem: ComposerPictureProblem }
-  | { readonly kind: "returned"; readonly reason: ReturnReason };
+  | { readonly kind: "picture"; readonly problem: ComposerProblem }
+  | ({ readonly kind: "returned" } & Returned);
 
 export const WAIT_TEXT: Record<ChatWait, string> = {
   conversation_unknown: "chat.wait.conversationUnknown",
@@ -34,7 +35,15 @@ export const FALLBACK_TEXT: Record<ChatFallback, string> = {
   not_available: "chat.fallback.notAvailable",
 };
 
-function returnedText(reason: ReturnReason): string {
+/** Past the computer's picture limit: about how long until pictures may go
+ * again, in whole minutes rounded up, and nothing of it once they may. */
+function rateLimitedText(retryAtMs: number | undefined, nowMs: number): string {
+  if (retryAtMs === undefined || retryAtMs <= nowMs) return t("chat.returned.rateLimited");
+  const minutes = Math.ceil((retryAtMs - nowMs) / 60_000);
+  return t("chat.returned.rateLimitedFor", { wait: compactDurationIn(currentLanguage(), [[minutes, "minute"]]) });
+}
+
+function returnedText({ reason, retryAtMs }: Returned, nowMs: number): string {
   switch (reason) {
     case "identity_changed":
       return t("chat.returned.identityChanged");
@@ -52,6 +61,8 @@ function returnedText(reason: ReturnReason): string {
       return t("chat.returned.conversationUnknown");
     case "invalid_request":
       return t("chat.returned.invalid");
+    case "rate_limited":
+      return rateLimitedText(retryAtMs, nowMs);
     case "pictures_lost":
       return t("chat.returned.picturesLost");
     case "uncertain_pictures_lost":
@@ -62,7 +73,7 @@ function returnedText(reason: ReturnReason): string {
 }
 
 /** Why a picture was not added to the composer. */
-function pictureProblemText(problem: ComposerPictureProblem): string {
+export function composerProblemText(problem: ComposerProblem): string {
   switch (problem) {
     case "type":
       return t("chat.pictures.problem.type");
@@ -74,18 +85,24 @@ function pictureProblemText(problem: ComposerPictureProblem): string {
       return t("chat.pictures.problem.unreadable");
     case "unavailable":
       return t("chat.pictures.unavailable");
+    case "empty":
+      return t("chat.files.problem.empty");
+    case "large":
+      return t("chat.files.problem.large");
+    case "many":
+      return t("chat.files.problem.many");
   }
 }
 
-export function noteText(note: ComposerNote | undefined): string {
+export function noteText(note: ComposerNote | undefined, nowMs = Date.now()): string {
   if (!note) return "";
   switch (note.kind) {
     case "problem":
       return problemText(note.problem);
     case "picture":
-      return pictureProblemText(note.problem);
+      return composerProblemText(note.problem);
     case "returned":
-      return returnedText(note.reason);
+      return returnedText(note, nowMs);
   }
 }
 
@@ -98,6 +115,12 @@ export function attentionNoticeText(notice: AttentionNotice): string {
       return notice.count === 1
         ? t("chat.attention.heldPrompts.one")
         : t("chat.attention.heldPrompts.other", { n: notice.count });
+    case "dialog":
+      return t("chat.attention.dialog");
+    case "code_mode":
+      return t("chat.attention.codeMode");
+    case "start_held":
+      return t("chat.attention.startHeld");
     case "asking":
       return t("chat.attention.asking");
   }

@@ -5,6 +5,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
+import { restartNow } from "./lib/cli-restart-now.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 
 // #1097: a lead Agent is rehosted twice from the CLI while the app window is
@@ -104,11 +105,12 @@ assert.equal(lead.focused, false, "the window is not focused");
 const rehosts = [];
 let session = lead.session;
 for (const step of [1, 2]) {
-  const result = json("hmux", "rehost", "--name", `${projectName}/lead`, "--confirm-restart");
+  // Restart now: the new Session must not wait for the fake provider to rest.
+  const result = restartNow(json("hmux", "rehost", "--name", `${projectName}/lead`).continuation, json);
   const returnedAt = Date.now();
   assert.equal(result.publication, "published", `rehost ${step} publishes the new binding`);
-  const authority = result.publicationResult?.receipt?.authority?.authority;
-  assert.equal(result.publicationResult?.receipt?.agentId, leadAgentId, `rehost ${step} publishes the lead`);
+  const authority = result.result?.receipt?.authority?.authority;
+  assert.equal(result.result?.receipt?.agentId, leadAgentId, `rehost ${step} publishes the lead`);
   const published = { sessionId: authority.binding.sessionId, workspaceId: authority.runtimeWorkspaceId };
   assert.notEqual(published.sessionId, session.sessionId, `rehost ${step} gives the lead a new Session`);
   mark(`rehosted-${step}.json`, JSON.stringify({ session: published, returnedAt }));

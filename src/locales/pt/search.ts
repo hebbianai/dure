@@ -4,6 +4,7 @@ export const search: Record<string, string> = {
 	"search.appCommand.label": "Comando do aplicativo",
 	"search.appCommand.newTerminal": "Abrir novo terminal",
 	"search.appCommand.openTokenInspector": "Abrir inspetor de tokens",
+	"search.appCommand.showView": "Mostrar {name} na barra lateral",
 	"search.appCommand.switchToSpace": "Alternar para {name}",
 	"search.dialog.minChars": "Digite pelo menos 2 caracteres para pesquisar",
 	"search.dialog.placeholder": "Pesquisar worktrees, arquivos, agentes/sessões, comandos e repositórios",

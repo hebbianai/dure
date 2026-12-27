@@ -45,6 +45,8 @@ interface AgentChatActionRequests {
 	startTurn(
 		runtime: AgentProviderRuntimeFenceV1,
 		input: AgentChatInput,
+		/** What its message ID starts with. */
+		messageScope?: string,
 	): AgentConversationStartTurnV1;
 	steerTurn(
 		runtime: AgentProviderRuntimeFenceV1,
@@ -69,12 +71,12 @@ export function createAgentChatActionRequests(
 ): AgentChatActionRequests {
 	const { interactionSessionId, now, id } = dependencies;
 	return {
-		startTurn: (runtime, input) => ({
+		startTurn: (runtime, input, messageScope = "chat-message") => ({
 			schemaVersion: 1,
 			interactionSessionId,
 			runtime,
 			turnId: id("chat-turn"),
-			clientMessageId: id("chat-message"),
+			clientMessageId: id(messageScope),
 			input,
 			requestedAtMs: now(),
 		}),

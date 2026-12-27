@@ -6,7 +6,10 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+
+pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
+pub use dure_provider_profile::usage_check::CodexRateLimitUsage;
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
 use crate::usage_cache::{self, ClaudeRecord, FileStamp, ResumePlan, UsageScanCache};
@@ -16,166 +19,6 @@ const PRIMARY_CODEX_LIMIT_ID: &str = "codex";
 
 type TokenCounts = (u64, u64, u64, u64);
 type DatedTokenCounts = (TokenCounts, String);
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexCredits {
-    pub has_credits: bool,
-    pub unlimited: bool,
-    pub balance: Option<String>,
-}
-
-/// Codex가 별도 예산으로 보고하는 rate-limit bucket 한 개. 일반 Codex는
-/// limit_id="codex", 모델별 예산은 서로 다른 id/name을 가진다.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexRateLimitUsage {
-    pub limit_id: String,
-    pub limit_name: Option<String>,
-    pub used_percent: Option<f64>,
-    pub used_percent_weekly: Option<f64>,
-    pub resets_at: Option<u64>,
-    pub weekly_resets_at: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits: Option<CodexCredits>,
-}
-
-/// One registered account's latest periodic usage check. `reading` is the
-/// provider's last successful observation, kept beside the check that
-/// produced it; a failed check records only its own attempt and error.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountUsageSnapshot<R> {
-    pub credential_id: Option<String>,
-    /// 마지막 성공 시각. 실패한 probe는 이 값과 reading을 보존한다.
-    pub captured_at: Option<u64>,
-    pub attempted_at: Option<u64>,
-    pub error: Option<String>,
-    /// The latest time the provider's own program was asked to renew the
-    /// login, after a check it could not make until then, and how it went.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub renewal: Option<LoginRenewal>,
-    #[serde(flatten)]
-    pub reading: R,
-}
-
-/// How one renewal of an account's login went.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LoginRenewalOutcome {
-    /// Asked for and not finished: still running, or the app stopped.
-    Started,
-    /// The check read the account right after it.
-    Renewed,
-    /// The program ran, and the login was still expired after it.
-    StillExpired,
-    /// The program could not run or finish, or the check after it failed
-    /// for another reason; `error` says which.
-    Failed,
-    /// An outcome a newer app recorded.
-    #[serde(other)]
-    Other,
-}
-
-/// One renewal of an account's login by the provider's own program.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LoginRenewal {
-    pub requested_at: u64,
-    pub outcome: LoginRenewalOutcome,
-    /// The program's exit code, when it exited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexUsageReading {
-    pub rate_limits: Vec<CodexRateLimitUsage>,
-    /// Earned usage-limit resets, separate from per-bucket workspace credits.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_resets_available: Option<u64>,
-}
-
-pub type CodexUsageSnapshot = AccountUsageSnapshot<CodexUsageReading>;
-
-/// What a Claude limit window covers. Windows the account usage response
-/// names but Dure does not know yet are kept as `Other` under their name.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ClaudeUsageWindowKind {
-    /// The 5-hour session window over every model.
-    FiveHour,
-    /// The weekly window over every model.
-    Weekly,
-    /// One model's own weekly window.
-    ModelWeekly,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaudeUsageWindow {
-    /// The response's name for the window, such as `seven_day_opus`.
-    pub id: String,
-    pub kind: ClaudeUsageWindowKind,
-    /// The model a `ModelWeekly` window limits, as Claude names it.
-    pub model: Option<String>,
-    pub used_percent: f64,
-    /// Epoch seconds; `None` when the provider reports no reset.
-    pub resets_at: Option<u64>,
-}
-
-/// The account's extra usage, which keeps it working past a full window.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaudeExtraUsage {
-    /// False while extra usage cannot cover sends.
-    pub is_enabled: bool,
-    /// Share of the billing period's spend limit used; `None` without one.
-    pub used_percent: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaudeUsageReading {
-    pub windows: Vec<ClaudeUsageWindow>,
-    /// `None` when the response did not report it, and in readings stored
-    /// before Dure kept it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra_usage: Option<ClaudeExtraUsage>,
-}
-
-pub type ClaudeUsageSnapshot = AccountUsageSnapshot<ClaudeUsageReading>;
-
-/// One quota an Antigravity account reported (#1925): a window over a group
-/// of models, such as the Gemini models' five hours.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntigravityUsageBucket {
-    /// agy's ID for the quota, such as `gemini-5h`.
-    pub id: String,
-    /// The quota's name, as agy shows it.
-    pub name: String,
-    /// The group of models it limits, as agy names it.
-    pub group: String,
-    /// agy's name for its window, such as `5h` or `weekly`.
-    pub window: String,
-    pub used_percent: f64,
-    /// Epoch seconds; `None` when agy reports no reset.
-    pub resets_at: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntigravityUsageReading {
-    pub buckets: Vec<AntigravityUsageBucket>,
-}
-
-pub type AntigravityUsageSnapshot = AccountUsageSnapshot<AntigravityUsageReading>;
 
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -193,9 +36,6 @@ pub struct ProviderUsage {
     pub resets_at: Option<u64>,
     /// Codex만: 주간 한도 리셋 시각(epoch seconds)
     pub weekly_resets_at: Option<u64>,
-    /// 한도 실측 수집 시각(epoch seconds). Claude는 statusLine 하한,
-    /// Codex는 App Server의 마지막 성공 snapshot이다.
-    pub used_percent_captured_at: Option<u64>,
     /// Codex만: limit_id별 최신 한도. 일반/모델별 예산을 합치지 않는다.
     pub rate_limits: Vec<CodexRateLimitUsage>,
 }
@@ -218,40 +58,21 @@ pub struct AccountUsage {
     pub usage: ProviderUsage,
 }
 
-/// Claude 계정별로 알 수 있는 것은 실측 한도뿐이다. transcript 저장소
-/// (~/.claude/projects)를 계정 오버레이가 심링크로 공유하므로 토큰은 계정
-/// 귀속이 원천 불가 — 여기에 토큰을 넣으면 그건 지어낸 숫자가 된다.
-#[derive(Serialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountRateLimit {
-    /// 수집기가 기록한 프로필 키 — 계정 디렉터리 이름 또는 "default".
-    pub profile_key: String,
-    pub used_percent: Option<f64>,
-    pub used_percent_weekly: Option<f64>,
-    pub resets_at: Option<u64>,
-    pub weekly_resets_at: Option<u64>,
-    pub used_percent_captured_at: Option<u64>,
-}
-
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageReport {
     pub claude: ProviderUsage,
     pub codex: ProviderUsage,
-    /// 계정별 Claude 실측 한도 (토큰은 공유 저장소라 분해 불가).
-    pub claude_accounts: Vec<AccountRateLimit>,
+    /// Each Claude account's limits: its account usage check, with the
+    /// statusLine reading's 5-hour and weekly windows when that one is newer.
+    /// Each login says which reading won and how the latest check went.
+    pub claude_logins: Vec<AccountLoginUsage>,
+    /// Each Codex account's limits from its account usage check.
+    pub codex_logins: Vec<AccountLoginUsage>,
+    /// Each Dure Antigravity account's quotas from its account usage check.
+    pub antigravity_logins: Vec<AccountLoginUsage>,
     /// 계정별 Codex 사용량 + 미분류 묶음.
     pub codex_accounts: Vec<AccountUsage>,
-    /// 등록 credential별 Codex App Server 실측 snapshot. 세션 로그 창과
-    /// 독립적으로 마지막 성공값을 보존한다.
-    pub codex_account_snapshots: Vec<CodexUsageSnapshot>,
-    /// Each registered Claude account's latest account usage check, with
-    /// every window it reported (per-model weekly ones included). The
-    /// statusLine readings in `claude_accounts` stay the fallback.
-    pub claude_account_snapshots: Vec<ClaudeUsageSnapshot>,
-    /// Each Dure Antigravity account's latest account usage check. The
-    /// person's own agy login is never read, so it has none.
-    pub antigravity_account_snapshots: Vec<AntigravityUsageSnapshot>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -272,6 +93,25 @@ pub struct UsageRecentSnapshot {
     pub five_hours: UsageReport,
     pub twenty_four_hours: UsageReport,
     pub telemetry: UsageScanTelemetry,
+    /// What a manual refresh did, when the snapshot answers one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<UsageRefreshOutcome>,
+}
+
+/// What a manual refresh did, for the words beside the readings it shows
+/// (#3202).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", tag = "outcome")]
+pub enum UsageRefreshOutcome {
+    /// The accounts were checked, here or by the backend here: how each
+    /// check went is in its reading.
+    Checked,
+    /// The backend here checked and could not reach the provider, or its
+    /// check had not ended when it answered.
+    Unreachable,
+    /// The backend here checks the accounts and could not be asked to now:
+    /// the readings are its last check's, whose time they carry.
+    ShowedLast,
 }
 
 /// 하루치 토큰 합계 (히트맵/일일 강도용)
@@ -299,7 +139,6 @@ pub struct ProviderStats {
     pub used_percent_weekly: Option<f64>,
     pub resets_at: Option<u64>,
     pub weekly_resets_at: Option<u64>,
-    pub used_percent_captured_at: Option<u64>,
     pub rate_limits: Vec<CodexRateLimitUsage>,
     /// 날짜별 토큰 합계 (오래된→최신)
     pub daily: Vec<DayTokens>,
@@ -323,7 +162,6 @@ impl From<ProviderStats> for ProviderUsage {
             used_percent_weekly: s.used_percent_weekly,
             resets_at: s.resets_at,
             weekly_resets_at: s.weekly_resets_at,
-            used_percent_captured_at: s.used_percent_captured_at,
             rate_limits: s.rate_limits,
         }
     }
@@ -479,7 +317,7 @@ impl ClaudeAccumulator {
         }
     }
 
-    fn finish(self, app_root: &Path, now: u64) -> ProviderStats {
+    fn finish(self) -> ProviderStats {
         let mut report = ProviderStats { sessions: self.sessions, ..Default::default() };
         let mut daily: BTreeMap<String, u64> = BTreeMap::new();
         let mut fold = |record: TokenCounts, date: String, report: &mut ProviderStats| {
@@ -498,13 +336,6 @@ impl ClaudeAccumulator {
         }
         report.total = report.input + report.output + report.cache_read + report.cache_write;
         report.daily = daily_vec(daily);
-
-        let latest = crate::claude_collector::latest_reading_path(app_root);
-        if let Ok(content) = fs::read_to_string(latest) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) {
-                apply_claude_cached_rate_limits(&value, now, &mut report);
-            }
-        }
         report
     }
 }
@@ -521,37 +352,7 @@ fn claude_stats(
     visit_claude_files(home, since_iso, since, cache, None, |mtime, records| {
         accumulator.absorb_file(mtime, records, since_iso, since_epoch);
     });
-    accumulator.finish(&locations.app_root, now_secs())
-}
-
-/// statusLine 수집기 캐시(`{captured_at, rate_limits:{five_hour,seven_day}}`) →
-/// Claude의 실측 5h/주간 %. 창이 이미 리셋됐으면(now >= resets_at) 그 창 값은
-/// 버린다 — 스냅샷이 더 이상 현재 창을 설명하지 않는다. 살아 있는 창의 %는
-/// 수집 시각 이후 사용이 빠졌을 수 있는 "하한"이며, captured_at을 같이 넘겨
-/// 프론트가 수집 시점을 표시하게 한다.
-fn apply_claude_cached_rate_limits(v: &serde_json::Value, now: u64, r: &mut ProviderStats) {
-    let Some(rl) = v.get("rate_limits") else { return };
-    let captured = v.get("captured_at").and_then(|x| x.as_u64());
-    let window = |key: &str| -> Option<(f64, u64)> {
-        let b = rl.get(key)?;
-        let pct = b.get("used_percentage").and_then(|x| x.as_f64())?;
-        let resets = b.get("resets_at").and_then(|x| x.as_u64())?;
-        (resets > now).then_some((pct, resets))
-    };
-    let mut applied = false;
-    if let Some((pct, resets)) = window("five_hour") {
-        r.used_percent = Some(pct);
-        r.resets_at = Some(resets);
-        applied = true;
-    }
-    if let Some((pct, resets)) = window("seven_day") {
-        r.used_percent_weekly = Some(pct);
-        r.weekly_resets_at = Some(resets);
-        applied = true;
-    }
-    if applied {
-        r.used_percent_captured_at = captured;
-    }
+    accumulator.finish()
 }
 
 /// Codex rate_limits 객체 → ProviderStats의 5h/weekly 사용률·리셋 시각.
@@ -1094,46 +895,11 @@ fn since_iso_for(secs_ago: u64) -> (String, SystemTime) {
     (epoch_to_iso(secs), since)
 }
 
-/// 계정별 Claude 실측 한도 — statusLine 수집기가 프로필별로 남긴 캐시.
-/// 파일 이름(stem)이 프로필 키다. 이미 리셋된 창은 apply_claude_cached_rate_limits가
-/// 버리므로 만료 스냅샷이 현재 창인 척하지 않는다.
-fn claude_account_rate_limits(app_root: &Path, now: u64) -> Vec<AccountRateLimit> {
-    let Ok(entries) = fs::read_dir(crate::claude_collector::profile_readings_dir(app_root)) else {
-        return Vec::new();
-    };
-    let mut out: Vec<AccountRateLimit> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|path| {
-            let key = path.file_stem()?.to_str()?.to_string();
-            let content = fs::read_to_string(&path).ok()?;
-            let value = serde_json::from_str::<serde_json::Value>(&content).ok()?;
-            let mut stats = ProviderStats::default();
-            apply_claude_cached_rate_limits(&value, now, &mut stats);
-            Some(AccountRateLimit {
-                profile_key: key,
-                used_percent: stats.used_percent,
-                used_percent_weekly: stats.used_percent_weekly,
-                resets_at: stats.resets_at,
-                weekly_resets_at: stats.weekly_resets_at,
-                used_percent_captured_at: stats.used_percent_captured_at,
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.profile_key.cmp(&b.profile_key));
-    out
-}
-
 fn epoch_seconds(time: SystemTime) -> u64 {
     time
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn now_secs() -> u64 {
-    epoch_seconds(SystemTime::now())
 }
 
 fn recent_window(now: SystemTime, hours: u64) -> (String, SystemTime, u64) {
@@ -1143,8 +909,6 @@ fn recent_window(now: SystemTime, hours: u64) -> (String, SystemTime, u64) {
 }
 
 fn usage_report(
-    app_root: &Path,
-    now_epoch: u64,
     claude: ProviderStats,
     codex: ProviderStats,
     codex_accounts: Vec<AccountUsage>,
@@ -1152,11 +916,8 @@ fn usage_report(
     UsageReport {
         claude: claude.into(),
         codex: codex.into(),
-        claude_accounts: claude_account_rate_limits(app_root, now_epoch),
         codex_accounts,
-        codex_account_snapshots: Vec::new(),
-        claude_account_snapshots: Vec::new(),
-        antigravity_account_snapshots: Vec::new(),
+        ..UsageReport::default()
     }
 }
 
@@ -1205,7 +966,6 @@ fn usage_recent_snapshot_at(
     bindings: &HashMap<String, ConversationCredential>,
 ) -> UsageRecentSnapshot {
     let started = Instant::now();
-    let now_epoch = epoch_seconds(now);
     let (since_5_iso, _, since_5_epoch) = recent_window(now, 5);
     let (since_24_iso, since_24, since_24_epoch) = recent_window(now, 24);
     // Exact 24h windows need raw timestamps only near the moving boundary;
@@ -1262,26 +1022,19 @@ fn usage_recent_snapshot_at(
                 );
             },
         );
-        let five_claude = five_claude.finish(app_root, now_epoch);
-        let day_claude = day_claude.finish(app_root, now_epoch);
+        let five_claude = five_claude.finish();
+        let day_claude = day_claude.finish();
         let (five_codex, five_accounts) = finish_codex_recent(five_total, five_per);
         let (day_codex, day_accounts) = finish_codex_recent(day_total, day_per);
 
-        let five_hours = usage_report(
-            app_root,
-            now_epoch,
-            five_claude,
-            five_codex,
-            five_accounts,
-        );
-        let twenty_four_hours = usage_report(
-            app_root,
-            now_epoch,
-            day_claude,
-            day_codex,
-            day_accounts,
-        );
-        UsageRecentSnapshot { five_hours, twenty_four_hours, telemetry }
+        let five_hours = usage_report(five_claude, five_codex, five_accounts);
+        let twenty_four_hours = usage_report(day_claude, day_codex, day_accounts);
+        UsageRecentSnapshot {
+            five_hours,
+            twenty_four_hours,
+            telemetry,
+            refresh: None,
+        }
     });
     snapshot.telemetry.scan_duration_ms =
         started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
@@ -1300,15 +1053,11 @@ pub fn usage_recent(hours: u64) -> UsageReport {
     let (since_iso, since) = since_iso_for(hours * 3600);
     let bindings = crate::session_credentials::conversation_credentials("codex");
     let (codex, codex_accounts) = codex_stats_split(&locations.home, &since_iso, since, &bindings);
-    UsageReport {
-        claude: claude_stats(&locations, &since_iso, since, None).into(),
-        codex: codex.into(),
-        claude_accounts: claude_account_rate_limits(&locations.app_root, now_secs()),
+    usage_report(
+        claude_stats(&locations, &since_iso, since, None),
+        codex,
         codex_accounts,
-        codex_account_snapshots: Vec::new(),
-        claude_account_snapshots: Vec::new(),
-        antigravity_account_snapshots: Vec::new(),
-    }
+    )
 }
 
 /// 최근 N일 통계 (설정 '통계 및 사용량' 페이지용 — 세션·턴·일별 포함).
@@ -1389,71 +1138,6 @@ mod tests {
         assert_eq!(r.resets_at, None);
         assert_eq!(r.used_percent_weekly, Some(38.0));
         assert_eq!(r.weekly_resets_at, Some(999));
-    }
-
-    #[test]
-    fn claude_cache_applies_live_windows() {
-        let v = json!({
-            "captured_at": 1000,
-            "rate_limits": {
-                "five_hour": {"used_percentage": 23.5, "resets_at": 5000},
-                "seven_day": {"used_percentage": 41.2, "resets_at": 9000},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 2000, &mut r);
-        assert_eq!(r.used_percent, Some(23.5));
-        assert_eq!(r.resets_at, Some(5000));
-        assert_eq!(r.used_percent_weekly, Some(41.2));
-        assert_eq!(r.weekly_resets_at, Some(9000));
-        assert_eq!(r.used_percent_captured_at, Some(1000));
-    }
-
-    #[test]
-    fn claude_cache_drops_reset_window_keeps_live_one() {
-        // 5h 창은 이미 리셋됨(now >= resets_at) — 주간만 살아 있다.
-        let v = json!({
-            "captured_at": 1000,
-            "rate_limits": {
-                "five_hour": {"used_percentage": 90.0, "resets_at": 1500},
-                "seven_day": {"used_percentage": 41.2, "resets_at": 9000},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 2000, &mut r);
-        assert_eq!(r.used_percent, None);
-        assert_eq!(r.resets_at, None);
-        assert_eq!(r.used_percent_weekly, Some(41.2));
-        assert_eq!(r.used_percent_captured_at, Some(1000));
-    }
-
-    #[test]
-    fn claude_cache_fully_expired_leaves_stats_untouched() {
-        let v = json!({
-            "captured_at": 1000,
-            "rate_limits": {
-                "five_hour": {"used_percentage": 90.0, "resets_at": 1500},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 9999, &mut r);
-        assert_eq!(r.used_percent, None);
-        assert_eq!(r.used_percent_captured_at, None);
-    }
-
-    #[test]
-    fn claude_cache_ignores_malformed_windows() {
-        let v = json!({
-            "rate_limits": {
-                "five_hour": {"used_percentage": "many"},
-                "seven_day": {"resets_at": 9000},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 2000, &mut r);
-        assert_eq!(r.used_percent, None);
-        assert_eq!(r.used_percent_weekly, None);
-        assert_eq!(r.used_percent_captured_at, None);
     }
 
     #[test]
@@ -2262,50 +1946,6 @@ mod tests {
         );
         assert_eq!(accounts.len(), 1);
         assert!(!accounts[0].attributed);
-    }
-
-    #[test]
-    fn claude_account_rate_limits_read_per_profile_caches() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = crate::claude_collector::profile_readings_dir(temp.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("default.json"),
-            json!({"captured_at": 1000, "rate_limits": {"five_hour": {"used_percentage": 7.0, "resets_at": 5000}}}).to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("claude-second.json"),
-            json!({"captured_at": 1200, "rate_limits": {"five_hour": {"used_percentage": 61.0, "resets_at": 5000}}}).to_string(),
-        )
-        .unwrap();
-        // json이 아닌 잔여물은 무시한다.
-        std::fs::write(dir.join("notes.txt"), "x").unwrap();
-
-        let out = claude_account_rate_limits(temp.path(), 2000);
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].profile_key, "claude-second");
-        assert_eq!(out[0].used_percent, Some(61.0));
-        assert_eq!(out[1].profile_key, "default");
-        assert_eq!(out[1].used_percent, Some(7.0));
-        assert_eq!(out[1].used_percent_captured_at, Some(1000));
-    }
-
-    /// 이미 리셋된 창의 스냅샷은 계정별 경로에서도 버려야 한다.
-    #[test]
-    fn claude_account_rate_limits_drop_expired_windows() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = crate::claude_collector::profile_readings_dir(temp.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("default.json"),
-            json!({"captured_at": 1000, "rate_limits": {"five_hour": {"used_percentage": 7.0, "resets_at": 1500}}}).to_string(),
-        )
-        .unwrap();
-        let out = claude_account_rate_limits(temp.path(), 9000);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].used_percent, None);
-        assert_eq!(out[0].used_percent_captured_at, None);
     }
 
     /// With `DURE_HOME` set, the scan cache is kept in that folder, made

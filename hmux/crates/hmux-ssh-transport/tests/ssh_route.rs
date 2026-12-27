@@ -6,13 +6,20 @@
 //! The client config lives in the lab, never in the user's `~/.ssh`.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_ssh_transport::{
-    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, SshAuthentication,
-    SshEndpoint, SshExecConfig, SshRoute, StillWanted, Untrusted, execute_bounded_over_ssh,
+    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, ServerConnection,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshRoute, StillWanted, Untrusted,
+    execute_bounded_over_ssh, host_key_algorithms, read_server_host_key,
 };
+use std::io::Write as _;
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -219,6 +226,85 @@ fn a_proxycommand_alias_runs_its_command() {
     assert_eq!(lab.await_logins(2), 2);
 }
 
+/// The key of a server behind a route is read without signing in to it, and a
+/// command that waits for the person says what it printed.
+#[test]
+fn a_routed_server_shows_its_key_and_a_waiting_command_its_words() {
+    let lab = Lab::start();
+    let waiting = "Host waiting\n HostName 127.0.0.1\n \
+                   ProxyCommand /bin/sh -c 'echo open the sign-in page >&2; exec sleep 60'\n";
+    let config = std::fs::read_to_string(lab.path("config")).unwrap();
+    std::fs::write(lab.path("config"), format!("{config}{waiting}")).unwrap();
+    let read = |alias: &str, limit| {
+        let openssh = OpenSsh::new("ssh", lab.path("config"));
+        let (mut destination, _) = openssh.resolve(alias, COMMAND_TIMEOUT).unwrap();
+        read_server_host_key(&mut destination, &host_key_algorithms(&[]), limit)
+    };
+
+    let key = read("one-jump", COMMAND_TIMEOUT).unwrap();
+    assert_eq!(key.fingerprint, lab.fingerprint("host_key"));
+    // The jump host's login alone.
+    assert_eq!(lab.await_logins(2), 1);
+
+    let started = Instant::now();
+    let error = read("waiting", Duration::from_secs(2)).unwrap_err();
+    assert!(
+        error.error.to_string().contains("open the sign-in page"),
+        "{error:?}"
+    );
+    // What a command reaches, nothing proves.
+    assert_eq!(error.connection, ServerConnection::MayHaveStood);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Only a server that no TCP connection reached is told apart, whatever became
+/// of one that stood: closed at once, closed after a banner, or left silent.
+#[test]
+fn a_key_that_was_not_read_says_whether_a_connection_stood() {
+    let lab = Lab::start();
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut ports = vec![(closed, ServerConnection::NeverStood)];
+    for (says, stays) in [("", false), ("SSH-2.0-OpenSSH_9.6\r\n", false), ("", true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        ports.push((port, ServerConnection::MayHaveStood));
+        thread::spawn(move || {
+            let mut kept = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                stream.write_all(says.as_bytes()).unwrap();
+                kept.extend(stays.then_some(stream));
+            }
+        });
+    }
+    let mut config = String::new();
+    for (port, _) in &ports {
+        for (way, proxy) in [("direct", "none"), ("jumped", "jump")] {
+            config += &format!(
+                "Host {way}-{port}\n HostName 127.0.0.1\n Port {port}\n ProxyJump {proxy}\n"
+            );
+        }
+    }
+    let old = std::fs::read_to_string(lab.path("config")).unwrap();
+    std::fs::write(lab.path("config"), format!("{config}{old}")).unwrap();
+
+    for (port, expected) in ports {
+        for way in ["direct", "jumped"] {
+            let openssh = OpenSsh::new("ssh", lab.path("config"));
+            let alias = format!("{way}-{port}");
+            let (mut destination, _) = openssh.resolve(&alias, COMMAND_TIMEOUT).unwrap();
+            assert_eq!(destination.proxy().is_some(), way == "jumped");
+            let limit = Duration::from_secs(5);
+            let unread = read_server_host_key(&mut destination, &host_key_algorithms(&[]), limit)
+                .unwrap_err();
+            assert_eq!(unread.connection, expected, "{alias}: {unread:?}");
+        }
+    }
+}
+
 #[test]
 fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept_it() {
     let lab = Lab::start();
@@ -421,52 +507,39 @@ fn a_rejected_key_comes_with_the_command_that_enrols_another() {
 /// resolver or a configuration no test can rely on.
 fn scripted_ssh(directory: &Path, script: &str) -> OpenSsh {
     let program = directory.join("scripted-ssh");
-    // Another process writes it, so that no other test's child holds it open.
-    let written = Command::new("sh")
-        .args([
-            "-c",
-            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 700 \"$2\"",
-        ])
-        .args(["sh", script])
-        .arg(&program)
-        .status();
-    assert!(written.unwrap().success());
+    write_fixture_executable(&program, format!("#!/bin/sh\n{script}\n"));
     OpenSsh::new(program, directory.join("config"))
 }
 
-/// Asks until the script can start: a file just written can be briefly busy on
-/// Linux while another test's child still holds it from fork to exec.
-fn once_started<T, E: ToString>(mut ask: impl FnMut() -> Result<T, E>) -> Result<T, String> {
-    loop {
-        match ask().map_err(|error| error.to_string()) {
-            Err(error) if error.contains("Text file busy") => {}
-            answer => return answer,
-        }
-    }
-}
-
+/// A call that waited for the stalled `ssh -G`, on the runtime's thread or
+/// when the runtime is dropped, could not end before the stall does, on any
+/// runner. One that stops at its one-second deadline ends long before half
+/// of it.
 #[test]
 fn resolving_an_alias_stops_at_the_callers_deadline() {
+    const STALL: Duration = Duration::from_secs(30);
     let lab = Lab::start();
     // It never answers `-G`, like a `Match exec` that hangs.
-    let stalled = scripted_ssh(lab.directory.path(), "sleep 30");
-    let mut started = Instant::now();
-    let error = once_started(|| {
-        started = Instant::now();
-        lab.run_with("one-jump", stalled.clone(), Duration::from_secs(1))
-    })
-    .unwrap_err();
+    let stalled = scripted_ssh(lab.directory.path(), &format!("sleep {}", STALL.as_secs()));
+    let started = Instant::now();
+    let error = lab
+        .run_with("one-jump", stalled, Duration::from_secs(1))
+        .unwrap_err();
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < STALL / 2,
         "took {:?}: {error}",
         started.elapsed()
     );
 }
 
 /// The advice is asked for after the refusal is certain, so a client that
-/// hangs costs the advice and not the reason.
+/// hangs costs the advice and not the reason. The advice gets half the time
+/// left after the refusal, so the call ends before its own timeout on any
+/// runner that refuses the key in time; advice that took all the time left
+/// would end at the timeout.
 #[test]
 fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
     let lab = Lab::start();
     let stalled = scripted_ssh(lab.directory.path(), "sleep 30");
     let started = Instant::now();
@@ -474,7 +547,7 @@ fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
         .run_saved_as(
             ("127.0.0.1", lab.port, &current_username()),
             SshRoute::Direct,
-            Duration::from_secs(4),
+            TIMEOUT,
             HostKeyPolicy::pinned(["SHA256:another-key".to_string()])
                 .naming_refused_keys()
                 .enrolled_with(stalled),
@@ -484,7 +557,7 @@ fn a_rejected_key_is_reported_in_time_when_openssh_hangs() {
         error.ends_with(&format!("({})", lab.fingerprint("host_key"))),
         "{error}"
     );
-    assert!(started.elapsed() < Duration::from_secs(4), "{error}");
+    assert!(started.elapsed() < TIMEOUT, "{error}");
 }
 
 /// `CanonicalizeHostname` gives the same machine a longer name, and OpenSSH
@@ -512,7 +585,9 @@ fn a_name_completed_from_a_search_list_is_the_same_host() {
             },
             sends_password: true,
         };
-        once_started(|| openssh.locate(saved, alias, COMMAND_TIMEOUT))
+        openssh
+            .locate(saved, alias, COMMAND_TIMEOUT)
+            .map_err(|error| error.to_string())
     };
     let (destination, known_host) = locate("box", None).unwrap();
     assert_eq!(destination.endpoint, registered("box"));
@@ -604,19 +679,13 @@ fn a_connection_nobody_wants_signs_in_to_no_jump_host() {
             asked.display()
         ),
     );
-    let reason = loop {
-        let began = Instant::now();
-        let wanted = move || began.elapsed() < Duration::from_millis(250);
-        match lab.run_while("one-jump", slow.clone(), wanted) {
-            "hmux_ssh_not_wanted" if began.elapsed() >= Duration::from_millis(250) => {
-                break "given up";
-            }
-            // The script was busy for a moment (`once_started`).
-            _ if began.elapsed() < Duration::from_millis(250) => {}
-            other => break other,
-        }
-    };
-    assert_eq!(reason, "given up");
+    let began = Instant::now();
+    let wanted = move || began.elapsed() < Duration::from_millis(250);
+    assert_eq!(
+        lab.run_while("one-jump", slow, wanted),
+        "hmux_ssh_not_wanted"
+    );
+    assert!(began.elapsed() >= Duration::from_millis(250));
     // The look-up goes on by itself for a while. The way there would come right after.
     thread::sleep(Duration::from_millis(1_500));
     let asked = std::fs::read_to_string(asked).unwrap();

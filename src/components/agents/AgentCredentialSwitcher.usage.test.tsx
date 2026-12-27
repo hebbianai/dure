@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
+import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 
 const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
 vi.mock("@/lib/ipc", async (original) => ({
@@ -48,15 +49,13 @@ const emptyUsage = {
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 };
 const report = (workPercent = 41): UsageRecentReport => ({
 	claude: emptyUsage,
 	codex: { ...emptyUsage, usedPercent: 99 },
-	claudeAccounts: [],
 	codexAccounts: [],
-	codexAccountSnapshots: accounts.slice(0, 2).map((a, i) => ({
+	codexLogins: accounts.slice(0, 2).map((a, i) => codexLogin({
 		credentialId: a.id,
 		capturedAt: Date.now() / 1000,
 		attemptedAt: Date.now() / 1000,
@@ -131,7 +130,13 @@ describe("pane account usage", () => {
 			modelWeekly: [],
 			otherWindows: [],
 			groupWindows: [],
+			quotaGroups: [],
+			separateLimits: [],
+			credits: null,
 			resetWindows: [],
+			source: null,
+			usageResetsAvailable: null,
+			lastCheck: null,
 		};
 		render(
 			<AgentCredentialSwitcher
@@ -153,40 +158,80 @@ describe("pane account usage", () => {
 		expect(usageRecentMock).not.toHaveBeenCalled();
 	});
 
+	it("takes only 'signed out' from this computer's backend: the numbers stay this computer's (#2658)", async () => {
+		const nowMs = Date.now();
+		const usage = {
+			capturedAtMs: nowMs,
+			fiveHour: { usedPercent: 63, resetsAtMs: nowMs + 2 * 3_600_000 },
+			weekly: null,
+			modelWeekly: [],
+			otherWindows: [],
+			groupWindows: [],
+			quotaGroups: [],
+			separateLimits: [],
+			credits: null,
+			resetWindows: [],
+			source: null,
+			usageResetsAvailable: null,
+			lastCheck: null,
+		};
+		render(
+			<AgentCredentialSwitcher
+				{...props}
+				accounts={[
+					{ ...accounts[0], reading: { signedIn: true, usage } },
+					{ ...accounts[1], reading: { signedIn: false, usage: null } },
+					{ ...accounts[2], reading: { signedIn: null, usage: null } },
+				]}
+			/>,
+		);
+		openMenu();
+		const work = await screen.findByRole("menuitem", { name: /work/ });
+		expect(await within(work).findByText("41%")).toBeTruthy();
+		expect(within(work).queryByText("63%")).toBeNull();
+		expect(
+			screen.getByRole("menuitem", { name: /personal/ }).textContent,
+		).toContain(t("agents.status.signedOut"));
+		// Nobody could check it: it shows what was known, as before.
+		const unknown = screen.getByRole("menuitem", { name: /unknown/ }).textContent;
+		expect(unknown).not.toContain(t("agents.status.signedOut"));
+		expect(unknown).not.toContain(t("usage.account.notCheckedYet"));
+		expect(usageRecentMock).toHaveBeenCalledExactlyOnceWith(5);
+	});
+
 	describe("a remote backend's logins (#1432)", () => {
 		const remote = {
 			...props,
 			hostName: "build-box",
 			currentAccount: undefined,
-			addLogin: "dure accounts add codex --backend build-box",
+			onManageAccounts: undefined,
+			signIn: { add: vi.fn(), again: vi.fn() },
 		};
 		const signedOut = { signedIn: false, usage: null };
-		const command = "dure accounts add codex --backend build-box";
 
-		it("names the next step when the backend has no login, as copyable text", async () => {
-			render(<AgentCredentialSwitcher {...remote} accounts={[]} />);
-			openMenu();
-			const menu = await screen.findByRole("menu");
-			expect(menu.textContent).toContain(
-				t("agents.account.addHostLogin", { host: "build-box" }),
-			);
-			expect(
-				within(menu).getByRole("button", {
-					name: t("onboarding.checklist.copyCommand", { command }),
-				}),
-			).toBeTruthy();
+		beforeEach(() => {
+			remote.signIn.add.mockReset();
+			remote.signIn.again.mockReset();
 		});
 
-		it("repeats it under the logins only while every one is signed out", async () => {
-			const view = render(
-				<AgentCredentialSwitcher
-					{...remote}
-					accounts={[{ id: "work", name: "work", reading: signedOut }]}
-				/>,
+		it.each([[[]], [[{ id: "work", name: "work", reading: signedOut }]]])(
+			"adds an account there, whatever it already has: %j (#2298)",
+			async (accounts) => {
+				render(<AgentCredentialSwitcher {...remote} accounts={accounts} />);
+				openMenu();
+				fireEvent.click(
+					await screen.findByRole("menuitem", { name: t("agents.account.add") }),
+				);
+				expect(remote.signIn.add).toHaveBeenCalledOnce();
+			},
+		);
+
+		it("signs in again only the login its backend offers that for (#2298)", async () => {
+			const again = vi.fn();
+			remote.signIn.again.mockImplementation((account) =>
+				account.reading?.signedIn === false ? again : undefined,
 			);
-			openMenu();
-			expect((await screen.findByRole("menu")).textContent).toContain(command);
-			view.rerender(
+			render(
 				<AgentCredentialSwitcher
 					{...remote}
 					accounts={[
@@ -195,7 +240,16 @@ describe("pane account usage", () => {
 					]}
 				/>,
 			);
-			expect(screen.getByRole("menu").textContent).not.toContain(command);
+			openMenu();
+			await screen.findByRole("menu");
+			const offered = (account: string) =>
+				screen.queryByRole("menuitem", {
+					name: t("agents.chat.recovery.signInTo", { account }),
+				});
+			expect(offered("home")).toBeNull();
+			fireEvent.click(offered("work") as HTMLElement);
+			expect(again).toHaveBeenCalledOnce();
+			expect(props.onSwitch).not.toHaveBeenCalled();
 		});
 
 		it("gives every row a status line and never shows a bare ID as a name", async () => {
@@ -236,8 +290,11 @@ describe("pane account usage", () => {
 				selector: ".whitespace-nowrap",
 			});
 			expect(host).toBeTruthy();
-			// The add-login line waits until the logins are read.
-			expect(menu.textContent).not.toContain(command);
+			// Adding an account doesn't wait for the list: the backend refuses a
+			// name it already has.
+			expect(
+				within(menu).getByRole("menuitem", { name: t("agents.account.add") }),
+			).toBeTruthy();
 			fireEvent.click(
 				within(menu).getByRole("menuitem", { name: t("common.retry") }),
 			);
@@ -247,9 +304,7 @@ describe("pane account usage", () => {
 
 	it("sums an Antigravity account up by its tightest quota, in one line", async () => {
 		const now = Math.floor(Date.now() / 1000);
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -258,18 +313,15 @@ describe("pane account usage", () => {
 		const agy = [{ id: "agy-work", name: "agy-work", provider: "antigravity" as const, dir: "/fixture/agy" }];
 		usageRecentMock.mockResolvedValue({
 			...report(),
-			antigravityAccountSnapshots: [
-				{
-					credentialId: "agy-work",
+			antigravityLogins: [
+				servedLogin("agy-work", {
 					capturedAt: now,
-					attemptedAt: now,
-					error: null,
-					buckets: [
-						bucket("Gemini Models", "5h", 23),
-						bucket("Gemini Models", "weekly", 41),
-						bucket("Claude and GPT models", "weekly", 8),
+					groupWindows: [
+						quota("Gemini Models", "5h", 23),
+						quota("Gemini Models", "weekly", 41),
+						quota("Claude and GPT models", "weekly", 8),
 					],
-				},
+				}),
 			],
 		});
 		render(

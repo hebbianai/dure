@@ -42,6 +42,23 @@ describe("SafeMarkdown", () => {
 		expect(screen.queryByText("<script>bad()</script>")).toBeNull();
 	});
 
+	// A table that scrolls keeps its columns' natural widths: each cell's
+	// words sit in their own box (`.prose-cell`), and its alignment stays
+	// the cell's (#3014).
+	it("puts a table cell's words in a box of their own, aligned as asked", () => {
+		const { container } = render(
+			<SafeMarkdown markdown={"| Platform | Took |\n| --- | ---: |\n| macOS arm64 | 12 min |"} />,
+		);
+		const cells = [...container.querySelectorAll("th, td")] as HTMLElement[];
+		expect(cells.map((cell) => cell.querySelector(":scope > .prose-cell")?.textContent)).toEqual([
+			"Platform",
+			"Took",
+			"macOS arm64",
+			"12 min",
+		]);
+		expect(cells[3].style.textAlign).toBe("right");
+	});
+
 	// line-breaking.css wraps a message by its own language where the
 	// window's would wrap it wrong (#1521). Tests run in a Korean window.
 	it("gives Japanese text its language in a Korean window, its UI the window's", () => {
@@ -77,6 +94,38 @@ describe("SafeMarkdown", () => {
 		fireEvent.click(screen.getByRole("button", { name: /Docs/ }));
 		expect(onOpenExternal).toHaveBeenCalledWith("https://example.com");
 		expect(screen.queryByRole("button", { name: /Local/ })).toBeNull();
+	});
+
+	it("lets a person select a link's text without opening it", () => {
+		const open = vi.fn();
+		render(
+			<SafeMarkdown
+				markdown="In [/srv/a.csv](/srv/a.csv) today"
+				fileLinks={() => open}
+			/>,
+		);
+		const words = screen.getByText("/srv/a.csv");
+		// Browsers start no selection inside a control.
+		expect(words.closest("button, [tabindex]")).toBeNull();
+		fireEvent.mouseDown(words, { clientX: 10, clientY: 5 });
+		fireEvent.click(words, { clientX: 90, clientY: 5, detail: 1 });
+		expect(open).not.toHaveBeenCalled();
+
+		fireEvent.mouseDown(words, { clientX: 40, clientY: 5 });
+		fireEvent.click(words, { clientX: 41, clientY: 5, detail: 1 });
+		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("opens a link once from its one control, named by its text", () => {
+		const open = vi.fn();
+		render(
+			<SafeMarkdown
+				markdown="[**the** report](/srv/a.csv)"
+				fileLinks={() => open}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "the report" }));
+		expect(open).toHaveBeenCalledTimes(1);
 	});
 
 	it("does not fetch remote images while rendering", () => {

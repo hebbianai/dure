@@ -14,6 +14,13 @@ export function isPausedTeamClient(client: object): boolean {
 	return pausedClients.has(client);
 }
 
+/** Counts `client` as team chat's while it is off: one that also serves
+ * this computer's personal workspace, whose messages alert for nothing. */
+export function pausedLike(client: TeamClient): TeamClient {
+	pausedClients.add(client);
+	return client;
+}
+
 export function createPausedTeamClient(client: Pick<TeamClient, "workspaces">): TeamClient {
 	const paused: TeamClient = {
 		workspaces: client.workspaces,

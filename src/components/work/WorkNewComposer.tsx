@@ -1,0 +1,587 @@
+import {
+	AddRemoteProjectDialog,
+	AddSshHostDialog,
+} from "@/components/ssh/SshHostDialogs";
+import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
+import { WorkNewRecovery } from "./WorkNewRecovery";
+import { WorkNewGreeting } from "./WorkNewGreeting";
+import {
+	type ReactNode,
+	useRef,
+	useState,
+	useLayoutEffect,
+	useEffect,
+} from "react";
+import { ChevronDown, Folder, Paperclip } from "lucide-react";
+import {
+	ChatComposerShell,
+	ChatComposerSendButton,
+} from "@/components/agents/chat/ChatComposerShell";
+import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
+import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
+import {
+	FileDropArea,
+	useAreaFileDrops,
+} from "@/components/files/FileDropArea";
+import { IconButton } from "@/components/ui/icon-button";
+import { Input } from "@/components/ui/input";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+	DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
+import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
+import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
+import { t } from "@/lib/i18n";
+import {
+	draftAt,
+	draftPlace,
+	useComposerDrafts,
+} from "@/lib/team/composerDrafts";
+import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
+import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
+import {
+	NewAgentNotStarted,
+	startNewAgent,
+	type StartNewAgent,
+	type StartedNewAgent,
+} from "@/lib/work/startNewAgent";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
+import { startFailureDetails } from "@/lib/agents/startStepFailure";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
+import { useNewAgentName } from "./useNewAgentName";
+import { useWorkNew } from "./useWorkNew";
+import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
+import { WholeWords } from "@/components/ui/whole-words";
+import { WorkNewRunLine } from "./WorkNewRunLine";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { inspectLocalProject } from "@/lib/spaces/projectAdd";
+import { useRowName } from "./useWorkConversations";
+import { PROVIDERS } from "@/types";
+
+/** `hostName` is the server the start was for, null for this computer. */
+function launchErrorText(cause: unknown, hostName: string | null): string {
+	if (cause instanceof ProviderPreflightError) {
+		return preflightDisplay(cause.preflight).detail ?? cause.message;
+	}
+	if (startFailureDetails(cause)) return quickDispatchFailureMessage(cause, hostName);
+	return cause instanceof Error ? cause.message : String(cause);
+}
+
+export function WorkNewComposer(props: {
+	launch?: StartNewAgent;
+	onSent?(result: StartedNewAgent): void;
+	onCancel?(): void;
+	autoFocus?: boolean;
+	to?: ReactNode;
+}) {
+	return (
+		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col justify-end">
+			<NewComposer {...props} />
+		</FileDropArea>
+	);
+}
+
+function NewComposer({
+	launch = startNewAgent,
+	onSent,
+	onCancel,
+	autoFocus = true,
+	to,
+}: {
+	launch?: StartNewAgent;
+	onSent?(result: StartedNewAgent): void;
+	onCancel?(): void;
+	autoFocus?: boolean;
+	to?: ReactNode;
+}) {
+	const state = useWorkNew();
+	useLayoutEffect(() => {
+		if (!state.choices || !state.open) state.show();
+		try {
+			const saved = readNewAgentAttempt();
+			if (saved && !state.attempt) state.restoreAttempt(saved.request);
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		}
+	}, []);
+	const draft = useComposerDrafts((state) => draftAt(state, NEW_AGENT_DRAFT));
+	const changeDraft = (patch: Partial<typeof draft>) =>
+		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
+	const [failed, setCause] = useState<unknown>();
+	const [failure, setError] = useState<string>();
+	const [failedFor, setFailedFor] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
+	// Whose installer finished after a start that missed it, until the next send.
+	const [installed, setInstalled] = useState<Pick<typeof state.choices, "provider" | "hostId">>();
+	const hostName =
+		state.hosts.find((host) => host.id === state.choices?.hostId)?.name ?? null;
+	// A failed start stands above the box, where its details have room, and so
+	// does a missing CLI with its installer.
+	const installOffered = failedFor && providerInstallGuidanceForRun(failed, {
+		provider: failedFor.provider,
+		source: failedFor.hostId ? "ssh" : "local",
+	}) !== undefined;
+	// A missing CLI says nothing about another provider or machine chosen since.
+	const elsewhere = installOffered &&
+		(failedFor.provider !== state.choices.provider || failedFor.hostId !== state.choices.hostId);
+	const cause = elsewhere ? undefined : failed;
+	const error = elsewhere ? undefined : failure;
+	const failureDetails = startFailureDetails(cause);
+	const [checking, setChecking] = useState(false);
+	const checked = useRef<string | undefined>(undefined);
+	const shown = state.attempt ?? draft;
+	const cloud = state.choices.cloud && cloudProvider(state.choices.provider);
+	const problem = cloudProblem(
+		state.choices.provider,
+		state.choices.cloud,
+		shown.files.length,
+		Boolean(state.project || state.choices.folderPath),
+		state.choices.accountId,
+	);
+	const [editingName, setEditingName] = useState(false);
+	const [serverOpen, setServerOpen] = useState(false);
+	const [folderOpen, setFolderOpen] = useState(false);
+	const fileInput = useRef<HTMLInputElement>(null);
+	const input = useRef<HTMLTextAreaElement>(null);
+	useLayoutEffect(() => {
+		if (autoFocus) input.current?.focus();
+	}, [state.focusRequest, autoFocus]);
+
+	const name = useNewAgentName(
+		shown.body,
+		state.choices.hostId,
+		state.choices.name,
+	);
+	const leadName = useRowName(state.lead);
+	const attachments = usePromptAttachments<TeamDraftFile>({
+		attachments: [...draft.files],
+		setAttachments: (next) =>
+			useComposerDrafts.getState().change(NEW_AGENT_DRAFT, ({ files }) => ({
+				files: typeof next === "function" ? next([...files]) : next,
+			})),
+		scope: NEW_AGENT_DRAFT,
+		onError: (message) => {
+			setCause(undefined);
+			setError(message);
+		},
+		onReadyToSubmit: () => void submit(),
+		keep: (payload, file) => ({
+			...payload,
+			mediaType: file.type,
+			bytes: file.size,
+		}),
+	});
+	useAreaFileDrops((files) => {
+		if (draft.sending || state.attempt || cloud) return;
+		input.current?.focus();
+		attachments.take(files);
+	});
+	// Keep the meter’s warning even on a backend without account previews.
+	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
+	const cannotStart = !state.attempt && (Boolean(problem) || blocked || state.environments?.loading);
+	const submit = async () => {
+		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
+		if (
+			cannotStart ||
+			current.sending ||
+			folderOpen ||
+			(!shown.body.trim() && !shown.files.length) ||
+			(!state.attempt && attachments.deferSubmit())
+		)
+			return;
+		const attempt = state.attempt ?? {
+			...state.choices,
+			// What the menu doesn't offer here isn't sent either.
+			...(state.isRepo ? {} : { checkouts: undefined }),
+			requestId: crypto.randomUUID(),
+			body: current.body,
+			files: current.files,
+		};
+		state.setAttempt(attempt);
+		checked.current = attempt.requestId;
+		await sendAttempt(
+			attempt,
+			Boolean(state.attempt && blocked),
+		);
+	};
+	const sendAttempt = async (
+		attempt: NonNullable<typeof state.attempt>,
+		checkOnly: boolean,
+	) => {
+		changeDraft({ sending: true });
+		setChecking(checkOnly);
+		setError(undefined);
+		setCause(undefined);
+		setInstalled(undefined);
+		try {
+			const result = await launch(
+				checkOnly ? { ...attempt, checkOnly: true } : attempt,
+			);
+			state.setStarted(result);
+			markOnboardingDismissed();
+			changeDraft({ body: "", files: [], sending: false });
+			state.setAttempt(null);
+			state.close();
+			if (onSent) onSent(result);
+			else
+				useWorkConversationStore
+					.getState()
+					.select(`${result.profile}\n${result.agentId}`);
+		} catch (cause) {
+			if (cause instanceof NewAgentNotStarted) {
+				state.setAttempt(null);
+				if (cause.draft)
+					changeDraft({ body: cause.draft.body, files: cause.draft.files });
+			}
+			const unwrapped =
+				cause instanceof NewAgentNotStarted ? cause.cause : cause;
+			setCause(unwrapped);
+			setFailedFor(attempt);
+			setError(launchErrorText(unwrapped, hostName));
+			changeDraft({ sending: false });
+		} finally {
+			setChecking(false);
+		}
+	};
+	useEffect(() => {
+		const attempt = state.attempt;
+		if (!attempt || draft.sending || checked.current === attempt.requestId)
+			return;
+		checked.current = attempt.requestId;
+		void sendAttempt(attempt, true);
+	}, [state.attempt?.requestId]);
+	const moveToLead = async () => {
+		const lead = state.lead;
+		if (!lead || draft.sending || state.attempt) return;
+		const profile = lead.direct?.source.profile ?? lead.agent?.profile;
+		if (!profile) return;
+		changeDraft({ sending: true });
+		try {
+			const opened =
+				lead.direct ??
+				(lead.agent &&
+					(await directConversations().openWith(profile, lead.agent.id)));
+			if (!opened || "refused" in opened)
+				throw new Error(t("work.conversation.reading"));
+			const workspace = directConversations().workspaceOf(profile);
+			if (!workspace) throw new Error(t("work.conversation.reading"));
+			const place = draftPlace(
+				conversationKey(workspace.organization, opened.conversation),
+			);
+			const drafts = useComposerDrafts.getState();
+			if (draftAt(drafts, place).sending) throw new Error(t("common.loading"));
+			drafts.change(place, (target) => appendNewAgentDraft(target, draft));
+			changeDraft({ body: "", files: [], sending: false });
+			state.close();
+			useWorkConversationStore.getState().select(lead.key);
+		} catch (cause) {
+			setCause(undefined);
+			setError(cause instanceof Error ? cause.message : String(cause));
+			changeDraft({ sending: false });
+		}
+	};
+	return (
+		<>
+			{!shown.body.trim() && shown.files.length === 0 && !state.attempt && <WorkNewGreeting />}
+			<ChatComposerShell
+				onSubmit={() => void submit()}
+				notices={
+					<>
+						{cloud && (
+							<p className="mb-2 px-1 text-meta text-muted-foreground">
+								{problem ?? cloud.review()}
+							</p>
+						)}
+						{!cloud && state.conversations.rows.length === 0 && (
+							<div className="mb-2 flex flex-wrap gap-3 px-1 text-meta text-muted-foreground">
+								{(state.project || state.choices.folderPath) && (
+									<button
+										type="button"
+										disabled={draft.sending || Boolean(state.attempt)}
+										onClick={() =>
+											changeDraft({
+												body: [draft.body, t("work.new.explain")]
+													.filter(Boolean)
+													.join("\n\n"),
+											})
+										}
+									>
+										{t("work.new.explain")}
+									</button>
+								)}
+								<button
+									type="button"
+									disabled={draft.sending || Boolean(state.attempt)}
+									onClick={() => setFolderOpen(true)}
+								>
+									{t("work.new.chooseFolder")}
+								</button>
+								<button
+									type="button"
+									disabled={draft.sending || Boolean(state.attempt)}
+									onClick={() => setServerOpen(true)}
+								>
+									{t("work.new.useServer")}
+								</button>
+								<button
+									type="button"
+									onClick={() =>
+										useWindowSidebarStore.getState().showTab("recovery")
+									}
+								>
+									{t("work.new.history")}
+								</button>
+							</div>
+						)}
+						{state.folderWaits && (
+							<p role="status" className="m-0 mb-2 px-1 text-meta text-muted-foreground">
+								<WholeWords text={t("work.new.folderWaits")} />
+							</p>
+						)}
+						<WorkNewRecovery
+							state={state}
+							cause={cause}
+							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}
+							onInstalled={() => {
+								setCause(undefined);
+								setError(undefined);
+								setInstalled(state.choices);
+								input.current?.focus();
+							}}
+						/>
+						{state.lead && (
+							<p className="mb-2 px-1 text-meta text-muted-foreground">
+								{t("work.new.hasLead", { project: state.project?.name ?? "" })}{" "}
+								<button
+									type="button"
+									className="font-medium text-foreground"
+									disabled={draft.sending || Boolean(state.attempt)}
+									onClick={() => void moveToLead()}
+								>
+									{t("work.new.writeToLead", { name: leadName })}
+								</button>
+							</p>
+						)}
+					</>
+				}
+				to={
+					<div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-xs">
+						{to ?? (
+							<>
+								<span className="text-muted-foreground">
+									{t("work.new.to")}
+								</span>
+								<span className="font-medium">{t("work.new.agent")}</span>
+							</>
+						)}
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<button
+									type="button"
+									disabled={draft.sending || Boolean(state.attempt)}
+									className="flex items-center gap-1 rounded-md px-1 py-1 hover:bg-glass-tint-hover"
+								>
+									<Folder aria-hidden="true" className="size-3.5" />
+									{state.choices.folderPath ??
+										state.project?.name ??
+										t("work.new.noProject")}
+									<ChevronDown aria-hidden="true" className="size-3" />
+								</button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="start" className="w-80">
+								<DropdownMenuItem
+									onSelect={() =>
+										state.change({ projectId: null, folderPath: undefined })
+									}
+								>
+									{t("work.new.noProject")}
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+								{state.projects.map((project) => (
+									<DropdownMenuItem
+										key={project.id}
+										onSelect={() =>
+											state.change({
+												projectId: project.id,
+												folderPath: undefined,
+												hostId: project.sshHostId ?? null,
+											})
+										}
+									>
+										<span className="flex min-w-0 flex-col">
+											<span>{project.name}</span>
+											<span className="truncate text-meta text-muted-foreground">
+												{project.path} ·{" "}
+												{state.hosts.find(
+													(host) => host.id === project.sshHostId,
+												)?.name ?? t("common.backend.thisComputer")}
+											</span>
+										</span>
+									</DropdownMenuItem>
+								))}
+								<DropdownMenuSeparator />
+								<DropdownMenuItem onSelect={() => setFolderOpen(true)}>
+									{t("work.new.chooseFolder")}
+								</DropdownMenuItem>
+							</DropdownMenuContent>
+						</DropdownMenu>
+						{editingName ? (
+							<Input
+								autoFocus
+								className="h-6 w-96 max-w-full text-xs"
+								maxLength={MAX_AGENT_DISPLAY_NAME_LENGTH}
+								aria-label={t("work.new.name")}
+								value={state.choices.name ?? name}
+								onChange={(event) => state.change({ name: event.target.value })}
+								onBlur={() => setEditingName(false)}
+								onKeyDown={(event) => {
+									if (event.key === "Enter" || event.key === "Escape") {
+										event.preventDefault();
+										event.stopPropagation();
+										setEditingName(false);
+										input.current?.focus();
+									}
+								}}
+							/>
+						) : (
+							<button
+								type="button"
+								className="text-meta text-muted-foreground"
+								disabled={draft.sending || Boolean(state.attempt)}
+								onClick={() => setEditingName(true)}
+							>
+								{state.choices.name?.trim()
+									? t("work.new.named", { name: state.choices.name })
+									: t(shown.body.trim() ? "work.new.namedAfterTask" : "work.new.name")}
+							</button>
+						)}
+					</div>
+				}
+				header={
+					<ChatComposerAttachments
+						attachments={shown.files}
+						onRemove={
+							draft.sending || state.attempt ? undefined : attachments.remove
+						}
+					/>
+				}
+				input={{
+					ref: input,
+					autoFocus,
+					value: shown.body,
+					readOnly: draft.sending || Boolean(state.attempt),
+					placeholder: t("work.new.placeholder"),
+					onValueChange: (body) => changeDraft({ body }),
+					...(!cloud && !draft.sending && !state.attempt
+						? attachments.inputProps
+						: {}),
+					onKeyDown: (event) => {
+						if (event.key === "Escape") {
+							event.preventDefault();
+							onCancel?.();
+						}
+					},
+				}}
+				controls={
+					<>
+						{!cloud && (
+							<IconButton
+								title={t("team.composer.attach")}
+								disabled={draft.sending || Boolean(state.attempt)}
+								onClick={() => fileInput.current?.click()}
+							>
+								<Paperclip aria-hidden="true" />
+							</IconButton>
+						)}
+						<input
+							hidden
+							multiple
+							type="file"
+							ref={fileInput}
+							onChange={(event) => {
+								if (draft.sending || state.attempt) return;
+								attachments.take([...(event.currentTarget.files ?? [])]);
+								event.currentTarget.value = "";
+							}}
+						/>
+						<WorkNewRunLine
+							state={state}
+							checking={checking}
+							disabled={draft.sending || Boolean(state.attempt)}
+							error={
+								state.limited
+									? t("work.new.limit")
+									: state.offline
+										? t("work.new.offline", {
+												host:
+													state.hosts.find(
+														(host) => host.id === state.choices.hostId,
+													)?.name ?? "",
+											})
+										: failureDetails || installOffered
+											? undefined
+											: error
+							}
+							onFolder={() => setFolderOpen(true)}
+						/>
+					</>
+				}
+				below={
+					installed?.provider === state.choices.provider && installed.hostId === state.choices.hostId && (
+						<p role="status" className="m-0 mt-2 px-1 text-meta text-muted-foreground">
+							<WholeWords text={t("work.new.installerFinished", { provider: PROVIDERS[installed.provider].label })} />
+						</p>
+					)
+				}
+				action={
+					<ChatComposerSendButton
+						label={
+							checking
+								? t("common.checking")
+								: state.attempt
+									? t("common.retry")
+									: undefined
+						}
+						disabled={
+							cannotStart ||
+							draft.sending ||
+							(!shown.body.trim() && !shown.files.length)
+						}
+					/>
+				}
+			/>
+			{serverOpen && <AddSshHostDialog onClose={() => setServerOpen(false)} />}
+			{folderOpen && state.choices.hostId && (
+				<AddRemoteProjectDialog
+					hostId={state.choices.hostId}
+					onClose={() => setFolderOpen(false)}
+					onChoosePath={(folderPath, folderIsRepo) =>
+						state.change({ projectId: null, folderPath, folderIsRepo })
+					}
+				/>
+			)}
+			{folderOpen && !state.choices.hostId && (
+				<QuickDispatchFolderDialog
+					ensureProjectForPath={inspectLocalProject}
+					onReturnFocus={() => input.current?.focus()}
+					onClose={() => setFolderOpen(false)}
+					onSelected={(project) => {
+						state.change({
+							projectId: null,
+							folderPath: project.path,
+							folderIsRepo: project.isRepo,
+						});
+						setFolderOpen(false);
+					}}
+				/>
+			)}
+		</>
+	);
+}

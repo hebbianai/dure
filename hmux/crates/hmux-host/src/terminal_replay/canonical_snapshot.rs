@@ -1,3 +1,4 @@
+use super::cold_history::ColdHistoryProjectionSource;
 use super::terminal_core::TerminalCore;
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
@@ -57,29 +58,44 @@ impl TerminalReplay {
         &self,
         profile: ScreenSnapshotProfile,
     ) -> Result<ScreenSnapshot, TerminalReplayError> {
+        let cold_history = if self.terminal.alternate_screen() {
+            None
+        } else {
+            match self.recovered_history_boundary.as_ref() {
+                Some(boundary) => Some(boundary.projection_cold.clone()),
+                None => self
+                    .history_transfer
+                    .is_enabled()
+                    .then(|| self.history_transfer.store().capture_projection_source())
+                    .transpose()?,
+            }
+        };
         capture(
             self.terminal.as_ref(),
             &self.fence,
             self.output_seq,
             self.limits.max_snapshot_bytes,
             profile,
+            cold_history.as_ref(),
             self.projections(),
             self.recovered_presentation.as_ref(),
         )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture(
     terminal: &dyn TerminalCore,
     fence: &SessionFence,
     sequence_through: u64,
     max_snapshot_bytes: usize,
     profile: ScreenSnapshotProfile,
+    cold_history: Option<&ColdHistoryProjectionSource>,
     projections: TerminalProjections<'_>,
     recovered_presentation: Option<&RecoveredPresentation>,
 ) -> Result<ScreenSnapshot, TerminalReplayError> {
     let (rows, columns) = terminal.size();
-    let repaint = terminal.repaint(profile, max_snapshot_bytes)?;
+    let repaint = terminal.repaint(profile, max_snapshot_bytes, cold_history)?;
     Ok(ScreenSnapshot {
         fence: fence.clone(),
         sequence_through,

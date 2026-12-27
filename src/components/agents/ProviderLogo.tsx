@@ -1,22 +1,24 @@
 import { useId } from "react";
-import type { Provider } from "@/types";
-import { PROVIDERS } from "@/types";
 import { agentLogoUrl } from "@/lib/agents/agentLogos";
 import { providerGlyphShape } from "@/lib/agents/providerGlyphs";
 import { cn } from "@/lib/utils";
+import type { Provider } from "@/types";
+import { PROVIDERS } from "@/types";
+import "@/lib/agents/providerGlyphs.css";
 
-/** Normalize app-icon tiles to grayscale with subtly rounded corners. */
+/** Preserve the bundled mark's colours and its own contrasting tile. */
 function AgentLogo({ logo, className }: { logo: string; className?: string }) {
 	const src = agentLogoUrl(logo);
 	if (!src) return null;
 	return (
 		<img
+			data-provider={logo}
 			src={src}
 			alt=""
 			aria-hidden
 			draggable={false}
 			className={cn(
-				"size-3.5 shrink-0 rounded-[3px] object-contain grayscale",
+				"provider-glyph size-3.5 shrink-0 rounded-[3px] object-contain",
 				className,
 			)}
 		/>
@@ -36,8 +38,8 @@ function KimiLogo({ className }: { className?: string }) {
 	);
 }
 
-/** Provider glyph for tabs and menus. Keep inline SVGs and image logos in the
- *  same grayscale palette. Muted by default; callers can inherit a title tone. */
+/** Provider identity owns its colour, independent of the surrounding title
+ * or activity. Desktop and phone share the same palette. */
 export function ProviderGlyph({
 	provider,
 	className,
@@ -49,12 +51,13 @@ export function ProviderGlyph({
 	if (shape) {
 		return (
 			<svg
+				data-provider={provider}
 				viewBox={shape.viewBox}
 				fill="currentColor"
 				fillRule="evenodd"
 				className={cn(
 					provider === "codex" ? "size-[13px]" : "size-3",
-					"shrink-0 text-muted-foreground",
+					"provider-glyph shrink-0",
 					className,
 				)}
 				aria-hidden
@@ -70,9 +73,7 @@ export function ProviderGlyph({
 		return <AgentLogo logo={logo} className={cn("size-3.5", className)} />;
 	// Providers without a logo use the built-in crescent glyph.
 	return (
-		<KimiLogo
-			className={cn("size-3 shrink-0 text-muted-foreground", className)}
-		/>
+		<KimiLogo className={cn("provider-glyph size-3 shrink-0", className)} />
 	);
 }
 
@@ -102,8 +103,8 @@ export function ProviderBadge({
  *  the repository rail, the launcher, the add menus). lucide's outline
  *  square-terminal at 12–14px carried a ~1.2px stroke and read a size smaller
  *  than the solid Claude and Codex marks beside it (owner report 2026-09-10).
- *  This is that same icon filled, so its mass matches theirs; the ink stays
- *  muted like the other glyphs. Menus that list it among lucide outline icons
+ *  This is that same icon filled, so its mass matches theirs; the generic terminal
+ *  keeps muted ink. Menus that list it among lucide outline icons
  *  keep lucide's `SquareTerminal`. */
 export function TerminalGlyph({ className }: { className?: string }) {
 	// One mask per instance — several glyphs sit on one screen.

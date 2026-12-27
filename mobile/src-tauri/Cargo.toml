@@ -1,6 +1,6 @@
 [package]
 name = "dure-mobile"
-version = "0.1.13"
+version = "0.2.2"
 description = "Dure mobile attach client"
 authors = ["kattpish"]
 edition = "2021"
@@ -24,6 +24,9 @@ base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+# The time an answer typed on an alert may take (`hub_personal.rs`), on the
+# runtime Tauri brings: no new crate is built.
+tokio = { version = "1", features = ["time"] }
 # The system file picker, for one purpose: reading an SSH private key the
 # person already has. A file this app never wrote is a file it must not go
 # looking for, so the picker is the OS's own — it hands back one path the
@@ -50,18 +53,12 @@ tauri-plugin-notification = "2"
 # 허브 경로. 폰이 앱의 TLS 리스너에 직접 붙는 길이고, SSH 경로와 공존한다
 # (`src-tauri/src/hub/mod.rs`).
 #
-# 와이어 포맷은 노트북과 **같은 크레이트**를 링크한다. 두 벌로 두면 필드 순서
-# 하나가 갈려도 책상에서 폰을 들고서야 드러난다 — `offline_pairing.rs` 머리말이
-# 적어 둔 2026-07-29 사고가 정확히 그것이었다.
+# The wire format and the client that reaches a hub are the crates the desktop
+# app and the backend link: two copies would drift apart unseen until a phone is
+# in somebody's hand. TLS and the certificate check come with the client, so the
+# app links `rustls` only for its tests.
+dure-hub-client = { path = "../../crates/dure-hub-client" }
 dure-hub-protocol = { path = "../../crates/dure-hub-protocol" }
-# `ring` 백엔드는 이미 트리에 있다(russh 경유)라 새로 들어오는 암호 구현이
-# 없다. 데스크탑 허브가 같은 이유로 같은 백엔드를 고른다 — 두 쪽이 다른 백엔드를
-# 쓰면 핸드셰이크 실패가 기기에서만 드러난다.
-rustls = { version = "0.23", default-features = false, features = [
-  "ring",
-  "std",
-  "tls12",
-] }
 # The phone's push key signs its alert grants (#660, `push_key.rs`): ECDSA
 # P-256, the same `ring` rustls already links, so no second crypto
 # implementation comes in.
@@ -123,13 +120,12 @@ zeroize = "1"
 # `cfg(mobile)` is a Tauri cfg that Cargo cannot use in a target table, hence
 # the explicit OS list; the two are the same set.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-tauri-plugin-barcode-scanner = "2"
-# Face ID / fingerprint before an approval. Same shape as the scanner: the
-# crate is `#![cfg(mobile)]`, so on macOS there is no `init()` to register.
+# Face ID / fingerprint before an approval.
 tauri-plugin-biometric = "2"
 
-# The phone's credentials on Android: sealed files under a Keystore key,
-# reached through JNI (`credential_store/android.rs`). The versions tao
+# Reached through JNI on Android: the phone's credentials, sealed files under a
+# Keystore key (`credential_store/android.rs`), and the app that opens a file
+# which came with a message (`received_file_android.rs`). The versions tao
 # already brings, so no new crate is built.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
@@ -142,19 +138,25 @@ ndk-context = "0.1"
 libc = "0.2"
 
 # UIKit clipboard reads are explicit user actions on the main thread.
+# UIDocumentInteractionController: a file that came with a message, in Quick
+# Look (`received_file_ios.rs`).
 # UserNotifications: responses to remote alerts and the notice an answer
 # from one posts when it fails (`push_ios.rs`); completion handlers are blocks.
 # NSFileManager and NSURL: the App Group container the notification service
 # extension shares (`shared_config.rs`). NSURL and NSValue (NSNumber): the push
 # key folder is excluded from backup (`push_key.rs`).
 [target.'cfg(target_os = "ios")'.dependencies]
+# The pairing scanner, which reads codes with AVFoundation. iPhone only: on
+# Android the plugin reads them through Google's ML Kit, which reports to
+# Google, so Android has its own scanner (`QrScannerPlugin.kt`, #2869).
+tauri-plugin-barcode-scanner = "2"
 # Keychain items for the phone's credentials (credential_store.rs).
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSString", "NSError", "NSBundle", "NSDictionary", "NSFileManager", "NSJSONSerialization", "NSURL", "NSValue"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIPasteboard", "UIImage", "UIApplication"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIPasteboard", "UIImage", "UIApplication", "UIDocumentInteractionController", "UIResponder", "UIViewController"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
@@ -162,10 +164,9 @@ tempfile = "3"
 # Pictures with valid headers for the prompt tests (`prompt_image::test_pictures`).
 dure-hub-protocol = { path = "../../crates/dure-hub-protocol", features = ["test-pictures"] }
 tokio = { version = "1", features = ["net", "rt", "time"] }
-# `tests/hub_handshake.rs` 가 진짜 TLS 허브를 세운다. 검증자를 단위로만 시험하면
-# "rustls 가 그 검증자를 실제로 부르는가" 와 "설정이 실제로 서는가" 가 시험되지
-# 않는다 — 그 둘은 기기에서만 드러나는 부류다. 데스크탑 허브와 같은 버전·같은
-# 백엔드라, 픽스처가 만드는 인증서가 진짜와 같은 모양이다.
+# `tests/hub_handshake.rs` and unit test servers spin up real TLS hubs using
+# the same `ring` backend as the desktop hub.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # `tests/pairing_exchange.rs` owns a one-handshake SSH endpoint so host-key
 # observation never reads or depends on the developer's sshd.

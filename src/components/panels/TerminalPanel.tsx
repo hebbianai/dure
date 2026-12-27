@@ -349,7 +349,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
   }
 
   return (
-    <PaneRehostBoundary paneId={props.api.id}>
+    <PaneRehostBoundary pane={props.api}>
       <TerminalView
         sessionId={sessionId}
         kind="pty"
@@ -382,6 +382,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
         }
         runtimeWorkingDirectory={cwd}
         paneApi={props.api}
+        alertsWhileReleased
         onRemoteManagedStarted={(marker) =>
           void handleRemoteManagedStarted(marker)
         }

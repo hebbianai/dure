@@ -1,6 +1,7 @@
 //! The kept file over the server details, which it was made for.
 
 use super::*;
+use crate::backend_log;
 use crate::phone_hub::kept_boxes::KeptBoxes;
 use dure_phone_hub::box_access::BoxAccess;
 use serde_json::{Value, json};
@@ -152,6 +153,17 @@ fn a_host_that_begins_with_the_hub_off_deletes_the_file() {
     assert!(!home.file().exists());
 }
 
+/// What failed for this file since the log was last looked at.
+fn steps_in_the_log() -> Vec<String> {
+    let recorded = backend_log::take_recorded();
+    let routes = recorded
+        .iter()
+        .filter(|event| event.field("file") == Some(&"server_routes".into()));
+    routes
+        .filter_map(|event| event.field("step")?.as_str().map(str::to_string))
+        .collect()
+}
+
 /// Off says when the file could not be deleted. Memory is clear all the same,
 /// and the next time it is said tries again.
 #[test]
@@ -163,7 +175,9 @@ fn off_fails_while_the_file_stays() {
     fs::remove_file(home.file()).unwrap();
     fs::create_dir(home.file()).unwrap();
 
+    let _ = backend_log::take_recorded();
     assert!(boxes.follow(Switch::Off).is_err());
+    assert_eq!(steps_in_the_log(), ["remove"]);
     assert!(boxes.value().is_empty());
 
     fs::remove_dir(home.file()).unwrap();
@@ -259,7 +273,9 @@ fn another_hubs_file_is_not_changed_through_a_link() {
     );
     drop(boxes);
     let next = KeptBoxes::new(&mine.directory(), unheard());
+    let _ = backend_log::take_recorded();
     assert!(next.follow(Switch::On).is_err());
+    assert_eq!(steps_in_the_log(), ["read"]);
     assert!(next.value().is_empty());
     let _ = next.leave_home();
     assert!(
@@ -370,12 +386,17 @@ fn closing_does_what_no_writer_did() {
 /// Run `run` while neither the file nor its folder can be written, so the file
 /// can't be deleted and not even emptied.
 fn held<T>(home: &Home, run: impl FnOnce() -> T) -> T {
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
     let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
     mode(&home.file(), 0o400).unwrap();
     mode(&home.directory(), 0o500).unwrap();
-    let done = run();
-    mode(&home.directory(), 0o700).unwrap();
-    done
+    let _restore = Restore(home.directory());
+    run()
 }
 
 /// A file that had to go and could not be deleted is never read, also once a
@@ -392,8 +413,10 @@ fn a_file_that_had_to_go_is_never_read_again() {
         assert!(boxes.value().is_empty(), "it was read");
         assert!(boxes.follow(Switch::On).is_err());
         assert!(boxes.value().is_empty(), "it was read the next time");
+        // Check while the directory is still held read-only, before restoring
+        // write permissions lets a waking writer thread delete the stale file.
+        assert!(home.text().contains("gate.example"), "it stayed until now");
     });
-    assert!(home.text().contains("gate.example"), "it stayed until now");
     boxes.follow(Switch::On).unwrap();
     assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
@@ -416,10 +439,14 @@ fn a_file_that_cannot_be_deleted_is_emptied() {
     };
     mode(0o500);
     let off = boxes.follow(Switch::Off);
+    // Hold the writer's disk lock across restoring directory permissions so a
+    // waking writer thread cannot delete the emptied file before we inspect it.
+    let disk = boxes.record.disk.lock().unwrap();
     mode(0o700);
     assert!(off.is_err(), "it says what stayed");
     assert_eq!(home.text(), "");
     assert!(home.on().value().is_empty());
+    drop(disk);
 }
 
 /// A server a later version reaches in a way this one can't read leaves the

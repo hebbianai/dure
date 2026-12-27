@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BarChart3, Bot, CalendarDays, Clock, Database, GitPullRequestArrow, Recycle, Sparkles } from "lucide-react";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Titled } from "@/components/ui/tooltip";
-import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ProviderUsageCard, type ProvStats } from "@/components/usage/ProviderUsageCard";
@@ -20,20 +19,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { StatusDot } from "@/components/ui/status-dot";
-import {
-  ClaudeUsageDetail,
-  CodexUsageDetail,
-} from "@/components/usage/ProviderUsageDetail";
+import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import {
   claudeCollectorInstall,
   usageStats,
   type UsageStatsReport,
 } from "@/lib/ipc";
-import { isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
+import { isCheckedProvider, usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import { normalizeTokenUsage, summarizeUsage } from "@/lib/usage/usageAccounting";
 import { fmtTokens } from "@/lib/usage/usageMeter";
 import {
@@ -46,24 +43,20 @@ import {
   providerSummaryCounts,
   providersInScope,
   SCANNABLE_PROVIDERS,
-  type ScannableProvider,
   toggleScanning,
   type UsageScope,
 } from "@/lib/usage/usageScope";
 import { cn } from "@/lib/utils";
 import { useStatsPageState } from "@/components/settings/useStatsPageState";
 
-const PROVIDER_LABEL: Record<ScannableProvider, string> = {
-  claude: "Claude",
-  codex: "Codex",
-};
-
 const fmtDur = (ms: number) => {
   const totalMin = Math.floor(ms / 60000);
   const d = Math.floor(totalMin / 1440);
   const h = Math.floor((totalMin % 1440) / 60);
   const m = totalMin % 60;
-  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return compactDuration(
+    d > 0 ? [[d, "day"], [h, "hour"]] : h > 0 ? [[h, "hour"], [m, "minute"]] : [[m, "minute"]],
+  );
 };
 
 const fmtKDate = (ms: number) => {
@@ -275,13 +268,11 @@ export function StatsPage() {
   const cellOpacity = (total: number) => (total <= 0 ? 0.08 : 0.2 + (total / maxDay) * 0.8);
 
   const compTotal = Math.max(1, processedTokens);
-  const scopeLabel = scope === "overview" ? t("settings.stats.usage.overviewLabel") : PROVIDER_LABEL[scope];
+  const scopeLabel = scope === "overview" ? t("settings.stats.usage.overviewLabel") : usageProviderName(scope);
   const offProviders = SCANNABLE_PROVIDERS.filter((p) => !isScanning(savedScan, p));
 
   return (
-    <>
-      <PageTitle title={t("settings.stats.title")} desc={t("settings.stats.description")} />
-      <div className="flex w-full flex-col">
+    <div className="flex w-full flex-col">
         {/* 상단 누적 통계 */}
         <SettingsSection first>
           <div className="flex flex-col gap-3">
@@ -311,7 +302,7 @@ export function StatsPage() {
               {/* 아이콘은 SelectValue가 고른 항목의 children을 그대로 그리면서
                   같이 나온다 — 여기서 또 그리면 두 번 찍힌다. */}
               {/* The only values the trigger can actually show are the overview
-                  label and PROVIDER_LABEL's "Claude"/"Codex". The longest is pt
+                  label and the names "Claude" and "Codex". The longest is pt
                   "Visão geral" at 119px including the icon, and the width was
                   120px — not clipped, but with 1px of slack any translation that
                   grows would overflow. Widened for headroom, not to fix clipping. */}
@@ -330,7 +321,7 @@ export function StatsPage() {
                 {SCANNABLE_PROVIDERS.map((p) => (
                   <SelectOption key={p} value={p}>
                     <ProviderGlyph provider={p} />
-                    {PROVIDER_LABEL[p]}
+                    {usageProviderName(p)}
                   </SelectOption>
                 ))}
               </SelectField>
@@ -378,24 +369,20 @@ export function StatsPage() {
                 /* 공급자 하나를 고르면 배지 팝오버와 같은 상세를 그대로 보여준다.
                    한도·계정 귀속은 로그 스캔에 없는 값이라 여기서만 볼 수 있다. */
                 u5 ? (
-                  scope === "claude" ? (
-                    <ClaudeUsageDetail
-                      u5={u5}
-                      u24={u24}
-                      nowSec={Date.now() / 1000}
-                      collector={collector}
-                      installing={installing}
-                      onInstall={() => {
+                  <ProviderUsageDetail
+                    provider={scope}
+                    reports={{ u5, u24, collector, nowSec: Date.now() / 1000 }}
+                    install={{
+                      installing,
+                      onInstall: () => {
                         setInstalling(true);
                         claudeCollectorInstall()
                           .then(setCollector)
                           .catch(() => {})
                           .finally(() => setInstalling(false));
-                      }}
-                    />
-                  ) : (
-                    <CodexUsageDetail u5={u5} u24={u24} nowSec={Date.now() / 1000} />
-                  )
+                      },
+                    }}
+                  />
                 ) : (
                   <span className="text-xs text-muted-foreground">{t("settings.stats.usage.loading")}</span>
                 )
@@ -411,7 +398,7 @@ export function StatsPage() {
                     {SCANNABLE_PROVIDERS.map((p) => (
                       <ScanToggle
                         key={p}
-                        label={PROVIDER_LABEL[p]}
+                        label={usageProviderName(p)}
                         on={isScanning(savedScan, p)}
                         onClick={() => setUi({ usageScanProviders: toggleScanning(savedScan, p) })}
                       />
@@ -509,7 +496,7 @@ export function StatsPage() {
               {shown.map((p) => (
                 <ProviderUsageCard
                   key={p}
-                  label={PROVIDER_LABEL[p]}
+                  label={usageProviderName(p)}
                   provider={p}
                   s={data?.[p] ?? EMPTY_STATS}
                   scanning={isScanning(savedScan, p)}
@@ -520,7 +507,6 @@ export function StatsPage() {
           </div>
         </SettingsSection>
       </div>
-    </>
   );
 }
 

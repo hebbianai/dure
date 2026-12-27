@@ -55,10 +55,9 @@ impl ProviderConversationObserver for ManagedSessionConversationReporter {
                 // A Host that predates identity-only reports keeps filing
                 // exits as it always has.
                 Err(ClientError::MissingCapability { .. }) => {}
-                Err(error) => eprintln!(
-                    "dure-control-plane: managed session conversation report failed: {}",
-                    error.code()
-                ),
+                Err(_) => {
+                    crate::backend_log::record(crate::backend_log::event::conversation_not_filed())
+                }
             }
         });
     }

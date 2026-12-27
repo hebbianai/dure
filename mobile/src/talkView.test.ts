@@ -1,0 +1,1121 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bytesToBase64 } from "@/lib/platform/base64";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { createImageCache } from "./chatImages";
+import { t } from "./i18n";
+import { turnClock } from "./computerClock";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
+import type { Draft } from "./personalKept";
+import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
+
+const AT = new Date(2026, 11, 20, 14, 5).getTime();
+const AGENT = "prn-agent";
+
+const row: TeamRecentConversation = {
+	conversation: "cnv-1",
+	kind: "dm",
+	with: [{ principal: AGENT, kind: "agent", agentId: "agent-login", name: "login-fix" }],
+	newest: { seq: 2, atMs: AT, author: AGENT, text: "A or B?", files: 0 },
+	unread: 1,
+	asking: 0,
+	lastReadSeq: 1,
+};
+
+const message = (seq: number, body: string, more: object = {}) => ({
+	id: `m-${seq}`,
+	conversation: "cnv-1",
+	seq,
+	author: AGENT,
+	body,
+	createdAtMs: AT + seq * 1_000,
+	...more,
+});
+const mine = (seq: number, body: string, more: object = {}) => message(seq, body, { author: "prn-me", ...more });
+const page = (messages: object[], more = false): PersonalOutcome => ({
+	result: { answer: { answer: "messages", with: { messages, more } } },
+});
+const DONE: PersonalOutcome = { result: { reply: { reply: "done" } } };
+
+const settle = async () => {
+	for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
+};
+
+describe("talkView", () => {
+	const query = vi.fn<(query: PersonalQuery) => Promise<PersonalOutcome>>();
+	const command = vi.fn<(command: PersonalCommand) => Promise<PersonalOutcome>>();
+	const keep = vi.fn();
+	const showFile = vi.fn<(file: ReceivedFile) => Promise<void>>();
+	let host: HTMLElement;
+	let view: TalkController | undefined;
+	let names = 0;
+	/** What is kept of the field between two openings. */
+	let left: Draft | undefined;
+
+	const open = (options: Partial<TalkViewOptions> = {}) => {
+		view = createTalkView({
+			row,
+			computer: "Laptop",
+			query,
+			command,
+			keep,
+			draft: {
+				read: () => left,
+				write: (draft) => {
+					left = draft.text.trim() === "" ? undefined : draft;
+				},
+			},
+			copyText: async () => true,
+			showFile,
+			now: () => AT + 60_000,
+			answerId: () => {
+				names += 1;
+				return `answer-${names}`;
+			},
+			...options,
+		});
+		view.mount(host);
+		view.setVisible(true);
+	};
+	const input = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+	const note = () => host.querySelector<HTMLElement>(".chat__note")!;
+	const words = () => [...host.querySelectorAll(".chat__messages .chat__bubble")].map((each) => each.textContent);
+	const sent = (what: PersonalCommand["do"]) =>
+		command.mock.calls.map(([each]) => each).filter((each) => each.do === what);
+	const write = async (text: string) => {
+		input().value = text;
+		input().dispatchEvent(new Event("input"));
+		host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+		await settle();
+	};
+
+	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
+			messages: [mine(1, "My question")], more: false, ...(receipts ? { receipts } : {}),
+		} } } });
+		open();
+		await settle();
+		expect(words()).toContain("My question");
+		expect(host.textContent).toContain(t("talk.receipt.sent"));
+	});
+
+	beforeEach(() => {
+		names = 0;
+		left = undefined;
+		keep.mockReset();
+		showFile.mockReset().mockResolvedValue(undefined);
+		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
+		command.mockReset().mockResolvedValue(DONE);
+		host = document.body.appendChild(document.createElement("div"));
+	});	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
+		query.mockResolvedValue({
+			result: {
+				answer: {
+					answer: "messages",
+					with: {
+						messages: [
+							mine(1, "First line"),
+							mine(2, "Second line"),
+							mine(3, "One more", {
+								notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+							}),
+						],
+						more: false,
+						receipts: [
+							{ seq: 1, status: "answered" },
+							{ seq: 2, status: "answered" },
+							{ seq: 3, status: "sent" },
+						],
+					},
+				},
+			},
+		});
+		open();
+		await settle();
+		const captions = [...host.querySelectorAll(".chat__meta-text > span")].map(
+			(each) => each.textContent,
+		);
+		expect(
+			captions.filter((text) =>
+				text?.startsWith(`${t("talk.receipt.answered")} · `),
+			),
+		).toHaveLength(1);
+		expect(
+			captions.some((text) => text?.startsWith(`${t("talk.receipt.sent")} · `)),
+		).toBe(true);
+		expect(
+			captions.some(
+				(text) =>
+					text?.includes("current step ends") &&
+					!text.includes(t("talk.receipt.sent")),
+			),
+		).toBe(true);
+	});
+	afterEach(() => {
+		view?.dispose();
+		host.remove();
+		vi.useRealTimers();
+	});
+
+	describe("the way to a waiting message's terminal", () => {
+		const held = (seq: number, limit = "delivery.waiting", agent = AGENT) =>
+			mine(seq, `Message ${seq}`, { notDelivered: [{ agent, limit }] });
+		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta button");
+		const waiting = () => t("talk.delivery.other", { agent: "login-fix" });
+
+		it.each(["listing", "read"])("keeps the waiting row and later rows when the %s fails and recovers", async (change) => {
+			let reachable = true;
+			query.mockResolvedValue(page([held(1), message(2, "Keep this selection"), mine(3, "And this row")]));
+			open({ terminal: () => reachable ? vi.fn() : undefined });
+			await settle();
+			const rows = () => [...host.querySelectorAll(".chat__row")];
+			const before = rows();
+			expect(before).toHaveLength(3);
+			expect(button()).not.toBeNull();
+			for (const available of [false, true]) {
+				if (change === "listing") {
+					reachable = available;
+					view?.listed();
+				} else {
+					if (!available) query.mockRejectedValueOnce(new Error("offline"));
+					view?.told();
+					await settle();
+				}
+				expect(!!button()).toBe(available);
+				const after = rows();
+				for (const [index, row] of before.entries()) expect(after[index]).toBe(row);
+			}
+		});
+
+		it("offers only the newest wait for this agent, even beside other holds with the same words", async () => {
+			query.mockResolvedValue(page([
+				held(1), held(2), held(3, "agent.step"), held(4, "agent.approval"), held(5, "agent.question"),
+				held(6, "delivery.unconfirmed"), held(7, "agent.future"), held(8, "delivery.waiting", "another"),
+			]));
+			const openTerminal = vi.fn();
+			open({ terminal: () => openTerminal });
+			await settle();
+			const rows = [...host.querySelectorAll(".chat__row")];
+			expect(rows[0].textContent).toContain(waiting());
+			expect(rows[1].textContent).toContain(waiting());
+			expect(host.querySelectorAll(".chat__meta button")).toHaveLength(1);
+			expect(rows[1].querySelector("button")).toBe(button());
+			expect(button()?.textContent).toBe(t("chat.openTerminal"));
+			button()?.click();
+			expect(openTerminal).toHaveBeenCalledOnce();
+		});
+
+		it("moves the button to the remaining wait and clears it with the sentence when taken", async () => {
+			vi.useFakeTimers();
+			const openTerminal = vi.fn();
+			query.mockResolvedValue(page([held(1), held(2)]));
+			open({ terminal: () => openTerminal });
+			await settle();
+			expect(button()?.closest(".chat__row")?.textContent).toContain("Message 2");
+			const previous = button()!;
+			query.mockResolvedValue(page([held(1), mine(2, "Message 2")]));
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(button()?.closest(".chat__row")?.textContent).toContain("Message 1");
+			previous.click();
+			expect(openTerminal).not.toHaveBeenCalled();
+			query.mockResolvedValue(page([mine(1, "Message 1"), mine(2, "Message 2")]));
+			view?.told();
+			await settle();
+			expect(host.textContent).not.toContain(waiting());
+			expect(button()).toBeNull();
+		});
+
+		it("keeps only the words while the conversation cannot be reached", async () => {
+			query.mockResolvedValue(page([held(1)]));
+			open({ terminal: () => vi.fn() });
+			await settle();
+			expect(button()).not.toBeNull();
+			query.mockRejectedValueOnce(new Error("offline"));
+			view?.told();
+			await settle();
+			expect(host.textContent).toContain(waiting());
+			expect(button()).toBeNull();
+			view?.told();
+			await settle();
+			expect(button()).not.toBeNull();
+		});
+
+		it("never offers a terminal for a removed agent even with a session still listed", async () => {
+			query.mockResolvedValue(page([held(1)]));
+			open({ row: { ...row, with: [{ ...row.with[0], here: false }] }, terminal: () => vi.fn() });
+			await settle();
+			expect(host.textContent).toContain(waiting());
+			expect(button()).toBeNull();
+		});
+	});
+
+	it.each([
+		["agent.step", "talk.delivery.step"],
+		["delivery.waiting", "talk.delivery.other"],
+		["delivery.unconfirmed", "talk.delivery.unconfirmed"],
+	] as const)("clears %s between watch notices and stops rereading", async (limit, key) => {
+		vi.useFakeTimers();
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit }],
+		})]));
+		open();
+		await settle();
+		const wait = t(key, { agent: "login-fix" });
+		expect(host.textContent).toContain(wait);
+		query.mockResolvedValue(page([mine(1, "While you work")]));
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(host.textContent).not.toContain(wait);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(query).toHaveBeenCalledTimes(2);
+	});
+
+	it("rereads the loaded page whose wait moved outside the latest page", async () => {
+		vi.useFakeTimers();
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		}), message(2, "Still working")], true));
+		open();
+		await settle();
+		query.mockResolvedValueOnce(page([message(2, "Still working"), message(3, "More work")], true));
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("reads this when its current step ends");
+		query.mockResolvedValueOnce(page([mine(1, "While you work"), message(2, "Still working")], true));
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { after: 0 } }));
+		expect(host.textContent).not.toContain("reads this when its current step ends");
+		expect(words()).toEqual(["While you work", "Still working", "More work"]);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(query).toHaveBeenCalledTimes(3);
+	});
+
+	it("shows a message's picture in place, and any other file as the chip that opens it", async () => {
+		const shot = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+		const plan = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 3]);
+		const attached = (id: string, name: string, mediaType: string, bytes: Uint8Array) => ({
+			id,
+			name,
+			mediaType,
+			bytes: bytes.length,
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+		});
+		const kept = new Map([
+			["att-1", { file: attached("att-1", "shot.png", "image/png", shot), bytes: shot }],
+			["att-2", { file: attached("att-2", "plan.pdf", "application/pdf", plan), bytes: plan }],
+		]);
+		const attachments = [...kept.values()].map(({ file }) => file);
+		query.mockImplementation(async (asked) => {
+			if (asked.read !== "file") return page([message(2, "Here.", { attachments })]);
+			const { file, bytes } = kept.get(asked.attachment)!;
+			return { result: { file, data: bytesToBase64(bytes), more: false } };
+		});
+		const asked = () => query.mock.calls.flatMap(([each]) => (each.read === "file" ? [each.attachment] : []));
+		const pictures = createImageCache();
+		const picture = () => host.querySelector<HTMLImageElement>(".chat__image-picture");
+		open({ pictures });
+		await vi.waitFor(() => expect(picture()?.src).toBe(`data:image/png;base64,${bytesToBase64(shot)}`));
+		// The picture came by itself. The other file waits for a tap.
+		expect(asked()).toEqual(["att-1"]);
+		// The agent's words say what its files are.
+		const bubble = host.querySelector(".chat__messages .chat__bubble")!;
+		expect([...bubble.children].map((each) => each.className)).toEqual(["chat__p", "chat__images", "chat__files"]);
+		const chip = host.querySelector<HTMLButtonElement>(".chat__file--opens")!;
+		expect(chip.textContent).toBe("plan.pdfPDF · 5B");
+		chip.click();
+		await vi.waitFor(() => expect(showFile).toHaveBeenCalledTimes(1));
+		expect(showFile).toHaveBeenCalledWith({
+			name: "plan.pdf",
+			mediaType: "application/pdf",
+			dataB64: bytesToBase64(plan),
+		});
+
+		// Opened again, the conversation draws what was seen without asking.
+		view?.dispose();
+		host.replaceChildren();
+		open({ pictures });
+		await settle();
+		expect(picture()?.alt).toBe("shot.png");
+		expect(asked()).toEqual(["att-1", "att-2"]);
+	});
+
+	it("takes no file on a server's conversation", async () => {
+		open();
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(1);
+		view?.dispose();
+		host.replaceChildren();
+		open({ files: false });
+		await settle();
+		expect(host.querySelectorAll(".chat__attach")).toHaveLength(0);
+	});
+
+	it("gives each file a row of its own, however short its name is", async () => {
+		const styles = document.head.appendChild(document.createElement("style"));
+		styles.textContent = ["chatView.css", "talkView.css"]
+			.map((name) => readFileSync(join(import.meta.dirname, name), "utf8"))
+			.join("\n");
+		const attachments = ["a.md", "b.md"].map((name) => ({ id: name, name, mediaType: "text/plain", bytes: 2, sha256: "00" }));
+		query.mockResolvedValue(page([message(2, "Here.", { attachments })]));
+		open();
+		await settle();
+		const files = host.querySelector(".chat__messages .chat__files")!;
+		expect(files.children).toHaveLength(2);
+		const { display, flexDirection, alignItems } = getComputedStyle(files);
+		expect({ display, flexDirection, alignItems }).toEqual({ display: "flex", flexDirection: "column", alignItems: "flex-start" });
+		styles.remove();
+	});
+
+	it("shows the messages, where the new ones begin, and marks them read", async () => {
+		open();
+		await settle();
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+		const lines = [...host.querySelectorAll(".chat__messages > *")].map((each) => each.textContent);
+		expect(lines[0]).toBe(t("talk.day.today"));
+		expect(lines[2]).toBe(t("talk.new"));
+		expect(sent("mark_read")).toEqual([{ do: "mark_read", conversation: "cnv-1", seq: 2 }]);
+		expect(keep).toHaveBeenCalledWith({ readAtMs: AT + 60_000, answer: expect.objectContaining({ answer: "messages" }) });
+
+		view?.told();
+		await settle();
+		// Read once: nothing new was said.
+		expect(sent("mark_read")).toHaveLength(1);
+	});
+
+	it("says its agent works under the last message, and not of a computer that can't be reached", async () => {
+		open();
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		expect(status().hidden).toBe(false);
+		expect(status().textContent).toBe(t("chat.status.working"));
+		view?.agentWorks(false);
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		// What it read stays; nothing is said of now.
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+		expect(status().hidden).toBe(true);
+	});
+
+	it.each([
+		[-60_000, "Working"], [59_999, "Working"], [60_000, "Working · 1 min"],
+		[599_000, "Working · 9 min"], [3_600_000, "Working · 1 hr"], [3_900_000, "Working · 1 hr 5 min"],
+	] as const)("uses Work's whole minutes at %i ms", async (elapsed, expected) => {
+		open();
+		await settle();
+		view?.agentWorks({ workingSinceMs: AT + 60_000 - elapsed, turnClock: turnClock(AT + 60_000, () => AT) });
+		expect(host.querySelector(".chat__status")?.textContent).toBe(expected);
+	});
+
+	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+		try {
+			open();
+			await settle();
+			const status = () => host.querySelector(".chat__status")?.textContent;
+			view?.agentWorks({ workingSinceMs: AT - 64 * 60_000, turnClock: turnClock(AT + 60_000, () => AT) });
+			expect(status()).toBe("작업 중 · 1시간 5분");
+			view?.agentWorks({ progressUnconfirmed: true, programReport: "테스트" });
+			expect(status()).toBe("진행 상태 미확인 · “테스트”");
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it("quotes one bounded line, keeps counting without a read and stops at the end", async () => {
+		vi.useFakeTimers({ now: AT });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		const programReport = `  Run\r\n"a"\u202e\0\u200b\u2028${"🌱".repeat(500)}`;
+		const clock = turnClock(AT);
+		view?.agentWorks({ workingSinceMs: AT - 600_000, turnClock: clock, programReport });
+		expect(status().textContent).toBe(`Working · 10 min · “Run "a" ${"🌱".repeat(271)}…”`);
+		view?.agentWorks({ workingSinceMs: AT - 600_000, turnClock: clock, progressUnconfirmed: true });
+		expect(status().textContent).toBe("Progress unconfirmed · 10 min");
+		vi.advanceTimersByTime(60_000);
+		expect(status().textContent).toBe("Progress unconfirmed · 11 min");
+		expect(query).toHaveBeenCalledTimes(1);
+		view?.agentWorks(false);
+		vi.advanceTimersByTime(60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
+	});
+
+	it.each([-10, 10])("keeps the working line on the computer clock despite a %i minute phone offset", async offset => {
+		vi.useFakeTimers({ now: AT + offset * 60_000 });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		const turn = { workingSinceMs: AT };
+		view?.agentWorks({ ...turn, turnClock: turnClock(AT) });
+		const words = status().querySelector(".working-turn");
+		expect(status().textContent).toBe("Working");
+		vi.advanceTimersByTime(60_000);
+		expect(status().textContent).toBe("Working · 1 min");
+		const clock = turnClock(AT + 60_000);
+		view?.agentWorks({ ...turn, turnClock: clock });
+		expect(status().querySelector(".working-turn")).toBe(words);
+		clock.pause();
+		vi.advanceTimersByTime(5 * 60_000);
+		expect(status().textContent).toBe("Working · 1 min");
+		clock.answer(AT + 6 * 60_000);
+		expect(status().textContent).toBe("Working · 6 min");
+		clock.answer(undefined);
+		expect(status().textContent).toBe("Working");
+		clock.answer(AT + 6 * 60_000);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		vi.advanceTimersByTime(60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
+	});
+
+	it("never counts a turn without the computer clock or after the conversation read fails", async () => {
+		vi.useFakeTimers({ now: AT + 10 * 60_000 });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		view?.agentWorks({ workingSinceMs: AT });
+		expect(status().textContent).toBe("Working");
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		vi.advanceTimersByTime(5 * 60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
+	});
+
+	it("keeps the loader and status for an unchanged turn and only replaces the report when it changes", async () => {
+		open();
+		await settle();
+		const turn = { workingSinceMs: AT, programReport: "⚠️ Retrying ⚠︎" };
+		view?.agentWorks(turn);
+		const status = host.querySelector<HTMLElement>(".chat__status")!;
+		const loader = status.firstElementChild;
+		const label = status.querySelector(".working-turn");
+		const report = status.querySelector(".talk__report");
+		expect(loader).toBeTruthy();
+		view?.agentWorks({ ...turn });
+		expect(status.firstElementChild).toBe(loader);
+		expect(status.querySelector(".talk__report")).toBe(report);
+		expect(status.textContent).toBe("Working · “⚠️ Retrying ⚠︎”");
+		view?.agentWorks({ ...turn, programReport: "Testing" });
+		expect(status.firstElementChild).toBe(loader);
+		expect(status.querySelector(".working-turn")).toBe(label);
+		expect(status.textContent).toBe("Working · “Testing”");
+		view?.agentWorks({ ...turn, progressUnconfirmed: true });
+		expect(status.contains(loader)).toBe(false);
+		expect(status.textContent).toBe("Progress unconfirmed · “⚠️ Retrying ⚠︎”");
+		expect(status.querySelector(".talk__report")).toBe(report);
+		view?.agentWorks(turn);
+		expect(status.querySelector(".talk__report")).toBe(report);
+		expect(status.querySelector(".dure-loader")).toBeTruthy();
+		expect(status.textContent).toBe("Working · “⚠️ Retrying ⚠︎”");
+	});
+
+	it("reads and marks nothing while it isn't shown", async () => {
+		open();
+		view?.setVisible(false);
+		await settle();
+		const asked = query.mock.calls.length;
+		view?.told();
+		await settle();
+		expect(query).toHaveBeenCalledTimes(asked);
+		expect(sent("mark_read")).toEqual([]);
+	});
+
+	it("shows the computer's hold and a plain fallback for a newer reason", async () => {
+		query.mockResolvedValue(
+			page([
+				mine(1, "First", {
+					notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+				}),
+				mine(2, "Second", {
+					notDelivered: [{ agent: AGENT, limit: "agent.approval" }],
+				}),
+				mine(3, "Third", {
+					notDelivered: [{ agent: AGENT, limit: "agent.question" }],
+				}),
+				mine(4, "Fourth", {
+					notDelivered: [{ agent: AGENT, limit: "agent.newer" }],
+				}),
+			]),
+		);
+		open();
+		await settle();
+		for (const reason of ["step", "approval", "question", "other"]) {
+			expect(host.textContent).toContain(
+				t(`talk.delivery.${reason}`, { agent: "login-fix" }),
+			);
+		}
+		expect(host.textContent).not.toContain("agent.newer");
+		const caption = host.querySelector(".chat__row:last-child .chat__meta-text")!;
+		expect(caption.children).toHaveLength(2);
+		expect(caption.children[0].textContent).toBe(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(caption.children[1].textContent).toMatch(/AM|PM/);
+		query.mockResolvedValue(page([mine(1, "First")]));
+		view?.told();
+		await settle();
+		expect(host.textContent).not.toContain(
+			t("talk.delivery.step", { agent: "login-fix" }),
+		);
+	});
+
+	it("sends an answer with what was read, and empties the field", async () => {
+		open();
+		await settle();
+		await write("  B, please. ");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "B, please.", clientId: "answer-1", readThrough: 2 },
+		]);
+		expect(input().value).toBe("");
+		expect(note().hidden).toBe(true);
+	});
+
+	it("shows a server agent's question, leave too, by its words, and sends the person's words with no choice of theirs (#2825)", async () => {
+		const ask = {
+			response: { kind: "select", minSelections: 1, maxSelections: 1,
+				options: [{ id: "publish", label: "Publish" }, { id: "wait", label: "Not now" }] },
+			permission: true,
+			state: "open",
+		};
+		query.mockResolvedValue(page([message(2, "May I publish the docs?", { ask })]));
+		open({ computer: "Build server" });
+		await settle();
+		expect(words().join("\n")).toContain("May I publish the docs?");
+		// Words the person writes go as words: they take no choice for them.
+		await write("Yes, publish.");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Yes, publish.", clientId: "answer-1", readThrough: 2 },
+		]);
+	});
+
+	it("gives an answer back that could not be sent, and queues nothing", async () => {
+		open();
+		await settle();
+		command.mockRejectedValue(new Error("no route"));
+		await write("B, please.");
+		expect(input().value).toBe("B, please.");
+		expect(note().textContent).toBe(t("talk.refused.unreachable", { computer: "Laptop" }));
+		expect(sent("post")).toHaveLength(1);
+
+		// With the messages said to be old, the computer is named once.
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		expect(note().textContent).toBe(t("talk.refused.unsent"));
+		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
+	});
+
+	it("leaves an unconfirmed message for the person to send again by hand", async () => {
+		query.mockResolvedValue(page([mine(1, "Please check the build", {
+			notDelivered: [{ agent: AGENT, limit: "delivery.unconfirmed" }],
+		})]));
+		open();
+		await settle();
+		expect(host.textContent).toContain(t("talk.delivery.unconfirmed", { agent: "login-fix" }));
+		expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(sent("post")).toEqual([]);
+		view?.told();
+		await settle();
+		expect(sent("post")).toEqual([]);
+		await write("Please check the build");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Please check the build", clientId: "answer-1" },
+		]);
+	});
+
+	it("sends an unconfirmed answer again under its own name, and other words under another once it isn't there", async () => {
+		open();
+		await settle();
+		command.mockResolvedValue({ failed: "unavailable" });
+		await write("B, please.");
+		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+		await write("B, please.");
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("A, then.");
+		// Not known whether the first one arrived: nothing goes out.
+		expect(sent("post")).toHaveLength(2);
+		expect(input().value).toBe("A, then.");
+		await write("A, then.");
+		const [first, again, other] = sent("post").map((each) => "clientId" in each && each.clientId);
+		expect(again).toBe(first);
+		expect(other).not.toBe(first);
+	});
+
+	it("takes an unconfirmed answer out of the field once the computer shows it has it", async () => {
+		open();
+		await settle();
+		command.mockResolvedValue({ failed: "unavailable" });
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		await write("B, please.");
+		expect(input().value).toBe("");
+		expect(note().hidden).toBe(true);
+		expect(words()).toEqual(["A or B?", "B, please."]);
+	});
+
+	it("sends only what was added to an answer that had arrived, so the agent gets it once", async () => {
+		open();
+		await settle();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("B, please.");
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		await write("B, please.\nAnd a test.");
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "And a test."]);
+	});
+
+	it("sends what was in the field at the press, and not what is typed while it checks", async () => {
+		open();
+		await settle();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("B, please.");
+		let read: (outcome: PersonalOutcome) => void = () => {};
+		query.mockImplementationOnce(() => new Promise((resolve) => (read = resolve)));
+		await write("A, then.");
+		expect(host.querySelector(".chat__outgoing .chat__bubble")?.textContent).toBe("A, then.");
+		expect(left).toMatchObject({ text: "A, then.", answer: { clientId: "answer-1" } });
+		input().value = "And al";
+		read(page([message(2, "A or B?")]));
+		await settle();
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "A, then."]);
+		expect(input().value).toBe("And al");
+	});
+
+	it("keeps what is typed as it is typed", async () => {
+		open();
+		await settle();
+		input().value = "B, pl";
+		input().dispatchEvent(new Event("input"));
+		expect(left).toEqual({ text: "B, pl" });
+	});
+
+	it("doesn't send a changed answer by itself when the first one had arrived", async () => {
+		open();
+		await settle();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("B, please.");
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		await write("B, but only on main.");
+		expect(sent("post")).toHaveLength(1);
+		expect(input().value).toBe("B, but only on main.");
+		expect(note().textContent).toBe(t("talk.refused.arrived"));
+		// Having seen it, the person decides.
+		await write("B, but only on main.");
+		expect(sent("post")).toHaveLength(2);
+	});
+
+	it("shows an answer the computer took until a read brings it", async () => {
+		open();
+		await settle();
+		query.mockRejectedValue(new Error("no route"));
+		await write("B, please.");
+		const waiting = () => [...host.querySelectorAll(".chat__outgoing .chat__bubble")].map((each) => each.textContent);
+		expect(waiting()).toEqual(["B, please."]);
+		expect(input().value).toBe("");
+		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
+		view?.told();
+		await settle();
+		expect(waiting()).toEqual([]);
+		expect(words()).toEqual(["A or B?", "B, please."]);
+	});
+
+	it("keeps an answer the person left while it was being sent, with its name", async () => {
+		open();
+		await settle();
+		let answer: (outcome: PersonalOutcome) => void = () => {};
+		command.mockImplementation((each) =>
+			each.do === "post" ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(DONE),
+		);
+		await write("B, please.");
+		input().value = "And a test.";
+		view?.dispose();
+		answer({ failed: "unavailable" });
+		await settle();
+
+		host.replaceChildren();
+		command.mockResolvedValue(DONE);
+		open();
+		await settle();
+		expect(input().value).toBe("B, please.\nAnd a test.");
+		expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+		await write("B, please.");
+		expect(sent("post").map((each) => "clientId" in each && each.clientId)).toEqual(["answer-1", "answer-1"]);
+		expect(left).toBeUndefined();
+	});
+
+	it("keeps only what was typed since, when the answer left on its way was taken", async () => {
+		open();
+		await settle();
+		let answer: (outcome: PersonalOutcome) => void = () => {};
+		command.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+		query.mockResolvedValue(page([]));
+		await write("B, please.");
+		input().value = "And a test.";
+		view?.dispose();
+		answer(DONE);
+		await settle();
+		expect(left).toEqual({ text: "And a test." });
+	});
+
+	it("draws what the agent asks between the messages and the box, again only where it changed (#3113)", async () => {
+		let card: HTMLElement | undefined;
+		const asks = vi.fn(() => card?.cloneNode(true) as HTMLElement | undefined);
+		const ask = (text: string) => {
+			const item = document.createElement("li");
+			item.dataset.request = text;
+			item.append(Object.assign(document.createElement("button"), { textContent: text }));
+			return item;
+		};
+		open({ asks });
+		await settle();
+		const slot = () => host.querySelector<HTMLElement>(".talk__asks")!;
+		expect(slot().hidden).toBe(true);
+		expect(slot().nextElementSibling?.classList.contains("chat__note")).toBe(true);
+
+		card = ask("Allow once");
+		view?.asked();
+		expect(slot().hidden).toBe(false);
+		const shown = slot().querySelector("button");
+		expect(shown?.textContent).toBe("Allow once");
+		view?.asked();
+		// The same card: the button under the finger stays the one drawn.
+		expect(slot().querySelector("button")).toBe(shown);
+
+		card = undefined;
+		view?.asked();
+		expect(slot().hidden).toBe(true);
+		expect(slot().children).toHaveLength(0);
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+	});
+
+	describe("with files", () => {
+		const attach = async (...names: string[]) => {
+			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
+			const files = names.map((name) => new File([`what ${name} says`], name));
+			Object.defineProperty(picker, "files", { configurable: true, value: files });
+			picker.dispatchEvent(new Event("change"));
+			await vi.waitFor(() => expect(attached()).toEqual(expect.arrayContaining(names)));
+		};
+		const attached = () => [...host.querySelectorAll(".chat__picture-name")].map((each) => each.textContent);
+		const press = () => host.querySelector<HTMLButtonElement>(".chat__send")!;
+		const posts = () => sent("post").map((each) => ("attachments" in each ? each.attachments : undefined));
+		/** The computer takes each file, and names it by what it was sent as. */
+		const takes = async (asked: PersonalCommand): Promise<PersonalOutcome> => {
+			if (asked.do === "upload_begin") return { result: { upload: asked.name } };
+			if (asked.do === "upload_part") return { result: { received: asked.offset + atob(asked.data).length } };
+			if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: `att-${asked.upload}` } } };
+			return DONE;
+		};
+
+		beforeEach(() => {
+			command.mockImplementation(takes);
+		});
+
+		it("sends them before the answer that carries them, and says how far it is", async () => {
+			open();
+			await settle();
+			expect(press().disabled).toBe(true);
+			await attach("plan.pdf", "notes.md");
+			// Files need no words with them.
+			expect(press().disabled).toBe(false);
+			let go: () => void = () => {};
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_begin" && asked.name === "notes.md") await new Promise<void>((resolve) => (go = resolve));
+				return takes(asked);
+			});
+			press().click();
+			const outgoing = () => host.querySelector(".chat__outgoing")!;
+			await vi.waitFor(() => expect(outgoing().textContent).toContain(t("talk.sending", { percent: 50 })));
+			expect([...outgoing().querySelectorAll(".chat__file-name")].map((each) => each.textContent)).toEqual([
+				"plan.pdf",
+				"notes.md",
+			]);
+			expect(attached()).toEqual([]);
+			expect(sent("post")).toEqual([]);
+			go();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf", "att-notes.md"]]));
+			expect(sent("post")[0]).toMatchObject({ body: "", clientId: "answer-1" });
+			await vi.waitFor(() => expect(left).toBeUndefined());
+		});
+
+		it("gives words and files back when one could not go, and sends nothing without it", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockResolvedValue({ failed: "invalid_request" });
+			await write("Here is the plan.");
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.update", { computer: "Laptop" })));
+			expect(input().value).toBe("Here is the plan.");
+			expect(attached()).toEqual(["plan.pdf"]);
+			expect(sent("post")).toEqual([]);
+
+			command.mockImplementation(takes);
+			press().click();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"]]));
+			expect(attached()).toEqual([]);
+		});
+
+		it("stops when the person takes it back, and the field holds it all again", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "upload_part" ? new Promise(() => {}) : takes(asked)));
+			await write("Here is the plan.");
+			const cancel = () => host.querySelector<HTMLButtonElement>(".chat__outgoing .chat__meta-link");
+			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
+			expect(cancel()?.textContent).toBe(t("chat.queue.cancel"));
+			cancel()!.click();
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			expect(input().value).toBe("Here is the plan.");
+			expect(note().hidden).toBe(true);
+			expect(host.querySelector(".chat__outgoing")?.textContent).toBe("");
+			expect(sent("post")).toEqual([]);
+		});
+
+		it("sends an unconfirmed answer's files no second time, and takes them out once it arrived", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			const lost = (asked: PersonalCommand) => (asked.do === "post" ? Promise.resolve({ failed: "unavailable" } as const) : takes(asked));
+			command.mockImplementation(lost);
+			await write("Here.");
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" })));
+			expect(attached()).toEqual(["plan.pdf"]);
+			press().click();
+			await vi.waitFor(() => expect(posts()).toHaveLength(2));
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			const names = sent("post").map((each) => "clientId" in each && each.clientId);
+			expect(names).toEqual(["answer-1", "answer-1"]);
+			expect(posts()[1]).toEqual(["att-plan.pdf"]);
+			expect(sent("upload_begin")).toHaveLength(1);
+
+			await attach("more.md");
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-1" })]));
+			view?.told();
+			await vi.waitFor(() => expect(attached()).toEqual(["more.md"]));
+			expect(input().value).toBe("");
+			expect(note().hidden).toBe(true);
+		});
+
+		it("sends them no second time where only the answer didn't get through", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "post" ? Promise.reject(new Error("no route")) : takes(asked)));
+			await write("Here.");
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			expect(note().textContent).toBe(t("talk.refused.unreachable", { computer: "Laptop" }));
+			// Nor once it was made shorter. One the computer let go of goes again.
+			const refused = (refusal: object) => async (asked: PersonalCommand) =>
+				asked.do === "post" ? { result: { refused: refusal } } : takes(asked);
+			for (const [refusal, why] of [
+				[{ refused: "invalid_body", why: "too_long" }, "talk.refused.tooLong"],
+				[{ refused: "unknown_attachment" }, "talk.refused.other"],
+			] as const) {
+				command.mockImplementation(refused(refusal));
+				press().click();
+				await vi.waitFor(() => expect(note().textContent).toBe(t(why, { computer: "Laptop" })));
+				expect(attached()).toEqual(["plan.pdf"]);
+			}
+			expect(sent("upload_begin")).toHaveLength(1);
+			command.mockImplementation(takes);
+			press().click();
+			await vi.waitFor(() => expect(left).toBeUndefined());
+			expect(posts()).toHaveLength(4);
+			expect(sent("upload_begin")).toHaveLength(2);
+		});
+
+		it("says that they are gone once the app has ended, until they are attached again", async () => {
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: ["c-1"] };
+			open();
+			await settle();
+			expect(input().value).toBe("Here.");
+			expect(note().textContent).toBe(t("talk.filesLost"));
+			view?.dispose();
+			expect(left?.filesLost).toEqual(["c-1"]);
+			host.replaceChildren();
+			open();
+			await attach("plan.pdf");
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+			expect(left?.filesLost).toBeUndefined();
+		});
+
+		it("says so no longer of files that had arrived, and still of the others", async () => {
+			const answer = { text: "Here.", clientId: "answer-0", files: ["c-1"] };
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-0" })]));
+			left = { text: "Here.\nAnd these.", answer, filesLost: ["c-1", "c-2"] };
+			open();
+			await settle();
+			expect(input().value).toBe("And these.");
+			expect(note().textContent).toBe(t("talk.filesLost"));
+			expect(left).toEqual({ text: "And these.", filesLost: ["c-2"] });
+			view?.dispose();
+			host.replaceChildren();
+
+			left = { text: "Here.\nThanks.", answer, filesLost: ["c-1"] };
+			open();
+			await settle();
+			expect(input().value).toBe("Thanks.");
+			expect(note().hidden).toBe(true);
+		});
+
+		it("doesn't send files attached again when the answer with them had arrived", async () => {
+			left = { text: "Here.", answer: { text: "Here.", clientId: "answer-0", files: ["c-1"] }, filesLost: ["c-1"] };
+			query.mockRejectedValue(new Error("no route"));
+			open();
+			await settle();
+			await attach("plan.pdf");
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-0" })]));
+			press().click();
+			await vi.waitFor(() => expect(note().textContent).toBe(t("talk.refused.arrived")));
+			expect(input().value).toBe("");
+			expect(attached()).toEqual(["plan.pdf"]);
+			expect(sent("upload_begin")).toEqual([]);
+			// They are another message after all.
+			press().click();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"]]));
+		});
+
+		it("sends only the file that was added to an answer that had arrived", async () => {
+			open();
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "post" ? Promise.resolve({ failed: "unavailable" }) : takes(asked)));
+			query.mockRejectedValue(new Error("no route"));
+			await write("Here.");
+			await vi.waitFor(() => expect(attached()).toEqual(["plan.pdf"]));
+			await attach("more.md");
+			command.mockImplementation(takes);
+			query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "Here.", { clientId: "answer-1" })]));
+			press().click();
+			await vi.waitFor(() => expect(posts()).toEqual([["att-plan.pdf"], ["att-more.md"]]));
+			expect(sent("post")[1]).toMatchObject({ body: "", clientId: "answer-2" });
+		});
+
+		it("finds them in the field again when the conversation is opened again", async () => {
+			open({ draft: { read: () => left, write: (draft) => (left = draft) } });
+			await settle();
+			await attach("plan.pdf");
+			command.mockImplementation((asked) => (asked.do === "upload_part" ? new Promise(() => {}) : takes(asked)));
+			await write("Here.");
+			await vi.waitFor(() => expect(sent("upload_part")).toHaveLength(1));
+			view?.dispose();
+			await vi.waitFor(() => expect(sent("upload_cancel")).toHaveLength(1));
+			host.replaceChildren();
+			open();
+			expect(attached()).toEqual(["plan.pdf"]);
+			expect(input().value).toBe("Here.");
+			expect(sent("post")).toEqual([]);
+		});
+
+		it("says why a file was not attached", async () => {
+			open();
+			await settle();
+			const picker = host.querySelector<HTMLInputElement>("input[type=file]")!;
+			Object.defineProperty(picker, "files", { configurable: true, value: [new File([], "empty.txt")] });
+			picker.dispatchEvent(new Event("change"));
+			await vi.waitFor(() => expect(note().textContent).toBe(t("chat.files.problem.empty")));
+			expect(note().hidden).toBe(false);
+		});
+	});
+
+	it("shows what was read last, and how old it is, while the computer can't be reached", async () => {
+		query.mockRejectedValue(new Error("no route"));
+		open({
+			kept: {
+				readAtMs: AT,
+				answer: { answer: "messages", with: { messages: [message(2, "A or B?")], more: false } },
+			},
+		});
+		expect(words()).toEqual(["A or B?"]);
+		await settle();
+		expect(words()).toEqual(["A or B?"]);
+		const hint = host.querySelector<HTMLElement>(".chat__hint")!;
+		expect(hint.textContent).toContain("Laptop");
+		expect(sent("mark_read")).toEqual([]);
+
+		query.mockResolvedValue(page([message(2, "A or B?"), message(3, "I took B.")]));
+		view?.told();
+		await settle();
+		expect(words()).toEqual(["A or B?", "I took B."]);
+		expect(hint.hidden).toBe(true);
+	});
+
+	it("reads older messages before the first one", async () => {
+		query.mockResolvedValue(page([message(2, "A or B?")], true));
+		open();
+		await settle();
+		query.mockResolvedValue(page([mine(1, "Fix it.")]));
+		const older = host.querySelector<HTMLButtonElement>(".agent-chat__older")!;
+		older.click();
+		await settle();
+		expect(query).toHaveBeenLastCalledWith({ read: "timeline", conversation: "cnv-1", range: { before: 2 }, limit: 50 });
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+		expect(older.hidden).toBe(true);
+	});
+
+	it("joins no older page to messages that were read anew meanwhile", async () => {
+		query.mockResolvedValue(page([message(2, "A or B?")], true));
+		open();
+		await settle();
+		let older: (outcome: PersonalOutcome) => void = () => {};
+		query.mockImplementation((each) =>
+			each.read === "timeline" && each.range !== "latest"
+				? new Promise((resolve) => (older = resolve))
+				: Promise.resolve(page([message(90, "Much later.")], true)),
+		);
+		host.querySelector<HTMLButtonElement>(".agent-chat__older")!.click();
+		view?.told();
+		await settle();
+		older(page([mine(1, "Fix it.")]));
+		await settle();
+		expect(words()).toEqual(["Much later."]);
+		expect(host.querySelector<HTMLButtonElement>(".agent-chat__older")!.hidden).toBe(false);
+	});
+
+	it("shows a reply to one message in line, as it marks it read", async () => {
+		query.mockResolvedValue(page([mine(1, "Fix it."), message(2, "Done.", { threadRoot: 1 })]));
+		open();
+		await settle();
+		expect(words()).toEqual(["Fix it.", "Done."]);
+		expect(sent("mark_read")).toHaveLength(1);
+	});
+
+	it("says how old the messages of a removed agent are, too", async () => {
+		query.mockRejectedValue(new Error("no route"));
+		open({
+			row: { ...row, with: [{ ...row.with[0], here: false }] },
+			kept: { readAtMs: AT, answer: { answer: "messages", with: { messages: [message(2, "Bye.")], more: false } } },
+		});
+		await settle();
+		const lines = [...host.querySelectorAll(".chat__closed p")].map((each) => each.textContent);
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toBe(t("talk.gone", { agent: "login-fix" }));
+		expect(lines[1]).toContain("Laptop");
+	});
+
+	it("names the files of a message, and takes no answer for an agent that is gone", async () => {
+		query.mockResolvedValue(
+			page([message(2, "Here.", { attachments: [{ id: "att-1", name: "report.pdf", mediaType: "application/pdf", bytes: 9 }] })]),
+		);
+		open({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
+		await settle();
+		expect(host.querySelector(".chat__file-name")?.textContent).toBe("report.pdf");
+		expect(host.querySelector("textarea")).toBeNull();
+		expect(host.querySelector(".chat__closed")?.textContent).toBe(t("talk.gone", { agent: "login-fix" }));
+	});
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inlineImage, showsInline } from "@/lib/team/attachmentKind";
+import { fileKindLabel, inlineImage, showsInline, textPreviewOf } from "@/lib/team/attachmentKind";
 
 const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
 const PNG = b64([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
@@ -35,5 +35,36 @@ describe("inline images", () => {
 			expect(showsInline({ mediaType }), mediaType).toBe(false);
 			expect(inlineImage({ mediaType }, BMP), mediaType).toBeUndefined();
 		}
+	});
+});
+
+describe("a file's kind on its chip", () => {
+	it("is its extension as people read it, and none without a short one", () => {
+		expect(fileKindLabel("report.pdf")).toBe("PDF");
+		expect(fileKindLabel("notes.v2.md")).toBe("MD");
+		expect(fileKindLabel("Makefile")).toBeUndefined();
+		expect(fileKindLabel(".env")).toBeUndefined();
+		expect(fileKindLabel("archive.backup-old")).toBeUndefined();
+	});
+});
+
+describe("a text file's first lines in its message", () => {
+	const file = (name: string, mediaType = "text/plain", bytes = 120) => ({ name, mediaType, bytes });
+
+	it("shows for what the host read as text, as Markdown, HTML, code or text by its name", () => {
+		expect(textPreviewOf(file("notes.md"))).toBe("markdown");
+		expect(textPreviewOf(file("page.html"))).toBe("html");
+		expect(textPreviewOf(file("REPORT.HTM"))).toBe("html");
+		expect(textPreviewOf(file("main.rs"))).toBe("code");
+		expect(textPreviewOf(file("server.log"))).toBe("text");
+		// SVG the host read as text is never classified as rendered HTML.
+		expect(textPreviewOf(file("diagram.svg"))).not.toBe("html");
+	});
+
+	it("never shows for an empty file, or one the host did not read as text", () => {
+		expect(textPreviewOf(file("empty.md", "text/plain", 0))).toBeUndefined();
+		expect(textPreviewOf(file("notes.md", "application/octet-stream"))).toBeUndefined();
+		expect(textPreviewOf(file("archive.zip", "application/zip"))).toBeUndefined();
+		expect(textPreviewOf(file("photo.png", "image/png"))).toBeUndefined();
 	});
 });

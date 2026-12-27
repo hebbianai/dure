@@ -21,5 +21,7 @@ export function openMobileSimulatorPanel(api: DockviewApi) {
 }
 
 export function openMobileSimulatorPanelOnDesktop(desktopId: string): void {
-	withDesktopDockview(desktopId, openMobileSimulatorPanel);
+	withDesktopDockview(desktopId, openMobileSimulatorPanel, {
+		kind: "open-mobile-simulator",
+	});
 }

@@ -2,10 +2,11 @@
 //!
 //! # 왜 `hmux-pair:` 가 아닌가
 //!
-//! 이름이 비슷하다고 같은 것이 아니다. `hmux-pair:1` 은 SSH 서버의 주소와
-//! 호스트 키를, `hmux-pair:2` 는 그것을 코드로 봉한 것을 담는다 — 둘 다 sshd 가
-//! 저쪽에 있다는 것을 전제한다. 여기에는 sshd 가 없다. 폰은 이 앱이 띄운 TLS
-//! 리스너에 붙고, 신뢰의 출발점은 호스트 키가 아니라 인증서 지문이다.
+//! A similar name is not the same thing. `hmux-pair:1` holds an SSH server's
+//! address and host key, and `hmux-pair:2` the same sealed in a code: both
+//! assume sshd at the other end. Here there is none. The phone reaches the hub
+//! over TLS through the relay, and trust starts from the certificate's
+//! fingerprint, not a host key.
 //!
 //! 게다가 `hmux-client::offline_pairing` 의 주석은 `hmux-pair:3` 을 **그 방식의
 //! 다음 매개변수 집합**을 위해 이미 예약해 두었다. 거기에 다른 전송을 끼워
@@ -32,29 +33,31 @@ pub use dure_hub_protocol::offer::{
     encode, is_fingerprint, is_hub_offer,
 };
 
-/// 켜져 있는 허브와 방금 만든 `grant` 로 제안 하나를 만든다.
-/// `relay` 는 릴레이에 등록되어 있을 때의 `(주소, server_id)`.
+/// The code of this computer's hub, which registered with `relay`
+/// (`(endpoint, server_id)`), for `grant`. A code is drawn only once the hub
+/// has registered: a phone reaches the hub nowhere else.
 ///
-/// 등록되지 않았으면 `None` 이다. 그 경우 QR 은 직결 주소만 나르고, 폰은 같은
-/// 네트워크에서만 붙는다 — 릴레이가 아직 안 붙었는데 주소를 실으면 폰이 밖에서
-/// 붙을 수 있다고 믿고 실패한다.
+/// It names `address` with port 0. A phone uses that host only as the TLS
+/// server name, and the SSH invitation it carries (`direct_pairing_payload`)
+/// names the same address.
 #[must_use]
 pub fn offer_for(
     address: &str,
-    port: u16,
     fingerprint: &str,
     grant: OfferGrant,
     box_label: &str,
-    relay: Option<(&str, &str)>,
+    relay: (&str, &str),
     direct_pairing_payload: &str,
 ) -> HubOffer {
+    let (relay_endpoint, server_id) = relay;
     HubOffer {
-        endpoint: format!("{address}:{port}"),
+        // No phone dials it: the hub listens nowhere but at the relay.
+        endpoint: format!("{address}:0"),
         fingerprint: fingerprint.to_string(),
         grant,
         box_label: box_label.to_string(),
-        relay_endpoint: relay.map(|(endpoint, _)| endpoint.to_string()),
-        server_id: relay.map(|(_, server_id)| server_id.to_string()),
+        relay_endpoint: Some(relay_endpoint.to_string()),
+        server_id: Some(server_id.to_string()),
         direct_pairing_payload: Some(direct_pairing_payload.to_string()),
         host: HostPairing::default(),
     }
@@ -157,18 +160,19 @@ mod tests {
 
         let made = offer_for(
             "192.168.0.7",
-            47823,
             &certificate.fingerprint(),
             OfferGrant::Token(device.token.clone()),
             "내 노트북",
-            Some(("relay.example:8787", "server-1")),
+            ("relay.example:8787", "server-1"),
             direct_pairing(),
         );
 
         let read = decode(&encode(&made)).expect("진짜 지문이 통과해야 한다");
         assert_eq!(read.fingerprint, certificate.fingerprint());
         assert_eq!(read.grant, OfferGrant::Token(device.token));
-        assert_eq!(read.endpoint, "192.168.0.7:47823");
+        assert_eq!(read.endpoint, "192.168.0.7:0");
+        assert_eq!(read.relay_endpoint.as_deref(), Some("relay.example:8787"));
+        assert_eq!(read.server_id.as_deref(), Some("server-1"));
     }
 
     /// 잘못된 QR 을 스캔하는 것은 흔하다. 그때 "형식이 틀렸다" 는 사람을 어디로도

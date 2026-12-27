@@ -57,6 +57,7 @@ export const PROVIDERS = {
     short: "CX",
     skipPermFlag: "--dangerously-bypass-approvals-and-sandbox",
     loginCmd: "codex login",
+    localLoginCmd: "dure accounts login codex",
     remoteLoginCmd: "codex login --device-auth",
     backendSignIn: true,
     accountUrl: "https://chatgpt.com/#settings/Account",
@@ -73,6 +74,9 @@ export const PROVIDERS = {
     // App Server reports the refusing limit's windows before the turn fails,
     // and the Chat runtime keeps that reset for backend recovery.
     limitResetContinuation: true,
+    // Its Chat runtime starts a thread of its own for an agent moved from
+    // another provider's Chat, which the backend hands its work (#2857).
+    takesMovedChat: true,
     modelFlag: "--model",
     headlessFlag: "exec",
     configFile: "~/.codex/config.toml",
@@ -132,7 +136,7 @@ export const PROVIDERS = {
     modelFlag: "--model",
     headlessFlag: "-p",
     configFile: "~/.cursor/cli-config.json",
-    mcpSetup: "cursor-agent mcp login",
+    mcpSetup: "~/.cursor/mcp.json",
     configDirEnv: "CURSOR_CONFIG_DIR",
   },
   copilot: {
@@ -391,6 +395,9 @@ export const PROVIDERS = {
     // Windows agy starts without the lifecycle plugin, so it would never
     // leave "working", and it keeps its default account.
     basic: true,
+    // Its Chat runtime speaks the Agent Client Protocol to `agy acp`
+    // (acp_timeline_bridge), on macOS and Linux like every Chat runtime.
+    structuredChat: true,
     // The login stays in the account's folder on its host.
     credentialFiles: [],
     logo: "antigravity",

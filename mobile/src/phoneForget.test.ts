@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadChatEntry, queueKey, saveQueuedPrompt } from "./chatQueue";
 import { KEPT_PICTURES_FORGET_KEY } from "./keptPictures";
 import { forgetEverything } from "./phoneForget";
+import { seenPictures } from "./talkFiles";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -34,9 +35,11 @@ describe("forgetting this phone", () => {
       queuedAtMs: 1,
     });
     localStorage.setItem("dure.settings", "{}");
+    seenPictures.keep("att-1", "data:image/png;base64,iVBORw0K");
 
     forgetEverything();
 
+    expect(seenPictures.get("att-1")).toBeUndefined();
     expect(database.deleted).toEqual(["dure-chat-pictures"]);
     // Until the delete is confirmed, the next start would finish it first.
     expect(Object.keys(localStorage)).toEqual([KEPT_PICTURES_FORGET_KEY]);

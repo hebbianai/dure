@@ -59,6 +59,7 @@ fn write_enter(state: &ServerState) {
         InputAdmission::BriefResubmit,
         None,
         None,
+        None,
     ) {
         Ok(application) if application.outcome == InputTransactionOutcome::Written => {
             eprintln!("hmux-runtime: wrote the Enter of a brief the program never read");

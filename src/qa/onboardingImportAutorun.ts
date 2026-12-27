@@ -1,20 +1,22 @@
-// qa.ts와의 순환을 피해 구조적 타입 사용 (onboardingImportProbe와 같은 관례)
+import { asParsedQaFlag, type ParsedQaFlag } from "@/lib/qa/qaFlag";
+
 type QaLogger = (...args: unknown[]) => void;
 
 export async function runOnboardingImportAutorun(
-	flag: string,
+	flag: ParsedQaFlag | string,
 	log: QaLogger,
 ): Promise<boolean> {
-	if (flag.includes("onboardingimport")) {
+	const parsed = asParsedQaFlag(flag);
+	if (parsed.tokens.has("onboardingimport")) {
 		const { runOnboardingImportProbe, seedOnboardingSshHostFromQaFlag } =
 			await import("@/qa/onboardingImportProbe");
-		if (await seedOnboardingSshHostFromQaFlag(flag)) {
+		if (await seedOnboardingSshHostFromQaFlag(parsed.raw)) {
 			window.location.reload();
 			return true;
 		}
-		await runOnboardingImportProbe(log, flag);
+		await runOnboardingImportProbe(log, parsed.raw);
 	}
-	if (flag.includes("onboardingcleanup")) {
+	if (parsed.tokens.has("onboardingcleanup")) {
 		const { runOnboardingImportCleanup } = await import(
 			"@/qa/onboardingImportProbe"
 		);

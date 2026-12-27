@@ -12,24 +12,26 @@ import { ActivityDot } from "@/components/agents/StatusBits";
 import { useAgentRowFacts } from "@/components/agents/useAgentRowFacts";
 import {
 	useAgentRevealSpaceNames,
-	useNextUp,
 	useNextUpShortcut,
+	useWorkNextUp,
 } from "@/components/agents/useNextUp";
 import { Kbd } from "@/components/ui/kbd";
 import { Titled } from "@/components/ui/tooltip";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
+import { neverStarted } from "@/lib/agents/needsPerson";
 import {
 	type NextUp,
 	type NextUpEntry,
 	nextUpEntries,
 	nextUpRowPlacement,
 } from "@/lib/agents/nextUp";
-import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { openWaitingAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
 import { cn } from "@/lib/utils";
+import { startingAgent, useFailedStarts } from "@/lib/work/failedStartStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
 const SECTIONS = [
@@ -47,11 +49,11 @@ export function NextUpChip() {
 /** Draws nothing while nothing is waiting; the attention tone is spent only
  * while a human is blocking work, and results stay quiet. */
 function MainWindowNextUp() {
-	const nextUp = useNextUp();
+	const nextUp = useWorkNextUp();
 	useNextUpShortcut();
 	const keys = useShortcutKeys("go-to-next-up");
 	const [open, setOpen] = useState(false);
-	// A row hands focus to its pane; returning it to the chip would undo that.
+	// A row hands focus to its agent; returning it to the chip would undo that.
 	const selected = useRef(false);
 	const needsYou = nextUp.needsYou.length;
 	const results = nextUp.results.length;
@@ -67,7 +69,7 @@ function MainWindowNextUp() {
 	const select = (agentId: string) => {
 		selected.current = true;
 		setOpen(false);
-		revealAgent(agentId);
+		openWaitingAgent(agentId);
 	};
 
 	return (
@@ -202,10 +204,15 @@ function NextUpRow({
 		...nextUpRowPlacement(entry),
 		...(spaceName ? { spaceName } : {}),
 	});
-	if (!facts) return null;
+	const startingName = useFailedStarts((state) =>
+		neverStarted(entry) ? (startingAgent(state, entry.agentId) ?? state.schedules.get(entry.agentId))?.name : undefined,
+	);
+	const shown =
+		facts ?? (startingName === undefined ? undefined : { agentId: entry.agentId, title: startingName, ...nextUpRowPlacement(entry) });
+	if (!shown) return null;
 	return (
 		<li>
-			<AgentRow row={agentRowModel(facts)} onSelect={onSelect} />
+			<AgentRow row={agentRowModel(shown)} onSelect={onSelect} />
 		</li>
 	);
 }

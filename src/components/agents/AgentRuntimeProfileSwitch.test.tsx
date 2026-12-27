@@ -14,12 +14,13 @@ import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
-function sourceActiveError() {
+function sourceActiveError(reasonCode?: string) {
 	return new DureAgentRuntimeSourceActiveError(
 		new DureBackendRequestError(
 			"agent_runtime_source_retained",
 			"source retained",
 			{ kind: "operation", disposition: "terminal" },
+			reasonCode ? { reasonCode } : undefined,
 		),
 	);
 }
@@ -179,6 +180,31 @@ describe("AgentRuntimeProfileSwitch", () => {
 		);
 		expect(rendered.getByRole("dialog")).toBeTruthy();
 		expect(onSwitch).toHaveBeenNthCalledWith(2, "discard", 1);
+	});
+
+	it("says why a session kept on its own login wasn't switched, with nothing to discard (#2662)", async () => {
+		const onSwitch = vi
+			.fn()
+			.mockRejectedValueOnce(
+				sourceActiveError("codex_app_server_credential_unavailable"),
+			);
+		const rendered = render(
+			<AgentRuntimeProfileSwitch sourceRevision={1} onSwitch={onSwitch} />,
+		);
+
+		switchVia(rendered, t("agents.runtime.chatTarget"));
+
+		// The line says the outcome whole; the sentence says why.
+		const why = t("agents.runtime.sourceKeptLogin", {
+			reason: t("agents.runtime.keptLogin.signedOut"),
+		});
+		const line = await rendered.findByRole("alert");
+		expect(line.textContent).toBe(t("agents.runtime.loginKeptRefused"));
+		expect(line.getAttribute("title")).toBe(why);
+		const described = line.getAttribute("aria-describedby");
+		expect(described && document.getElementById(described)?.textContent).toBe(why);
+		expect(rendered.queryByRole("dialog")).toBeNull();
+		expect(onSwitch).toHaveBeenCalledTimes(1);
 	});
 
 	it("names and locks the Terminal replacement independently", async () => {

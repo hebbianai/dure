@@ -437,7 +437,7 @@ impl World {
     ) -> Result<Reply, Refusal> {
         let command = Command::OpenDm {
             with: with.clone(),
-            via: conversation(via),
+            via: Some(conversation(via)),
         };
         self.host
             .run_naming(&self.policy, &caller(person), &command, &conversation(id))
@@ -549,6 +549,8 @@ impl World {
             mentions: mentions.iter().map(|mention| (*mention).clone()).collect(),
             attachments: Vec::new(),
             client_id: ClientId::new(format!("c-{}", self.clients)).expect("valid"),
+            ask: None,
+            answers: None,
             signed: None,
         }
     }

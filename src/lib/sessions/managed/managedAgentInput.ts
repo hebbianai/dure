@@ -401,13 +401,26 @@ async function sendCommandInput<Target extends HmuxAgentTarget>(
 	return { target: current, receipt };
 }
 
+/** Whether a failed command input certainly wrote nothing: its recipient
+ * changed before the write, or the Host refused it. */
+export function agentInputNotWritten(error: unknown): boolean {
+	return (
+		error instanceof PaneCommandError ||
+		(error instanceof ManagedAgentInputError &&
+			error.deliveryState === "not_written")
+	);
+}
+
 /** Provider-neutral one-shot command input for Hmux Agents, local or on an SSH
  * Host. Callers pass semantic text and submit separately; the shared Hmux
- * client owns ordering, the provider-read boundary, and both final receipts. */
+ * client owns ordering, the provider-read boundary, and both final receipts.
+ * Automated input passes `draftGuardWaitMs`, so it never merges into what the
+ * person types. */
 export async function sendHmuxAgentCommandInput(
 	agent: Agent,
 	text: string,
 	submit: boolean,
+	draftGuardWaitMs?: number,
 ): Promise<HmuxCommandInputReceipt> {
 	const observed = agent.runtimeBinding;
 	const resolve = () => {
@@ -428,7 +441,8 @@ export async function sendHmuxAgentCommandInput(
 		}
 		return current;
 	};
-	return (await sendCommandInput(resolve, { text, submit })).receipt;
+	return (await sendCommandInput(resolve, { text, submit, draftGuardWaitMs }))
+		.receipt;
 }
 
 /** Delivers the first managed-agent turn as one Host-admitted compound write.

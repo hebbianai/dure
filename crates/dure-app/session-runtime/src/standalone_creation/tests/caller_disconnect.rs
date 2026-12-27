@@ -1,7 +1,7 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use dure_app::SessionCheckoutOwnerV1;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME and the isolated Hmux process guardian"]
@@ -122,11 +122,15 @@ impl BrokerGate {
             release: fixture.database.with_file_name("broker-release"),
         };
         let quote = |path: &Path| format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"));
-        fs::write(&gate.executable, format!(
-            "#!/bin/sh\nprintf 'entered\\n' >> {}\nwhile [ ! -e {} ]; do /bin/sleep 0.02; done\nexec {} \"$@\"\n",
-            quote(&gate.entered), quote(&gate.release), quote(&fixture.executable),
-        )).unwrap();
-        fs::set_permissions(&gate.executable, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(
+            &gate.executable,
+            format!(
+                "#!/bin/sh\nprintf 'entered\\n' >> {}\nwhile [ ! -e {} ]; do /bin/sleep 0.02; done\nexec {} \"$@\"\n",
+                quote(&gate.entered),
+                quote(&gate.release),
+                quote(&fixture.executable),
+            ),
+        );
         gate
     }
 

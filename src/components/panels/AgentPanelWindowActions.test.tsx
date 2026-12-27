@@ -1,13 +1,7 @@
 // @vitest-environment jsdom
-import {
-	act,
-	cleanup,
-	fireEvent,
-	render,
-	screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent, Project } from "@/types";
@@ -16,11 +10,16 @@ const mocks = vi.hoisted(() => ({
 	openAgentDiffWindow: vi.fn(),
 	openSourceControlWindow: vi.fn(),
 	gitAvailability: vi.fn(),
+	localRepositoryStatus: vi.fn(),
 }));
 
 vi.mock("@/lib/workspace/window/windows", () => mocks);
 vi.mock("@/components/scm/useGitAvailability", () => ({
 	useGitAvailability: mocks.gitAvailability,
+}));
+vi.mock("@/lib/ipc/git", async (actual) => ({
+	...(await actual<typeof import("@/lib/ipc/git")>()),
+	localRepositoryStatus: mocks.localRepositoryStatus,
 }));
 
 const project: Project = {
@@ -32,8 +31,11 @@ const project: Project = {
 };
 
 beforeEach(() => {
-	useStore.setState({ gitStatuses: {}, gitStatusErrors: {} });
 	mocks.gitAvailability.mockReturnValue({ state: { status: "available" } });
+	mocks.localRepositoryStatus.mockResolvedValue({
+		status: "unknown",
+		detail: "not read in this test",
+	});
 });
 
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
@@ -42,10 +44,36 @@ function agent(): Agent {
 	return agentFixture({ displayName: "UI polish" });
 }
 
+/** The pane as its toolbar mounts it: with the project the store holds now,
+ * whose repository answer the store keeps. */
+function PaneOfStoredProject() {
+	const stored = useStore((state) => state.projects[0]);
+	return <AgentPanelWindowActions agent={agent()} project={stored} />;
+}
+
+function storeProject(registered: Project): void {
+	useStore.setState({
+		projects: [registered],
+		observeProjectRepository: async (observed, isRepo) => {
+			useStore.setState(({ projects }) => ({
+				projects: projects.map((it) =>
+					it.id === observed.id ? { ...it, isRepo } : it,
+				),
+			}));
+		},
+	});
+}
+
+const { projects: initialProjects, observeProjectRepository: initialObserve } =
+	useStore.getState();
+
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
-	useDiffBadges.setState({ badges: {} });
+	useStore.setState({
+		projects: initialProjects,
+		observeProjectRepository: initialObserve,
+	});
 });
 
 describe("AgentPanelWindowActions", () => {
@@ -60,28 +88,32 @@ describe("AgentPanelWindowActions", () => {
 		expect(mocks.gitAvailability).toHaveBeenCalledWith(null, false);
 	});
 
-	it("restores Git controls when a registered ordinary folder becomes a repository", () => {
+	it("gains the launchers when the folder it opens on became a repository after it was registered", async () => {
+		mocks.localRepositoryStatus.mockResolvedValue({ status: "repository" });
+		storeProject({ ...project, isRepo: false });
+		render(<PaneOfStoredProject />);
+		expect(mocks.localRepositoryStatus).toHaveBeenCalledWith("/repo");
+		await waitFor(() => expect(screen.getAllByRole("button")).toHaveLength(2));
+		fireEvent.click(screen.getAllByRole("button")[0]);
+		expect(mocks.openAgentDiffWindow).toHaveBeenCalledWith("agent-1", "UI polish");
+	});
+
+	it("loses the launchers when the repository it opens on is now an ordinary folder", async () => {
+		mocks.localRepositoryStatus.mockResolvedValue({ status: "not_repository" });
+		storeProject(project);
+		render(<PaneOfStoredProject />);
+		expect(screen.getAllByRole("button")).toHaveLength(2);
+		await waitFor(() => expect(screen.queryAllByRole("button")).toHaveLength(0));
+	});
+
+	it("reads a server's folder on no computer but that server", () => {
 		render(
 			<AgentPanelWindowActions
 				agent={agent()}
-				project={{ ...project, isRepo: false }}
+				project={{ ...project, kind: "ssh", sshHostId: "remote-1" }}
 			/>,
 		);
-		expect(screen.queryAllByRole("button")).toHaveLength(0);
-		act(() =>
-			useStore.getState().setGitStatus("agent-1", {
-				isRepo: true,
-				branch: "main",
-				ahead: 0,
-				behind: 0,
-				staged: 0,
-				unstaged: 0,
-				untracked: 0,
-			}),
-		);
-		expect(screen.getAllByRole("button")).toHaveLength(2);
-		fireEvent.click(screen.getAllByRole("button")[0]);
-		expect(mocks.openAgentDiffWindow).toHaveBeenCalledWith("agent-1", "UI polish");
+		expect(mocks.localRepositoryStatus).not.toHaveBeenCalled();
 	});
 
 	it.each(["missing", "unknown", "checking"])(
@@ -95,47 +127,6 @@ describe("AgentPanelWindowActions", () => {
 		},
 	);
 
-	it("hides controls on a Git read failure and restores them after a successful observation", () => {
-		render(
-			<AgentPanelWindowActions agent={agent()} project={project} />,
-		);
-		act(() =>
-			useStore
-				.getState()
-				.setGitStatusError("agent-1", "Git metadata unavailable"),
-		);
-		expect(screen.queryAllByRole("button")).toHaveLength(0);
-		act(() =>
-			useStore.getState().setGitStatus("agent-1", {
-				isRepo: true,
-				branch: "main",
-				ahead: 0,
-				behind: 0,
-				staged: 0,
-				unstaged: 0,
-				untracked: 0,
-			}),
-		);
-		fireEvent.click(screen.getAllByRole("button")[1]);
-		expect(mocks.openSourceControlWindow).toHaveBeenCalledOnce();
-	});
-
-	it("omits controls when a formerly registered repository is now an ordinary folder", () => {
-		useStore.getState().setGitStatus("agent-1", {
-			isRepo: false,
-			branch: "",
-			ahead: 0,
-			behind: 0,
-			staged: 0,
-			unstaged: 0,
-			untracked: 0,
-		});
-		render(
-			<AgentPanelWindowActions agent={agent()} project={project} />,
-		);
-		expect(screen.queryAllByRole("button")).toHaveLength(0);
-	});
-
 	it("checks the selected SSH host independently from local Git", () => {
 		render(
 			<AgentPanelWindowActions
@@ -146,6 +137,21 @@ describe("AgentPanelWindowActions", () => {
 		expect(mocks.gitAvailability).toHaveBeenCalledWith("remote-1", true);
 		fireEvent.click(screen.getAllByRole("button")[1]);
 		expect(mocks.openSourceControlWindow).toHaveBeenCalledOnce();
+	});
+
+	it("shows the launchers without change counts", () => {
+		render(
+			<AgentPanelWindowActions agent={agent()} project={project} />,
+		);
+		const [diff, branch] = screen.getAllByRole("button");
+		expect(diff.getAttribute("aria-label")).toBe(
+			t("panels.agent.window.openDiff"),
+		);
+		expect(branch.getAttribute("aria-label")).toBe(
+			t("panels.agent.window.openSourceControl"),
+		);
+		expect(diff.textContent).toBe("");
+		expect(branch.textContent).toBe("");
 	});
 
 	it("keeps diff and source-control launchers in the secondary toolbar", () => {
@@ -165,69 +171,7 @@ describe("AgentPanelWindowActions", () => {
 		);
 	});
 
-	it("separates patch counts from branch divergence and keeps both numeric summaries visible", () => {
-		useDiffBadges.setState({
-			badges: {
-				"agent-1": {
-					added: 20,
-					deleted: 4,
-					binary: 0,
-					files: 5,
-					committed: { added: 12, deleted: 1, binary: 0, files: 2 },
-					worktree: { added: 8, deleted: 3, binary: 0, files: 3 },
-					ahead: 1,
-					behind: 10,
-				},
-			},
-		});
-
-		render(
-			<AgentPanelWindowActions agent={agent()} project={project} />,
-		);
-
-		const diff = screen.getByRole("button", { name: /C2 W3/ });
-		const branch = screen.getByRole("button", { name: /↑1 ↓10/ });
-		expect(diff.textContent).toBe("C2W3");
-		expect(diff.textContent).not.toContain("↑");
-		expect(branch.textContent).toBe("↑1↓10");
-		expect(branch.textContent).not.toContain("C");
-
-		fireEvent.click(branch);
-		expect(mocks.openSourceControlWindow).toHaveBeenCalledOnce();
-	});
-
-	it("opens the diff window of an SSH worktree with its counters, like a local one", () => {
-		useDiffBadges.setState({
-			badges: {
-				"agent-1": {
-					added: 8,
-					deleted: 3,
-					binary: 0,
-					files: 3,
-					committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-					worktree: { added: 8, deleted: 3, binary: 0, files: 91 },
-					ahead: 0,
-					behind: 59,
-				},
-			},
-		});
-
-		render(
-			<AgentPanelWindowActions
-				agent={agent()}
-				project={{ ...project, kind: "ssh", sshHostId: "remote-1" }}
-			/>,
-		);
-
-		const diff = screen.getByRole("button", { name: /W91/ });
-		expect(diff.textContent).toBe("W91");
-		expect(diff.getAttribute("aria-label")).toContain("diff");
-		fireEvent.click(diff);
-		expect(mocks.openAgentDiffWindow).toHaveBeenCalledWith("agent-1", "UI polish");
-		expect(screen.getByRole("button", { name: /↓59/ }).textContent).toBe("↓59");
-	});
-
-	it("offers the diff window on an SSH pane before its first badge arrives", () => {
+	it("opens the diff window of an SSH worktree, like a local one", () => {
 		render(
 			<AgentPanelWindowActions
 				agent={agent()}

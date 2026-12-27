@@ -3,7 +3,7 @@
 //!
 //! While no screen holds a row, the catalog serves from here the approval
 //! the agent waits on, which Allow once and Deny on its alert answer (S3
-//! design 5.5). In a build that lists `live_states.v1` it serves the row's
+//! design 5.5), or the question it asks. In a build that lists `live_states.v1` it serves the row's
 //! state and its last activity time too, by the same rule the desktop runs
 //! (`row_state`). A row the attached screen's published layout seats is the
 //! screen's, whole: nothing here is merged into it. Once the screen leaves,
@@ -35,20 +35,22 @@
 //! desktop dates them by.
 
 use crate::agent_read::{Marks, read_of};
-use crate::attention::Reading;
+use crate::attention::{self, Reading};
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
+use crate::seats::SessionKey;
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
 };
 use dure_hub_protocol::push::PushId;
+use dure_hub_protocol::question::SessionQuestion;
 use hmux_session_protocol::{
     AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle,
     is_program_status_format_char,
 };
 use serde::Deserialize as _;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -98,6 +100,8 @@ struct Row {
     activity_at_ms: Option<u64>,
     /// The request Allow once and Deny answer, as that reading holds it.
     approval: Option<SessionApproval>,
+    /// The question it waits on, as that reading holds it.
+    question: Option<SessionQuestion>,
     /// The attached screen held the row at that reading.
     screen_held: bool,
     /// How many layouts a screen had published by that reading: if it moved
@@ -122,6 +126,8 @@ pub struct Read<'a> {
     /// The request it holds that Allow once and Deny answer ([`pending`],
     /// [`approval`]).
     pub approval: Option<SessionApproval>,
+    /// The question it holds ([`crate::questions::question`]).
+    pub question: Option<SessionQuestion>,
     pub now_ms: u64,
 }
 
@@ -143,9 +149,40 @@ impl Writer {
     }
 }
 
-/// What the backend's account recovery does for this box's agents, by its
-/// own records and by Agent id: what a row says beside its state
-/// (`row_state`). Empty where they were not read.
+/// That an agent rests, by its backend's records (#3928).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rest {
+    /// Since when, in Unix milliseconds.
+    pub since_ms: u64,
+    /// Its last turn had failed, which its row goes on saying.
+    pub after_failure: bool,
+}
+
+impl Rest {
+    /// A failed turn supersedes any confirmation kept from the last screen.
+    pub(crate) fn present(self, shown: &mut SessionPresentation) {
+        shown.resting_since_ms = Some(self.since_ms);
+        shown.display_state = Some(self.display_state().to_owned());
+        if self.after_failure {
+            shown.settled_at_ms = None;
+        }
+    }
+
+    /// The state its row shows, in a word every phone knows: a phone that
+    /// doesn't know rests reads the agent as ended, or as failed.
+    #[must_use]
+    pub fn display_state(self) -> &'static str {
+        if self.after_failure {
+            "error"
+        } else {
+            "exited"
+        }
+    }
+}
+
+/// What the backend's account recovery does for this box's agents, by its own
+/// records and by Agent id, and which of them rest: what a row says beside its
+/// state (`row_state`). Empty where they were not read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recovery {
     /// Where recovery moves an expired sign-in to another account.
@@ -153,6 +190,20 @@ pub struct Recovery {
     /// When the same account continues the Agent after its usage limit
     /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
+    /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
+    /// listing says it.
+    pub resting_sessions: HashMap<SessionKey, Rest>,
+    /// The Agents whose open request is still their lead's to answer (#4149).
+    pub wait_for_leads: HashSet<String>,
+}
+
+impl Recovery {
+    /// What the row of `agent_id` says of a lead it waits for, beside a
+    /// `reading` that still shows a request a lead can answer.
+    fn waits_for_lead(&self, agent_id: &str, reading: &Reading) -> Option<bool> {
+        (attention::lead_can_resolve(reading) && self.wait_for_leads.contains(agent_id))
+            .then_some(true)
+    }
 }
 
 /// The readings, by the agent's phone key. The pass's readers write it and
@@ -174,32 +225,32 @@ impl fmt::Debug for WatchedRows {
     }
 }
 
-/// A sign-out the readers read of an agent ([`row_state::signs_out`]), and
-/// when they first read it.
+/// A wait the readers read of an agent ([`row_state::waits_on`]), and when
+/// they first read it.
 #[derive(Debug)]
-struct SignOut {
+struct Wait {
     terminal_epoch: String,
     attention_id: String,
     since_ms: u64,
 }
 
-impl SignOut {
-    /// Whether it is the sign-out `reading` shows.
+impl Wait {
+    /// Whether it is the wait `reading` shows.
     fn shown_by(&self, reading: &Reading) -> bool {
         self.terminal_epoch == reading.terminal_epoch
-            && row_state::signs_out(reading) == Some(self.attention_id.as_str())
+            && row_state::waits_on(reading) == Some(self.attention_id.as_str())
     }
 }
 
 #[derive(Default)]
 struct Held {
     by_key: HashMap<String, Row>,
-    /// The sign-out each agent's last readable reading showed, by phone key.
+    /// The wait each agent's last readable reading showed, by phone key.
     /// Apart from the rows, so a row let go, for a newer one, for a reading
     /// the rule cannot read or while nobody writes, keeps its first sight:
-    /// only agents at a sign-in are here, and a complete pass that no longer
-    /// lists one lets go of it.
-    sign_outs: HashMap<String, SignOut>,
+    /// only agents that wait on someone are here, and a complete pass that no
+    /// longer lists one lets go of it.
+    waits: HashMap<String, Wait>,
     reads: u64,
     /// The writers that write it now ([`Writer::bit`]).
     writers: u8,
@@ -223,42 +274,42 @@ struct ChatRow {
 }
 
 impl Held {
-    /// The agent bound to `key` showed `reading` at `now_ms`: a sign-out it
+    /// The agent bound to `key` showed `reading` at `now_ms`: a wait it
     /// shows is first read now unless its last reading showed it too.
     fn saw(&mut self, key: &str, reading: &Reading, now_ms: u64) {
-        let Some(attention_id) = row_state::signs_out(reading) else {
-            self.sign_outs.remove(key);
+        let Some(attention_id) = row_state::waits_on(reading) else {
+            self.waits.remove(key);
             return;
         };
         if self
-            .sign_outs
+            .waits
             .get(key)
             .is_some_and(|seen| seen.shown_by(reading))
         {
             return;
         }
-        self.sign_outs.insert(
+        self.waits.insert(
             key.to_owned(),
-            SignOut {
+            Wait {
                 terminal_epoch: reading.terminal_epoch.clone(),
                 attention_id: attention_id.to_owned(),
                 since_ms: now_ms,
             },
         );
-        if self.sign_outs.len() > MAX_HELD {
+        if self.waits.len() > MAX_HELD {
             let oldest = self
-                .sign_outs
+                .waits
                 .iter()
                 .min_by_key(|(_, seen)| seen.since_ms)
                 .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
-                self.sign_outs.remove(&oldest);
+                self.waits.remove(&oldest);
             }
         }
     }
 
-    fn sign_out_age(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
-        self.sign_outs
+    fn wait_age(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
+        self.waits
             .get(key)
             .filter(|seen| seen.shown_by(reading))
             .map_or(0, |seen| now_ms.saturating_sub(seen.since_ms))
@@ -326,6 +377,7 @@ impl WatchedRows {
                 }
                 row.read_at_ms = read.now_ms;
                 row.approval = read.approval;
+                row.question = read.question;
                 row.screen_held = screen_held;
                 row.publishes = screen.publishes;
                 row.order = order;
@@ -356,6 +408,7 @@ impl WatchedRows {
                 read_at_ms: read.now_ms,
                 activity_at_ms,
                 approval: read.approval,
+                question: read.question,
                 screen_held,
                 publishes: screen.publishes,
                 order,
@@ -373,18 +426,66 @@ impl WatchedRows {
         }
     }
 
-    /// How long before `now_ms` the readers first read the sign-out
+    /// How long before `now_ms` the readers first read the wait
     /// `reading` shows, for the agent bound to `key`: 0 when they have only
     /// just read it, or the agent's last reading shows another one
     /// (`signOutAgeMs`).
     #[must_use]
-    pub fn sign_out_age(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
-        self.held().sign_out_age(key, reading, now_ms)
+    pub fn wait_age(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
+        self.held().wait_age(key, reading, now_ms)
+    }
+
+    /// When the wait `reading` shows began, for the agent bound to `key`: as
+    /// its Host says, but never after the readers first read it, so a Host
+    /// whose clock is ahead hides nothing longer.
+    #[must_use]
+    pub fn wait_began_ms(&self, key: &str, reading: &Reading, now_ms: u64) -> u64 {
+        let first_read = now_ms.saturating_sub(self.wait_age(key, reading, now_ms));
+        reading
+            .attention_since_unix_ms
+            .map_or(first_read, |since| since.min(first_read))
+    }
+
+    /// The agents whose last reading shows a request a lead can answer: each
+    /// one's phone key, its id and that reading.
+    #[must_use]
+    pub fn asking(&self) -> Vec<(String, String, Reading)> {
+        let held = self.held();
+        let terminals = held
+            .by_key
+            .iter()
+            .map(|(key, row)| (key, &row.agent_id, &row.reading));
+        let chats = held.chats.iter().map(|(id, row)| (id, id, &row.reading));
+        terminals
+            .chain(chats)
+            .filter(|(_, _, reading)| attention::lead_can_resolve(reading))
+            .map(|(key, id, reading)| (key.clone(), id.clone(), reading.clone()))
+            .collect()
+    }
+
+    /// Whether the last reading of the agent `agent_id` shows that it takes
+    /// no message ([`row_state::takes_no_message`]). One that was not read
+    /// proves nothing.
+    #[must_use]
+    pub fn takes_no_message(&self, agent_id: &str) -> bool {
+        let held = self.held();
+        let reading = held
+            .chats
+            .get(agent_id)
+            .map(|chat| &chat.reading)
+            .or_else(|| {
+                held.by_key
+                    .values()
+                    .filter(|row| row.agent_id == agent_id)
+                    .max_by_key(|row| row.order)
+                    .map(|row| &row.reading)
+            });
+        reading.is_some_and(row_state::takes_no_message)
     }
 
     /// The Host of the agent bound to `key` answered with nothing this rule
-    /// reads: what was held of it no longer stands. When its sign-out was
-    /// first read stays: a reading of that sign-out again is no new one.
+    /// reads: what was held of it no longer stands. When its wait was
+    /// first read stays: a reading of that wait again is no new one.
     pub fn forget(&self, key: &str) {
         self.held().by_key.remove(key);
     }
@@ -393,7 +494,7 @@ impl WatchedRows {
     pub fn keep_only(&self, keys: &BTreeSet<String>) {
         let mut held = self.held();
         held.by_key.retain(|key, _| keys.contains(key));
-        held.sign_outs.retain(|key, _| keys.contains(key));
+        held.waits.retain(|key, _| keys.contains(key));
     }
 
     /// `writer`'s feed writes the chat agents' rows from now on.
@@ -526,13 +627,17 @@ impl WatchedRows {
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
-            presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            // One that rests after a failure still says so (`Rest`).
+            if presentation.resting_since_ms.is_none() {
+                presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            }
             presentation.signed_out = None;
             presentation.switching_account = None;
             presentation.terminal_dialog = None;
             presentation.held_prompts = None;
             presentation.activity_at = chat.activity_at_ms;
             presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+            presentation.waits_for_lead = recovery.waits_for_lead(&row.agent_id, &chat.reading);
             presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
         }
     }
@@ -585,14 +690,14 @@ impl WatchedRows {
 
     /// Gives each of this box's `rows` that `screen` does not hold what its
     /// Host showed, from a fresh reading of the row's own Host generation:
-    /// the approval it waits on, and with `states` its state, the flags
+    /// the approval or the question it waits on, and with `states` its state, the flags
     /// beside it and its last activity time, when the reading is of that
     /// generation by its own word too. Beside a state, `recovery` says
     /// whether recovery is moving its sign-out, counted from the readers'
     /// first sight of it, and when recovery continues it. With the backend's
     /// `marks`, a row with a state says how far it was read in that
     /// generation ([`read_of`]). Without states, a row whose reading holds
-    /// no approval is left as it is. `screen` is read with the layout the
+    /// neither is left as it is. `screen` is read with the layout the
     /// rows were presented by.
     pub fn serve(
         &self,
@@ -608,6 +713,17 @@ impl WatchedRows {
             if screen.holds(&row.session_id) {
                 continue;
             }
+            if states {
+                // The Session of one that rests exited, so no Host is read.
+                let key = SessionKey {
+                    session_id: row.session_id.clone(),
+                    workspace_id: row.workspace_id.clone(),
+                };
+                rests(
+                    &mut row.presentation,
+                    recovery.resting_sessions.get(&key).copied(),
+                );
+            }
             let Some(watched) = held.by_key.get(&row.session_id).filter(|watched| {
                 watched.workspace_id == row.workspace_id
                     && watched.terminal_epoch == row.terminal_epoch
@@ -616,20 +732,21 @@ impl WatchedRows {
                 continue;
             };
             let states = states && watched.reading.terminal_epoch == row.terminal_epoch;
-            if !states && watched.approval.is_none() {
+            if !states && watched.approval.is_none() && watched.question.is_none() {
                 continue;
             }
             let presentation = row
                 .presentation
                 .get_or_insert_with(SessionPresentation::default);
             presentation.approval.clone_from(&watched.approval);
+            presentation.question.clone_from(&watched.question);
             if !states {
                 continue;
             }
             let sign_out = recovery.sign_out_moves.get(&watched.agent_id).map(|move_| {
                 (
                     move_,
-                    held.sign_out_age(&row.session_id, &watched.reading, now_ms),
+                    held.wait_age(&row.session_id, &watched.reading, now_ms),
                 )
             });
             let shows = row_state::shows(&watched.reading, sign_out);
@@ -645,6 +762,8 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            presentation.waits_for_lead =
+                recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.
             let same_agent = presentation
                 .agent_id
@@ -655,6 +774,17 @@ impl WatchedRows {
                 .map(|marks| read_of(&watched.reading, &watched.agent_id, marks));
         }
     }
+}
+
+/// Says on a row since when its Agent rests, or that it doesn't.
+fn rests(presentation: &mut Option<SessionPresentation>, rest: Option<Rest>) {
+    let Some(rest) = rest else {
+        if let Some(presentation) = presentation {
+            presentation.resting_since_ms = None;
+        }
+        return;
+    };
+    rest.present(presentation.get_or_insert_with(SessionPresentation::default));
 }
 
 /// The request `reading` holds that a person can answer now, under its
@@ -680,6 +810,14 @@ pub fn pending<'a>(
     request.is_valid().then_some((attention_id, request))
 }
 
+/// `text` without the characters that only format it (Unicode Cf), so no Host
+/// can reorder what a person reads.
+pub(crate) fn shown(text: &str) -> String {
+    text.chars()
+        .filter(|&character| !is_program_status_format_char(character))
+        .collect()
+}
+
 /// What the desktop publishes of the valid `request` the Host holds as
 /// `attention_id` (`pendingApproval` in `src/lib/agents/approvalRequest.ts`):
 /// the tool, the summary, the choices that can be given now and the dialog
@@ -689,11 +827,6 @@ pub fn pending<'a>(
 /// `AgentApprovalRequest::is_valid` holds the desktop's bounds.
 #[must_use]
 pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionApproval {
-    let shown = |text: &str| -> String {
-        text.chars()
-            .filter(|&character| !is_program_status_format_char(character))
-            .collect()
-    };
     let tool_name = shown(&request.tool_name);
     let summary = shown(&request.summary);
     let whole = request.whole && tool_name == request.tool_name && summary == request.summary;

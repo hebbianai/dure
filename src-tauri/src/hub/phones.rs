@@ -1,10 +1,10 @@
 //! The phones paired with this app: pairing, the device list, revoking and
 //! alerts (#1246, design v2 4.5).
 //!
-//! Each is one flow, whichever hub serves the phones. The hub this app hosts
-//! and the hub its Dure backend hosts are two [`PhoneHost`]s, and the route the
-//! host task publishes picks one ([`serving`]). So the order that keeps a
-//! phone's grants in step stays in one place: the SSH invite is started after
+//! Each is one flow, served by the hub this app's Dure backend hosts (a
+//! [`PhoneHost`]), when the route the host task publishes says it serves
+//! ([`serving`]). The app hosts no hub of its own (#1246). The order that keeps
+//! a phone's grants in step stays in one place: the SSH invite is started after
 //! the hub names the phone's device and rolled back with it. A phone that is
 //! removed loses its hub token first, and then what servers hold of it
 //! ([`super::removed_phones`]).
@@ -45,20 +45,12 @@ const HOST_TOLD_WITHIN: Duration = Duration::from_secs(2);
 /// so one that is reached and hangs would hold the removal up that long.
 pub(super) const SERVERS_LEFT_WITHIN: Duration = Duration::from_secs(20);
 
-pub(super) const NO_ADDRESS: &str =
+const NO_ADDRESS: &str =
     "Could not find a network address the phone can use to reach this computer";
-const MOVING: &str = "The phone connection is moving to the Dure backend. Try again in a moment";
+const WAITING: &str = "The phone connection isn't ready yet. Try again in a moment";
 
 /// A hub that serves this app's phones.
 pub(super) trait PhoneHost: Send + Sync {
-    /// The address and port a pairing QR names. The hub this app hosts
-    /// starts its listener on `advertised` first if it is off. The backend's
-    /// hub has no listener, and phones only ever dial the relay, so its QR
-    /// names `advertised` with port 0.
-    fn endpoint(
-        &self,
-        advertised: &str,
-    ) -> impl Future<Output = Result<(String, u16), String>> + Send;
     fn relay(&self) -> impl Future<Output = Result<RelayStatus, String>> + Send;
     /// Register with `endpoint` again. It drops every phone for a moment.
     fn dial_relay(&self, endpoint: &str) -> impl Future<Output = Result<(), String>> + Send;
@@ -164,10 +156,9 @@ pub(super) trait SshInvites: Sync {
     fn gave_up(&self, device_id: &str, removed: Option<Cut>);
 }
 
-/// The two hubs a route can pick, the Hosts' own hubs, and the SSH side every
-/// pairing shares. The app's are [`AppHubs`]; tests script them.
+/// The backend's hub, the Hosts' own hubs, and the SSH side every pairing
+/// shares. The app's are [`AppHubs`]; tests script them.
 pub(super) trait Hubs: Sync {
-    fn in_app(&self) -> impl PhoneHost + '_;
     fn backend(&self) -> Result<impl PhoneHost + '_, String>;
     /// The hub of the Host the backend profile `profile_id` reaches.
     fn host(&self, profile_id: &str) -> HostHub<impl PhoneHubRequests + '_>;
@@ -176,41 +167,21 @@ pub(super) trait Hubs: Sync {
     fn invites(&self) -> impl SshInvites + '_;
 }
 
-/// Which hub serves the phones on a route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Serving {
-    InApp,
-    Backend,
-}
-
-/// The one place a route picks a hub. While the identity moves, neither
-/// serves: a pairing, a revoke or an alert then would write to the home it
-/// is leaving, or reach a hub that has not started.
-fn serving(route: Route) -> Result<Serving, &'static str> {
+/// The one place a route says whether the backend's hub serves. Before the
+/// host task has said where the phones live, and while an earlier version's
+/// identity moves, it does not: a pairing, a revoke or an alert then could give
+/// the backend a second identity, or reach a hub that has not started.
+fn serving(route: Route) -> Result<(), &'static str> {
     match route {
-        Route::InApp => Ok(Serving::InApp),
-        Route::Backend => Ok(Serving::Backend),
-        Route::Moving => Err(MOVING),
+        Route::Backend => Ok(()),
+        Route::Waiting => Err(WAITING),
     }
 }
 
-/// Run `$body` with `$host` bound to the hub [`serving`] picks for `$route`.
-/// `$body` calls [`PhoneHost`] methods by the trait's name: `BackendHub`'s
-/// own methods of the same names answer its typed errors.
-macro_rules! on_route {
-    ($hubs:expr, $route:expr, |$host:ident| $body:expr) => {
-        match serving($route) {
-            Ok(Serving::InApp) => {
-                let $host = &$hubs.in_app();
-                $body
-            }
-            Ok(Serving::Backend) => {
-                let $host = &$hubs.backend()?;
-                $body
-            }
-            Err(refusal) => Err(refusal.to_string()),
-        }
-    };
+/// The backend's hub, if it serves on `route` ([`serving`]).
+fn served(hubs: &impl Hubs, route: Route) -> Result<impl PhoneHost + '_, String> {
+    serving(route)?;
+    hubs.backend()
 }
 
 /// What the screen turns into a QR.
@@ -241,8 +212,7 @@ pub(super) async fn pairing_offer(
     route: Route,
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
-    on_route!(hubs, route, |host| offer(host, &hubs.invites(), request)
-        .await)
+    offer(&served(hubs, route)?, &hubs.invites(), request).await
 }
 
 /// Take back the one-time code drawn for `device_id`, unless a phone has
@@ -253,17 +223,14 @@ pub(super) async fn withdraw_code(
     route: Route,
     device_id: &str,
 ) -> Result<Withdrawal, String> {
-    on_route!(hubs, route, |host| PhoneHost::withdraw_code(
-        host, device_id
-    )
-    .await)
+    served(hubs, route)?.withdraw_code(device_id).await
 }
 
 pub(super) async fn devices(
     hubs: &impl Hubs,
     route: Route,
 ) -> Result<Vec<PairedDevice>, String> {
-    on_route!(hubs, route, |host| PhoneHost::devices(host).await)
+    served(hubs, route)?.devices().await
 }
 
 /// Remove a device from this computer's hub: it gets in no more, and what it has
@@ -273,7 +240,7 @@ pub(super) async fn revoke_device(
     route: Route,
     device_id: &str,
 ) -> Result<Cut, String> {
-    on_route!(hubs, route, |host| host.revoke(device_id).await)
+    served(hubs, route)?.revoke(device_id).await
 }
 
 /// A server whose own hub may hold a phone of this computer too (#2247).
@@ -351,7 +318,7 @@ pub(super) async fn certificate(
     hubs: &impl Hubs,
     route: Route,
 ) -> Result<Option<String>, String> {
-    on_route!(hubs, route, |host| PhoneHost::certificate(host).await)
+    served(hubs, route)?.certificate().await
 }
 
 /// The push service the serving hub's alerts go to, for Settings.
@@ -359,17 +326,17 @@ pub(super) async fn push_service_in_use(
     hubs: &impl Hubs,
     route: Route,
 ) -> Result<Option<ServiceInUse>, String> {
-    on_route!(hubs, route, |host| PhoneHost::push_service_in_use(host).await)
+    served(hubs, route)?.push_service_in_use().await
 }
 
 /// Whether the phone connection is on, for Settings.
 pub(super) async fn connection_on(hubs: &impl Hubs, route: Route) -> Result<bool, String> {
-    on_route!(hubs, route, |host| PhoneHost::is_on(host).await)
+    served(hubs, route)?.is_on().await
 }
 
 /// Send one agent's alert to the phones, but those that have it from the Host
 /// the agent runs on already ([`told_by_host`]). A failed alert, and one
-/// raised while the phone connection moves, is logged and dropped: nobody
+/// raised while nothing serves the phones, is logged and dropped: nobody
 /// waits on it, and the next alert goes on as usual.
 pub(super) async fn alert(
     hubs: &impl Hubs,
@@ -384,13 +351,8 @@ pub(super) async fn alert(
         key: event.session_id().map(PushId::as_str),
     };
     let told = told_by_host(hubs, route, on_host, asked).await;
-    let sent: Result<(), String> = async {
-        on_route!(hubs, route, |host| PhoneHost::alert(
-            host, event, provider, &told
-        )
-        .await)
-    }
-    .await;
+    let sent: Result<(), String> =
+        async { served(hubs, route)?.alert(event, provider, &told).await }.await;
     if let Err(error) = sent {
         eprintln!("[hub] A phone alert was not sent: {error}");
     }
@@ -455,7 +417,10 @@ async fn offer(
     invites: &impl SshInvites,
     request: PairingRequest,
 ) -> Result<PairingOffer, String> {
-    let (address, port) = host.endpoint(&request.advertised_address).await?;
+    let address = match request.advertised_address.trim() {
+        "" => return Err(NO_ADDRESS.to_string()),
+        address => address.to_string(),
+    };
     let relay_endpoint = match request.relay_endpoint.trim() {
         "" => DEFAULT_RELAY_ENDPOINT,
         endpoint => endpoint,
@@ -468,6 +433,10 @@ async fn offer(
         host.dial_relay(relay_endpoint).await?;
     }
     let relay = registered(host).await?;
+    // A code names where the phone reaches the hub, so none is drawn without it.
+    let (Some(registered_at), Some(server_id)) = (relay.endpoint, relay.server_id) else {
+        return Err(WAITING.to_string());
+    };
 
     let drawn = if request.one_time {
         remove_abandoned(host, invites).await;
@@ -504,19 +473,12 @@ async fn offer(
             return Err(error);
         }
     };
-    let relay = match (relay.registered, relay.endpoint, relay.server_id) {
-        (true, Some(endpoint), Some(server_id)) => Some((endpoint, server_id)),
-        _ => None,
-    };
     let offer = pairing::offer_for(
         &address,
-        port,
         &granted.fingerprint,
         granted.grant,
         &granted.box_label,
-        relay
-            .as_ref()
-            .map(|(endpoint, server_id)| (endpoint.as_str(), server_id.as_str())),
+        (&registered_at, &server_id),
         &direct,
     );
     Ok(PairingOffer {
@@ -657,13 +619,6 @@ impl From<BackendPairing> for Granted {
 }
 
 impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
-    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
-        match advertised.trim() {
-            "" => Err(NO_ADDRESS.to_string()),
-            address => Ok((address.to_string(), 0)),
-        }
-    }
-
     async fn relay(&self) -> Result<RelayStatus, String> {
         self.status()
             .await
@@ -745,10 +700,6 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
 pub(super) struct AppHubs<'a>(pub &'a tauri::AppHandle);
 
 impl Hubs for AppHubs<'_> {
-    fn in_app(&self) -> impl PhoneHost + '_ {
-        super::commands::InAppHub::new(self.0)
-    }
-
     fn backend(&self) -> Result<impl PhoneHost + '_, String> {
         BackendHub::local(self.0)
     }

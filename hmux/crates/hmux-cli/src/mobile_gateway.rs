@@ -131,9 +131,9 @@ use hmux_host::local_protocol::{
     WireFrame, select_managed_agent_prompt_capability,
 };
 use hmux_runtime_contract::{
-    TERMINAL_DEFAULT_COLORS_CAPABILITY, TERMINAL_INPUT_INTENT_CAPABILITY,
-    TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
-    TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
+    TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BINARY_CAPABILITY,
+    TERMINAL_VIEWPORT_MULTIPART_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
 };
 use hmux_ssh_transport::RemoteSessionFailure;
 use hmux_ssh_transport::session_resolution::{
@@ -357,6 +357,11 @@ pub(crate) fn execute(
     args: MobileGatewayArgs,
     catalog: &LocalSessionCatalog,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let watch = if args.login.is_none() {
+        crate::key_removal::Watch::start()
+    } else {
+        crate::key_removal::Watch::default()
+    };
     if args.list {
         list_stdio(catalog, args.session.as_deref(), args.workspace.as_deref())?;
     } else {
@@ -366,6 +371,7 @@ pub(crate) fn execute(
             args.workspace.as_deref(),
             args.role,
             Caller::of_this_gateway(args.login, args.allow_create),
+            watch,
         )?;
     }
     Ok(())
@@ -383,6 +389,7 @@ pub(crate) fn serve_stdio(
     workspace_id: Option<&str>,
     role: GatewayRole,
     caller: Caller,
+    watch: crate::key_removal::Watch,
 ) -> Result<(), CliError> {
     // A frame stream on a terminal is neither readable by a human nor safe: a
     // tty would apply ONLCR to the length prefixes. The relay opens its exec
@@ -400,7 +407,10 @@ pub(crate) fn serve_stdio(
         workspace_id,
         role,
         caller,
-        io::stdin(),
+        GatewayInput {
+            source: io::stdin(),
+            watch,
+        },
         io::stdout(),
     )
 }
@@ -529,7 +539,7 @@ fn list<W: Write>(
             vec![session.descriptor().clone()]
         }
         None => {
-            let executable = std::env::current_exe().map_err(|error| {
+            let executable = crate::current_hmux_executable().map_err(|error| {
                 CliError(format!(
                     "mobile-gateway could not resolve its census worker: {error}"
                 ))
@@ -2268,7 +2278,7 @@ fn prepare_command_bridge(
             "mobile-gateway command bridge escaped its private root".into(),
         ));
     }
-    let executable = std::env::current_exe()
+    let executable = crate::current_hmux_executable()
         .map_err(|error| CliError(format!("mobile-gateway could not resolve itself: {error}")))?;
     for intercept in &request.command_intercepts {
         let script = format!(
@@ -2377,13 +2387,28 @@ fn set_private_script_permissions(_path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+struct GatewayInput<R> {
+    source: R,
+    watch: crate::key_removal::Watch,
+}
+
+impl<R: Read> GatewayInput<R> {
+    // Check after the blocking read, before dispatching either a control
+    // frame or terminal data. The opening document takes the same path.
+    fn payload(&mut self, codec: &FrameCodec) -> Result<Vec<u8>, FrameCodecError> {
+        let payload = codec.read_payload(&mut self.source)?;
+        self.watch.check();
+        Ok(payload)
+    }
+}
+
 fn serve<R, W>(
     catalog: &LocalSessionCatalog,
     session_identifier: Option<&str>,
     workspace_id: Option<&str>,
     role: GatewayRole,
     caller: Caller,
-    mut input: R,
+    mut input: GatewayInput<R>,
     output: W,
 ) -> Result<(), CliError>
 where
@@ -2398,7 +2423,7 @@ where
     // pinned, which session it is about. Read as a payload rather than as a
     // frame: `classify_first_document` needs the bytes before they are committed
     // to the `WireFrame` shape.
-    let opening = match codec.read_payload(&mut input) {
+    let opening = match input.payload(&codec) {
         Ok(payload) => payload,
         Err(error) => {
             // The most likely single place for version skew to show up is the
@@ -2666,7 +2691,8 @@ where
                 role,
                 session_identifier,
                 workspace_id,
-                &mut input,
+                &mut input.source,
+                &input.watch,
             )
             .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             let mut guard = lock_sink(&sink)?;
@@ -3140,7 +3166,7 @@ fn resolve_session(
             Some(workspace_id.to_string()),
         ))?),
         None => {
-            let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+            let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
             Ok(resolve_local_session_isolated(
                 catalog,
                 &worker,
@@ -3308,7 +3334,6 @@ struct RelayedTerminalSelection {
     input: bool,
     draft_guarded_input: bool,
     agent_prompt: RelayedAgentPromptOffer,
-    default_colors: bool,
     preferred_width: bool,
     agent_identity: bool,
     runtime_state: bool,
@@ -3354,7 +3379,6 @@ fn admit_relayed_terminal_capabilities(
         requested(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY),
     )
     .with_while_working(requested(AGENT_PROMPT_WHILE_WORKING_CAPABILITY));
-    let default_colors = requested(TERMINAL_DEFAULT_COLORS_CAPABILITY);
     let preferred_width = requested(hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY);
     let draft_guarded_input =
         requested(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY);
@@ -3364,7 +3388,6 @@ fn admit_relayed_terminal_capabilities(
         || multipart
         || input
         || agent_prompt.is_some()
-        || default_colors
         || preferred_width
         || draft_guarded_input)
         && !binary
@@ -3400,13 +3423,6 @@ fn admit_relayed_terminal_capabilities(
         )
         .with_required_capability(TERMINAL_INPUT_INTENT_CAPABILITY));
     }
-    if default_colors && !input {
-        return Err(GatewayRefusal::new(
-            ErrorCode::UnsupportedCapability,
-            "terminal default colors require terminal input authority",
-        )
-        .with_required_capability(TERMINAL_INPUT_INTENT_CAPABILITY));
-    }
     if draft_guarded_input && !input {
         return Err(GatewayRefusal::new(
             ErrorCode::UnsupportedCapability,
@@ -3421,7 +3437,6 @@ fn admit_relayed_terminal_capabilities(
         input,
         draft_guarded_input,
         agent_prompt,
-        default_colors,
         preferred_width,
         agent_identity: requested(AGENT_IDENTITY_PROJECTION_CAPABILITY),
         runtime_state,
@@ -3445,9 +3460,6 @@ fn with_relayed_terminal_selection(
     }
     if selection.input {
         options = options.with_terminal_input_intents();
-    }
-    if selection.default_colors {
-        options = options.with_terminal_default_colors();
     }
     if selection.draft_guarded_input {
         options = options.with_terminal_draft_guarded_input();
@@ -4068,7 +4080,7 @@ fn forward_terminal_upstream(
 }
 
 fn pump_upstream<R, W>(
-    mut input: R,
+    mut input: GatewayInput<R>,
     writer: LocalWriter,
     terminal_handles: TerminalUpstreamHandles,
     sink: &Mutex<FrameSink<W>>,
@@ -4091,7 +4103,7 @@ fn pump_upstream<R, W>(
         if let Ok(mut last) = last_upstream.lock() {
             *last = Instant::now();
         }
-        match codec.read_payload(&mut input) {
+        match input.payload(&codec) {
             Ok(payload) if payload.starts_with(&ENVELOPE_MAGIC) => {
                 if let Err((refusal, fatal)) =
                     forward_terminal_upstream(&terminal_handles, &payload)
@@ -4941,7 +4953,6 @@ mod tests {
             TERMINAL_INPUT_INTENT_CAPABILITY.to_string(),
             TERMINAL_VIEWPORT_WHEEL_CAPABILITY.to_string(),
             TERMINAL_VIEWPORT_MULTIPART_CAPABILITY.to_string(),
-            TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string(),
             AGENT_RUNTIME_STATE_CAPABILITY.to_string(),
         ];
         supported.extend(
@@ -5238,6 +5249,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 2,
@@ -5426,6 +5438,7 @@ mod tests {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -5545,7 +5558,10 @@ mod tests {
         let terminal_handles = connection.terminal_upstream_handles();
 
         pump_upstream(
-            Cursor::new(relayed),
+            GatewayInput {
+                source: Cursor::new(relayed),
+                watch: Default::default(),
+            },
             connection.writer(),
             terminal_handles,
             &sink,
@@ -6970,7 +6986,6 @@ mod tests {
                 input: false,
                 draft_guarded_input: false,
                 agent_prompt: RelayedAgentPromptOffer::default(),
-                default_colors: false,
                 preferred_width: false,
                 agent_identity: true,
                 runtime_state: false,
@@ -7469,14 +7484,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn explicit_input_and_default_colors_survive_a_legacy_prompt_offer() {
+    fn explicit_input_survives_a_legacy_prompt_offer() {
         let capabilities = [
             TERMINAL_STATE_BINARY_CAPABILITY,
             TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
             TERMINAL_INPUT_INTENT_CAPABILITY,
             AGENT_PROMPT_CAPABILITY,
             LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
-            TERMINAL_DEFAULT_COLORS_CAPABILITY,
         ];
         let input = encode_record(3, &text_intent_record()).expect("input intent encodes");
         let (_, observation) = attach_relayed_profile(
@@ -7496,13 +7510,6 @@ mod tests {
                 .requested_capabilities
                 .iter()
                 .any(|capability| capability == TERMINAL_INPUT_INTENT_CAPABILITY)
-        );
-        assert!(
-            observation
-                .local_hello
-                .requested_capabilities
-                .iter()
-                .any(|capability| capability == TERMINAL_DEFAULT_COLORS_CAPABILITY)
         );
         assert_eq!(
             observation

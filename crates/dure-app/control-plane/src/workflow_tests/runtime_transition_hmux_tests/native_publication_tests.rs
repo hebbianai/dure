@@ -6,6 +6,7 @@ use hmux_client::{
 };
 
 mod account_switch;
+pub(super) use account_switch::record_in_session_settings;
 mod deferred_resume;
 mod resume_all;
 
@@ -80,6 +81,8 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -196,6 +199,22 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
     hmux.stop(&target_gen);
 }
 
+/// Claude as `executable`, with the settings file a launch on another account
+/// adds to.
+fn claude_with_settings(root: &Path, executable: &Path) -> Arc<dure_app::AgentProviderRegistry> {
+    let settings_file = root.join("managed-claude-settings.json");
+    fs::write(&settings_file, b"{}\n").unwrap();
+    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    Arc::new(provider_extension::test_integrated_provider_registry(
+        "claude",
+        executable.to_str().unwrap(),
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: settings_file.to_str().unwrap().into(),
+        },
+        None,
+    ))
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; verifies stuck writer-conflict account switch recovery (#2381)"]
 async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
@@ -216,17 +235,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
             starts.display(),
         ),
     );
-    let settings_file = root.path().join("managed-claude-settings.json");
-    fs::write(&settings_file, b"{}\n").unwrap();
-    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
-    state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
-        "claude",
-        provider.to_str().unwrap(),
-        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
-            path: settings_file.to_str().unwrap().into(),
-        },
-        None,
-    ));
+    state.agent_providers = claude_with_settings(root.path(), &provider);
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
             root.path().to_path_buf(),
@@ -472,6 +481,8 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -515,10 +526,13 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: Some(stuck_operation.clone()),
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(account_b_profile),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let switched = agent_runtime_transition_apply::apply(
         &state,
@@ -1197,6 +1211,9 @@ pub(super) async fn run_cli(
             .env("DURE_HMUX_BIN", &state.hmux_identity.executable_path)
             .env("HMUX_RUNTIME", runtime)
             .env("HMUX_DISCOVERY_ROOT", &state.hmux_identity.discovery_root);
+        if let Some(control_plane) = std::env::var_os("DURE_QA_CONTROL_PLANE_BIN") {
+            command.env("DURE_CONTROL_PLANE_BIN", control_plane);
+        }
     }
     let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
         .await

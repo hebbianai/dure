@@ -1,7 +1,7 @@
 use dure_app::{AgentProviderPromptTargetV1, ProviderIdV1, ProviderPermissionModeV1};
 use dure_provider_adapter::{
-    NativeProviderConversationReference, native_provider_launch_plan_with_initial_prompt,
-    native_provider_prompt_target,
+    NativeProviderConversationReference, NativeProviderLaunch,
+    native_provider_launch_plan_with_initial_prompt,
 };
 
 #[test]
@@ -56,7 +56,7 @@ fn installed_menu_providers_deliver_the_first_turn_at_launch() {
             "{id}: prompt must be preserved as one argument"
         );
         assert_eq!(
-            native_provider_prompt_target(&provider, None),
+            NativeProviderLaunch::Direct.prompt_target(&provider, None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
             "{id}"
         );
@@ -303,7 +303,8 @@ fn launch_input_accepts_the_composer_byte_limit_and_rejects_invalid_input() {
 #[test]
 fn command_code_resume_does_not_claim_to_deliver_an_ignored_prompt() {
     assert_eq!(
-        native_provider_prompt_target(&ProviderIdV1::new("command-code").unwrap(), Some("session")),
+        NativeProviderLaunch::Direct
+            .prompt_target(&ProviderIdV1::new("command-code").unwrap(), Some("session")),
         Some(AgentProviderPromptTargetV1::ProviderEvent)
     );
 }
@@ -420,7 +421,7 @@ fn claude_initial_prompt_never_rides_the_command_line() {
     let prompt = "QA-CLAUDE-865\ncorepack pnpm exec vitest run src/lib/example.test.ts";
     for conversation in [None, Some("conversation-865")] {
         assert_eq!(
-            native_provider_prompt_target(&provider, conversation),
+            NativeProviderLaunch::Direct.prompt_target(&provider, conversation),
             Some(AgentProviderPromptTargetV1::ProviderEvent)
         );
         let reference = conversation.map_or(

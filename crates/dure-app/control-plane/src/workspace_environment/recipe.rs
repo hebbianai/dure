@@ -4,10 +4,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(super) const MANIFEST: &str = "dure.environments.json";
 const MAX_FILE_BYTES: usize = 64 * 1024;
+const ALLOWED_MANIFEST_KEYS: [&str; 2] = ["schemaVersion", "environments"];
+const ALLOWED_RECIPE_KEYS: [&str; 6] = ["id", "name", "create", "destroy", "suspend", "resume"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,15 +19,60 @@ struct Manifest {
     environments: Vec<Recipe>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Recipe {
-    pub id: String,
-    pub name: String,
-    pub create: String,
-    pub destroy: String,
-    pub suspend: Option<String>,
-    pub resume: Option<String>,
+struct Recipe {
+    id: String,
+    name: String,
+    create: String,
+    destroy: String,
+    suspend: Option<String>,
+    resume: Option<String>,
+}
+
+/// A refused recipe manifest or script, carrying only machine-safe recipe
+/// names and field paths (never recipe values or secrets) (#2267).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecipeError {
+    pub code: &'static str,
+    pub recipe: Option<String>,
+    pub field: Option<String>,
+}
+
+impl RecipeError {
+    pub(super) fn code(code: &'static str) -> Self {
+        Self {
+            code,
+            recipe: None,
+            field: None,
+        }
+    }
+
+    pub(super) fn field(code: &'static str, field: impl Into<String>) -> Self {
+        Self {
+            code,
+            recipe: None,
+            field: Some(field.into()),
+        }
+    }
+
+    pub(super) fn recipe_field(
+        code: &'static str,
+        recipe: Option<String>,
+        field: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            recipe,
+            field: Some(field.into()),
+        }
+    }
+}
+
+impl From<&'static str> for RecipeError {
+    fn from(code: &'static str) -> Self {
+        Self::code(code)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -47,62 +95,173 @@ pub(super) fn project_root(path: &str) -> Result<PathBuf, &'static str> {
     Ok(root)
 }
 
-pub(super) fn catalog(root: &Path) -> Result<Vec<CapturedRecipe>, &'static str> {
+fn safe_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+// Only use a generic JSON object for diagnostics. A map would silently
+// overwrite duplicate keys, including script names, on the execution path.
+fn malformed_manifest(source: &str) -> RecipeError {
+    const INVALID: &str = "environment_recipe_invalid";
+    let Ok(Value::Object(manifest)) = serde_json::from_str(source) else {
+        return RecipeError::code(INVALID);
+    };
+    if let Some(key) = manifest
+        .keys()
+        .find(|key| !ALLOWED_MANIFEST_KEYS.contains(&key.as_str()))
+    {
+        return if safe_key(key) {
+            RecipeError::field(INVALID, key)
+        } else {
+            RecipeError::code(INVALID)
+        };
+    }
+    if manifest.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return RecipeError::field(INVALID, "schemaVersion");
+    }
+    let Some(entries) = manifest.get("environments").and_then(Value::as_array) else {
+        return RecipeError::field(INVALID, "environments");
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        let indexed = format!("environments[{index}]");
+        let Some(object) = entry.as_object() else {
+            return RecipeError::field(INVALID, indexed);
+        };
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| token(id));
+        let prefix = id.map(|id| format!("environments.{id}")).unwrap_or(indexed);
+        let invalid = |key: &str| {
+            let field = if safe_key(key) {
+                format!("{prefix}.{key}")
+            } else {
+                prefix.clone()
+            };
+            RecipeError::recipe_field(INVALID, id.map(str::to_owned), field)
+        };
+        if let Some(key) = object
+            .keys()
+            .find(|key| !ALLOWED_RECIPE_KEYS.contains(&key.as_str()))
+        {
+            return invalid(key);
+        }
+        for key in ALLOWED_RECIPE_KEYS {
+            if matches!(key, "suspend" | "resume") && entry[key].is_null() {
+                continue;
+            }
+            if !entry[key].is_string() {
+                return invalid(key);
+            }
+        }
+    }
+    RecipeError::code(INVALID)
+}
+
+pub(super) fn catalog(root: &Path) -> Result<Vec<CapturedRecipe>, RecipeError> {
     let path = root.join(MANIFEST);
     if !path
         .try_exists()
-        .map_err(|_| "environment_recipe_unavailable")?
+        .map_err(|_| RecipeError::code("environment_recipe_unavailable"))?
     {
         return Ok(Vec::new());
     }
-    let source = read_file(root, MANIFEST)?;
+    let source = read_file(root, MANIFEST).map_err(RecipeError::code)?;
     let manifest: Manifest =
-        serde_json::from_str(&source).map_err(|_| "environment_recipe_invalid")?;
-    if manifest.schema_version != 1 || manifest.environments.len() > 32 {
-        return Err("environment_recipe_invalid");
+        serde_json::from_str(&source).map_err(|_| malformed_manifest(&source))?;
+    if manifest.schema_version != 1 {
+        return Err(RecipeError::field(
+            "environment_recipe_invalid",
+            "schemaVersion",
+        ));
+    }
+    if manifest.environments.len() > 32 {
+        return Err(RecipeError::field(
+            "environment_recipe_invalid",
+            "environments",
+        ));
     }
     let mut ids = BTreeSet::new();
     manifest
         .environments
         .into_iter()
-        .map(|recipe| {
-            if !token(&recipe.id)
-                || !label(&recipe.name)
-                || !ids.insert(recipe.id.clone())
-                || recipe.suspend.is_some() != recipe.resume.is_some()
-            {
-                return Err("environment_recipe_invalid");
+        .enumerate()
+        .map(|(index, recipe)| {
+            let Recipe {
+                id,
+                name,
+                create,
+                destroy,
+                suspend,
+                resume,
+            } = recipe;
+            if !token(&id) {
+                return Err(RecipeError::field(
+                    "environment_recipe_invalid",
+                    format!("environments[{index}].id"),
+                ));
             }
-            let mut captured = CapturedRecipe {
-                id: recipe.id,
-                name: recipe.name,
-                digest: String::new(),
-                create: read_file(root, &recipe.create)?,
-                destroy: read_file(root, &recipe.destroy)?,
-                suspend: recipe
-                    .suspend
-                    .as_deref()
-                    .map(|path| read_file(root, path))
-                    .transpose()?,
-                resume: recipe
-                    .resume
-                    .as_deref()
-                    .map(|path| read_file(root, path))
-                    .transpose()?,
+            let prefix = format!("environments.{id}");
+            if !ids.insert(id.clone()) {
+                return Err(RecipeError::recipe_field(
+                    "environment_recipe_invalid",
+                    Some(id),
+                    format!("{prefix}.id"),
+                ));
+            }
+            let recipe_id = Some(id.clone());
+            if !label(&name) {
+                return Err(RecipeError::recipe_field(
+                    "environment_recipe_invalid",
+                    recipe_id,
+                    format!("{prefix}.name"),
+                ));
+            }
+            if suspend.is_some() != resume.is_some() {
+                let missing = if suspend.is_some() {
+                    "resume"
+                } else {
+                    "suspend"
+                };
+                return Err(RecipeError::recipe_field(
+                    "environment_recipe_invalid",
+                    recipe_id,
+                    format!("{prefix}.{missing}"),
+                ));
+            }
+            let read = |field_name: &str, relative: &str| {
+                read_file(root, relative).map_err(|code| {
+                    RecipeError::recipe_field(
+                        code,
+                        recipe_id.clone(),
+                        format!("{prefix}.{field_name}"),
+                    )
+                })
             };
-            if serde_json::to_vec(&captured)
-                .map_err(|_| "environment_recipe_invalid")?
-                .len()
-                > 256 * 1024
-            {
-                return Err("environment_recipe_too_large");
+            let mut captured = CapturedRecipe {
+                id,
+                name,
+                digest: String::new(),
+                create: read("create", &create)?,
+                destroy: read("destroy", &destroy)?,
+                suspend: suspend.map(|path| read("suspend", &path)).transpose()?,
+                resume: resume.map(|path| read("resume", &path)).transpose()?,
+            };
+            let bytes = serde_json::to_vec(&captured).map_err(|_| {
+                RecipeError::recipe_field("environment_recipe_invalid", recipe_id.clone(), &prefix)
+            })?;
+            if bytes.len() > 256 * 1024 {
+                return Err(RecipeError::recipe_field(
+                    "environment_recipe_too_large",
+                    recipe_id,
+                    prefix,
+                ));
             }
-            captured.digest = format!(
-                "sha256:{:x}",
-                Sha256::digest(
-                    serde_json::to_vec(&captured).map_err(|_| "environment_recipe_invalid")?
-                )
-            );
+            captured.digest = format!("sha256:{:x}", Sha256::digest(&bytes));
             Ok(captured)
         })
         .collect()

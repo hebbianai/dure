@@ -72,6 +72,9 @@ struct PredecessorCensus {
     answered: Vec<(ConnectedClaudeSdkHost, Listing)>,
     /// What the hosts that did not answer may still run.
     unanswered: Unanswered,
+    /// Whether an earlier build's host may still run: one answered with
+    /// Queries, one did not answer, or a lease could not be read.
+    hosts_left: bool,
 }
 
 /// What the earlier builds' hosts that did not answer may still run.
@@ -134,6 +137,24 @@ where
         let census = self.survey_predecessors().await?;
         hosts.extend(census.answered.into_iter().map(|(host, _)| host));
         Ok(hosts)
+    }
+
+    /// The Queries the hosts of earlier builds list, in any state: those not
+    /// moved to this build's host yet (#2553). A host that doesn't answer
+    /// lists none here; the next survey asks it again. `None` once no earlier
+    /// build's host is left: they all started before this backend, so none
+    /// comes back.
+    pub(crate) async fn queries_on_predecessors(
+        &self,
+    ) -> Result<Option<BTreeSet<ClaudeDch1QueryIdentity>>, ClaudeConversationHostErrorV1> {
+        let census = self.survey_predecessors().await?;
+        Ok(census.hosts_left.then(|| {
+            census
+                .answered
+                .into_iter()
+                .flat_map(|(_, listing)| listing)
+                .collect()
+        }))
     }
 
     /// The host that answers for a Query some host may already run.
@@ -215,6 +236,7 @@ where
             } else {
                 Unanswered::Any
             },
+            hosts_left: false,
         };
         for mut host in std::mem::take(&mut predecessors.tracked) {
             match self.observe_predecessor(&mut host).await? {
@@ -235,6 +257,7 @@ where
                 }
             }
         }
+        census.hosts_left = !predecessors.tracked.is_empty() || discovered.unreadable > 0;
         Ok(census)
     }
 

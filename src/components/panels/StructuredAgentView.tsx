@@ -6,12 +6,15 @@ import { AgentConversationHistoryControl } from "@/components/agents/AgentConver
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
+import type { ChatPaneComposerLaunch } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
+import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
 import {
 	AgentToolbarSurfaceProvider,
 	useAgentToolbarControls,
@@ -21,20 +24,26 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useStructuredAgentPanelState } from "@/components/panels/useAgentPanelState";
 import { Alert } from "@/components/ui/alert";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	agentProjectMoveWaits,
+	offersAgentProjectMove,
+} from "@/lib/agents/agentProjectMovePort";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { resumeChoosesAccountAgain } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	StructuredAgentPaneCommand,
 	StructuredAgentPaneSurface,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
-import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
 	supportsAccounts,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { agentRuntimeTransitionRefusalError } from "@/lib/ipc/dureAgentRuntime";
 import type { AgentToolbarSurface } from "@/lib/workspace/pane/agentToolbarControls";
@@ -68,11 +77,12 @@ export interface StructuredAgentViewRuntime {
 	>;
 	/** Pane presence indicators that are not toolbar controls. */
 	readonly paneStatus?: ReactNode;
+	/** The pane's launch pills: its own, or followed in its large window
+	 * (#2718). None while the source pane offers none. */
+	readonly launchSelection?: AgentLaunchSelectionSurface;
 	/** Composer inputs only the pane owns. */
-	readonly composer?: {
+	readonly composer?: ChatPaneComposerLaunch & {
 		readonly paneApi: IDockviewPanelProps["api"];
-		readonly launchSelection: AgentRuntimeLaunchSelectionView;
-		readonly catalogSource?: ProviderCatalogSource;
 	};
 }
 
@@ -90,7 +100,9 @@ export function StructuredAgentView(props: {
 }) {
 	return (
 		<AgentToolbarSurfaceProvider value={props.runtime.surface}>
-			<StructuredAgentViewContent {...props} />
+			<ChatFileLinks agent={props.agent}>
+				<StructuredAgentViewContent {...props} />
+			</ChatFileLinks>
 		</AgentToolbarSurfaceProvider>
 	);
 }
@@ -161,6 +173,44 @@ function StructuredAgentViewContent({
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
+	const hostName = remoteHost?.name ?? backend?.profileId;
+	const signInDirectory = presentation.recovery?.signInDirectory;
+	const signIn = useBackendSignIn({
+		provider: agent.provider,
+		backend,
+		server: hostName,
+		accounts: accountChoices.choices,
+		onSignedIn: (account) => {
+			// The pane's parked change can go on once its own login is back.
+			if (
+				presentation.runtimeRepair &&
+				account &&
+				account.directory === signInDirectory
+			)
+				send({ kind: "signed_in" }, "conversation");
+		},
+	});
+	// A named login of a remote backend signs in again in this surface's
+	// dialog; the pane runs every other sign-in in a terminal.
+	const runSignIn = () => {
+		if (signInDirectory && currentAccount && signIn.open)
+			signIn.open({
+				name: accountChoiceLabel(currentAccount),
+				directory: signInDirectory,
+			});
+		else send({ kind: "sign_in" }, "conversation");
+	};
+	// The account a failed switch was moving to signs in here when it is on
+	// this computer (#2662).
+	const failedTarget =
+		!backend && project?.kind === "local" && presentation.failedAccountId
+			? accountChoices.localAccount(presentation.failedAccountId)
+			: undefined;
+	const signInTarget = failedTarget && {
+		name: failedTarget.name,
+		signIn: () =>
+			openProviderSignIn(agent.provider, failedTarget.name, failedTarget),
+	};
 	const accountFailure =
 		presentation.accountFailure ??
 		(localFailure?.scope === "account" ? localFailure.message : undefined);
@@ -176,19 +226,17 @@ function StructuredAgentViewContent({
 		send({ kind: "dismiss_conversation_failure" }, "conversation");
 	};
 
-	// The pane runs Resume and sign-in; another account is this surface's own
+	// The pane runs Resume; another account is this surface's own
 	// account menu, whose choice the pane runs as a repair onto that account.
 	const runtimeRepair: ChatRuntimeRepairView | undefined =
 		presentation.runtimeRepair
 			? {
 					...presentation.runtimeRepair,
+					signInLabel: presentation.recovery?.signIn ?? undefined,
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
-						else
-							send(
-								{ kind: step === "resume" ? "resume_runtime_repair" : "sign_in" },
-								"conversation",
-							);
+						else if (step === "sign_in") runSignIn();
+						else send({ kind: "resume_runtime_repair" }, "conversation");
 					},
 				}
 			: undefined;
@@ -206,25 +254,7 @@ function StructuredAgentViewContent({
 						}
 					: {}),
 				manageAccounts: () => setAccountsOpen(true),
-				// The episode was already answered by a handoff: say so, and
-				// offer the failed message back with one click.
-				...(presentation.recovery.handedOff
-					? {
-							handedOff: {
-								...(presentation.recovery.handedOff.fromName !== undefined
-									? { fromName: presentation.recovery.handedOff.fromName }
-									: {}),
-								toName: presentation.recovery.handedOff.toName,
-								...(presentation.recovery.handedOff.resend
-									? {
-											resend: async () => {
-												await run({ kind: "resend_last_message" });
-											},
-										}
-									: {}),
-							},
-						}
-					: {}),
+				...(presentation.recovery.answered ? { answered: true } : {}),
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
 					: {}),
@@ -241,10 +271,24 @@ function StructuredAgentViewContent({
 							),
 						}
 					: {}),
-				// Remote panes sign in on the host through the account switcher
-				// instead of a local terminal.
 				...(presentation.recovery.signIn
-					? { signIn: () => send({ kind: "sign_in" }, "conversation") }
+					? {
+							signIn: {
+								label: presentation.recovery.signIn,
+								run: runSignIn,
+							},
+						}
+					: {}),
+				...(presentation.recovery.goOnWith
+					? {
+							goOnWith: {
+								...presentation.recovery.goOnWith,
+								run: () => send({ kind: "recovery_move_provider" }, "account"),
+							},
+						}
+					: {}),
+				...(presentation.recovery.moveFailure
+					? { moveFailure: presentation.recovery.moveFailure }
 					: {}),
 			}
 		: undefined;
@@ -272,13 +316,18 @@ function StructuredAgentViewContent({
 							accountsLoading={!!backend?.loading}
 							accountsFailure={backend?.failed ? backend : undefined}
 							accountsChecking={!!backend?.observing}
-							addLogin={backend?.addLoginCommand}
+							signIn={signIn.actions}
 							servers={servers.offer}
 							followsGlobal={false}
 							failure={accountFailure}
-							hostName={remoteHost?.name ?? backend?.profileId}
+							waitingAccountId={presentation.waitingAccountId}
+							waitingKeepsCurrent={presentation.waitingKeepsCurrent}
+							signInTarget={signInTarget}
+							hostName={hostName}
 							accountBusy={presentation.accountBusy}
-							allowCurrentAccountReselect={session.phase !== "ready"}
+							allowCurrentAccountReselect={
+								session.phase !== "ready" || resumeChoosesAccountAgain(session)
+							}
 							disabled={presentation.accountMovesLocked || locked}
 							disabledTitle={sourceUnavailableTitle ?? t("common.paneAccount")}
 							onSwitch={(accountId) =>
@@ -320,7 +369,7 @@ function StructuredAgentViewContent({
 							}}
 						/>,
 					)}
-				{supportsStructuredChat(agent.provider) &&
+				{offersAgentProjectMove(agent) &&
 					toolbarControls.visible("project-move") &&
 					toolbarControls.slot(
 						"project-move",
@@ -330,8 +379,7 @@ function StructuredAgentViewContent({
 							disabled={
 								presentation.accountMovesLocked ||
 								locked ||
-								!!agent.pendingCmd ||
-								!!agent.pendingCredentialSwitch
+								agentProjectMoveWaits(agent)
 							}
 							disabledTitle={sourceUnavailableTitle}
 							onBusyChange={runtime.setTransitioning}
@@ -361,8 +409,9 @@ function StructuredAgentViewContent({
 						paneApi={runtime.composer?.paneApi}
 						disabled={presentation.inputLocked || locked}
 						attachmentTarget={attachmentTarget}
-						launchSelection={runtime.composer?.launchSelection}
-						catalogSource={runtime.composer?.catalogSource}
+						launchSelection={runtime.launchSelection}
+						replacing={runtime.composer?.replacing}
+						onSubmittingChange={runtime.composer?.onSubmittingChange}
 						onReady={onReady}
 						onNewConversation={
 							presentation.newConversation && !locked
@@ -389,6 +438,7 @@ function StructuredAgentViewContent({
 			{accountsOpen && (
 				<AccountsDialog onClose={() => setAccountsOpen(false)} />
 			)}
+			{signIn.dialog}
 		</div>
 	);
 }

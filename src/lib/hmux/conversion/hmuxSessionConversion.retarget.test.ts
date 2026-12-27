@@ -129,7 +129,6 @@ describe("retargetConvertedHmuxPane promotion recovery", () => {
       preferredName: "hmux-codex",
       terminalEnvironment: {},
       projects: [project],
-      detected: {},
       agents: [],
     });
     inspection = {

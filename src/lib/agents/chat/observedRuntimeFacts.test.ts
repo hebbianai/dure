@@ -6,13 +6,15 @@ import {
 	observedProviderCatalog,
 	observedProviderExit,
 	observedSessionInit,
+	observedTurnCompleted,
+	observedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 
 describe("observedProviderExit", () => {
 	const lifecycle = (
 		itemId: string,
 		sequence: number,
-		state: "session_ready" | "session_exited" | "turn_failed",
+		state: import("./agentConversationTypes").AgentTimelineLifecycleStateV1,
 		detail: string | null = null,
 	): AgentTimelinePageV1["rows"][number] => ({
 		cursor: { epoch: "timeline-1", sequence },
@@ -24,6 +26,43 @@ describe("observedProviderExit", () => {
 			createdAtMs: sequence,
 			body: { type: "lifecycle", state, detail },
 		},
+	});
+
+	it("distinguishes a completed turn from an earlier success before an interruption or lost contact", () => {
+		const completed = lifecycle("done", 1, "turn_completed");
+		const snapshot = page([completed]);
+		expect(observedTurnCompleted(snapshot)).toBe(true);
+		snapshot.place = { kind: "cloud" };
+		snapshot.binding.providerId = "codex";
+		expect(observedTurnCompleted(snapshot)).toBe(true);
+		for (const state of ["turn_failed", "turn_canceled", "turn_started"] as const) {
+			expect(observedTurnCompleted(page([completed, lifecycle("next", 2, state)]))).toBe(false);
+		}
+		const ready = lifecycle("ready", 3, "session_ready");
+		const exit = lifecycle("exit", 2, "session_exited");
+		expect(observedTurnCompleted(page([completed, exit, ready]))).toBe(true);
+		expect(observedTurnCompleted(page([completed, lifecycle("cut", 2, "turn_started"), ready]))).toBe(false);
+		const lost = lifecycle("lost", 2, "session_exited", JSON.stringify({
+			kind: "codex_cloud_contact_lost", reason: "offline", cause: "timeout",
+		}));
+		expect(observedTurnCompleted({ ...snapshot, rows: [completed, lost, ready] })).toBe(false);
+		expect(observedTurnCompleted({ ...snapshot, activeTurn: { turnId: "next", clientMessageId: "msg" } })).toBe(false);
+		expect(observedTurnCompleted({ ...snapshot, queuedInputs: {
+			interactionSessionId: "interaction-1", inputs: [{ clientMessageId: "msg", sequence: 1, preview: "Go" }], nextAfter: null,
+		} })).toBe(false);
+		expect(observedTurnCompleted(page([]))).toBe(false);
+	});
+
+	it("keeps a background command until its own tool call ends, even after a turn completes", () => {
+		const command = (toolCallId: string, state: "running" | "completed", seq: number) => {
+			const row = lifecycle(`tool-${seq}`, seq, "turn_started");
+			row.item.body = { type: "tool", toolCallId, state, name: "commandExecution", input: null, output: null };
+			return row;
+		};
+		const rows = [command("build", "running", 1), lifecycle("done", 2, "turn_completed"),
+			command("other", "completed", 3)];
+		expect(observedTurnCompleted(page(rows))).toBeUndefined();
+		expect(observedTurnCompleted(page([...rows, command("build", "completed", 4)]))).toBe(true);
 	});
 
 	it("reports the exit when it is the newest session row, with how it ended", () => {
@@ -41,6 +80,20 @@ describe("observedProviderExit", () => {
 				page([lifecycle("exit", 1, "session_exited", '{"code":0,"signal":null}')]),
 			),
 		).toEqual({ itemId: "exit", reason: null });
+	});
+
+	it("says until when the backend holds a session whose starts kept failing", () => {
+		expect(
+			observedProviderExit(
+				page([
+					lifecycle("exit", 1_000, "session_exited", '{"reason":"runtime_start_failed"}'),
+				]),
+			),
+		).toEqual({
+			itemId: "exit",
+			reason: "runtime_start_failed",
+			heldUntilMs: 1_000 + 30 * 60 * 1000,
+		});
 	});
 
 	it("ends the episode at a later ready and says nothing without session rows", () => {
@@ -214,6 +267,141 @@ describe("observedSessionInit", () => {
 			model: null,
 			permissionMode: null,
 		});
+	});
+});
+
+describe("observedTurnSettings", () => {
+	it("reads what the runtime said it runs last", () => {
+		expect(
+			observedTurnSettings(
+				page([
+					evidence("settings-1", 1, "turn_settings", {
+						phase: "ran",
+						model: "gpt-5.5",
+						effort: "low",
+					}),
+					evidence("settings-2", 2, "turn_settings", {
+						phase: "ran",
+						model: "gpt-5.4",
+						effort: null,
+					}),
+				]),
+			),
+		).toEqual({ model: "gpt-5.4", effort: null });
+	});
+
+	it("reads the newest turn that started with values the runtime hadn't said it runs, and whether its end came", () => {
+		const ran = (sequence: number, effort: string) =>
+			evidence(`ran-${sequence}`, sequence, "turn_settings", {
+				phase: "ran",
+				model: "gpt-5.4",
+				effort,
+			});
+		const started = evidence("started-2", 2, "turn_settings", {
+			phase: "started",
+			model: "gpt-5.4",
+			effort: "high",
+		});
+
+		// The turn runs: nothing has said what it ran.
+		expect(observedTurnSettings(page([ran(1, "low"), started]))).toEqual({
+			model: "gpt-5.4",
+			effort: "low",
+			started: { model: "gpt-5.4", effort: "high", ended: false },
+		});
+		// Its end said what it ran.
+		expect(
+			observedTurnSettings(page([ran(1, "low"), started, ran(3, "low")])),
+		).toEqual({
+			model: "gpt-5.4",
+			effort: "low",
+			started: { model: "gpt-5.4", effort: "high", ended: true },
+		});
+		// A page whose window starts at the turn: what runs is unknown.
+		expect(observedTurnSettings(page([started]))).toEqual({
+			model: null,
+			effort: null,
+			started: { model: "gpt-5.4", effort: "high", ended: false },
+		});
+		// A phase this reader doesn't know says nothing.
+		expect(
+			observedTurnSettings(
+				page([evidence("later", 1, "turn_settings", { phase: "asked", model: "gpt-5.4" })]),
+			),
+		).toBeUndefined();
+	});
+
+	it("is null for a session that reports none, and never reads other evidence", () => {
+		const ready: AgentTimelinePageV1["rows"][number] = {
+			cursor: { epoch: "timeline-1", sequence: 1 },
+			item: {
+				itemId: "ready",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: 1,
+				body: { type: "lifecycle", state: "session_ready", detail: null },
+			},
+		};
+		expect(
+			observedTurnSettings(
+				page([
+					ready,
+					evidence("init", 2, "provider_session_initialized", {
+						model: "gpt-5.5",
+					}),
+				]),
+			),
+		).toBeNull();
+		expect(
+			observedTurnSettings(
+				page([
+					evidence("bad", 1, "turn_settings", { phase: "ran", model: 5, effort: "" }),
+				]),
+			),
+		).toEqual({ model: null, effort: null });
+	});
+
+	it("reads only the session the page shows last", () => {
+		const session = (
+			itemId: string,
+			sequence: number,
+			state: "session_ready" | "session_exited",
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: sequence,
+				body: { type: "lifecycle", state, detail: null },
+			},
+		});
+		const reported = evidence("settings-1", 2, "turn_settings", {
+			phase: "ran",
+			model: "gpt-5.4",
+			effort: "high",
+		});
+
+		// A runtime that ended, or one that began since, has not said it.
+		expect(
+			observedTurnSettings(
+				page([session("ready-1", 1, "session_ready"), reported, session("exit", 3, "session_exited")]),
+			),
+		).toBeNull();
+		expect(
+			observedTurnSettings(
+				page([session("ready-1", 1, "session_ready"), reported, session("ready-2", 3, "session_ready")]),
+			),
+		).toBeNull();
+		// The session's own report, after it began, counts.
+		expect(
+			observedTurnSettings(page([session("ready-1", 1, "session_ready"), reported])),
+		).toEqual({ model: "gpt-5.4", effort: "high" });
+		// A page that holds neither, as a long turn leaves it, knows nothing.
+		expect(observedTurnSettings(page([]))).toBeUndefined();
+		expect(observedTurnSettings(undefined)).toBeUndefined();
 	});
 });
 

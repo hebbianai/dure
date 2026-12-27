@@ -1,4 +1,7 @@
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
+import { keptLoginCause, keptLoginMessage } from "@/lib/agents/ownLoginCause";
+import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
+import { CONVERSATION_WRITER_REASONS } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 import {
 	type AgentProjectMovePlan,
 	isAgentProjectMovePlan,
@@ -8,6 +11,7 @@ export type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntim
 
 import type {
 	AgentRuntimeInteractionProfileV1,
+	DureAgentRuntimeAtRestAnswerV1,
 	DureAgentRuntimeIntentSelectionV1,
 	DureAgentRuntimeProjectionContextV1,
 	DureAgentRuntimeProjectionInspectResultV1,
@@ -19,6 +23,7 @@ import type {
 } from "./dureAgentRuntimeTypes";
 
 export type {
+	AgentRuntimeAtRestV1,
 	AgentRuntimeInteractionProfileV1,
 	AgentRuntimeTransitionProjectionV1,
 	DureAgentRuntimeInspectResultV1,
@@ -41,6 +46,7 @@ import {
 	parseAgentInteractionBindingV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import { parseTurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import type { HmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
@@ -61,6 +67,7 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	isDureBackendProfileIdV1,
 	isDureDomainIdV1,
+	isDureProviderConversationRefV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	nonEmptyString,
@@ -70,10 +77,13 @@ import {
 } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
 import {
+	agentRuntimeRestingSinceMs,
 	agentRuntimeTransitionBody,
 	agentRuntimeWakeTarget,
+	parseAgentRuntimeAtRest,
 	parseAgentRuntimeInspectionEnvelope,
 	parseAgentRuntimeTransitionEnvelope,
+	parseAgentRuntimeWaitingEnvelope,
 	type RuntimeProjectionContextV1,
 	type RuntimeReceiptEnvelope,
 	type RuntimeTransitionIntent,
@@ -95,15 +105,107 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		readonly requestError: DureBackendRequestError,
 		readonly expectedSourceRevision?: number,
 	) {
-		super(
-			t(
-				requestError.code === "agent_runtime_source_retained"
-					? "agents.runtime.sourceRetained"
-					: "agents.runtime.sourceActive",
-			),
-		);
+		super(sourceActiveMessage(requestError));
 		this.name = "DureAgentRuntimeSourceActiveError";
 	}
+
+	/** Why the stop kept the session, when it was the session's own login
+	 * (#2662). Neither waiting nor a stop that discards helps: that stop
+	 * needs the same login. */
+	get loginFailure(): string | undefined {
+		return keptLoginCause(
+			this.requestError.code,
+			this.requestError.details?.reasonCode,
+			this.requestError.details?.reasonLogin,
+		);
+	}
+
+	/** The stop kept the session for a reason found on the login a switch
+	 * goes to, which the backend names as `reasonLogin`: the codes are the
+	 * same as for the session's own login. Older backends never name it
+	 * (#2662). */
+	get keptForTargetLogin(): boolean {
+		const { code, details } = this.requestError;
+		return (
+			code === "agent_runtime_source_retained" &&
+			details?.reasonLogin === "target"
+		);
+	}
+
+	/** The stop kept the session because another session claimed its
+	 * conversation and no release was seen, and only one session may write a
+	 * conversation (#2880). Neither waiting nor a stop that discards helps:
+	 * the change can go once that session has ended. */
+	get writerHeld(): boolean {
+		return keptForWriter(this.requestError);
+	}
+
+	/** A later idle moment can admit the same change: the session was busy,
+	 * refused before admission or kept by a stop that found it busy, or the
+	 * stop kept it without a `reasonCode`, as when it changed between the
+	 * look and the stop (#2662, #2877); a `keptCause` beside it is for
+	 * reports only (#4040). A session kept for a reason it names can't be
+	 * waited out. */
+	get waitable(): boolean {
+		const { code, details } = this.requestError;
+		return (
+			isSourceBusyRefusal(code, details?.reasonCode) ||
+			(code === "agent_runtime_source_retained" &&
+				typeof details?.reasonCode !== "string")
+		);
+	}
+}
+
+/** The backend refused a change, and a read of the runtime after it found
+ * the revision the change was asked from: nothing stopped or changed, and the
+ * same change can be asked again (#2662, #2877). The code, message and
+ * details are the backend's; `submitted` says, across a window bridge too,
+ * that nothing it asked for still runs. */
+export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
+	readonly submitted = false;
+	constructor(refusal: DureBackendRequestError) {
+		super(refusal.code, refusal.message, refusal.failure, refusal.details);
+		this.name = "DureAgentRuntimeChangeRefusal";
+	}
+}
+
+/** What the read after a change's error found of it (#2662): still driven by
+ * the backend, so not asked again, or not learnt in time. */
+export type DureAgentRuntimeChangeProgress = "under_way" | "unconfirmed";
+
+export class DureAgentRuntimeChangeInProgress extends DureBackendRequestError {
+	constructor(
+		failure: DureBackendRequestError,
+		readonly outcome: DureAgentRuntimeChangeProgress,
+		/** As read: only at `admitted` does another change replace it. */
+		readonly stage?: string,
+	) {
+		super(failure.code, failure.message, failure.failure, failure.details);
+		this.name = "DureAgentRuntimeChangeInProgress";
+	}
+}
+
+const keptForWriter = ({ code, details }: DureBackendRequestError) =>
+	code === "agent_runtime_source_retained" &&
+	typeof details?.reasonCode === "string" &&
+	CONVERSATION_WRITER_REASONS.includes(details.reasonCode);
+
+/** A kept source names its own failed login (#2662), or another session's
+ * claim on its conversation (#2880): the causes a person can see and act on
+ * there. Any other kept source can't say more. */
+function sourceActiveMessage(requestError: DureBackendRequestError): string {
+	const login = keptLoginMessage(
+		requestError.code,
+		requestError.details?.reasonCode,
+		requestError.details?.reasonLogin,
+	);
+	if (login) return login;
+	if (keptForWriter(requestError)) return t("agents.runtime.sourceKeptWriter");
+	return t(
+		requestError.code === "agent_runtime_source_retained"
+			? "agents.runtime.sourceRetained"
+			: "agents.runtime.sourceActive",
+	);
 }
 
 const PROVIDER_PERMISSION_MODES: readonly string[] = [
@@ -135,11 +237,22 @@ function displayableDetail(value: unknown): string | undefined {
 export interface DureAgentRuntimeTransitionFailureV1 {
 	readonly code?: string;
 	readonly reason?: string;
+	/** The whole failure in words, when the answer says why and what helps:
+	 * a session kept on its own failed login (#2662), or for another session's
+	 * claim on its conversation (#2880). Shown instead of the code, the reason
+	 * and the advice to retry, which can't help there. */
+	readonly sentence?: string;
 }
 
 export function agentRuntimeTransitionFailure(
 	error: unknown,
 ): DureAgentRuntimeTransitionFailureV1 {
+	if (
+		error instanceof DureAgentRuntimeSourceActiveError &&
+		(error.loginFailure || error.writerHeld)
+	) {
+		return { sentence: error.message };
+	}
 	const refusal =
 		error instanceof DureAgentRuntimeSourceActiveError
 			? error.requestError
@@ -287,6 +400,14 @@ export interface DureAgentRuntimeClient
 	transition(
 		request: DureAgentRuntimeTransitionRequestV1,
 	): Promise<DureAgentRuntimeTransitionResultV1>;
+	/** The same change, kept by the backend until the agent rests where it
+	 * would have been refused as busy (#3902). Only for a backend that
+	 * declares `agent_runtime.transition.at_rest.v1`. */
+	transitionAtRest(
+		request: DureAgentRuntimeTransitionRequestV1 & {
+			readonly atRest: { readonly replaces?: string };
+		},
+	): Promise<DureAgentRuntimeAtRestAnswerV1>;
 	reconcileNativeRehost(
 		request: DureAgentRuntimeNativeRehostRequestV1,
 	): Promise<DureAgentRuntimeTransitionResultV1>;
@@ -378,6 +499,10 @@ function parseRuntimeSourceSnapshot(
 	const launchSelection = parseInspectedLaunchSelection(
 		source?.launchSelection,
 	);
+	const executionProfile =
+		source?.executionProfile === undefined
+			? undefined
+			: parseAgentExecutionProfileV1(source.executionProfile);
 	if (
 		!source ||
 		!requiredFields(source, [
@@ -388,7 +513,8 @@ function parseRuntimeSourceSnapshot(
 		!positiveInteger(source.selectionRevision) ||
 		(source.interactionProfile !== "native_cli" &&
 			source.interactionProfile !== "structured_protocol") ||
-		!launchSelection
+		!launchSelection ||
+		(source.executionProfile !== undefined && !executionProfile)
 	) {
 		return undefined;
 	}
@@ -396,6 +522,7 @@ function parseRuntimeSourceSnapshot(
 		selectionRevision: source.selectionRevision,
 		interactionProfile: source.interactionProfile,
 		launchSelection,
+		...(executionProfile ? { executionProfile } : {}),
 	};
 }
 
@@ -516,6 +643,9 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
+	// A reason this client does not know continues nothing it can say.
+	const reason = receipt.continuesTurnStoppedBy;
+	const continuesTurnStoppedBy = parseTurnFailureReason(typeof reason === "string" ? reason : undefined);
 	const common = {
 		backend,
 		backendProfileId: routeAuthority.profileId,
@@ -525,6 +655,7 @@ function parseRuntimeReceipt(
 		...(receipt.transitionLineage
 			? { transitionLineage: receipt.transitionLineage }
 			: {}),
+		...(continuesTurnStoppedBy ? { continuesTurnStoppedBy } : {}),
 		providerId: receipt.providerId,
 		executionProfile,
 		providerConversationRef: receipt.providerConversationRef,
@@ -635,8 +766,11 @@ function parseRuntimeReceipt(
 	) {
 		throw contractError();
 	}
+	const notice = record(receipt.scheduleNotice);
 	return {
 		...common,
+		...((notice?.state === "failed" || notice?.state === "uncertain") && positiveInteger(notice.revision)
+			? { scheduleNotice: { state: notice.state, revision: notice.revision } } : {}),
 		interactionProfile: "native_cli",
 		sessionId: binding.sessionId,
 		workspaceId: checkpoint.runtimeWorkspaceId,
@@ -674,15 +808,29 @@ function parseInspectResult(
 		return {
 			...stable,
 			projectionContext: parseProjectionContext(result.projectionContext),
+			...atRestOf(result),
 		};
 	}
 	if (result.state === "unmanaged") {
 		return { state: "unmanaged", agentId: expectedAgentId, ...common };
 	}
 	if (result.state === "closed") {
+		const closedBy: "runtime_stop" | "agent_removal" | undefined =
+			result.closedBy === "runtime_stop" || result.closedBy === "agent_removal"
+				? result.closedBy
+				: undefined;
+		const providerConversationRef = isDureProviderConversationRefV1(
+			result.providerConversationRef,
+		)
+			? result.providerConversationRef
+			: undefined;
 		if (
 			!isDureDomainIdV1(result.operationId) ||
-			(result.stage !== "admitted" && result.stage !== "stopped")
+			(result.stage !== "admitted" && result.stage !== "stopped") ||
+			(result.closedBy !== undefined && closedBy === undefined) ||
+			(result.providerConversationRef !== undefined &&
+				result.providerConversationRef !== null &&
+				providerConversationRef === undefined)
 		) {
 			throw contractError();
 		}
@@ -691,6 +839,10 @@ function parseInspectResult(
 			agentId: expectedAgentId,
 			operationId: result.operationId,
 			stage: result.stage,
+			...(closedBy !== undefined ? { closedBy } : {}),
+			...(providerConversationRef !== undefined
+				? { providerConversationRef }
+				: {}),
 			...common,
 		} as const;
 		if (result.projectionContext === undefined) return closed;
@@ -741,6 +893,10 @@ function parseInspectResult(
 			targetExecutionProfile: executionProfile,
 			failureKind: failure!.kind as DureAgentRuntimeTargetFailureKindV1,
 			providerCode: failure!.providerCode as string,
+			...(typeof failure!.check === "string" &&
+			PROVIDER_DIAGNOSTIC_CODE.test(failure!.check)
+				? { failureCheck: failure!.check }
+				: {}),
 			...common,
 		} as const;
 		return {
@@ -759,10 +915,15 @@ function parseInspectResult(
 		...common,
 	} as const;
 	if (agentRuntimeWakeTarget(result)) {
+		const restingSinceMs = agentRuntimeRestingSinceMs(result);
 		return {
 			...transitioning,
 			state: "dormant",
 			stage: "source_stopped",
+			...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+			...(isDureProviderConversationRefV1(result.providerConversationRef)
+				? { providerConversationRef: result.providerConversationRef }
+				: {}),
 			projectionContext: parseProjectionContext(result.projectionContext),
 		};
 	}
@@ -770,6 +931,13 @@ function parseInspectResult(
 		...transitioning,
 		projectionContext: parseProjectionContext(result.projectionContext),
 	};
+}
+
+/** The change a stable projection says its agent keeps for its rest
+ * (#3902). One this build can't read is shown as none. */
+function atRestOf(result: Record<string, unknown>) {
+	const atRest = parseAgentRuntimeAtRest(result.atRest);
+	return atRest ? { atRest } : {};
 }
 
 function parseTransitionIntentResult<
@@ -926,6 +1094,77 @@ export function createDureAgentRuntimeClient(options?: {
 		}
 	}
 
+	/** Checks one change and sends it. With `atRest` the backend may answer
+	 * that it waits, so its caller reads the answer. */
+	async function sendTransition(
+		{
+			agentId,
+			targetInteractionProfile,
+			expectedSourceRevision,
+			expectedOperationId,
+			expectedJournalRevision,
+			targetExecutionProfile,
+			targetLaunchSelection,
+			targetProviderId,
+			sourceStopPolicy = "preserve",
+			shareConversations,
+			routeAuthority,
+		}: DureAgentRuntimeTransitionRequestV1,
+		atRest?: { readonly replaces?: string },
+	) {
+		if (
+			(targetProviderId !== undefined && !provider(targetProviderId)) ||
+			!isDureDomainIdV1(agentId) ||
+			(expectedSourceRevision !== undefined &&
+				!positiveInteger(expectedSourceRevision)) ||
+			(expectedOperationId !== undefined &&
+				!isDureDomainIdV1(expectedOperationId)) ||
+			(expectedJournalRevision !== undefined &&
+				(expectedOperationId === undefined ||
+					!positiveInteger(expectedJournalRevision))) ||
+			routeAuthority.profileId !== backendProfileId
+		) {
+			throw contractError();
+		}
+		if (
+			targetExecutionProfile?.kind === "credential_reference" &&
+			targetExecutionProfile.credential_generation === null
+		) {
+			throw contractError();
+		}
+		if (
+			targetLaunchSelection &&
+			((targetLaunchSelection.model !== null &&
+				!isProviderModelSelection(targetLaunchSelection.model)) ||
+				(targetLaunchSelection.effort !== null &&
+					!isProviderEffortSelection(targetLaunchSelection.effort)))
+		) {
+			throw contractError();
+		}
+		if (sourceStopPolicy !== "preserve" && sourceStopPolicy !== "discard") {
+			throw contractError();
+		}
+		return backendRequest(
+			"agent_runtime.transition",
+			agentRuntimeTransitionBody({
+				agentId,
+				targetInteractionProfile,
+				expectedSourceRevision,
+				expectedOperationId,
+				expectedJournalRevision,
+				sourceStopPolicy,
+				shareConversations,
+				targetExecutionProfile,
+				targetLaunchSelection,
+				targetProviderId,
+				...(atRest ? { atRest } : {}),
+			}),
+			{ kind: "exact", authority: routeAuthority },
+		).catch((error: unknown) => {
+			throw normalizeTransitionError(error);
+		});
+	}
+
 	return {
 		...createRuntimeObservationClient({
 			profileId: backendProfileId,
@@ -971,66 +1210,43 @@ export function createDureAgentRuntimeClient(options?: {
 				response.routeAuthority,
 			);
 		},
-		async transition({
-			agentId,
-			targetInteractionProfile,
-			expectedSourceRevision,
-			expectedOperationId,
-			targetExecutionProfile,
-			targetLaunchSelection,
-			sourceStopPolicy = "preserve",
-			routeAuthority,
-		}) {
-			if (
-				!isDureDomainIdV1(agentId) ||
-				(expectedSourceRevision !== undefined &&
-					!positiveInteger(expectedSourceRevision)) ||
-				(expectedOperationId !== undefined &&
-					!isDureDomainIdV1(expectedOperationId)) ||
-				routeAuthority.profileId !== backendProfileId
-			) {
-				throw contractError();
-			}
-			if (
-				targetExecutionProfile?.kind === "credential_reference" &&
-				targetExecutionProfile.credential_generation === null
-			) {
-				throw contractError();
-			}
-			if (
-				targetLaunchSelection &&
-				((targetLaunchSelection.model !== null &&
-					!isProviderModelSelection(targetLaunchSelection.model)) ||
-					(targetLaunchSelection.effort !== null &&
-						!isProviderEffortSelection(targetLaunchSelection.effort)))
-			) {
-				throw contractError();
-			}
-			if (sourceStopPolicy !== "preserve" && sourceStopPolicy !== "discard") {
-				throw contractError();
-			}
-			const response = await backendRequest(
-				"agent_runtime.transition",
-				agentRuntimeTransitionBody({
-					agentId,
-					targetInteractionProfile,
-					expectedSourceRevision,
-					expectedOperationId,
-					sourceStopPolicy,
-					targetExecutionProfile,
-					targetLaunchSelection,
-				}),
-				{ kind: "exact", authority: routeAuthority },
-			).catch((error: unknown) => {
-				throw normalizeTransitionError(error);
-			});
+		async transition(request) {
+			const response = await sendTransition(request);
 			return parseTransitionResult(
 				response.result,
-				agentId,
-				targetInteractionProfile,
+				request.agentId,
+				request.targetInteractionProfile,
 				response.backend,
 				response.routeAuthority,
 			);
+		},
+		async transitionAtRest(request) {
+			if (
+				(request.sourceStopPolicy ?? "preserve") !== "preserve" ||
+				request.expectedSourceRevision === undefined ||
+				request.expectedOperationId !== undefined
+			) {
+				throw contractError();
+			}
+			const response = await sendTransition(request, request.atRest);
+			const waiting = parseAgentRuntimeWaitingEnvelope(response.result);
+			if (waiting) {
+				return {
+					kind: "waits",
+					...waiting,
+					routeAuthority: response.routeAuthority,
+				};
+			}
+			return {
+				kind: "applied",
+				result: parseTransitionResult(
+					response.result,
+					request.agentId,
+					request.targetInteractionProfile,
+					response.backend,
+					response.routeAuthority,
+				),
+			};
 		},
 		async reconcileNativeRehost(request) {
 			if (

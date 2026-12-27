@@ -11,6 +11,7 @@
 
 import { type AgentApprovalRequest, parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { type AgentInputReason, parseInputReason } from "@/lib/agents/inputReason";
+import { type AgentQuestionRequest, parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { type AgentStartupGate, parseStartupGate } from "@/lib/agents/startupGate";
 
 type AgentAttention = "none" | "input_required" | "approval_required" | "error";
@@ -39,6 +40,12 @@ export interface AgentRuntimeState {
    */
   readonly approvalRequest?: AgentApprovalRequest;
   /**
+   * What the pending question asks, while the terminal shows its dialog. Only
+   * beside `input_required`; a new question comes with a new `attentionId`.
+   * Missing from older computers, and for any other wait.
+   */
+  readonly questionRequest?: AgentQuestionRequest;
+  /**
    * `login` when the agent's account is signed out (its sign-in is missing or
    * expired) and it runs nothing until someone signs in. Only beside
    * `input_required`; missing from older computers.
@@ -46,7 +53,8 @@ export interface AgentRuntimeState {
   readonly startupGate?: AgentStartupGate;
   /**
    * Why the Host itself waits on the person, beside `input_required`: a
-   * dialog in the terminal, or messages unsent text at the prompt holds
+   * dialog in the terminal, Claude's one-time Code Mode question there, or
+   * messages unsent text at the prompt holds
    * (beside `heldPrompts`). Missing from older computers, and for a reason
    * this build does not know: a plain input wait.
    */
@@ -145,6 +153,8 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
   if (attentionId === null || turnCompletedCount === null) return null;
   const approvalRequest =
     attention === "approval_required" ? parseApprovalRequest(payload.approval_request) : undefined;
+  const questionRequest =
+    attention === "input_required" ? parseQuestionRequest(payload.question_request) : undefined;
   const startupGate = parseStartupGate({ lifecycle, attention, startupGate: payload.startup_gate });
   const programStatus = parseProgramStatus(payload.program_status);
   const backgroundWork = payload.background_work === true && activity === "working";
@@ -159,6 +169,7 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     revision,
     turnCompletedCount: turnCompletedCount ?? "0",
     ...(approvalRequest ? { approvalRequest } : {}),
+    ...(questionRequest ? { questionRequest } : {}),
     ...(startupGate ? { startupGate } : {}),
     ...(inputReason ? { inputReason } : {}),
     ...(heldPrompts ? { heldPrompts } : {}),
@@ -191,7 +202,7 @@ function parseProgramStatus(value: unknown): ProgramStatusState | undefined {
  * The approval's content, or none. The relayed record spells it snake_case;
  * the shared reader leaves anything malformed out, so a newer computer can
  * never make the state itself unreadable. What "Always allow" saves is the
- * Host's `always.rule` (#2078).
+ * Host's `always.rule` (#2078), and why the agent asks its `reason` (#2704).
  */
 function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined {
   if (!isRecord(value)) return undefined;
@@ -202,6 +213,20 @@ function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined 
     dialogName: value.dialog_name,
     whole: value.whole,
     alwaysRule: isRecord(value.always) ? value.always.rule : undefined,
+    reason: value.reason,
+  });
+}
+
+/** The question's content, or none, by the rule of [`parseApprovalRequest`]. */
+function parseQuestionRequest(value: unknown): AgentQuestionRequest | undefined {
+  if (!isRecord(value) || !Array.isArray(value.questions)) return undefined;
+  return parseAgentQuestionRequest({
+    questions: value.questions.map((question: unknown) =>
+      isRecord(question)
+        ? { ...question, multiSelect: question.multi_select, otherAnswer: question.other_answer }
+        : question,
+    ),
+    dialogName: value.dialog_name,
   });
 }
 

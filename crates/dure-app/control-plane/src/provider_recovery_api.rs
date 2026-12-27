@@ -72,6 +72,14 @@ pub(crate) const PIN_PUT_OPERATION: &str = "agent_recovery.pin.put";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Waits {
     schema_version: u16,
+    limit_episode: Option<LimitEpisode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LimitEpisode {
+    agent_id: AgentIdV1,
+    event_id: String,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +167,19 @@ pub(crate) async fn invoke(
                 .app_selected_accounts(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // Accounts whose folder a switch that keeps a conversation would
+            // change, so a client says so before it asks for one (#2046).
+            let own_conversations = state
+                .credential_profiles
+                .own_conversations(&request.provider_id, &profiles)
+                .await;
+            // What people call each login (#2659), by credential generation;
+            // older clients ignore it.
+            let names = state
+                .store
+                .provider_account_names(&request.provider_id)
+                .await
+                .map_err(store_error)?;
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
@@ -166,6 +187,8 @@ pub(crate) async fn invoke(
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
                 "selectedAccounts": selected_accounts,
+                "ownConversations": own_conversations,
+                "names": names,
             });
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);
@@ -310,12 +333,22 @@ pub(crate) async fn invoke(
             if !state.is_mutation_authority() {
                 return Err("recovering".into());
             }
+            let observed_at_ms = now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
+            if let Some(episode) = request.limit_episode {
+                let limit = crate::phone_hub::owns_limit(
+                    state,
+                    &episode.agent_id,
+                    &episode.event_id,
+                    observed_at_ms,
+                )
+                .await;
+                return Ok(json!({"schemaVersion": 1, "limit": limit}));
+            }
             let waits = state
                 .store
                 .agent_recovery_waits()
                 .await
                 .map_err(store_error)?;
-            let observed_at_ms = now_ms().map_err(|_| "provider_recovery_clock_unavailable")?;
             let signed_out_switches = state
                 .store
                 .agent_signed_out_switches(observed_at_ms)
@@ -354,15 +387,21 @@ pub(crate) async fn invoke(
             // acted on. A list of its own, since clients read each wait's
             // keys exactly; an older client ignores it.
             let limits_reached = state.native_limits.reached(observed_at_ms);
-            Ok(json!({
+            let mut response = json!({
                 "schemaVersion": 1,
                 "waits": waits,
+                "limitNotices": state.phone_hub.notices.subscribers() > 0,
                 "signedOutSwitches": signed_out_switches,
                 "held": held,
                 "pinned": pinned,
                 "kept": kept,
                 "limitsReached": limits_reached,
-            }))
+            });
+            let offers = state.limit_moves.list(state, observed_at_ms).await;
+            if !offers.is_empty() {
+                response["limitMoves"] = json!(offers);
+            }
+            Ok(response)
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
     }

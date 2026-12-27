@@ -14,15 +14,13 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
-import { useHubSessionLocations } from "@/components/hub/useHubSessionLocations";
+import type { HubSessionLocations } from "@/components/hub/useHubSessionLocations";
 import { type HubFileDiffDispatch, answerHubFileDiff } from "@/lib/hub/fileDiffBridge";
 import { agentFileDiff } from "@/lib/ipc/diffReview";
 import { hubFileDiffResult, hubRemoteFileDiff } from "@/lib/ipc/system";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 
-export function useHubFileDiff(): void {
-	const current = useHubSessionLocations();
-
+export function useHubFileDiff(current: HubSessionLocations): void {
 	useEffect(() => {
 		if (!isMainWindow()) return;
 		let disposed = false;
@@ -42,5 +40,5 @@ export function useHubFileDiff(): void {
 			disposed = true;
 			void pending.then((unlisten) => unlisten());
 		};
-	}, []);
+	}, [current]);
 }

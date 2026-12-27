@@ -1,9 +1,8 @@
-import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useState } from "react";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { Titled } from "@/components/ui/tooltip";
-import { DiffPanel } from "@/components/scm/DiffPanel";
+import { DiffReview } from "@/components/scm/DiffPanel";
 import {
 	SecondaryWindowShell,
 	useSecondaryWindowBoot,
@@ -11,34 +10,12 @@ import {
 } from "@/components/workspace/SecondaryWindowShell";
 import { t } from "@/lib/i18n";
 import { startDiffReviewTargetRetention } from "@/lib/scm/review/diffReviewRetention";
-import {
-	type DiffReviewPanelParams,
-	newDiffReviewId,
-} from "@/lib/scm/review/diffReviewTarget";
+import { newDiffReviewId } from "@/lib/scm/review/diffReviewTarget";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
 import { useStore } from "@/store";
 
-/** dockview 없이 DiffPanel을 단독 렌더하기 위한 최소 pane api.
- *  단독 창은 layout params를 저장할 Dockview가 없으므로 reviewId를 처음부터
- *  제공한다. 창 수명 동안 같은 id를 써서 재렌더가 review 대상을 바꾸지 않는다. */
-function standaloneDiffProps(
-	agentId: string,
-	reviewId: string,
-): IDockviewPanelProps<DiffReviewPanelParams> {
-	return {
-		params: { agentId, reviewId },
-		api: {
-			id: `diff-window:${agentId}`,
-			isVisible: true,
-			onDidVisibilityChange: () => ({ dispose() {} }),
-		},
-		// DiffPanel은 containerApi를 쓰지 않지만 타입을 만족시키기 위한 껍데기.
-		containerApi: {},
-	} as unknown as IDockviewPanelProps<DiffReviewPanelParams>;
-}
-
 /** ?diff=<agentId>로 열린 단독 Diff 창의 루트. 사이드바·데스크탑 탭 등 IDE
- *  chrome 없이, 상단 드래그 스트립 + 전체 화면 DiffPanel만 렌더한다. */
+ *  chrome 없이, 상단 드래그 스트립 + 전체 화면 DiffReview만 렌더한다. */
 export function DiffWindowRoot({ agentId }: { agentId: string }) {
 	const [reviewId] = useState(newDiffReviewId);
 	const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
@@ -72,7 +49,7 @@ export function DiffWindowRoot({ agentId }: { agentId: string }) {
 			</div>
 			<div className="relative min-h-0 flex-1">
 				{agent ? (
-					<DiffPanel {...standaloneDiffProps(agentId, reviewId)} />
+					<DiffReview params={{ agentId, reviewId }} reviewId={reviewId} paneId={`diff-window:${agentId}`} />
 				) : (
 					<PanelStatus>{t("common.agentDeleted")}</PanelStatus>
 				)}

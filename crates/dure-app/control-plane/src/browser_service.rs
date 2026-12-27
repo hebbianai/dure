@@ -17,11 +17,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 
-use crate::browser_engine::{
+use crate::{BackendDispatchError, backend_runtime_root::BackendRuntimeRoot, now_ms};
+use dure_browser_engine::{
     NativeBrowserEngineConfig,
     runtime::{BrowserProfileAction, BrowserRuntime, BrowserRuntimeError, capture::CapturedFile},
 };
-use crate::{BackendDispatchError, backend_runtime_root::BackendRuntimeRoot, now_ms};
 
 pub(crate) const OPERATION: &str = "browser.resource";
 
@@ -614,12 +614,11 @@ impl BrowserService {
         let mut unconfirmed = false;
         for managed in resources.values() {
             let identity = managed.runtime.control().await.resource;
-            if let Err(error) = managed.runtime.close(&identity).await {
+            if managed.runtime.close(&identity).await.is_err() {
                 unconfirmed = true;
-                eprintln!(
-                    "browser retirement remains unconfirmed: {} ({error:?})",
-                    identity.resource_id.as_str()
-                );
+                crate::backend_log::record(crate::backend_log::event::browser_not_closed(
+                    crate::backend_log::event::BrowserMoment::End,
+                ));
             }
         }
         if unconfirmed {

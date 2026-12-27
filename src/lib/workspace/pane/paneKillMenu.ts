@@ -3,8 +3,7 @@
 // 남았다 — 라벨·색·확인 여부가 실제 결과와 일치하도록 여기서 만든다.
 
 import { t } from "@/lib/i18n";
-import { closePaneWithPinGuard } from "@/lib/workspace/pane/paneClose";
-import { panePinKey } from "@/lib/workspace/pane/panePin";
+import { closePaneWithPinGuard, paneClosePinKey } from "@/lib/workspace/pane/paneClose";
 
 export interface PaneKillMenuProps {
   killLabel: string;
@@ -26,7 +25,7 @@ export function paneViewCloseMenu(input: {
     onKill: () =>
       void closePaneWithPinGuard({
         id: input.panelId,
-        pinKey: panePinKey(input.desktopId, input.panelId),
+        pinKey: paneClosePinKey(input.desktopId, input.panelId, input.params),
         title: input.title,
         params: input.params,
         close: input.close,

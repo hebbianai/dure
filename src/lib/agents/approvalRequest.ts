@@ -27,6 +27,10 @@ export interface AgentApprovalRequest {
 	 * `approve_always` is offered with it alone, never in `choices`, so
 	 * surfaces that predate it do not offer that choice without the rule. */
 	readonly alwaysRule?: string;
+	/** Why the provider asks, as its dialog says under the request, such as
+	 * a safety check's finding. Only beside `dialogName`: the Host reads it
+	 * from the dialog it offers the choices over. */
+	readonly reason?: string;
 }
 
 const CHOICES: ReadonlySet<string> = new Set<AgentApprovalChoice>([
@@ -68,7 +72,7 @@ function isChoices(value: unknown): value is AgentApprovalChoice[] {
 }
 
 /** What a pending approval asks, from its `toolName`, `summary`, `choices`,
- * `dialogName`, `whole` and `alwaysRule`. Optional presentation from newer Hosts must never
+ * `dialogName`, `whole`, `alwaysRule` and `reason`. Optional presentation from newer Hosts must never
  * invalidate the Host's semantic state: anything malformed is simply absent,
  * and the approval is answered in the terminal as before. A request whose Host
  * does not name the dialog on the terminal, as older ones cannot, has no
@@ -77,7 +81,8 @@ export function parseAgentApprovalRequest(
 	value: unknown,
 ): AgentApprovalRequest | undefined {
 	if (!record(value)) return undefined;
-	const { toolName, summary, choices, dialogName, whole, alwaysRule } = value;
+	const { toolName, summary, choices, dialogName, whole, alwaysRule, reason } =
+		value;
 	if (
 		typeof toolName !== "string" ||
 		!toolName ||
@@ -108,6 +113,12 @@ export function parseAgentApprovalRequest(
 		bytes(alwaysRule) <= SUMMARY_MAX_BYTES &&
 		!hasControl(alwaysRule, false) &&
 		alwaysRule.replace(FORMATTING, "") === alwaysRule;
+	const says =
+		onTheTerminal && typeof reason === "string"
+			? reason.replace(FORMATTING, "").trim()
+			: "";
+	const saysWhy =
+		says !== "" && bytes(says) <= SUMMARY_MAX_BYTES && !hasControl(says, false);
 	return {
 		toolName: tool,
 		...(shown ? { summary: shown } : {}),
@@ -116,6 +127,7 @@ export function parseAgentApprovalRequest(
 			? { whole: true as const }
 			: {}),
 		...(savesShown ? { alwaysRule } : {}),
+		...(saysWhy ? { reason: says } : {}),
 	};
 }
 

@@ -1,0 +1,112 @@
+// What the agent of a conversation is doing now (#2967), read where the app
+// holds it: the one place the line under its last message reads the store.
+import { agentIndexOf } from "@/components/agents/useAgentIndex";
+import { useClockValue } from "@/components/spaces/useNowTick";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { restingText } from "@/lib/agents/restingWords";
+import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import type { TeamPrincipal } from "@/lib/team/teamModel";
+import { agentDisplayState } from "@/lib/team/teamNotices";
+import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
+import { useStore } from "@/store";
+
+/** What one of this app's agents is doing now, read as its own mark reads
+ * it, with its runtime; `null` for an agent the app doesn't run. */
+export function useAppAgentNow(
+	id: string | undefined,
+	askedAtMs: number | undefined,
+): AgentNow | undefined | null {
+	const sessionId = useStore((state) =>
+		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
+	);
+	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
+	const resolved = useAgentAttention((state) => (id === undefined ? undefined : state.displayStates[id]));
+	const runtime = useStore((state) =>
+		sessionId === undefined ? undefined : state.sessionAgentRuntimeState[sessionId],
+	);
+	const activityAtMs = useStore((state) =>
+		sessionId === undefined ? undefined : state.sessionActivity[sessionId]?.at,
+	);
+	const observed = useStore((state) =>
+		sessionId === undefined
+			? undefined
+			: hasSessionAgentRuntimeObservation(
+					state.sessionAgentRuntimeState[sessionId],
+					state.sessionAgentRuntimeObservers[sessionId],
+				),
+	);
+	const restingSinceMs = useAgentAttention((state) => (id === undefined ? undefined : state.restingSince[id]));
+	if (sessionId === undefined) return null;
+	return agentNow(presentedAgentDisplayState(resolved, activity), {
+		runtime,
+		observed,
+		askedAtMs,
+		activityAtMs,
+		restingSinceMs,
+	});
+}
+
+/** An agent this app runs is read as `useAppAgentNow` reads it; one it
+ * doesn't, as its workspace says. A person has no line. */
+export function useAgentNow(
+	principal: TeamPrincipal | undefined,
+	askedAtMs: number | undefined,
+): AgentNow | undefined {
+	const here = useAppAgentNow(principal?.kind === "agent" ? principal.agentId : undefined, askedAtMs);
+	if (principal?.kind !== "agent") return undefined;
+	if (here !== null) return here;
+	// A workspace that says nothing of it has not said it can't be reached.
+	return principal.state === undefined ? undefined : agentNow(agentDisplayState(principal.state), { askedAtMs });
+}
+
+/** Last verified live-observed runtime activity timestamp for an agent this
+ * app runs, used as a fallback age when no interim finding is available. */
+export function useVerifiedAgentActivityAt(principal: TeamPrincipal | undefined): number | undefined {
+	const id = principal?.kind === "agent" ? principal.agentId : undefined;
+	return useStore((state) => {
+		if (id === undefined) return undefined;
+		const sessionId = agentIndexOf(state.agents).get(id)?.sessionId;
+		if (sessionId === undefined) return undefined;
+		const runtime = state.sessionAgentRuntimeState[sessionId];
+		const observed = hasSessionAgentRuntimeObservation(
+			runtime,
+			state.sessionAgentRuntimeObservers[sessionId],
+		);
+		if (
+			!observed ||
+			runtime?.lifecycle !== "running" ||
+			runtime.activity !== "working" ||
+			runtime.progress?.progress_unconfirmed === true
+		) {
+			return undefined;
+		}
+		return state.sessionActivity[sessionId]?.at;
+	});
+}
+
+/** How long a working agent has worked, in whole minutes (`workedFor`), for
+ * the line and the list's row alike. Read off the lists' shared clock: it
+ * changes at most once a minute, and rests while the window isn't in front. */
+export function useWorkedFor(sinceMs: number | undefined): string {
+	const visible = useWorkspaceVisible();
+	return useClockValue((nowMs) => workedFor(sinceMs, nowMs), sinceMs !== undefined && visible);
+}
+
+/** What a list says of an agent that rests (`restingText`), off the same
+ * clock; empty for one that doesn't. */
+export function useRestingText(sinceMs: number | undefined): string {
+	const visible = useWorkspaceVisible();
+	return useClockValue(
+		(nowMs) => (sinceMs === undefined ? "" : restingText(sinceMs, nowMs)),
+		sinceMs !== undefined && visible,
+	);
+}
+
+/** Current clock value shared with `useWorkedFor`, ticking only while active
+ * and visible so quiet progress age updates without waking any model. */
+export function useQuietProgressNowMs(active: boolean): number {
+	const visible = useWorkspaceVisible();
+	return useClockValue((nowMs) => nowMs, active && visible);
+}

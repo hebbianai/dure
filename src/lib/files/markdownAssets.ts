@@ -4,6 +4,8 @@
 // or SSH route as the document. HTML previews resolve `<img>` references the
 // same way.
 
+import { isOnAnotherShare } from "@/lib/files/fileLocation";
+
 const WINDOWS_ROOT = /^(?:[a-zA-Z]:[\\/]?|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?|[\\/])/;
 const POSIX_ROOT = /^(?:\/+|~(?=\/|$))/;
 const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -39,7 +41,8 @@ function normalize(path: string, windows: boolean): string {
 
 /** The file a Markdown image reference points at, or undefined when the
  * reference is a URL (http:, data:, …), protocol-relative or only a fragment
- * and the webview should keep handling it. */
+ * and the webview should keep handling it, or when the file is on another
+ * share than the document. */
 export function resolveMarkdownAssetPath(documentPath: string, reference: string): string | undefined {
 	const trimmed = reference.trim();
 	if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) return undefined;
@@ -48,8 +51,8 @@ export function resolveMarkdownAssetPath(documentPath: string, reference: string
 	if (!target) return undefined;
 	const windows = isWindowsPath(documentPath) || DRIVE_PATH.test(target);
 	const absolute = windows ? WINDOWS_ROOT.test(target) : target.startsWith("/");
-	if (absolute) return normalize(target, windows);
 	const cut = Math.max(documentPath.lastIndexOf("/"), windows ? documentPath.lastIndexOf("\\") : -1);
-	const directory = cut >= 0 ? documentPath.slice(0, cut + 1) : "";
-	return normalize(directory + target, windows) || undefined;
+	const directory = absolute || cut < 0 ? "" : documentPath.slice(0, cut + 1);
+	const path = normalize(directory + target, windows);
+	return path && !isOnAnotherShare(path, documentPath) ? path : undefined;
 }

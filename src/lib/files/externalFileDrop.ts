@@ -61,7 +61,13 @@ export async function prepareDroppedFilePayloads(
   let totalBytes = 0;
 
   for (const file of files) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    // A pasted file can name one the system has removed since, such as one
+    // in its shared clipboard folder.
+    const bytes = new Uint8Array(
+      await file.arrayBuffer().catch(() => {
+        throw new ExternalFileDropError("invalid_file", file.name);
+      }),
+    );
     if (bytes.byteLength > MAX_EXTERNAL_DROP_BYTES) {
       throw new ExternalFileDropError("file_too_large", file.name);
     }
@@ -75,6 +81,14 @@ export async function prepareDroppedFilePayloads(
   return payloads;
 }
 
+/** A file a draft holds, counted by its size (`bytes`) where it says one,
+ * else by its bytes read in (`dataB64`). A file sent already, which goes
+ * again as it is, says only its size. */
+export type DraftFile = { fileName: string } & (
+  | { dataB64: string }
+  | { bytes: number }
+);
+
 /** The files a draft that already holds `current` takes from `added`. One
  * send saves the whole draft at once, so the draft as a whole stays within
  * what one save takes (MAX_EXTERNAL_DROP_FILES, MAX_EXTERNAL_DROP_BYTES),
@@ -82,15 +96,15 @@ export async function prepareDroppedFilePayloads(
  * other file in the draft has, ignoring case (`notes-2.txt`): one message's
  * files are saved in one directory, which refuses two with one name, and on
  * a case-insensitive volume `Notes.txt` and `notes.txt` are one name. */
-export function draftFilesToAdd(
-  current: readonly DroppedFilePayload[],
-  added: readonly DroppedFilePayload[],
-): DroppedFilePayload[] {
+export function draftFilesToAdd<Added extends DraftFile>(
+  current: readonly DraftFile[],
+  added: readonly Added[],
+): Added[] {
   if (current.length + added.length > MAX_EXTERNAL_DROP_FILES) {
     throw new ExternalFileDropError("too_many_files");
   }
   const bytes = [...current, ...added].reduce(
-    (total, file) => total + payloadByteLength(file),
+    (total, file) => total + draftFileBytes(file),
     0,
   );
   if (bytes > MAX_EXTERNAL_DROP_BYTES) {
@@ -104,8 +118,10 @@ export function draftFilesToAdd(
   });
 }
 
-/** The decoded size of a payload's base64 data. */
-function payloadByteLength({ dataB64 }: DroppedFilePayload): number {
+/** A draft file's size: as it says, or its read bytes as decoded. */
+export function draftFileBytes(file: DraftFile): number {
+  if ("bytes" in file) return file.bytes;
+  const { dataB64 } = file;
   const padding = dataB64.endsWith("==") ? 2 : dataB64.endsWith("=") ? 1 : 0;
   return (dataB64.length / 4) * 3 - padding;
 }
@@ -125,6 +141,29 @@ function unusedFileName(name: string, taken: ReadonlySet<string>): string {
 
 export function isExternalFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Boolean(dataTransfer && Array.from(dataTransfer.types).includes("Files"));
+}
+
+/** The files a paste brings, as a drop of them would: the clipboard's files,
+ * unless it carries words too. A spreadsheet cell or a web page is copied
+ * with a picture of its words, and is words. A picture copied from a web
+ * page carries its own address as its words, and is a picture. None for a
+ * paste of words, which the field inserts itself. WebKit lists a copied
+ * file only as `Files`, its contents in `files`; the text it would insert
+ * in its place is the file's name or its path, which can be in a folder the
+ * system empties on its own. */
+export function pastedFiles(
+  clipboard: {
+    readonly files?: ArrayLike<File>;
+    readonly types?: readonly string[];
+    getData(format: string): string;
+  } | null,
+): File[] {
+  if (!clipboard?.files || clipboard.files.length === 0) return [];
+  const words = clipboard.types?.includes("text/plain")
+    ? clipboard.getData("text/plain").trim()
+    : "";
+  if (words && words !== clipboard.getData("text/uri-list").trim()) return [];
+  return Array.from(clipboard.files);
 }
 
 export function describeExternalFileDropError(
@@ -152,22 +191,54 @@ export function describeExternalFileDropError(
   }
 }
 
-/** Paths returned by local saves and remote uploads must remain literal file
- * references when pasted into a terminal or appended to an agent prompt. */
-export function preparedFilePaths(value: unknown, count: number): string[] {
+/** Who answers with the paths of saved files. This computer names them in its
+ * own form, and also names the copies its Hmux made on the server its
+ * terminal runs SSH to, which are POSIX paths. A server is a POSIX computer:
+ * an SSH Host, or the computer a phone reaches. */
+type SavedPathsFrom = "this_computer" | "server";
+
+/** An absolute Windows path in a form Windows saves a file under: on a drive
+ * (`C:\…`) or a share (`\\server\share\…`), each also in its long form
+ * (`\\?\C:\…`, `\\?\UNC\server\share\…`). */
+const WINDOWS_ABSOLUTE_PATH =
+  /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\\?\\UNC\\[^\\]+\\[^\\]+|\\\\[^\\?.][^\\]*\\[^\\]+)/i;
+
+/** Whether `path` is an absolute Windows path rather than a POSIX one. */
+export function isWindowsFilePath(path: string): boolean {
+  return WINDOWS_ABSOLUTE_PATH.test(path);
+}
+
+/** Whether `path` stays one literal file reference when typed into a
+ * terminal or appended to an agent's prompt. A server's path must start with
+ * `/`. This computer's may also be a Windows one without a `"`: Windows
+ * allows none in a name, and no quoting that both Windows shells read could
+ * keep one. */
+function isLiteralFilePath(path: unknown, from: SavedPathsFrom): boolean {
+  return (
+    typeof path === "string" &&
+    (path.startsWith("/") ||
+      (from === "this_computer" &&
+        isWindowsFilePath(path) &&
+        !path.includes('"'))) &&
+    path.length <= 4096 &&
+    Array.from(path).every(
+      (character) =>
+        character.charCodeAt(0) > 0x1f && character.charCodeAt(0) !== 0x7f,
+    )
+  );
+}
+
+/** The paths a save answered, `count` of them, one per file it was given,
+ * each a literal file reference (`isLiteralFilePath`). */
+export function preparedFilePaths(
+  value: unknown,
+  count: number,
+  from: SavedPathsFrom,
+): string[] {
   if (
     !Array.isArray(value) ||
     value.length !== count ||
-    !value.every(
-      (path) =>
-        typeof path === "string" &&
-        path.startsWith("/") &&
-        path.length <= 4096 &&
-        Array.from(path).every(
-          (character) =>
-            character.charCodeAt(0) > 0x1f && character.charCodeAt(0) !== 0x7f,
-        ),
-    )
+    !value.every((path) => isLiteralFilePath(path, from))
   )
     throw new ExternalFileDropError("invalid_backend_result");
   return value;

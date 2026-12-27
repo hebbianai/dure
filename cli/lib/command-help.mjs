@@ -106,7 +106,9 @@ export function formatSubcommandHelp(group, name) {
  * group's, one subcommand's, or undefined when they ask for none. `help` asks
  * only as the first word, `-h` and `--help` anywhere. */
 export function commandGroupHelp(group, args) {
-  const [first, ...rest] = args;
+  const end = args.indexOf("--");
+  const visible = end < 0 ? args : args.slice(0, end);
+  const [first, ...rest] = visible;
   const named = HELP_WORDS.has(first) ? rest[0] : first;
   const child = childGroup(group, named);
   if (child) return commandGroupHelp(child, HELP_WORDS.has(first) ? [first, ...rest.slice(1)] : rest);

@@ -12,6 +12,7 @@
 import {
 	type AgentRunLead,
 	agentRunParentKey,
+	createAgentRunLeadResolver,
 	createAgentRunLeadsResolver,
 	isAgentRunParentAgent,
 	type RunParentedAgent,
@@ -24,11 +25,11 @@ import {
 	buildAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import {
+	NO_SHELL_RELATION_NODES,
 	pastSessionHolderKey,
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import type { AppState } from "@/store";
 
 /** What the forest reads of an Agent. */
@@ -93,6 +94,28 @@ export function agentRelationEdges(
 		}
 	}
 	return edges;
+}
+
+/** The Agent each of these Agents' Runs reports to: the one that started it,
+ * wherever a person put it since. None for one started from a plain shell. */
+export function runReportsToOf(
+	agents: readonly RunParentedAgent[],
+): (agent: RunParentedAgent) => string | undefined {
+	const sessionLeadOf = createAgentRunLeadResolver(agents);
+	return (agent) =>
+		agent.runParent && isAgentRunParentAgent(agent.runParent)
+			? agent.runParent.agentId
+			: sessionLeadOf(agent)?.id;
+}
+
+/** The manager feed can name a Run this client hasn't listed yet. Include
+ * its facts without adding nodes or replacing the visible forest's cache. */
+export function unlistedChildrenOf(agents: readonly RelationAgent[], missing: readonly RelationAgent[]) {
+	return buildAgentRelations(
+		agents.map(({ id }) => id),
+		agentRelationEdges({ agents: [...agents, ...missing], shells: NO_SHELL_RELATION_NODES }),
+		missing.filter(({ managerChoice }) => managerChoice && "topLevel" in managerChoice).map(({ id }) => id),
+	).unlistedChildren;
 }
 
 type RelationProjection = readonly (string | undefined)[];
@@ -202,22 +225,4 @@ export function agentRelationsOfState(
 	const relations = agentRelationsOf(facts);
 	stateCache = { agents: facts.agents, shells: facts.shells, relations };
 	return relations;
-}
-
-/** Whether an Agent's display manager is an agent that follows it: another
- * Agent, or a provider running in the plain shell it was started from. A
- * Run a person typed into a plain shell has that person for its lead. */
-export function isManagedByAnAgent(
-	state: Pick<AppState, "agents" | "layouts" | "spaces" | "sessionAgent">,
-	agentId: string,
-): boolean {
-	const manager = agentRelationsOfState(state).managerOf(agentId);
-	if (manager === undefined) return false;
-	const shell = shellRelationNodeIndexOf(state).byKey.get(manager);
-	return (
-		!shell ||
-		shell.panes.some(
-			(pane) => runningProvider(pane.sessionId, state) !== null,
-		)
-	);
 }

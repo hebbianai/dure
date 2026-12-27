@@ -134,7 +134,7 @@ describe("read-only provider capability CLI", () => {
   it("checks the shared JavaScript catalog against its provider type declarations", () => {
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url)),
-      "--noEmit", "--allowJs", "--checkJs", "--strict", "--skipLibCheck",
+      "--ignoreConfig", "--noEmit", "--allowJs", "--checkJs", "--strict", "--skipLibCheck",
       "--module", "nodenext", "--target", "ES2020",
       path.join(cliRoot, "lib/contracts/provider-catalog.mjs"),
     ], { encoding: "utf8", env: scriptTestEnvironment(), timeout: 30_000 });

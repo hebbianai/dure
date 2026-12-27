@@ -6,10 +6,11 @@
 //!   requests (`agent_conversation.*`). This module asks it exactly what the
 //!   desktop's structured chat asks (`src/lib/ipc/dureAgentConversation.ts`),
 //!   on the backend profile the agent is listed with.
-//! - **The send rule** is the one `dure send` and the desktop chat follow
-//!   (`agent_chat_delivery`): a message starts a turn when none
-//!   runs, steers the running turn, and waits in the conversation's queue
-//!   when the conversation took neither.
+//! - **Where a message goes** is the backend's decision
+//!   (`agent_conversation.deliver_input`), as for `dure send` and the desktop
+//!   chat: it steers the running turn, starts one when none runs, or waits in
+//!   the conversation's queue. A backend without it gets the rule in
+//!   `agent_chat_delivery`. It goes in 0.4.0.
 //! - **This module** routes (this box, the agents its host lists),
 //!   projects the timeline to what may cross to the phone
 //!   (`dure_hub_protocol::agent_chat`), and names the backend ids after the
@@ -21,10 +22,12 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
-use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
-use super::agent_chat_request::takes_phone_allow;
+use super::agent_chat_delivery::{InputIds, Outcome, PressIds, delivered, recorded, settle};
+use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
+use super::permission::{Asks, PhonePermission};
+use super::server::{self, ConnectionRegistration};
 use super::shown_text::{shown_provider_words, shown_token};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
@@ -33,7 +36,8 @@ use dure_app::{
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_only_message, waiting_prompts,
+    without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
@@ -47,12 +51,12 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
-use dure_hub_protocol::watch::{self, Change, Changes, WatchPace};
+use dure_hub_protocol::watch::{self, Change, Changes, Ender, WatchPace};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A failed backend request, by the backend's or the transport's code.
@@ -84,6 +88,16 @@ impl BackendFailure {
 
 const SCREEN_UNREACHABLE: &str = "screen_unreachable";
 
+/// The operation that decides where a message goes.
+const DELIVER_INPUT: &str = "agent_conversation.deliver_input";
+
+/// How the app says it did not send a request: it does not know the
+/// operation, or the backend does not declare it. It goes in 0.4.0.
+const NOT_SENT: [&str; 2] = [
+    "backend_transport_operation_unsupported",
+    "backend_transport_capability_missing",
+];
+
 /// The side that carries one request to a backend profile and returns the
 /// operation's result. The desktop's backend transport in the app; the
 /// conversation service itself in the backend; a script in the tests.
@@ -93,7 +107,8 @@ const SCREEN_UNREACHABLE: &str = "screen_unreachable";
 /// answers must not hold it. A write that was started may still be done.
 pub trait ChatBackend: Send + Sync {
     /// `origin` marks turn input as the person's own message (#2239): the
-    /// writes of a phone's send carry it, and nothing else the hub asks.
+    /// writes of a phone's send carry it, and nothing else the hub asks. What `asks`
+    /// writes is asked again right before the backend gets it.
     fn request(
         &self,
         profile_id: &str,
@@ -101,6 +116,7 @@ pub trait ChatBackend: Send + Sync {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure>;
     /// Subscribe to one conversation (`agent_conversation.subscribe`), the
     /// way the desktop's chat subscribes.
@@ -115,23 +131,24 @@ pub trait ChatBackend: Send + Sync {
 /// One open subscription to an agent's conversation. Each message is one the
 /// backend transport delivers to the desktop's chat: an `event` (the
 /// conversation changed, or must be read afresh) or the `error` that ends it.
-/// Dropping it ends the subscription.
+/// Dropping it ends the subscription, and letting go of the subscription ends
+/// the messages.
 pub struct ChatChanges {
     events: Receiver<Value>,
-    _subscription: Box<dyn Send>,
+    subscription: Arc<Mutex<Option<Box<dyn Send>>>>,
 }
 
 impl ChatChanges {
-    /// `subscription` is held until this is dropped.
+    /// `subscription` is held until this is dropped or ended.
     pub fn new(events: Receiver<Value>, subscription: impl Send + 'static) -> Self {
         Self {
             events,
-            _subscription: Box::new(subscription),
+            subscription: Arc::new(Mutex::new(Some(Box::new(subscription)))),
         }
     }
 
     /// Changes told by what `follow` starts. What it returns is held until
-    /// this is dropped.
+    /// this is dropped or ended.
     pub fn told<S: Send + 'static>(follow: impl FnOnce(ChangeTeller) -> S) -> Self {
         let (changed, changes) = sync_channel(1);
         Self::new(changes, follow(ChangeTeller(changed)))
@@ -161,6 +178,19 @@ impl Changes for ChatChanges {
             Ok(_) | Err(RecvTimeoutError::Disconnected) => Change::Ended,
             Err(RecvTimeoutError::Timeout) => Change::Silent,
         }
+    }
+
+    /// It doesn't hold the subscription: that goes with the watch, also while
+    /// the watch's connection is still there.
+    fn ender(&self) -> Ender {
+        let subscription = Arc::downgrade(&self.subscription);
+        Box::new(move || {
+            let held = subscription.upgrade().and_then(|subscription| {
+                let mut held = subscription.lock().unwrap_or_else(PoisonError::into_inner);
+                held.take()
+            });
+            drop(held);
+        })
     }
 }
 
@@ -193,6 +223,7 @@ pub trait AgentChatSink: Send + Sync {
         agent_id: &str,
         action_id: &str,
         action: ChatAction<'_>,
+        permission: &PhonePermission,
     ) -> HubAgentChatActionResult;
     /// Subscribe to the agent's conversation for a watch.
     fn watch(&self, agent_id: &str) -> Result<ChatChanges, (AgentChatRefusal, String)>;
@@ -230,6 +261,7 @@ pub fn answer_request(
     sink: Option<&dyn AgentChatSink>,
     route: impl Fn(&str) -> BoxRoute,
     request: &HubRequest,
+    permission: &PhonePermission,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
@@ -238,7 +270,7 @@ pub fn answer_request(
                 AgentChatRefusal::InvalidRequest,
                 "The press has no valid name",
             ),
-            Ok(sink) => sink.act(agent_id, action_id, action),
+            Ok(sink) => sink.act(agent_id, action_id, action, permission),
             Err((code, detail)) => HubAgentChatActionResult::refused(code, detail),
         };
         encode_action(&result)
@@ -311,15 +343,16 @@ pub const WATCH_PACE: WatchPace = WatchPace {
 
 /// Serve one `AgentChatWatchV1` stream until the subscription ends or the
 /// phone goes away. `route` names the request's box the way `Attach` does.
-pub fn serve_watch(
+pub(crate) fn serve_watch(
     out: &mut impl Write,
+    connection: Option<&ConnectionRegistration>,
     sink: Option<&dyn AgentChatSink>,
     route: BoxRoute,
     agent_id: &str,
     pace: WatchPace,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => watch::serve(&changes, pace, |signal| {
+        Ok(changes) => server::serve_watch(connection, &changes, pace, |signal| {
             watch::tell(
                 out,
                 encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
@@ -351,6 +384,7 @@ impl BackendAgentChats {
         Asked {
             chats: self,
             until: Instant::now() + self.deadline,
+            permission: None,
         }
     }
 }
@@ -360,12 +394,22 @@ impl BackendAgentChats {
 struct Asked<'a> {
     chats: &'a BackendAgentChats,
     until: Instant,
+    /// What its writes need ([`Asked::write_call`]). None where it only reads.
+    permission: Option<&'a PhonePermission>,
 }
 
 /// The agent's binding and the profile its conversation lives on.
 struct Bound {
     profile_id: String,
     binding: AgentInteractionBindingV1,
+}
+
+/// The only operations a chat can ask for without write permission.
+enum ChatRead {
+    Inspect,
+    Timeline,
+    /// Only for a backend without `deliver_input`. It goes in 0.4.0.
+    InspectInput,
 }
 
 impl Asked<'_> {
@@ -377,27 +421,37 @@ impl Asked<'_> {
         }
     }
 
-    /// A read or an action that is no message of the person's.
-    fn call(
-        &self,
-        profile_id: &str,
-        operation: &str,
-        body: Value,
-    ) -> Result<Value, BackendFailure> {
-        self.call_from(profile_id, operation, body, None)
-    }
-
-    fn call_from(
+    /// Every write of the request goes through here, and asks whether it may right
+    /// before it does.
+    fn write_call(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
+        let ended = || BackendFailure {
+            code: "phone_not_paired".into(),
+            message: crate::permission::ENDED.into(),
+        };
+        let permission = self.permission.filter(|permission| permission.holds());
+        let asks = Asks::Writes(permission.ok_or_else(ended)?);
+        self.chats
+            .backend
+            .request(profile_id, operation, body, self.within()?, origin, asks)
+    }
+
+    /// A read.
+    fn call(&self, profile_id: &str, read: ChatRead, body: Value) -> Result<Value, BackendFailure> {
+        let operation = match read {
+            ChatRead::Inspect => "agent_conversation.inspect",
+            ChatRead::Timeline => "agent_conversation.read",
+            ChatRead::InspectInput => "agent_conversation.inspect_input",
+        };
         let within = self.within()?;
         self.chats
             .backend
-            .request(profile_id, operation, body, within, origin)
+            .request(profile_id, operation, body, within, None, Asks::Reads)
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
@@ -416,7 +470,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &agent.backend_profile_id,
-                "agent_conversation.inspect",
+                ChatRead::Inspect,
                 json!({ "schemaVersion": 1, "agentId": agent.agent_id }),
             )
             .map_err(read_refusal)?;
@@ -451,7 +505,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &bound.profile_id,
-                "agent_conversation.read",
+                ChatRead::Timeline,
                 json!({
                     "schemaVersion": 1,
                     "interactionSessionId": bound.binding.interaction_session_id,
@@ -470,8 +524,8 @@ impl Asked<'_> {
         }
     }
 
-    /// What every action is decided on: the agent's binding and its current
-    /// page, with the running turn and the pending requests.
+    /// What an interrupt or an answer is decided on: the agent's binding and
+    /// its current page, with the running turn and the pending requests.
     fn current(&self, agent_id: &str) -> Result<(Bound, AgentTimelinePageV1), Refusal> {
         let bound = self.bound(agent_id)?;
         let page = self.page(&bound, None, 1)?;
@@ -479,11 +533,11 @@ impl Asked<'_> {
     }
 
     /// What the conversation keeps of the message written under `sent`, if
-    /// anything.
+    /// anything. It goes in 0.4.0.
     fn kept(&self, bound: &Bound, sent: &InputIds) -> Result<Option<Outcome>, BackendFailure> {
         let result = self.call(
             &bound.profile_id,
-            "agent_conversation.inspect_input",
+            ChatRead::InspectInput,
             json!({
                 "schemaVersion": 1,
                 "interactionSessionId": bound.binding.interaction_session_id,
@@ -501,7 +555,7 @@ impl Asked<'_> {
 
     /// Writes the message under `sent` as `write`, and what the backend's
     /// answer says became of it. It is the person's own message, typed on
-    /// their paired phone, and every write of it says so.
+    /// their paired phone, and every write of it says so. It goes in 0.4.0.
     fn write(
         &self,
         bound: &Bound,
@@ -519,7 +573,7 @@ impl Asked<'_> {
             "requestedAtMs": (self.chats.now_ms)(),
         });
         let person = Some(AgentInputOriginV1::Person);
-        match self.call_from(&bound.profile_id, write.operation(), intent, person) {
+        match self.write_call(&bound.profile_id, write.operation(), intent, person) {
             Ok(result) => serde_json::from_value::<AgentInputReceiptV1>(
                 json!({ "kind": write.record_kind(), "receipt": result.get("receipt") }),
             )
@@ -528,29 +582,66 @@ impl Asked<'_> {
         }
     }
 
-    /// Sends a message by the turn-boundary rule ([`settle`]). A retried press
-    /// finds what the first one did: its queued copy, or its first write.
+    /// Sends a message to the backend, which decides where it goes. It is the
+    /// person's own, typed on their paired phone. A press sent again names the
+    /// same IDs, so the backend looks it up and delivers nothing twice.
     fn send_message(
         &self,
         bound: &Bound,
-        page: &AgentTimelinePageV1,
         action_id: &str,
         input: &str,
     ) -> HubAgentChatActionResult {
         let ids = PressIds::of(action_id);
-        // A read that fails before this press writes anything did nothing.
-        let unread = |failure| {
-            let (code, detail) = read_refusal(failure);
-            HubAgentChatActionResult::refused(code, detail)
-        };
+        // A press made before the backend decided may have left a queued copy
+        // under the phone's own second ID, which the backend does not look
+        // under. It goes in 0.4.0.
         match self.kept(bound, &ids.queued) {
             Ok(Some(queued)) => return send_result(queued),
             Ok(None) => {}
             Err(failure) => return unread(failure),
         }
+        let session = &bound.binding.interaction_session_id;
+        let body = json!({
+            "schemaVersion": 1,
+            "interactionSessionId": session,
+            "turnId": ids.direct.turn_id,
+            "clientMessageId": ids.direct.client_message_id,
+            "input": input,
+            "requestedAtMs": (self.chats.now_ms)(),
+        });
+        let person = Some(AgentInputOriginV1::Person);
+        let outcome = match self.write_call(&bound.profile_id, DELIVER_INPUT, body, person) {
+            Ok(answer) => delivered(&answer, session, &ids.direct, input),
+            Err(failure) if NOT_SENT.contains(&failure.code.as_str()) => {
+                return self.send_to_older_backend(bound, &ids, input);
+            }
+            // Its ID names other text, so nothing was sent.
+            Err(failure) if failure.code == "agent_conversation_conflict" => {
+                let detail = failure_detail(&failure);
+                return HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, detail);
+            }
+            Err(failure) => Outcome::WriteFailed(failure),
+        };
+        send_result(outcome)
+    }
+
+    /// Sends a message by the turn-boundary rule ([`settle`]), for a backend
+    /// without `deliver_input`. A retried press finds what the first one did:
+    /// its first write, after [`Self::send_message`] found no queued copy.
+    /// It goes in 0.4.0.
+    fn send_to_older_backend(
+        &self,
+        bound: &Bound,
+        ids: &PressIds,
+        input: &str,
+    ) -> HubAgentChatActionResult {
         let written = match self.kept(bound, &ids.direct) {
             Ok(Some(earlier)) => earlier,
             Ok(None) => {
+                let page = match self.page(bound, None, 1) {
+                    Ok(page) => page,
+                    Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
+                };
                 let first = match &page.active_turn {
                     None => MessageWrite::Start,
                     Some(active) => MessageWrite::Steer {
@@ -591,7 +682,7 @@ impl Asked<'_> {
                 "Another turn is running now. Read the conversation again",
             );
         }
-        self.call(
+        self.write_call(
             &bound.profile_id,
             "agent_conversation.interrupt_turn",
             json!({
@@ -603,6 +694,7 @@ impl Asked<'_> {
                 "interruptRequestId": format!("phone-interrupt-{action_id}"),
                 "requestedAtMs": (self.chats.now_ms)(),
             }),
+            None,
         )
         .map_or_else(
             |failure| write_failure(&failure),
@@ -642,7 +734,12 @@ impl Asked<'_> {
             "answer": answer,
             "requestedAtMs": (self.chats.now_ms)(),
         });
-        match self.call(&bound.profile_id, "agent_conversation.answer_pending", body) {
+        match self.write_call(
+            &bound.profile_id,
+            "agent_conversation.answer_pending",
+            body,
+            None,
+        ) {
             Ok(result) => {
                 let receipt = field::<AgentPendingAnswerReceiptV1>(&result, "receipt");
                 let effect = receipt
@@ -702,20 +799,26 @@ impl AgentChatSink for BackendAgentChats {
         agent_id: &str,
         action_id: &str,
         action: ChatAction<'_>,
+        permission: &PhonePermission,
     ) -> HubAgentChatActionResult {
-        let asked = self.asked();
-        let (bound, page) = match asked.current(agent_id) {
-            Ok(current) => current,
-            Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
-        };
+        let mut asked = self.asked();
+        asked.permission = Some(permission);
+        let refused = |(code, detail): Refusal| HubAgentChatActionResult::refused(code, detail);
         match action {
-            ChatAction::Send { text } => asked.send_message(&bound, &page, action_id, text),
-            ChatAction::Interrupt { turn_id } => {
-                asked.interrupt_turn(&bound, &page, action_id, turn_id)
-            }
-            ChatAction::Answer { request_id, answer } => {
-                asked.answer_pending(&bound, &page, action_id, request_id, answer)
-            }
+            // A message needs no page: the backend decides where it goes.
+            ChatAction::Send { text } => asked
+                .bound(agent_id)
+                .map_or_else(refused, |bound| asked.send_message(&bound, action_id, text)),
+            ChatAction::Interrupt { turn_id } => asked
+                .current(agent_id)
+                .map_or_else(refused, |(bound, page)| {
+                    asked.interrupt_turn(&bound, &page, action_id, turn_id)
+                }),
+            ChatAction::Answer { request_id, answer } => asked
+                .current(agent_id)
+                .map_or_else(refused, |(bound, page)| {
+                    asked.answer_pending(&bound, &page, action_id, request_id, answer)
+                }),
         }
     }
 
@@ -784,6 +887,11 @@ fn provider_answer(
             }
             Ok(json!({ "answers": answers }))
         }
+        (AgentPendingRequestKindV1::Question, AgentChatAnswer::Reconnect { reconnected })
+            if reconnect_for_phone(&pending.request.payload).is_some() =>
+        {
+            Ok(json!({ "decision": if *reconnected { "allow" } else { "deny" } }))
+        }
         _ => invalid("The answer does not fit the request"),
     }
 }
@@ -800,14 +908,69 @@ fn project(
         .has_more
         .then(|| page.rows.first().map(|row| sequence(row.cursor.sequence)))
         .flatten();
-    // The store's latest failure, by the row the phone shows it as.
+    // Input the journal holds under two IDs crosses once. The phone has no
+    // line for a turn whose message Dure queued again (#3633), so that turn's
+    // failure stays here with its message: the phone shows the message among
+    // the queued ones, then in the turn that runs it. A copy that left the
+    // queue unsent shows nowhere else, and both cross again. Where the copy
+    // is Dure's notice of the cut with the message inside it, the notice's
+    // words are the agent's: the message crosses alone. A person's message
+    // whose steer its provider refused stays out of the turn it joined.
+    //
+    // This is one page, which may end before the row that says what became
+    // of a copy: `input_shown_once_on_page` reads it as such.
+    let once = dure_app::input_shown_once_on_page(
+        &page.rows,
+        page.queued_inputs
+            .inputs
+            .iter()
+            .map(|input| &input.client_message_id),
+    );
+    // The store's latest failure, by the row the phone shows it as: none
+    // while that row stays here. A phone offers to send the message again
+    // whenever it is given one, so it gets the message only while that would
+    // repeat nothing the agent did, and never while anything waits in the
+    // queue, whatever failed, as the desktop holds its Retry then: the
+    // message would run after what was queued later, and a copy of the
+    // message itself would give it to the agent twice. The turn is read as
+    // the phone shows it, as the desktop reads its own: a follow-up the
+    // turn's provider refused as a steer is not in it.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
-            .map(|row| AgentChatLatestFailure {
-                sequence: sequence(row.cursor.sequence),
-                user_input: failure.user_input.clone(),
+            .filter(|row| !once.queued_again.contains(&row.item.item_id))
+            .map(|row| {
+                // The store says whether a message of the person's began the
+                // turn, and names the newest under the turn's ID, which can
+                // be a follow-up the turn never took. The page names the one
+                // that opened it.
+                let user_input = failure
+                    .user_input
+                    .as_ref()
+                    .filter(|_| page.queued_inputs.inputs.is_empty())
+                    .and_then(|_| {
+                        failed_turn_only_message(
+                            &page.rows,
+                            &page.live_text,
+                            &failure.item_id,
+                            &once,
+                        )
+                    });
+                // Messages that one notice of a cut gave again were sent
+                // apart, each with what Dure wrote around it: they are not
+                // sent again as one.
+                let user_input =
+                    user_input.and_then(|input| {
+                        match dure_app::cut_notice_messages(input).as_slice() {
+                            [message] => Some((*message).to_owned()),
+                            _ => None,
+                        }
+                    });
+                AgentChatLatestFailure {
+                    sequence: sequence(row.cursor.sequence),
+                    user_input,
+                }
             })
     });
     let mut items: Vec<AgentChatItem> = Vec::new();
@@ -815,11 +978,29 @@ fn project(
     // per call, where it started.
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
+        if once.leaves_out(&row) || once.queued_again.contains(&row.item.item_id) {
+            continue;
+        }
         let at = sequence(row.cursor.sequence);
         // A summary and a person's message name their prompt, so the phone
         // can draw a typed `/compact` as its summary's row across the pages
         // it holds, as the desktop does.
         let prompt = row.item.client_message_id.as_ref().map(ToString::to_string);
+        // A phone reads SessionExited as "The agent stopped." Only this
+        // turn's client ended. Keep lifecycle detail on the backend.
+        if let Some(lost) = row.item.codex_cloud_client_exit(&binding.provider_id) {
+            items.push(AgentChatItem::Error {
+                sequence: at,
+                message: format!(
+                    "{} {}",
+                    dure_app::CODEX_CLOUD_CONTACT_LOST,
+                    lost.next_step()
+                ),
+                code: None,
+                client_message_id: prompt,
+            });
+            continue;
+        }
         if let Some(summary) = AgentConversationSummaryV1::read(&row.item.body) {
             items.push(AgentChatItem::ConversationSummary {
                 sequence: at,
@@ -870,9 +1051,12 @@ fn project(
                 if markdown.trim().is_empty() {
                     continue;
                 }
-                let role = match role {
-                    AgentTimelineMessageRoleV1::User => AgentChatRole::User,
-                    AgentTimelineMessageRoleV1::Assistant => AgentChatRole::Agent,
+                let (role, text) = match role {
+                    AgentTimelineMessageRoleV1::User => (
+                        AgentChatRole::User,
+                        without_cut_notice(&markdown).into_owned(),
+                    ),
+                    AgentTimelineMessageRoleV1::Assistant => (AgentChatRole::Agent, markdown),
                 };
                 items.push(AgentChatItem::Message {
                     sequence: at,
@@ -884,7 +1068,7 @@ fn project(
                             .is_some_and(|id| held.contains(id)),
                     client_message_id: prompt.filter(|_| role == AgentChatRole::User),
                     role,
-                    text: markdown,
+                    text,
                     truncated: false,
                     notice: None,
                 });
@@ -1002,6 +1186,7 @@ fn project(
             .into_iter()
             .map(|input| AgentChatQueued {
                 preview: input.preview,
+                notice: input.notice.as_ref().and_then(chat_notice),
             })
             .collect(),
     }
@@ -1028,12 +1213,10 @@ pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
 fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => {
-            super::agent_chat_request::permission_for_phone(provider_id, payload)
-        }
+        AgentPendingRequestKindV1::Permission => permission_for_phone(provider_id, payload),
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
-            None => AgentChatPendingKind::Unknown,
+            None => reconnect_for_phone(payload).unwrap_or(AgentChatPendingKind::Unknown),
         },
     };
     AgentChatPending {
@@ -1111,7 +1294,8 @@ fn effect_result(
     }
 }
 
-/// One write of a message.
+/// One write of a message, for a backend without `deliver_input`.
+/// It goes in 0.4.0.
 #[derive(Clone, Copy)]
 enum MessageWrite<'a> {
     /// A new turn, while none runs.
@@ -1204,6 +1388,12 @@ fn failure_detail(failure: &BackendFailure) -> String {
     format!("{} ({})", failure.message, failure.code)
 }
 
+/// A press whose read failed before it wrote anything: it did nothing.
+fn unread(failure: BackendFailure) -> HubAgentChatActionResult {
+    let (code, detail) = read_refusal(failure);
+    HubAgentChatActionResult::refused(code, detail)
+}
+
 /// A read that failed. Nothing was changed, so every failure is a refusal.
 fn read_refusal(failure: BackendFailure) -> Refusal {
     (
@@ -1229,9 +1419,11 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
 mod tests;
 
 /// Dure's notice in the terms the phone words itself: what became of each
-/// child, by the name it was started under and its outcome's token, or who a
-/// remote message is from. None for a remote message without its sender,
-/// which the store never keeps.
+/// child, by the name it was started under and its outcome's token, who a
+/// remote message is from, or why an account move's turn had stopped; any
+/// other by its summary. None for a remote message without its sender,
+/// which the store never keeps, or a later notice without the summary a
+/// v10 read gives each.
 fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
     Some(match notice.kind {
         AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
@@ -1260,5 +1452,18 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
+        // A move to another provider reads by its own sentence, which names
+        // the provider: the phone's account-move line says "another account"
+        // (#2857).
+        AgentNoticeKindV1::AccountMove if notice.provider.is_some() => AgentChatItemNotice::Other {
+            summary: notice.summary.clone()?,
+        },
+        AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
+            stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
+            summary: notice.summary.clone()?,
+        },
+        AgentNoticeKindV1::Unknown => AgentChatItemNotice::Other {
+            summary: notice.summary.clone()?,
+        },
     })
 }

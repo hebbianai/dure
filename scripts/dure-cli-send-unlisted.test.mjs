@@ -9,7 +9,9 @@ import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
-import { SHOW, SLEEP, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
+import {
+  SHOW, SLEEP, appendTimelineRow, binding, refusal, runOf, runtimeOf, sendBackend, sessionRow,
+} from "./fixtures/send-backend.mjs";
 
 const homes = [];
 afterEach(() => {
@@ -41,14 +43,14 @@ function headless({ agents = {}, runs = [], ...rest } = {}) {
 /** findUnlistedTarget, then sendThroughBackend, as dure send runs them,
  * with a recording exact-Session writer. A refusal is its sentence, and
  * `failure` the SendFailure that states it. */
-async function unlisted(target, args = [], f = headless(), environment = {}) {
+async function unlisted(target, args = [], f = headless(), environment = {}, text = "hello") {
   const sendExactSession = vi.fn(async (sessionId, _text, opts) =>
     ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } }));
   const opts = parseOpts([...args, "hello"]);
   const scope = { backend: f.backend, requestBackend: f.requestBackend };
   const found = await findUnlistedTarget(target, opts, { ...scope, environment });
   if (found.refusal) return { refusal: found.refusal.message, failure: found.refusal, sendExactSession, f };
-  const sent = await sendThroughBackend(found.agent, "hello", opts, { ...scope, sendExactSession });
+  const sent = await sendThroughBackend(found.agent, text, opts, { ...scope, sendExactSession });
   return { ...sent, refusal: sent.refusal?.message, failure: sent.refusal, sendExactSession, f };
 }
 
@@ -108,6 +110,17 @@ describe("dure send to an Agent that only its backend names", () => {
     expect(sendExactSession).toHaveBeenCalledWith("session-app", "hello", expect.objectContaining({ workspace: "workspace-app" }));
   });
 
+  it("sends nothing to an Agent that is restarting, and says to try again in a few seconds", async () => {
+    const restarting = { interactionProfile: "native_cli", state: "restarting" };
+    const { refusal: refused, sendExactSession, f } = await unlisted("worker", [],
+      headless({ agents: { "agent-term": restarting } }));
+    expect(refused).toBe("worker has no running chat or terminal on this backend (transitioning:source_stopped). " +
+      "Nothing was sent. This Agent is restarting (operation sleep-1) and goes on by itself. " +
+      "Try again in a few seconds; dure runtime get agent-term shows when it runs.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+
   it("writes to a Session bound to a terminal Agent, which is the Session it runs in", async () => {
     const { agent, sendExactSession } = await unlisted("session-term", [], headless({ owners: { "session-term": ["agent-term"] } }));
     expect(agent.id).toBe("agent-term");
@@ -145,6 +158,16 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
       expect(sendExactSession).not.toHaveBeenCalled();
     });
 
+  it("wakes nothing for a provider command that its Chat would not run", async () => {
+    const f = headless({ agents: { "agent-chat": dormantChat() }, answers: {
+      "agent_conversation.inspect": { schemaVersion: 1, binding: { ...binding, providerId: "codex" } } } });
+    const { refusal: refused, failure } = await unlisted("chatty", [], f, {}, "/compact");
+    expect(failure).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
+    expect(refused).toContain("agent-chat runs in a codex Chat, which has no provider commands");
+    expect(f.operations()).not.toContain(WAKE);
+    expect(f.writes()).toEqual([]);
+  });
+
   it("wakes nothing again and delivers nothing twice for a repeated send with the same key", async () => {
     const f = headless({ agents: { "agent-chat": dormantChat() } });
     await unlisted("chatty", ["--idempotency-key", "key-1"], f);
@@ -169,8 +192,8 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
     ["refuses it and it stays dormant", refusal("recovering"), asleep,
       `(recovering). Nothing was sent. Wake it with ${wakeChatty}, then send again.`],
     ["answers with a runtime still starting", starting, starting,
-      "(transitioning:target_starting). Nothing was sent. A runtime transition is in progress (operation sleep-1, " +
-      "stage target_starting). Inspect it with dure runtime get agent-chat before another action."],
+      "(transitioning:target_starting). Nothing was sent. This Agent is restarting (operation sleep-1) and goes " +
+      "on by itself. Try again in a few seconds; dure runtime get agent-chat shows when it runs."],
     ["fails to start its provider", refusal("agent_runtime_repair_required"), unrepaired,
       "(agent_runtime_repair_required). Nothing was sent. A runtime change, such as an account switch, did not start " +
       "its provider (operation sleep-1), so nothing is running. Preview restarting this Agent as it was before that " +
@@ -181,7 +204,7 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
   ])("sends nothing when its backend %s, and names why and what to do next", async (_case, answer, after, tail) => {
     const f = wakeLeaves(answer, after);
     const { refusal: refused } = await unlisted("chatty", [], f);
-    expect(refused).toBe(`chatty was dormant, and its backend did not wake it ${tail}`);
+    expect(refused).toBe(`chatty was not running, and its backend did not wake it ${tail}`);
     expect(f.writes()).toEqual([]);
   });
 
@@ -212,11 +235,6 @@ describe("dure send to a Chat agent whose runtime is dormant", () => {
     ["a stopped Chat agent", "chatty", { "agent-chat": { state: "closed" } },
       "chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
       "See it with dure runs show agent-chat."],
-    ["a dormant terminal Agent, naming the command that wakes it", "worker",
-      { "agent-term": { ...terminal("term"), state: "dormant" } },
-      "worker has no running chat or terminal on this backend (dormant). Nothing was sent. " +
-      "Wake it with dure runtime wake agent-term --operation-id sleep-1 --expected-revision 2 --backend local, " +
-      "then send again."],
   ])("still refuses %s and wakes nothing", async (_case, target, agents, message) => {
     const f = headless({ agents });
     const { refusal: refused, sendExactSession } = await unlisted(target, [], f);
@@ -282,29 +300,82 @@ describe("a name that Runs in several projects share", () => {
     expect(refused).toContain("  worker\tweb\tunmanaged\n    dure send agent-web\n");
   });
 
-  it("lists the Agent that runs now first when more Runs share the name than it reads", async () => {
-    // A lane restarted under one name: agent-lane runs now; eight older Runs
-    // closed, and the oldest, whose launch failed, is past what the CLI reads.
-    const older = Array.from({ length: 8 }, (_, i) => `agent-lane-old-${i}`);
+  it("selects the Agent that runs now however many earlier Runs share its name, reading 8 at a time", async () => {
+    const older = Array.from({ length: 20 }, (_, i) => `agent-lane-old-${i}`);
     const f = headless({
       agents: { "agent-lane": terminal("lane"), ...Object.fromEntries(older.map((id) => [id, { state: "closed" }])) },
-      runs: [runOf({ agentId: "agent-lane", name: "lane", createdAtMs: 20, updatedAtMs: 20 }),
-        ...older.map((agentId, i) => runOf({ agentId, name: "lane", createdAtMs: i, updatedAtMs: i,
-          ...(i === 0 ? { launchState: "failed" } : {}) }))],
-      projects: { qa: "checks" },
+      runs: ["agent-lane", ...older].map((agentId) => runOf({ agentId, name: "lane" })),
     });
-    const { refusal: refused, sendExactSession } = await unlisted("lane", [], f);
-    expect(refused.split("\n")).toEqual([
-      "9 Runs match lane. Retry with one of them:",
-      "  lane\tchecks\tstable", "    dure send agent-lane",
-      "  lane\tqa\tnot_inspected", "    dure send agent-lane-old-0",
-      ...older.slice(1).flatMap((id) => ["  lane\tchecks\tclosed:stopped", `    dure send ${id}`]),
-      "Nothing was sent.",
-    ]);
-    const inspected = f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
-      .map((request) => request.body.agentId);
-    expect(inspected.sort()).toEqual(["agent-lane", ...older.slice(1)].sort());
+    let reading = 0;
+    let most = 0;
+    const { requestBackend } = f;
+    f.requestBackend = async (profile, request) => {
+      const inspects = request.operation === "agent_runtime.projection.inspect";
+      if (inspects) most = Math.max(most, reading += 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      if (inspects) reading -= 1;
+      return requestBackend(profile, request);
+    };
+    const { agent, sendExactSession } = await unlisted("lane", [], f);
+    expect(agent.id).toBe("agent-lane");
+    expect(sendExactSession).toHaveBeenCalledTimes(1);
+    expect(most).toBe(8);
+  });
+
+  // agent-term was moved to another account, so its Session is not the one its
+  // Run started; the others' programs ended while their views stay `stable`.
+  const moved = (options = {}) => headless({ agents: { "agent-term": { ...terminal("term"), sessionId: "runtime-native-moved" },
+    "agent-old": terminal("old"), "agent-older": terminal("older") },
+  runs: ["agent-old", "agent-older"].map((agentId) => runOf({ agentId, name: "worker" })),
+  gone: ["session-old", "session-older"], ...options });
+
+  it.each(["worker", "qa-app/worker"])("selects the Agent whose Session is alive over ended ones the backend still binds, by %s", async (target) => {
+    const f = moved({ projects: { qa: "qa-app" } });
+    const { agent, sendExactSession } = await unlisted(target, [], f);
+    expect(agent.id).toBe("agent-term");
+    expect(sendExactSession).toHaveBeenCalledWith("runtime-native-moved", "hello", expect.anything());
+    expect(f.operations().filter((operation) => operation === "sessions.list")).toHaveLength(1);
+  });
+
+  it.each([["its Host takes no connection", (rows) => rows.map((row) => ({ ...row, ...(row.session_id === "runtime-native-moved" ? {} : { health: "stale_transport" }) }))],
+    ["it is no longer listed", (rows) => rows.filter((row) => row.session_id === "runtime-native-moved")]])(
+    "selects the Agent shown running over one of whose Session %s", async (_case, answer) => {
+      const f = moved({ gone: [], answers: { "sessions.list": ({ body: { prioritized } }) => ({ schemaVersion: 1, complete: true,
+        sessions: answer(prioritized.map(({ sessionId, workspaceId }) => sessionRow(sessionId, workspaceId))) }) } });
+      expect((await unlisted("worker", [], f)).agent.id).toBe("agent-term");
+    });
+
+  it("names only the Agents that run when several do", async () => {
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved({ gone: ["session-older"] }));
+    expect(refused.split("\n")).toEqual(["2 Runs match worker. Retry with one of them:",
+      "  worker\tqa\tstable", "    dure send agent-old", "  worker\tqa\tstable", "    dure send agent-term", "Nothing was sent."]);
     expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("says how each stands when none runs", async () => {
+    const { refusal: refused } = await unlisted("worker", [],
+      moved({ gone: ["session-old", "session-older", "runtime-native-moved"] }));
+    expect(refused).toContain("3 Runs match worker.");
+    expect(refused.match(/\texited\n/g)).toHaveLength(3);
+  });
+
+  it.each([
+    ["the Sessions can't be listed", refusal("hmux_session_query_failed")],
+    ["a Host did not answer in time", ({ body: { prioritized } }) => ({ schemaVersion: 1, complete: true,
+      sessions: prioritized.map(({ sessionId, workspaceId }) => ({ ...sessionRow(sessionId, workspaceId), health: "unprobed" })) })],
+  ])("counts every one as running while %s", async (_case, answer) => {
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved({ answers: { "sessions.list": answer } }));
+    expect(refused).toContain("3 Runs match worker.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("leaves out a change that did not start its provider, and keeps a dormant Agent", async () => {
+    const parked = (state) => moved({ answers: { "agent_runtime.projection.inspect": ({ body: { agentId } }) =>
+      agentId !== "agent-old" ? runtimeOf(agentId, agentId === "agent-term" ? terminal("term") : { state: "closed" })
+        : state === "dormant" ? runtimeOf(agentId, { ...terminal("old"), state })
+          : { ...runtimeOf(agentId, { ...terminal("old"), state: "dormant" }), stage: "repair_required", deferredTarget: undefined } } });
+    expect((await unlisted("worker", [], parked("repair_required"))).agent.id).toBe("agent-term");
+    expect((await unlisted("worker", [], parked("dormant"))).refusal).toContain("2 Runs match worker.");
   });
 
   it("selects none of them while one of their runtimes cannot be read", async () => {
@@ -405,30 +476,23 @@ describe("project/name, by the name the backend's project records give the proje
     expect(inspected.sort()).toEqual(["agent-old", "agent-term", "agent-web", "agent-web"]);
   });
 
-  it("selects none when more Runs share the name than it reads, and lists those that may be in the project", async () => {
-    // agent-term started in qa and moved to web, beside agent-web; 7 closed
-    // Runs started in qa before them, and the oldest is past what the CLI reads.
-    const closed = Array.from({ length: 7 }, (_, i) => `agent-closed-${i}`);
+  it("reads which project each of more than 8 Runs of the name is in now", async () => {
+    // agent-term started in qa and moved to web, beside agent-web; 9 closed Runs started in qa.
+    const closed = Array.from({ length: 9 }, (_, i) => `agent-closed-${i}`);
     const f = twoProjects({ agents: { "agent-term": terminal("term", "web"),
       ...Object.fromEntries(closed.map((id) => [id, { state: "closed" }])) },
-    runs: closed.map((agentId) => runOf({ agentId, name: "worker", projectId: "qa", createdAtMs: 0, updatedAtMs: 0 })) });
-    const unread = "  worker\tqa\tnot_inspected\n    dure send agent-closed-6\n";
+    runs: closed.map((agentId) => runOf({ agentId, name: "worker", projectId: "qa" })) });
     const site = await unlisted("site/worker", [], f);
-    expect(site.refusal).toMatch(/^9 Runs are named worker, too many to read which are in project site now\. /);
-    expect(site.refusal).toMatch(/^ {2}worker\t\w+\tstable\n {4}dure send agent-term\n {2}worker\t\w+\tstable\n {4}dure send agent-web\n/m);
-    expect(site.refusal).toContain(unread);
-    expect(site.refusal).not.toContain("dure send agent-closed-0");
+    expect(site.refusal).toMatch(/^2 Runs match site\/worker\. /);
+    expect(site.refusal).toContain("dure send agent-term");
+    expect(site.refusal).toContain("dure send agent-web");
+    expect(site.refusal).not.toContain("agent-closed");
     const checks = await unlisted("checks/worker", [], f);
-    expect(checks.refusal).toMatch(/^9 Runs are named worker, too many to read which are in project checks now\. /);
-    expect(checks.refusal).toContain("  worker\tqa\tclosed:stopped\n    dure send agent-closed-0\n");
-    expect(checks.refusal).toContain(unread);
+    expect(checks.refusal).toMatch(/^9 Runs match checks\/worker\. /);
     expect(checks.refusal).not.toContain("dure send agent-term");
     expect(checks.refusal).not.toContain("dure send agent-web");
     expect(site.sendExactSession).not.toHaveBeenCalled();
     expect(checks.sendExactSession).not.toHaveBeenCalled();
-    const inspected = f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
-      .map((request) => request.body.agentId);
-    expect(new Set(inspected)).toEqual(new Set(["agent-term", "agent-web", ...closed.slice(0, 6)]));
   });
 
   it("selects none, listing them, when more Runs share the name than one page holds", async () => {
@@ -592,6 +656,8 @@ describe("dure send to an Agent its backend found", () => {
   /** runSendCommand with no app list, so every target is looked up on `f`. */
   async function command(args, { f = headless(), delivery = null, environment = {} } = {}) {
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    // A second command in one test reports only its own output.
+    stdout.mockClear();
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const failures = [];
     const c = {
@@ -665,6 +731,138 @@ describe("dure send to an Agent its backend found", () => {
     expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
       receipt: { kind: "structured_chat", delivery: "sent", inputId: c.f.writes()[0].body.clientMessageId } });
+  });
+
+  describe("a message queued for a Chat agent whose provider is gone (#2954)", () => {
+    const PARKED = "managed_provider_launch_failed: codex: thread/resume refused attempt 2";
+    const WORDS = "agent-chat couldn't restart. Codex said: “thread/resume refused attempt 2”. The message stays " +
+      "queued; don't send it again. Resume it with: dure runs resume agent-chat --confirm-restart --backend local";
+    const QUEUED = "\x1b[32m✓\x1b[0m agent-chat chat · queued\n";
+    const FOLLOW = "dure transcript agent-chat --backend local";
+    const TRACK = `Track: ${FOLLOW}\n`;
+    const RELAUNCHING = "Queued in agent-chat's conversation until its provider runs again. Don't send it again.";
+    const FOR_TURN = "Queued in agent-chat's conversation until a turn can take it. Don't send it again.";
+    const exited = (reason) => ({ body: { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason }) } });
+    /** A backend that queues a message for agent-chat, whose provider exited
+     * for `reason` and isn't running. */
+    function gone(reason) {
+      const f = sendBackend({ delivers: true, queues: "", providerGone: true });
+      appendTimelineRow(f, exited(reason));
+      return f;
+    }
+    /** What the send read beyond the message's own conversation input. */
+    const widerReads = (f) => f.requests.filter(({ operation, body }) =>
+      operation === "sessions.list" || (operation === "agent_conversation.read" && body.limit > 1));
+
+    it("says why it couldn't restart and how to resume it, in the words of dure wait --message", async () => {
+      const c = await command(["agent-chat", "hello"], { f: gone(PARKED) });
+      expect(c.failures).toEqual([]);
+      expect(c.printed).toBe(`${QUEUED}${WORDS}\n${TRACK}`);
+      expect(c.f.writes()).toHaveLength(1);
+    });
+
+    it("reports it beside the receipt as JSON, and leaves the receipt as it was", async () => {
+      const c = await command(["agent-chat", "--json", "hello"], { f: gone(PARKED) });
+      expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
+        target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
+        receipt: { kind: "structured_chat", delivery: "queued", inputId: c.f.writes()[0].body.clientMessageId },
+        diagnostic: { reason: "restart_failed", message: WORDS, follow: FOLLOW } });
+    });
+
+    it("says it above the tracking line of a tracked message", async () => {
+      const c = await command(["agent-chat", "--track", "hello"], { f: gone(PARKED), environment: scratchHome() });
+      expect(c.failures).toEqual([]);
+      const [receipt, why, track] = c.printed.split("\n");
+      expect(`${receipt}\n`).toBe(QUEUED);
+      expect(why).toBe(WORDS);
+      expect(track).toMatch(/^Track: dure wait --message /);
+    });
+
+    it("says that its agent waits for its account to be signed in again", async () => {
+      const f = gone("exit 1");
+      const listed = [];
+      const listSessions = async (query) => {
+        listed.push(query);
+        return { kind: "dure.sessions.list", sessions: [{ chatRuntime: { agentId: "agent-chat",
+          interactionSessionId: "claude-chat-conversation", name: "fix-12",
+          reasonCode: "codex_app_server_credential_unavailable" } }] };
+      };
+      const { input } = await sendThroughBackend({ id: "agent-chat", name: "agent-chat", chat: true }, "hello",
+        parseOpts(["hello"]), { backend: f.backend, requestBackend: f.requestBackend, listSessions });
+      expect(input.receipt).toMatchObject({ kind: "structured_chat", delivery: "queued" });
+      expect(input.diagnostic).toEqual({ reason: "login_required", message: "fix-12 is waiting for its account to be " +
+        "signed in again, so the message stays queued until it is. The session's provider says nobody is signed in " +
+        "to its account. Do not resend it: it runs once the agent can.", follow: FOLLOW });
+      expect(listed).toEqual([expect.objectContaining({ action: "list", backend: f.backend, prioritized: [] })]);
+    });
+
+    it("says that it waits for its provider while Dure is still starting that again", async () => {
+      expect((await command(["agent-chat", "hello"], { f: gone("exit 143") })).printed)
+        .toBe(`${QUEUED}${RELAUNCHING}\n${TRACK}`);
+    });
+
+    it("says the same in the JSON report", async () => {
+      const c = await command(["agent-chat", "--json", "hello"], { f: gone("exit 143") });
+      expect(JSON.parse(c.printed).diagnostic).toEqual({ reason: "chat_input_queued", message: RELAUNCHING, follow: FOLLOW });
+    });
+
+    it("still reports the message queued when what it waits on can't be read", async () => {
+      const f = gone(PARKED);
+      const request = f.requestBackend;
+      f.requestBackend = async (profile, message, options) => {
+        if (message.operation === "agent_conversation.read" && message.body.limit > 1) throw refusal("backend_busy");
+        return request(profile, message, options);
+      };
+      const c = await command(["agent-chat", "hello"], { f });
+      expect(c.failures).toEqual([]);
+      expect(c.printed).toBe(`${QUEUED}${RELAUNCHING}\n${TRACK}`);
+    });
+
+    it("says that a message waits for a turn that can take it, and reads nothing more for it (#4189)", async () => {
+      const f = sendBackend({ delivers: true, queues: "" });
+      appendTimelineRow(f, exited(PARKED));
+      const c = await command(["agent-chat", "hello"], { f });
+      expect(c.printed).toBe(`${QUEUED}${FOR_TURN}\n${TRACK}`);
+      expect(widerReads(f)).toEqual([]);
+    });
+
+    it("says that a turn took the message when a repeated send finds it dispatched (#4189)", async () => {
+      const f = sendBackend({ delivers: true, queues: "" });
+      const args = ["agent-chat", "--idempotency-key", "again", "--json", "hello"];
+      await command(args, { f });
+      for (const { receipt } of f.inputs.values()) receipt.state = "dispatched";
+      const { receipt, diagnostic } = JSON.parse((await command(args, { f })).printed);
+      expect(receipt.delivery).toBe("queued");
+      expect(diagnostic).toEqual({ reason: "chat_input_dispatched",
+        message: "A turn of agent-chat took it from the queue. Don't send it again.", follow: FOLLOW });
+    });
+
+    it("follows a tracked message queued behind a running turn by its receipt (#4189)", async () => {
+      const c = await command(["agent-chat", "--track", "--json", "hello"],
+        { f: sendBackend({ delivers: true, queues: "" }), environment: scratchHome() });
+      const { receipt, diagnostic } = JSON.parse(c.printed);
+      expect(diagnostic).toEqual({ reason: "chat_input_queued", message: FOR_TURN,
+        follow: `dure wait --message ${receipt.receiptPath} --json` });
+    });
+
+    it("reads the listing and the conversation's end once for a provider that is gone", async () => {
+      const { f } = await command(["agent-chat", "hello"], { f: gone(PARKED) });
+      expect(widerReads(f).map(({ operation }) => operation)).toEqual(["sessions.list", "agent_conversation.read"]);
+    });
+
+    it("gives those two reads one time limit, so a slow backend can't hold the receipt", async () => {
+      const f = gone(PARKED);
+      const request = f.requestBackend;
+      const limits = [];
+      f.requestBackend = async (profile, message, options) => {
+        if (widerReads({ requests: [message] }).length > 0) limits.push(options?.signal);
+        return request(profile, message, options);
+      };
+      await command(["agent-chat", "hello"], { f });
+      expect(limits).toHaveLength(2);
+      expect(limits[0]).toBeInstanceOf(AbortSignal);
+      expect(limits[1]).toBe(limits[0]);
+    });
   });
 
   it("reads the send delivery its Run chose for the Agent a name selects, and keeps to the inbox", async () => {
@@ -747,6 +945,81 @@ describe("dure send to an Agent its backend found", () => {
       expect(c.f.writes()).toEqual([]);
     });
 
+  describe("when the answer to its wake or its message is lost", () => {
+    const INSPECT = "agent_runtime.projection.inspect";
+    const lostWake = () => new BackendTransportError("backend_transport_timeout");
+    const awake = runtimeOf("agent-chat", { interactionProfile: "structured_protocol" });
+    const count = (f, operation) => f.operations().filter((op) => op === operation).length;
+
+    it.each([["untracked", []], ["tracked", ["--track"]]])(
+      "%s: sends nothing and says how to check the wake, which the JSON report names as its cause", async (_case, track) => {
+        const environment = scratchHome();
+        const c = await command(["chatty", ...track, "--json", "hello"], { environment, f: wakeLeaves(lostWake(), asleep) });
+        const { error } = JSON.parse(c.printed);
+        expect(error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+          message: "Dure could not confirm whether the backend woke chatty (backend_transport_timeout). Nothing was " +
+            "sent. Check it with dure runtime get agent-chat --backend local, then send again.",
+          cause: { code: "backend_transport_timeout", message: "the backend request exceeded its deadline" } });
+        expect(count(c.f, WAKE)).toBe(1);
+        // One read to find it, one after the wake failed.
+        expect(count(c.f, INSPECT)).toBe(2);
+        expect(c.f.writes()).toEqual([]);
+        expect(fs.existsSync(path.join(environment.DURE_HOME, "message-receipts"))).toBe(false);
+      });
+
+    it.each([["untracked", []], ["tracked", ["--track"]]])(
+      "%s: sends once, after one wake, when the read after it shows the same chat ready", async (_case, track) => {
+        const c = await command(["chatty", ...track, "--json", "hello"],
+          { environment: scratchHome(), f: wakeLeaves(lostWake(), awake) });
+        expect(c.failures).toEqual([]);
+        expect(JSON.parse(c.printed).receipt).toMatchObject({ kind: "structured_chat", delivery: "sent" });
+        expect(JSON.parse(c.printed).receipt.woke).toBeUndefined();
+        expect(count(c.f, WAKE)).toBe(1);
+        expect(c.f.writes()).toHaveLength(1);
+      });
+
+    it("does not send to another Agent's chat that the read after the wake shows", async () => {
+      const c = await command(["chatty", "--json", "hello"],
+        { f: wakeLeaves(lostWake(), runtimeOf("agent-other", { interactionProfile: "structured_protocol" })) });
+      expect(JSON.parse(c.printed).error).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
+      expect(count(c.f, WAKE)).toBe(1);
+      expect(c.f.writes()).toEqual([]);
+    });
+
+    it("tells a lost wake from an Agent its backend reads as not running, which has no cause", async () => {
+      const c = await command(["chatty", "--json", "hello"], { f: headless({ agents: { "agent-chat": { state: "closed" } } }) });
+      const { error } = JSON.parse(c.printed);
+      expect(error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+        message: "chatty has no running chat or terminal on this backend (closed:stopped). Nothing was sent. " +
+          "See it with dure runs show agent-chat." });
+      expect(c.f.operations()).not.toContain(WAKE);
+      expect(c.f.writes()).toEqual([]);
+    });
+
+    it("writes once after one wake when the message's answer is lost, and a repeat with its key only reads it", async () => {
+      const f = headless({ agents: { "agent-chat": dormantChat() } });
+      const request = f.requestBackend;
+      let lose = true;
+      f.requestBackend = async (...args) => {
+        const response = await request(...args);
+        if (lose && args[1].operation === "agent_conversation.start_turn") throw new BackendTransportError("backend_transport_timeout");
+        return response;
+      };
+      const send = async () => {
+        vi.restoreAllMocks();
+        return JSON.parse((await command(["chatty", "--json", "--idempotency-key", "lost", "hello"], { f })).printed);
+      };
+      const first = await send();
+      expect(first.error).toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown" });
+      expect(first.error.message).toContain("Read it with dure transcript agent-chat before sending again with " +
+        "--idempotency-key lost.");
+      lose = false;
+      expect((await send()).receipt.delivery).toBe("sent");
+      expect(count(f, WAKE)).toBe(1);
+      expect(f.writes()).toHaveLength(1);
+    });
+  });
+
   it("keeps no tracking file for a tracked message the backend refused", async () => {
     const environment = scratchHome();
     const c = await command(["chatty", "--track", "hello"], { environment,
@@ -782,9 +1055,13 @@ describe("dure send to an Agent its backend found", () => {
     }
 
     it.each([["", []], [" of a tracked message", ["--track"]]])(
-      "tells the Session lookup%s what the backend said, and how a computer's agent is reached", async (_case, track) => {
+      "tells the Session lookup%s what the backend said, and how an agent on a computer or another backend is reached",
+      async (_case, track) => {
         expect(await told(track, { capabilities: [CLIENT_OUTBOX_CAPABILITY] })).toBe(
-          `${noAgent} If it runs on a computer that uses this backend, use dure send --to-client mac-lead instead.`);
+          `${noAgent} If it runs on a computer that uses this backend, use dure send --to-client mac-lead instead. ` +
+          "If it runs on another backend that computer uses, use dure send --to-client --via <profile> <agent-id>, " +
+          "with the computer's profile ID for that backend and the Agent ID there, once the person at the computer " +
+          "allows it with dure profiles messages <this backend's profile> relay <profile> on.");
       });
 
     it.each([
@@ -804,11 +1081,146 @@ describe("dure send to an Agent its backend found", () => {
       expect(await told([], { answers: {
         "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing") } })).toBeUndefined();
     });
+
+    // The answer line `dure send 970661a0 <text>` of a message from an agent
+    // of a computer that reads this backend (#2924).
+    describe("by the beginning of an Agent ID, as an answer line names an agent of a computer", () => {
+      const ENTRY = "0".repeat(32);
+      const MAC = { clientId: "computer-0123456789", label: "mac" };
+      const LAPTOP = { clientId: "computer-9876543210", label: "laptop" };
+      const HERE = `agent-970661a0${"1".repeat(24)}`;
+      /** dure send `target` hello inside an agent, on a backend whose outbox
+       * `clients` read, and with `here`, the Agents this backend runs. A send
+       * that names no computer goes to the only one, as the backend picks it
+       * for an agent no computer's agent started. */
+      async function sent(target, clients, { args = [], here = {} } = {}) {
+        const pick = (named) => named ?? (clients.length === 1 ? clients[0].clientId
+          : refusal(clients.length ? "client_outbox_client_ambiguous" : "client_outbox_no_linked_client"));
+        const f = headless({ ...here, answers: { ...missing, "client_outbox.clients": { schemaVersion: 1, clients },
+          "client_outbox.send": ({ body }) => {
+            const clientId = pick(body.clientId);
+            return clientId instanceof Error ? clientId : { schemaVersion: 1, entryId: ENTRY, clientId, state: "queued" };
+          } } });
+        f.backend.profile.expected.capabilities.push(CLIENT_OUTBOX_CAPABILITY);
+        return command([target, ...args, "hello"], { f, environment: { DURE_AGENT_ID: "agent-chat" } });
+      }
+      const outbox = (c) => c.f.requests.filter((request) => request.operation.startsWith("client_outbox."));
+
+      // The receipt names the agent and the entry as text names IDs, by their beginnings.
+      it.each([["970661a0", "970661a0"], ["agent-970661a0", "agent-970661a0"], [`agent-970661a0${"0".repeat(24)}`, "970661a0"]])(
+        "leaves %s for the agent of the one computer that reads this backend", async (target, shown) => {
+          const c = await sent(target, [MAC]);
+          expect(c.failures).toEqual([]);
+          // As dure send --to-client sends it: the backend picks the computer.
+          expect(outbox(c).map((request) => request.body)).toEqual([{ schemaVersion: 1, recipient: { name: target },
+            content: { kind: "message", text: "hello" }, sender: { agentId: "agent-chat" } }]);
+          expect(c.printed).toBe(`Left for ${shown} on computer ${MAC.clientId}: entry 00000000, queued. ` +
+            "That computer delivers it to its agent's inbox when it next reads this backend.\n");
+          expect(c.sendExactSession).not.toHaveBeenCalled();
+        });
+
+      it("refuses with client_outbox_client_ambiguous when two computers read this backend, naming each for --client",
+        async () => {
+          const c = await sent("970661a0", [MAC, LAPTOP], { args: ["--json"] });
+          expect(JSON.parse(c.printed).error).toMatchObject({ code: "client_outbox_client_ambiguous",
+            message: `Several computers take messages from this backend: ${MAC.clientId} ("mac"), ${LAPTOP.clientId} ` +
+              '("laptop"). Name one with dure send --to-client 970661a0 --client ID <text>. Nothing was sent.' });
+          expect(outbox(c).map((request) => request.operation)).toEqual(["client_outbox.send", "client_outbox.clients"]);
+          expect(c.sendExactSession).not.toHaveBeenCalled();
+        });
+
+      it("sends to the Agent here whose ID begins so, and asks no computer", async () => {
+        const c = await sent("970661a0", [MAC], { here: { agents: { [HERE]: terminal("here") },
+          // A Run's operation shares its Agent's random part, as the backend issues them.
+          runs: [runOf({ agentId: HERE, name: "here", workspaceId: "workspace-here",
+            operationId: HERE.replace("agent-", "spawn-") })] } });
+        expect(c.failures).toEqual([]);
+        expect(c.sendExactSession).toHaveBeenCalledWith("session-here", expect.any(String),
+          expect.objectContaining({ workspace: "workspace-here" }));
+        expect(outbox(c)).toEqual([]);
+      });
+
+      it.each([
+        ["when no computer reads this backend", "970661a0", [], [], ["client_outbox.send"]],
+        ["for a name", "mac-lead", [MAC], [], []],
+        ["for a tracked message", "970661a0", [MAC], ["--track"], []],
+      ])("leaves the target to the Session lookup as before %s", async (_case, target, clients, args, asked) => {
+        const c = await sent(target, clients, { args });
+        expect([...c.sendExactSession.mock.calls, ...c.sendTracked.mock.calls][0][0]).toBe(target);
+        expect(outbox(c).map((request) => request.operation)).toEqual(asked);
+        expect(c.printed).not.toContain("Left for");
+      });
+    });
   });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {
     const c = await command(["worker", "--workspace", "workspace-other", "hello"]);
     expect(c.failures).toEqual(["--workspace does not match the selected Agent session"]);
     expect(c.sendExactSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("dure send to the beginning of an Agent ID only its backend names (#2924)", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const builder = (head, name = "builder") => runOf({ agentId: `agent-${part(head)}`,
+    operationId: `spawn-${part(head)}`, name, workspaceId: "workspace-term" });
+
+  it("writes to the one Agent it fits", async () => {
+    const f = sendBackend({ agents: { [`agent-${part("970661a0")}`]: terminal("term") },
+      runs: [builder("970661a0"), builder("12345678", "other")] });
+    const { agent, sendExactSession } = await unlisted("970661", [], f);
+    expect(agent.id).toBe(`agent-${part("970661a0")}`);
+    expect(sendExactSession.mock.calls).toEqual([termWrite]);
+  });
+
+  it("sends nothing to a beginning several Agents fit, and names each with the send that reaches only it", async () => {
+    const { refusal, sendExactSession } = await unlisted("970661", [],
+      sendBackend({ runs: [builder("970661a0"), builder("970661ff")] }));
+    // --json carries the message too, which keeps whole IDs.
+    expect(refusal).toBe(["2 Runs match 970661. Retry with one of them:",
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661a0")}`,
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661ff")}`,
+      "Nothing was sent."].join("\n"));
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("follows a backend switch during read-only unlisted target lookup (#2689)", async () => {
+    const f = headless();
+    const oldBackend = {
+      ...f.backend,
+      profile: {
+        ...f.backend.profile,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/tmp/cp.old.sock" } },
+        expected: { ...f.backend.profile.expected, generation: "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      },
+    };
+    const newBackend = {
+      ...f.backend,
+      profile: {
+        ...f.backend.profile,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/tmp/cp.new.sock" } },
+        expected: { ...f.backend.profile.expected, generation: "local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+      },
+    };
+    const seen = [];
+    const requestBackend = async (profile, request, options) => {
+      seen.push([profile.expected.generation, request.operation]);
+      if (profile.expected.generation === oldBackend.profile.expected.generation) {
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return f.requestBackend(profile, request, options);
+    };
+
+    const found = await findUnlistedTarget("worker", parseOpts(["hello"]), {
+      backend: oldBackend,
+      pickBackend: async () => newBackend,
+      requestBackend,
+      pause: async () => {},
+    });
+
+    expect(found.refusal).toBeUndefined();
+    expect(found.agent).toMatchObject({ id: "agent-term", name: "worker" });
+    expect(seen[0]).toEqual([oldBackend.profile.expected.generation, "agent_spawn.list"]);
+    expect(seen[1]).toEqual([newBackend.profile.expected.generation, "agent_spawn.list"]);
   });
 });

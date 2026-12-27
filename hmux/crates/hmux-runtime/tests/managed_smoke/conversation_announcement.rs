@@ -35,8 +35,7 @@ impl ClaudeHookFixture {
         let runtime = serde_json::to_string(env!("CARGO_BIN_EXE_hmux-runtime")).unwrap();
         let source = source.replacen("\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"", &runtime, 1);
         assert!(!source.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"));
-        fs::write(&hook, source).unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&hook, source);
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .with_discovery_root(&discovery_root)
@@ -252,14 +251,15 @@ fn the_providers_own_process_moves_the_host_to_the_conversation_it_announced() {
     assert_eq!(fixture.conversation(), "conversation-cleared");
 
     // `/resume <first>` and `/branch` name a conversation whose transcript
-    // exists. The Host folds no idle report after ordered work, so the move
-    // lands with the next prompt, which still carries the announcement.
+    // exists. The Host takes the announced conversation immediately when
+    // SessionStart arrives, even though the idle activity does not supersede
+    // ordered turn state (#3455).
     fixture.run(
         "pane",
         "resume",
         session_start("resume", "conversation-first"),
     );
-    assert_eq!(fixture.conversation(), "conversation-cleared");
+    assert_eq!(fixture.conversation(), "conversation-first");
     turn(&fixture, "pane", "conversation-first", "resumed");
     assert_eq!(fixture.conversation(), "conversation-first");
     fixture.write_transcript("conversation-branch");
@@ -268,6 +268,7 @@ fn the_providers_own_process_moves_the_host_to_the_conversation_it_announced() {
         "branch",
         session_start("fork", "conversation-branch"),
     );
+    assert_eq!(fixture.conversation(), "conversation-branch");
     turn(&fixture, "pane", "conversation-branch", "branch");
     assert_eq!(fixture.conversation(), "conversation-branch");
 }

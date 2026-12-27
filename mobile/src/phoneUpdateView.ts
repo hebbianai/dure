@@ -31,9 +31,6 @@ function renderPhoneUpdateNotice(
 	store: string | undefined,
 	actions: PhoneUpdateActions,
 ): HTMLElement {
-	const line = element("p", "phone-update");
-	const mark = element("span", "phone-update__mark");
-	mark.append(glyph(iconArrowUp, 12));
 	const message = phoneUpdateMessage(notice);
 	const words = element("span", "phone-update__words", t(message.id, message.values));
 	const { openLink, dismissPhoneUpdate } = actions;
@@ -43,13 +40,21 @@ function renderPhoneUpdateNotice(
 		update.addEventListener("click", () => openLink(store));
 		words.append(" ", update);
 	}
+	return computerNotice(iconArrowUp, words, dismissPhoneUpdate && notice.kind === "features"
+		? () => dismissPhoneUpdate(notice) : undefined);
+}
+
+export function computerNotice(icon: string, words: HTMLElement, dismiss?: () => void) {
+	const line = element("p", "phone-update");
+	const mark = element("span", "phone-update__mark");
+	mark.append(glyph(icon, 12));
 	line.append(mark, words);
-	if (dismissPhoneUpdate && notice.kind === "features") {
+	if (dismiss) {
 		const close = element("button", "phone-update__close");
 		close.type = "button";
 		close.setAttribute("aria-label", t("common.close"));
 		close.append(glyph(iconX, 12));
-		close.addEventListener("click", () => dismissPhoneUpdate(notice));
+		close.addEventListener("click", dismiss);
 		line.append(close);
 	}
 	return line;

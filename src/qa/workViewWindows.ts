@@ -2,10 +2,13 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir, type HmuxAgentRuntimeState } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -141,7 +144,7 @@ async function runMain(report: (phase: string, facts?: object) => void) {
 
 function column(agentId: string): HTMLElement | null {
 	return document.querySelector<HTMLElement>(
-		`[data-work-column="${CSS.escape(agentId)}"]`,
+		`[data-work-agent="${CSS.escape(agentId)}"]`,
 	);
 }
 
@@ -173,7 +176,10 @@ function detailFacts(seeded: Fixture, agentId: string) {
 		conversationShown: conversationText(agentId).includes(
 			seeded.lines[agentId] ?? "\u0000",
 		),
-		noConversation: text.includes(t("work.conversation.none")),
+		// Before the observer handoff, the detail had only its fallback.
+		noConversation: Boolean(column(agentId)?.querySelector(
+			'[data-slot="work-terminal"], [data-slot="work-no-conversation"]',
+		)),
 		statusUnavailable: text.includes(t("agents.status.unknown")),
 	};
 }
@@ -215,7 +221,7 @@ async function runDesktop(
 		180_000,
 	);
 	useWindowSidebarStore.setState({ open: true });
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkForQa();
 	report("desktop-ready");
 	await marker(home, "main-ready");
 	const read = (agentId: string) => {
@@ -229,7 +235,9 @@ async function runDesktop(
 	for (const phase of PHASES) {
 		const agentId = phase.startsWith("live") ? seeded.live : seeded.ended[0];
 		check(agentId, "The fixture has no ended agent");
-		useWorkViewStore.getState().select(agentId);
+		useWorkConversationStore
+			.getState()
+			.select(agentKey(LOCAL_BACKEND_PROFILE, agentId));
 		await holdTheme(phase.endsWith("dark") ? "dark" : "light");
 		await waitFor(
 			`The ${phase} detail did not settle`,

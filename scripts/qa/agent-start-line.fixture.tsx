@@ -5,11 +5,19 @@
 // worktree; `first-chat` a Claude Chat after ten seconds; `server` the same on
 // an SSH Host with a long name; `several` three at once; `list` one while other
 // agents are in the list, its line closed; `room` one refused for want of room;
-// `late` one that failed after minutes, beside the next start. `?lang=ko` reads
-// it in Korean.
+// `changed` one refused because Claude's program there was changed, and
+// `changed-here` the same on this computer; `chat` one whose chat program didn't
+// start; `branch` one whose branch is open in another worktree; `late` one that
+// failed after minutes, beside the next start. `?lang=ko` reads it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
-import { WorkList } from "@/components/work/WorkList";
+import { WorkConversationList } from "@/components/work/WorkConversationList";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { serveAgentChatFixtureForQa } from "@/lib/agents/chat/agentChatSessionRuntime";
+import { publishConversationPlace } from "@/lib/agents/chat/conversationPresentationState";
+import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { agentFixture } from "@/test/agentFixtures";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import {
 	beginQuickDispatchIntent,
@@ -61,6 +69,14 @@ async function fail(over: Partial<NewQuickDispatchIntent>, cause: unknown, code:
 	await failQuickDispatchIntent(intentId, { code, message, atMs: Date.now() });
 }
 
+/** A start that a backend refused with `code`, and `step` as what it said of it. */
+const refuse = (over: Partial<NewQuickDispatchIntent>, code: string, step: Record<string, string>) =>
+	fail(over, Object.assign(new Error(code), { code: "agent_run_stage_failed", details: { errorCode: code, ...step } }), code);
+
+// As claude-runtime-provision.mjs words it.
+const changedProgram = (home: string, target: string) =>
+	`Claude's program was changed after Dure installed it, so Dure doesn't run it. Delete the folder ${home}/.dure/runtimes/claude-code/sdk-0.3.346/cli-2.1.346/${target} on this host and start the chat again: Dure then downloads the program again.`;
+
 const SCENES: Record<string, () => Promise<unknown>> = {
 	starting: () => beginQuickDispatchIntent(request()),
 	worktree: () => beginQuickDispatchIntent(request({ useWorktree: true })),
@@ -72,11 +88,25 @@ const SCENES: Record<string, () => Promise<unknown>> = {
 		await beginQuickDispatchIntent(request({ providerId: "codex" }));
 	},
 	list: () => ago(1, () => beginQuickDispatchIntent(request(onServer))),
-	room: () => {
-		const code = "claude_conversation_runtime_no_room";
-		const detail = "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.";
-		return fail(onServer, Object.assign(new Error(code), { details: { errorCode: code, detail } }), code);
-	},
+	room: () =>
+		refuse(
+			onServer,
+			"claude_conversation_runtime_no_room",
+			{ detail: "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free." },
+		),
+	changed: () => refuse(onServer, "claude_conversation_runtime_changed", { detail: changedProgram("/home/dev", "linux-x64-gnu") }),
+	"changed-here": () => refuse({}, "claude_conversation_runtime_changed", { detail: changedProgram("/Users/kim", "darwin-arm64") }),
+	chat: () =>
+		refuse(onServer, "claude_conversation_host_attach_failed", {
+			stage: "structured_launch",
+			providerId: "claude",
+			detail: "host_exited_before_ready",
+		}),
+	branch: () =>
+		refuse({}, "workspace_branch_already_checked_out", {
+			stage: "worktree",
+			branch: "agent/keep-the-sidebar-width-after-a-restart",
+		}),
 	late: async () => {
 		const code = "agent_run_outcome_unknown";
 		// As src/lib/ipc/dureAgentRun.ts throws it when the server goes away.
@@ -107,11 +137,56 @@ useStore.setState({
 });
 await SCENES[scene]?.();
 
+if (scene === "list") {
+	const id = "cloud-release";
+	const atMs = minutesAgo(1500);
+	const agent = agentFixture({
+		id, name: id, displayName: "Codex Cloud", projectId: "app", worktreePath: "",
+		interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: id },
+	});
+	useStore.setState({
+		agents: [...useStore.getState().agents, agent],
+		structuredAgentRuntimeTiers: { local: { [id]: {
+			agentId: id, interactionSessionId: id, lifecycle: "running", activity: "waiting",
+			attention: "none", timelineEpoch: id, turnCompletedSequence: "2",
+		} } },
+	});
+	useAgentAttention.setState({ displayStates: { [id]: "waiting" } });
+	publishConversationPlace(id, "cloud");
+	const state = {
+		rows: [{
+			key: "local dm", source: { profile: "local" }, conversation: "dm", kind: "dm",
+			with: [{ principal: id, kind: "agent", agentId: id, name: agent.name }],
+			newest: { seq: 1, atMs, author: id, text: "The release notes are ready.", files: 0 },
+			unread: 0, lastReadSeq: 1, notSent: false,
+		}],
+		sources: [{ profile: "local", state: "ready", notSent: [] }], unread: 0, asking: 0, more: false,
+	};
+	Object.assign(directConversations(), { getState: () => state, watch: () => () => {} });
+	const url = new URL(location.href);
+	url.searchParams.set("qaChatLargeWindow", "work-list");
+	history.replaceState(null, "", url);
+	serveAgentChatFixtureForQa({
+		read: async () => ({ read: { type: "page", page: {
+			binding: { agentId: id, interactionSessionId: id, timelineEpoch: id, providerId: "codex" },
+			place: { kind: "cloud" }, activeTurn: null, pendingRequests: [], latestFailure: null,
+			rows: [{ item: { body: { type: "lifecycle", state: "turn_completed" } } }],
+		} } }),
+	} as DureAgentConversationClient);
+	const expand = new MutationObserver(() => {
+		const toggle = document.querySelector<HTMLButtonElement>('[data-slot="work-finished-band"] button[aria-expanded="false"]');
+		if (!toggle) return;
+		expand.disconnect();
+		toggle.click();
+	});
+	expand.observe(document.body, { childList: true, subtree: true });
+}
+
 const container = document.getElementById("root");
 if (container) {
 	createRoot(container).render(
 		<div className="flex h-screen text-foreground">
-			<WorkList className="w-64 shrink-0 bg-sidebar" />
+			<WorkConversationList className="w-64 shrink-0 bg-sidebar" />
 			<main className="relative min-w-0 flex-1 bg-background">
 				{scene !== "list" && <QuickDispatchNotices dialogOpen={false} />}
 			</main>

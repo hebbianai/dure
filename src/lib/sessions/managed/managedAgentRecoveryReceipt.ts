@@ -199,16 +199,20 @@ export async function reconcileManagedAgentRecoveryOperation(
 
 /** Rehost a terminal-owned managed binding. A durable operation is always
  * reconciled first. Only an absent intent crosses first admission, where the
- * Host reads its own exact create recipe and conversation identity. */
+ * Host reads its own exact create recipe and conversation identity, and
+ * `beforeStart` may refuse it there: a rehost already on its way always
+ * finishes. */
 export async function executeManagedBindingRecovery(
 	binding: LocalManagedBinding,
+	beforeStart?: () => Promise<void>,
 ): Promise<ManagedAgentRecoveryResult> {
 	const { recoveryId } = managedRecoveryIdentity(binding);
 	const reconcileRequest = managedRecoveryReconcileRequest(binding);
 	const receipt = await runManagedRehostJournalOperation({
 		reconcile: () => hmux.reconcileManagedRecovery(reconcileRequest),
-		initiate: () =>
-			hmux.executeRecovery({
+		initiate: async () => {
+			await beforeStart?.();
+			return hmux.executeRecovery({
 				recoveryId,
 				kind: "managed_provider",
 				sessionId: binding.sessionId,
@@ -216,7 +220,8 @@ export async function executeManagedBindingRecovery(
 				conversationId: binding.conversationIdentity?.conversationId,
 				adapterSupportsExplicitResume: true,
 				confirmed: true,
-			}),
+			});
+		},
 		isCompleted: (candidate) => candidate.outcome === "replaced",
 	});
 	return managedRecoveryResultFromReceipt(binding, receipt);

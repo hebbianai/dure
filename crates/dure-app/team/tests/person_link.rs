@@ -138,7 +138,7 @@ fn who_manages_an_agent_is_the_backend_s_to_say_not_the_request_s() {
     at_home(&mut world, "checker", None);
     let open = Command::OpenDm {
         with: checker.clone(),
-        via: conversation("general"),
+        via: Some(conversation("general")),
     };
     world
         .confirmed("prn-mina", &seat("general", &checker))

@@ -100,7 +100,6 @@ describe("Hmux conversion response-loss inspection", () => {
       accounts: [],
       activeAccounts: {},
       skipPermissions: { codex: true },
-      detected: {},
       layouts: { "desktop-1": terminalLayout() },
       sessionCwd: { [target.sessionId]: cwd },
       sessionAgent: { [target.sessionId]: "codex" },
@@ -263,7 +262,6 @@ describe("Hmux conversion response-loss inspection", () => {
       preferredName: "hmux-codex-managed",
       terminalEnvironment: {},
       projects: [project],
-      detected: {},
       agents: [],
     });
     const promotion = { ...planned, targetPanelId: `agent:${planned.agentId}` };

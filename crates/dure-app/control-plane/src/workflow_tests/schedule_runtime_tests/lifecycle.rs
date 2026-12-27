@@ -73,6 +73,65 @@ async fn remove(state: &ServiceState, launched: &Launched) -> bool {
     .await
 }
 
+async fn restore(state: &ServiceState, agent: &AgentIdV1, wake: &OperationIdV1) {
+    let (provider, profile) = worktree_trust::agy();
+    lifecycle::restore_checkout_for_wake(state, agent, wake, (&provider, &profile))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_resting_scheduled_run_is_not_a_manager_feed_child() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let launched = launch(&root, &state).await;
+    let rest = put_to_rest(&state, &launched.agent, "schedule-rest").await;
+    assert!(rest.is_resting());
+    assert!(state.store.current_run_children().await.unwrap().is_empty());
+}
+
+/// "Run now" of a schedule is a person's request (#3249).
+#[tokio::test]
+async fn a_schedule_run_by_hand_starts_its_agent_by_request() {
+    // The minute's own run comes due at the same tick.
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed; 2]).await;
+    prepare_schedule(&root, &state).await;
+    git(root.path(), &["branch", "main"]);
+    let schedule = ScheduleIdV1::new("every-minute").unwrap();
+    let asked = state
+        .store
+        .run_schedule_once(&schedule, 1, "by-hand", 60_001);
+    asked.await.unwrap();
+    let before = now_ms().unwrap();
+    schedule_runtime::tick(&state, 60_001).await.unwrap();
+    let spawn = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("by-hand")
+        .await
+        .unwrap()
+        .unwrap();
+    let (cause, at) = last_start(&state, &spawn.plan.agent_id).await;
+    assert_eq!(cause, "request");
+    assert!((before..=now_ms().unwrap()).contains(&at), "{at}");
+}
+
+/// The start is what matters: its row can't fail it (#3249).
+#[tokio::test]
+async fn an_agent_starts_where_its_start_cant_be_kept() {
+    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    sqlx::query("DROP TABLE agent_last_starts")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let launched = launch(&root, &state).await;
+    let spawn = state.store.agent_spawn_receipt(&launched.operation).await;
+    assert_eq!(
+        spawn.unwrap().unwrap().state,
+        dure_app::AgentSpawnJournalStateV1::Succeeded
+    );
+}
+
 #[tokio::test]
 async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
     let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
@@ -94,6 +153,11 @@ async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
         None,
         "an agent no schedule started is not covered"
     );
+    assert_eq!(
+        state.store.scheduled_agents().await.unwrap(),
+        [launched.agent.clone()].into()
+    );
+    assert_eq!(last_start(&state, &launched.agent).await.0, "schedule");
     assert!(
         state
             .store
@@ -106,8 +170,11 @@ async fn scheduled_spawns_are_paged_and_resolved_by_agent() {
 
 #[tokio::test]
 async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_it() {
-    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let launched = launch(&root, &state).await;
+    let home = tempfile::tempdir().unwrap();
+    let trust = worktree_trust::agy_trusting(&mut state, home.path(), root.path());
+    trust.carry(&state, &launched.checkout).await;
 
     fs::write(launched.checkout.join("notes.txt"), "keep me\n").unwrap();
     assert!(!remove(&state, &launched).await, "untracked work");
@@ -125,6 +192,7 @@ async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_
     git(root.path(), &["update-ref", "refs/heads/main", &tip]);
     assert!(remove(&state, &launched).await, "the default branch has it");
     assert!(!launched.checkout.exists());
+    trust.assert_as_before();
     assert_eq!(
         git(root.path(), &["rev-parse", launched.branch.as_str()]),
         tip,
@@ -132,9 +200,8 @@ async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_
     );
 
     let wake = OperationIdV1::new("first-wake").unwrap();
-    lifecycle::restore_checkout_for_wake(&state, &launched.agent, &wake)
-        .await
-        .unwrap();
+    restore(&state, &launched.agent, &wake).await;
+    trust.assert_trusts(&launched.checkout);
     assert_eq!(git(&launched.checkout, &["rev-parse", "HEAD"]), tip);
     assert_eq!(
         git(&launched.checkout, &["symbolic-ref", "--short", "HEAD"]),
@@ -150,9 +217,7 @@ async fn a_checkout_is_kept_until_nothing_on_it_can_be_lost_and_a_wake_restores_
     );
     assert!(!launched.checkout.exists());
     let second = OperationIdV1::new("second-wake").unwrap();
-    lifecycle::restore_checkout_for_wake(&state, &launched.agent, &second)
-        .await
-        .unwrap();
+    restore(&state, &launched.agent, &second).await;
     assert!(launched.checkout.is_dir());
 }
 
@@ -188,9 +253,7 @@ async fn a_removed_checkout_is_named_and_restorable_for_a_restart() {
     assert!(lifecycle::checkout_restorable(&state, &launched.agent).await);
 
     let restart = OperationIdV1::new("restart").unwrap();
-    lifecycle::restore_checkout_for_wake(&state, &launched.agent, &restart)
-        .await
-        .unwrap();
+    restore(&state, &launched.agent, &restart).await;
     assert!(!lifecycle::checkout_restorable(&state, &launched.agent).await);
     let (_, folder) = agent_runtime_transition_apply::runtime_workspace(&state, &selection)
         .await
@@ -219,7 +282,5 @@ async fn waking_an_agent_no_schedule_started_never_creates_a_checkout() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let person = AgentIdV1::new("started-by-a-person").unwrap();
     assert!(!lifecycle::checkout_restorable(&state, &person).await);
-    lifecycle::restore_checkout_for_wake(&state, &person, &OperationIdV1::new("wake").unwrap())
-        .await
-        .unwrap();
+    restore(&state, &person, &OperationIdV1::new("wake").unwrap()).await;
 }

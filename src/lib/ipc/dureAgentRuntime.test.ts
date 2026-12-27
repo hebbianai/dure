@@ -224,6 +224,39 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("says what became of a change from one read of the answer as sent (#2662)", async () => {
+		const source = envelope();
+		const context = projectionContext();
+		const result = {
+			state: "stable",
+			schemaVersion: 1,
+			projectionContext: context,
+			receipt: source.result.receipt,
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({ ...source, result });
+		const done = vi.fn(() => false);
+
+		const read = await createDureAgentRuntimeClient({
+			invokeCommand,
+		}).inspectChange("agent-1", source.routeAuthority, {
+			sourceRevision: 1,
+			ours: () => true,
+			done,
+		});
+
+		expect(read).toMatchObject({
+			outcome: "not_changed",
+			observed: { state: "stable", projectionContext: context },
+		});
+		expect(done).toHaveBeenCalledWith(result);
+		expect(invokeCommand).toHaveBeenCalledOnce();
+		expect(invokeCommand).toHaveBeenCalledWith("dure_backend_request", {
+			route: { kind: "exact", authority: source.routeAuthority },
+			operation: "agent_runtime.projection.inspect",
+			body: { schemaVersion: 1, agentId: "agent-1" },
+		});
+	});
+
 	it("parses one authoritative source snapshot for a stopped runtime", async () => {
 		const envelopeSource = envelope();
 		const context = projectionContext();
@@ -266,6 +299,103 @@ describe("Dure Agent runtime client", () => {
 			},
 			projectionContext: context,
 		});
+	});
+
+	it("reads a stopped runtime whose source also names its account (#2733)", async () => {
+		const envelopeSource = envelope();
+		const source = {
+			selectionRevision: 7,
+			interactionProfile: "native_cli",
+			launchSelection: { model: "gpt-5.6-sol", permissionMode: "default" },
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "work",
+				credential_generation: "generation-2",
+			},
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({
+			...envelopeSource,
+			result: {
+				state: "closed",
+				schemaVersion: 1,
+				agentId: "agent-1",
+				operationId: "runtime-close-1",
+				stage: "stopped",
+				closedBy: "runtime_stop",
+				providerConversationRef: "conversation-closed-1",
+				source,
+				projectionContext: projectionContext(),
+			},
+		});
+
+		await expect(
+			createDureAgentRuntimeClient({ invokeCommand }).inspectExact(
+				"agent-1",
+				envelopeSource.routeAuthority,
+			),
+		).resolves.toMatchObject({
+			state: "closed",
+			stage: "stopped",
+			closedBy: "runtime_stop",
+			providerConversationRef: "conversation-closed-1",
+			source: {
+				selectionRevision: 7,
+				interactionProfile: "native_cli",
+				executionProfile: source.executionProfile,
+			},
+		});
+	});
+
+	it("preserves agent_removal close ownership and rejects malformed closed fields", async () => {
+		const envelopeSource = envelope();
+		const baseResult = {
+			state: "closed",
+			schemaVersion: 1,
+			agentId: "agent-1",
+			operationId: "runtime-close-1",
+			stage: "stopped",
+			source: {
+				selectionRevision: 7,
+				interactionProfile: "native_cli",
+				launchSelection: { permissionMode: "default" },
+			},
+			projectionContext: projectionContext(),
+		};
+		const invokeRemoval = vi.fn().mockResolvedValue({
+			...envelopeSource,
+			result: { ...baseResult, closedBy: "agent_removal" },
+		});
+		await expect(
+			createDureAgentRuntimeClient({ invokeCommand: invokeRemoval }).inspectExact(
+				"agent-1",
+				envelopeSource.routeAuthority,
+			),
+		).resolves.toMatchObject({
+			state: "closed",
+			closedBy: "agent_removal",
+		});
+
+		for (const bad of [
+			{ ...baseResult, closedBy: "unknown_owner" },
+			{ ...baseResult, providerConversationRef: "   " },
+			{
+				...baseResult,
+				source: { ...baseResult.source, executionProfile: { kind: "bogus" } },
+			},
+		]) {
+			const invokeBad = vi.fn().mockResolvedValue({
+				...envelopeSource,
+				result: bad,
+			});
+			await expect(
+				createDureAgentRuntimeClient({ invokeCommand: invokeBad }).inspectExact(
+					"agent-1",
+					envelopeSource.routeAuthority,
+				),
+			).rejects.toMatchObject({
+				code: "agent_runtime_transition_response_invalid",
+			});
+		}
 	});
 
 	it("rejects incomplete or cross-domain Stable projection identity", async () => {
@@ -353,6 +483,45 @@ describe("Dure Agent runtime client", () => {
 			projectionContext: context,
 			failureKind: "credential_stale",
 		});
+	});
+
+	it("carries the check a parked change's login failed, when the backend names one (#2662)", async () => {
+		const source = envelope();
+		const parked = (check?: unknown) => ({
+			state: "transitioning",
+			schemaVersion: 1,
+			projectionContext: projectionContext(),
+			agentId: "agent-1",
+			operationId: "runtime-transition-1",
+			stage: "repair_required",
+			journalRevision: 3,
+			targetInteractionProfile: "structured_protocol",
+			targetExecutionProfile: source.result.receipt.executionProfile,
+			targetFailure: {
+				kind: "credential_unavailable",
+				providerCode: "provider_credential_profile_unavailable",
+				...(check !== undefined && { check }),
+			},
+		});
+		const read = async (check?: unknown) =>
+			createDureAgentRuntimeClient({
+				invokeCommand: vi
+					.fn()
+					.mockResolvedValue({ ...source, result: parked(check) }),
+			}).inspectExact("agent-1", source.routeAuthority);
+
+		await expect(read("credential_overlay_wrong_type")).resolves.toMatchObject({
+			state: "repair_required",
+			failureKind: "credential_unavailable",
+			failureCheck: "credential_overlay_wrong_type",
+		});
+		// An older backend names none, and a check that isn't a token is left
+		// out rather than refusing the whole observation.
+		for (const check of [undefined, "not a token", 7]) {
+			const observed = await read(check);
+			expect(observed.state).toBe("repair_required");
+			expect(observed).not.toHaveProperty("failureCheck");
+		}
 	});
 
 	it("projects an absent launch selection as provider defaults", async () => {
@@ -937,6 +1106,25 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("sends the agreement to share only when the person gave it", async () => {
+		const source = envelope();
+		const invokeCommand = vi.fn().mockResolvedValue(source);
+		const client = createDureAgentRuntimeClient({ invokeCommand });
+		for (const shareConversations of [true, undefined] as const) {
+			await client.transition({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+				expectedSourceRevision: 1,
+				shareConversations,
+				routeAuthority: source.routeAuthority,
+			});
+		}
+		const bodies = invokeCommand.mock.calls.map(([, request]) => request.body);
+		expect(bodies[0]).toHaveProperty("shareConversations", true);
+		// An older backend refuses a field it does not know.
+		expect(JSON.stringify(bodies[1])).not.toContain("shareConversations");
+	});
+
 	it("serializes explicit discard authority without changing the safe default", async () => {
 		const source = envelope();
 		const invokeCommand = vi.fn().mockResolvedValue(source);
@@ -997,6 +1185,74 @@ describe("Dure Agent runtime client", () => {
 			expect(error).toMatchObject({ condition: "source_active" });
 		},
 	);
+
+	it.each([
+		["agent_runtime_source_busy", "agent_working", t("agents.runtime.sourceActive")],
+		["agent_runtime_source_retained", "agent_working", t("agents.runtime.sourceRetained")],
+		[
+			"agent_runtime_source_retained",
+			"managed_provider_credential_stale",
+			t("agents.runtime.sourceKeptLogin", {
+				reason: t("agents.runtime.keptLogin.stale"),
+			}),
+		],
+		["agent_runtime_source_retained", undefined, t("agents.runtime.sourceRetained")],
+		[
+			"agent_runtime_source_retained",
+			"hmux_managed_conversation_writer_conflict",
+			t("agents.runtime.sourceKeptWriter"),
+		],
+		[
+			"agent_runtime_source_busy",
+			"hmux_managed_conversation_writer_conflict",
+			t("agents.runtime.sourceActive"),
+		],
+	])("a %s source (%s) says what kept it, when it was its own login (#2662) or another session's claim (#2880)", (code, reasonCode, message) => {
+		const error = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError(
+				code,
+				"kept",
+				{ kind: "operation", disposition: "terminal" } as never,
+				reasonCode ? { reasonCode } : undefined,
+			),
+		);
+		expect(error.message).toBe(message);
+		const login = reasonCode === "managed_provider_credential_stale";
+		expect(error.loginFailure).toBe(
+			login ? t("agents.runtime.keptLogin.stale") : undefined,
+		);
+		const writer =
+			code === "agent_runtime_source_retained" &&
+			reasonCode === "hmux_managed_conversation_writer_conflict";
+		expect(error.writerHeld).toBe(writer);
+		// Only the login and the claim have words of their own; the others
+		// keep their code.
+		expect(agentRuntimeTransitionFailure(error)).toEqual(
+			login || writer
+				? { sentence: message }
+				: { code, reason: reasonCode ?? message },
+		);
+	});
+
+	it("says nothing of the session's own login for a reason the backend says is the target's (#2662)", () => {
+		const kept = (more: Record<string, unknown>) =>
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" } as never,
+					{ reasonCode: "codex_app_server_credential_unavailable", ...more },
+				),
+			);
+		const target = kept({ reasonLogin: "target" });
+		expect(target.keptForTargetLogin).toBe(true);
+		expect(target.loginFailure).toBeUndefined();
+		expect(target.message).toBe(t("agents.runtime.sourceRetained"));
+		// Without it, as from an older backend, the code is the session's own.
+		const own = kept({});
+		expect(own.keptForTargetLogin).toBe(false);
+		expect(own.loginFailure).toBe(t("agents.runtime.keptLogin.signedOut"));
+	});
 
 	it("presents structured runtime unavailability without exposing the protocol code", async () => {
 		const source = envelope();
@@ -1412,6 +1668,33 @@ describe("Dure Agent runtime client", () => {
 	});
 });
 
+it.each([
+	["usage_limit", "usage_limit"],
+	["a_reason_from_a_newer_backend", undefined],
+] as const)(
+	"says when a change continues the turn its source's account stopped (%s)",
+	async (sent, read) => {
+		const source = envelope();
+		const invokeCommand = vi.fn().mockResolvedValue({
+			...source,
+			result: {
+				...source.result,
+				receipt: { ...source.result.receipt, continuesTurnStoppedBy: sent },
+			},
+		});
+		const result = await createDureAgentRuntimeClient({
+			invokeCommand,
+		}).transition({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+			expectedSourceRevision: 1,
+			routeAuthority: source.routeAuthority,
+		});
+		expect(result.continuesTurnStoppedBy).toBe(read);
+		expect("continuesTurnStoppedBy" in result).toBe(read !== undefined);
+	},
+);
+
 it("carries the exact predecessor fence and committed repair lineage across IPC", async () => {
 	const source = envelope();
 	const transitionLineage = {
@@ -1444,6 +1727,39 @@ it("carries the exact predecessor fence and committed repair lineage across IPC"
 		}),
 	);
 	expect(result.transitionLineage).toEqual(transitionLineage);
+});
+
+it("names the switch a kept login ends by its operation and revision, never by revision alone (#3836)", async () => {
+	const source = envelope();
+	const invokeCommand = vi.fn().mockResolvedValue(source);
+	const client = createDureAgentRuntimeClient({ invokeCommand });
+	const keep = {
+		agentId: "agent-1",
+		targetInteractionProfile: "structured_protocol",
+		expectedSourceRevision: 1,
+		routeAuthority: source.routeAuthority,
+	} as const;
+	await client.transition({
+		...keep,
+		expectedOperationId: "switch-1",
+		expectedJournalRevision: 3,
+	});
+	expect(invokeCommand).toHaveBeenCalledWith(
+		"dure_backend_request",
+		expect.objectContaining({
+			body: expect.objectContaining({
+				expectedOperationId: "switch-1",
+				expectedJournalRevision: 3,
+			}),
+		}),
+	);
+	for (const unnamed of [
+		{ expectedJournalRevision: 3 },
+		{ expectedOperationId: "switch-1", expectedJournalRevision: 0 },
+	]) {
+		await expect(client.transition({ ...keep, ...unnamed })).rejects.toThrow();
+	}
+	expect(invokeCommand).toHaveBeenCalledTimes(1);
 });
 
 it.each([
@@ -1547,6 +1863,49 @@ describe("agentRuntimeTransitionFailure", () => {
 	});
 });
 
+describe("DureAgentRuntimeSourceActiveError.waitable", () => {
+	const kept = (details?: Record<string, unknown>) =>
+		new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError(
+				"agent_runtime_source_retained",
+				"kept",
+				{ kind: "operation", disposition: "terminal" },
+				details,
+			),
+			7,
+		);
+
+	it("waits when refused before admission", () => {
+		const refusal = new DureAgentRuntimeSourceActiveError(
+			new DureBackendRequestError("agent_runtime_source_busy", "busy", {
+				kind: "operation",
+				disposition: "retry_same",
+			}),
+		);
+		expect(refusal.waitable).toBe(true);
+	});
+
+	it("waits when the stop kept the session for a busy reason", () => {
+		expect(kept({ reasonCode: "agent_working" }).waitable).toBe(true);
+		expect(kept({ reasonCode: "agent_state_unavailable" }).waitable).toBe(true);
+	});
+
+	/** It changed between the look and the stop (#2877), as when input
+	 * reached it: the next idle moment can take the same change. */
+	it("waits when the stop kept the session without a cause", () => {
+		expect(kept().waitable).toBe(true);
+		expect(kept({}).waitable).toBe(true);
+		expect(kept({ keptCause: "host_reports_change" }).waitable).toBe(true);
+	});
+
+	it("doesn't wait when the stop kept the session for a cause it names", () => {
+		expect(
+			kept({ reasonCode: "managed_provider_recovery_pending" }).waitable,
+		).toBe(false);
+		expect(kept({ reasonCode: "agent_future_reason" }).waitable).toBe(false);
+	});
+});
+
 describe("agent runtime transition refusals across a window bridge", () => {
 	const failure = { kind: "operation", disposition: "retry_same" } as const;
 	/** What crosses the bridge: plain JSON, then parsed on the other side. */
@@ -1580,6 +1939,24 @@ describe("agent runtime transition refusals across a window bridge", () => {
 			code: "agent_runtime_source_busy",
 			reason: "agent_working",
 		});
+	});
+
+	it("keeps why a stop kept a busy session", () => {
+		const error = agentRuntimeTransitionRefusalError(
+			transfer(
+				new DureAgentRuntimeSourceActiveError(
+					new DureBackendRequestError(
+						"agent_runtime_source_retained",
+						"kept",
+						{ kind: "operation", disposition: "terminal" },
+						{ reasonCode: "agent_attention_required" },
+					),
+					7,
+				),
+			)!,
+		);
+		expect(error).toBeInstanceOf(DureAgentRuntimeSourceActiveError);
+		expect((error as DureAgentRuntimeSourceActiveError).waitable).toBe(true);
 	});
 
 	it("rebuilds any other backend refusal with its code and reason", () => {

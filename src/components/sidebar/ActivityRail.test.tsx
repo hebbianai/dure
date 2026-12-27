@@ -1,15 +1,30 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityRail } from "@/components/sidebar/ActivityRail";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
+import { isIssueTrackerPermissionEnabled } from "@/lib/plugins/issueTrackerClaimConfiguration";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { conversationKey } from "@/lib/team/teamModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { t } from "@/lib/i18n";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow, noChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -17,15 +32,23 @@ import {
 	managedAgentFixture,
 } from "@/test/agentFixtures";
 import {
-	dismissUpdateNotice,
+	closeUpdateCard,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
 
+const backend = vi.hoisted(() => ({
+	schedules: [] as unknown[],
+	listSchedules: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureSchedule", () => ({
+	createScheduleClient: () => ({ list: backend.listSchedules }),
+}));
+
 const permissionMocks = vi.hoisted(() => ({
 	permission: null as DurePluginPermissionSnapshot | null,
-	usePermission: vi.fn(),
+	usePluginsEnabled: vi.fn(),
 }));
 const windows = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
 const teamSpace = vi.hoisted(() => ({ shown: false }));
@@ -38,8 +61,27 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	isMainWindow: windows.isMainWindow,
 }));
 
-vi.mock("@/components/plugins/usePluginPermissionWorkspace", () => ({
-	usePluginPermissionWorkspace: permissionMocks.usePermission,
+// The person's conversations with their agents, as the direct list last read
+// them: Work counts an exit while the person's message waits for its agent.
+const direct = vi.hoisted(() => ({ rows: [] as DirectConversation[], watch: vi.fn(() => () => {}) }));
+vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	watchDirectConversations: direct.watch,
+	directConversations: () => ({
+		getState: () => ({
+			rows: direct.rows,
+			unread: 0,
+			asking: 0,
+			sources: [{ profile: "local", state: "ready" }],
+			more: false,
+		}),
+		subscribe: () => () => undefined,
+		workspaceOf: () => undefined,
+	}),
+}));
+
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
+	usePluginsEnabled: permissionMocks.usePluginsEnabled,
 }));
 
 function setPermission(enabled: boolean) {
@@ -61,6 +103,21 @@ const beadsContainer = {
 	views: [{ id: "dure.beads.issues.list" }],
 } as DurePluginViewContainer;
 
+const githubContainer = {
+	...beadsContainer,
+	plugin: {
+		...beadsContainer.plugin,
+		manifest: { ...beadsContainer.plugin.manifest, id: "dure.github" },
+	},
+	contributionId: "dure.github.views",
+	container: {
+		...beadsContainer.container,
+		id: "dure.github.issues",
+		title: { default: "GitHub", translations: {} },
+		icon: "github" as const,
+	},
+} as DurePluginViewContainer;
+
 describe("ActivityRail", () => {
 	it("opens Automations from the collapsed rail in Pro", () => {
 		useWindowSidebarStore.setState({ open: false, tab: "spaces" });
@@ -73,15 +130,25 @@ describe("ActivityRail", () => {
 	beforeEach(() => {
 		windows.isMainWindow.mockReturnValue(true);
 		setPermission(true);
-		permissionMocks.usePermission.mockImplementation((input) => ({
-			permission: input ? permissionMocks.permission : null,
-			permissionLoaded: true,
-			permissionError: null,
-		}));
-		// The rail's full surface set is the pro experience (migrated installs);
-		// basic-mode folding has its own cases below.
+		// The real rule over the mocked receipt: on, and the reviewed plan.
+		permissionMocks.usePluginsEnabled.mockImplementation(
+			(pluginIds: readonly string[], workspaceRoot: string | null) =>
+				new Set(
+					workspaceRoot && isIssueTrackerPermissionEnabled(permissionMocks.permission)
+						? pluginIds
+						: [],
+				),
+		);
+		// The rail's full surface set is the pro experience of an install that
+		// saved before the rail had marks, which keeps every icon (#2847); a
+		// rail nobody arranged has its own cases below, and so has basic-mode
+		// folding.
 		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
+			uiPrefs: {
+				...state.uiPrefs,
+				interfaceMode: "pro" as const,
+				railViews: normalizeRailViewMarks(undefined, true),
+			},
 			focusCtx: { cwd: "/work/repo", source: "local", label: "repo" },
 		}));
 	});
@@ -90,7 +157,7 @@ describe("ActivityRail", () => {
 		vi.unstubAllEnvs();
 		useWindowSidebarStore.setState({ open: true, tab: "spaces" });
 		resetUpdateNotices();
-		permissionMocks.usePermission.mockReset();
+		permissionMocks.usePluginsEnabled.mockReset();
 		useStore.setState({ focusCtx: null });
 	});
 
@@ -137,7 +204,7 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: t("work.title") })).toBeNull();
 	});
 
-	it("badges the Work item with the agents the needs-person map holds", () => {
+	it("badges the Work item with what Work's rows wait on, and Spaces with every agent the needs-person map holds", () => {
 		const previous = useStore.getState();
 		useStore.setState({
 			agents: [
@@ -174,13 +241,44 @@ describe("ActivityRail", () => {
 		});
 		try {
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			// a4's provider exited on its own with no message of the person's
+			// waiting for it: Work's row stays plain, so Work doesn't count it
+			// (#3407).
 			const workItem = screen.getByRole("button", {
-				name: /작업 · 주의 필요 3개/,
+				name: /작업 · 주의 필요 2개/,
 			});
-			expect(workItem.textContent).toContain("3");
+			expect(workItem.textContent).toContain("2");
 			expect(screen.getByRole("button", { name: "스페이스" }).textContent).toBe("");
+			// a1 waits with its words unread: it adds 1, not 2 (#2970).
+			act(() => useTeamUnread.setState({ agents: 1, unreadFrom: ["a1"] }));
+			expect(
+				screen.getByRole("button", {
+					name: `${t("work.title")} · ${t("spaces.rail.needsAttention", { n: 1 })}, ${t("team.rail.unread", { count: 1 })}`,
+				}).textContent,
+			).toBe("2");
+			act(() => useTeamUnread.setState({ agents: 0, unreadFrom: [] }));
 			cleanup();
-			// A window without Work keeps the count on Spaces.
+			// The person's message to a4 is its newest: the exit cut it off, and
+			// Work counts it.
+			direct.rows = [
+				{
+					conversation: "dm-a4",
+					kind: "dm",
+					with: [{ principal: "p-a4", kind: "agent", agentId: "a4" }],
+					newest: { seq: 2, atMs: 1_000, author: "p-person", text: "", files: 0 },
+					unread: 0,
+					lastReadSeq: 2,
+					key: "local dm-a4",
+					source: { profile: "local" },
+					notSent: false,
+				},
+			];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(screen.getByRole("button", { name: /작업 · 주의 필요 3개/ }).textContent).toContain("3");
+			cleanup();
+			direct.rows = [];
+			// A window without Work keeps the count on Spaces, whose rows keep
+			// the exit's notice.
 			windows.isMainWindow.mockReturnValue(false);
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(
@@ -204,21 +302,80 @@ describe("ActivityRail", () => {
 	it("badges Channels with the unread direct messages and mentions", () => {
 		teamSpace.shown = true;
 		try {
-			useTeamUnread.setState({ count: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(screen.getByRole("button", { name: t("team.title") }).textContent).toBe("");
-			act(() => useTeamUnread.setState({ count: 4 }));
+			act(() => useTeamUnread.setState({ channels: 4 }));
 			const channels = screen.getByRole("button", {
 				name: `${t("team.title")} · ${t("team.rail.unread", { count: 4 })}`,
 			});
 			expect(channels.textContent).toBe("4");
-			act(() => useTeamUnread.setState({ count: 140 }));
+			act(() => useTeamUnread.setState({ channels: 140 }));
 			expect(
 				screen.getByRole("button", { name: new RegExp(`^${t("team.title")} · `) }).textContent,
 			).toBe("99");
 		} finally {
 			teamSpace.shown = false;
-			useTeamUnread.setState({ count: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		}
+	});
+
+	it("counts what agents told the person on Work, where it is read, and on Channels only without Work", () => {
+		teamSpace.shown = true;
+		try {
+			useTeamUnread.setState({ channels: 1, agents: 2 });
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const work = screen.getByRole("button", {
+				name: `${t("work.title")} · ${t("team.rail.unread", { count: 2 })}`,
+			});
+			expect(work.textContent).toBe("2");
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
+					.textContent,
+			).toBe("1");
+			cleanup();
+			windows.isMainWindow.mockReturnValue(false);
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` })
+					.textContent,
+			).toBe("3");
+		} finally {
+			teamSpace.shown = false;
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		}
+	});
+
+	it("leaves hidden local words off Channels without watching backends in a window without Work", () => {
+		windows.isMainWindow.mockReturnValue(false);
+		direct.watch.mockClear();
+		teamSpace.shown = true;
+		try {
+			direct.rows = [{
+				conversation: "dm", kind: "dm", with: [{ principal: "p", kind: "agent", agentId: "worker" }],
+				newest: { seq: 2, atMs: 1, author: "p", text: "Done", files: 0 },
+				unread: 2, lastReadSeq: 0, key: "local dm", source: { profile: "local" }, notSent: false,
+			}];
+			useTeamUnread.setState({
+				channels: 1, agents: 2, unreadFrom: ["worker"],
+				personal: new Map([[conversationKey("local", "dm"), { unread: 2, lastSeq: 2, agentId: "worker" }]]),
+			});
+			const row = readWorkConversationList().rows.find((row) => row.direct)!;
+			direct.rows = [];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(direct.watch).not.toHaveBeenCalled();
+			const channels = screen.getByRole("button", { name: new RegExp(`^${t("team.title")}`) });
+			expect(channels.textContent).toBe("3");
+			act(() => useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" })));
+			expect(channels.textContent).toBe("1");
+			act(() => useWorkListChoices.setState(noChoices));
+			expect(channels.textContent).toBe("3");
+		} finally {
+			cleanup();
+			teamSpace.shown = false;
+			direct.rows = [];
+			useWorkListChoices.setState(noChoices);
+			useTeamUnread.setState(useTeamUnread.getInitialState(), true);
 		}
 	});
 
@@ -232,7 +389,7 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: "결정함" })).toBeNull();
 	});
 
-	it("keeps unresolved updates badged after their card is dismissed", () => {
+	it("marks a waiting update and opens and closes its card", () => {
 		act(() => {
 			upsertUpdateNotice({
 				sourceRef: "source.fixture",
@@ -255,21 +412,21 @@ describe("ActivityRail", () => {
 		});
 		expect(updateButton).toBeTruthy();
 
-		act(() => dismissUpdateNotice("source.fixture"));
-
+		expect(updateNoticeSnapshot().open).toBe(false);
+		act(() => updateButton.click());
+		expect(updateNoticeSnapshot().open).toBe(true);
+		expect(updateButton.getAttribute("aria-expanded")).toBe("true");
+		// With the card on screen the mark puts it away; the count stays.
+		act(() => updateButton.click());
+		expect(updateNoticeSnapshot()).toMatchObject({ open: false, unresolvedCount: 1 });
+		// The card's own Close leaves the mark too.
+		act(() => updateButton.click());
+		act(closeUpdateCard);
 		expect(
 			screen.getByRole("button", {
 				name: "조치가 필요한 업데이트 1개",
 			}),
 		).toBeTruthy();
-		act(() => updateButton.click());
-		expect(updateNoticeSnapshot().notices[0]?.dismissed).toBe(false);
-		// With the card on screen the badge puts it away; the count stays.
-		act(() => updateButton.click());
-		expect(updateNoticeSnapshot().notices[0]?.dismissed).toBe(true);
-		expect(updateNoticeSnapshot().unresolvedCount).toBe(1);
-		act(() => updateButton.click());
-		expect(updateNoticeSnapshot().notices[0]?.dismissed).toBe(false);
 	});
 
 	it.each(["disabled", "unconfigured", "no_workspace"])(
@@ -279,33 +436,17 @@ describe("ActivityRail", () => {
 			if (state === "unconfigured") permissionMocks.permission = null;
 			if (state === "no_workspace") useStore.setState({ focusCtx: null });
 			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
-			const onOpenPluginContainer = vi.fn();
-			const githubContainer = {
-				...beadsContainer,
-				plugin: {
-					...beadsContainer.plugin,
-					manifest: { ...beadsContainer.plugin.manifest, id: "dure.github" },
-				},
-				contributionId: "dure.github.views",
-				container: {
-					...beadsContainer.container,
-					id: "dure.github.issues",
-					title: { default: "GitHub", translations: {} },
-					icon: "github" as const,
-				},
-			};
 			render(
 				<ActivityRail
 					onOpenSettings={vi.fn()}
 					pluginContainers={[githubContainer, beadsContainer]}
-					onOpenPluginContainer={onOpenPluginContainer}
 				/>,
 			);
 			const button = screen.getByRole("button", { name: "GitHub" });
 			expect(button.innerHTML).toContain("M9 18c-4.51 2-5-2-7-2");
 			expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
 			act(() => button.click());
-			expect(onOpenPluginContainer).toHaveBeenCalledWith(
+			expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 				pluginSidebarContainerKey(githubContainer),
 			);
 			expect(useWindowSidebarStore.getState().tab).toBe("plugin");
@@ -358,37 +499,37 @@ describe("ActivityRail", () => {
 
 	it("resolves permission against the focused workspace and never a remote path", () => {
 		render(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[beadsContainer]} />);
-		expect(permissionMocks.usePermission).toHaveBeenLastCalledWith({
-			pluginId: "dure.beads", workspaceRoot: "/work/repo",
-		});
+		expect(permissionMocks.usePluginsEnabled).toHaveBeenLastCalledWith(
+			["dure.beads"], "/work/repo",
+		);
 		act(() => useStore.setState({
 			focusCtx: { cwd: "/work/other", source: "local", label: "other" },
 		}));
-		expect(permissionMocks.usePermission).toHaveBeenLastCalledWith({
-			pluginId: "dure.beads", workspaceRoot: "/work/other",
-		});
+		expect(permissionMocks.usePluginsEnabled).toHaveBeenLastCalledWith(
+			["dure.beads"], "/work/other",
+		);
 		act(() => useStore.setState({
 			focusCtx: { cwd: "/work/other", source: "ssh", hostId: "remote", label: "remote" },
 		}));
-		expect(permissionMocks.usePermission).toHaveBeenLastCalledWith(null);
+		expect(permissionMocks.usePluginsEnabled).toHaveBeenLastCalledWith(
+			["dure.beads"], null,
+		);
 		expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
 		act(() => useStore.setState({ focusCtx: null }));
 		expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
 	});
 
 	it("opens the selected contributed container through the generic plugin tab", () => {
-		const onOpenPluginContainer = vi.fn();
 		useWindowSidebarStore.setState({ open: true, tab: "spaces" });
 		render(
 			<ActivityRail
 				onOpenSettings={vi.fn()}
 				pluginContainers={[beadsContainer]}
-				onOpenPluginContainer={onOpenPluginContainer}
 			/>,
 		);
 
 		screen.getByRole("button", { name: "Beads" }).click();
-		expect(onOpenPluginContainer).toHaveBeenCalledWith(
+		expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 			pluginSidebarContainerKey(beadsContainer),
 		);
 		expect(useWindowSidebarStore.getState().tab).toBe("plugin");
@@ -403,17 +544,15 @@ describe("ActivityRail", () => {
 				title: { default: "Beads alternate" },
 			},
 		} as DurePluginViewContainer;
-		const onOpenPluginContainer = vi.fn();
 		render(
 			<ActivityRail
 				onOpenSettings={vi.fn()}
 				pluginContainers={[beadsContainer, alternate]}
-				onOpenPluginContainer={onOpenPluginContainer}
 			/>,
 		);
 
 		screen.getByRole("button", { name: "Beads alternate" }).click();
-		expect(onOpenPluginContainer).toHaveBeenCalledWith(
+		expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 			pluginSidebarContainerKey(alternate),
 		);
 });
@@ -500,5 +639,205 @@ describe("ActivityRail", () => {
 		expect(useWindowSidebarStore.getState().open).toBe(false);
 		expect(ssh.getAttribute("aria-pressed")).toBe("true");
 		expect(ssh.getAttribute("aria-expanded")).toBe("false");
+	});
+	describe("on a rail nobody arranged (#2847)", () => {
+		beforeEach(() => {
+			backend.schedules = [];
+			backend.listSchedules.mockReset();
+			backend.listSchedules.mockImplementation(async () => ({
+				schedules: backend.schedules,
+			}));
+			useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, railViews: {} },
+				sshHosts: [],
+			}));
+			useWindowSidebarStore.setState({ open: true, tab: "spaces" });
+		});
+
+		const railNames = () =>
+			screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+		const openMore = async () => {
+			fireEvent.pointerDown(screen.getByRole("button", { name: t("sidebar.rail.more") }), {
+				button: 0,
+				ctrlKey: false,
+				pointerType: "mouse",
+			});
+			return (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+		};
+
+		it("starts with Work, Spaces, Files, Source Control, More and Settings", () => {
+			setPermission(false);
+			render(
+				<ActivityRail
+					onOpenSettings={vi.fn()}
+					pluginContainers={[githubContainer, beadsContainer]}
+				/>,
+			);
+			expect(railNames()).toEqual([
+				t("work.title"),
+				t("common.space"),
+				t("common.file"),
+				t("common.sourceControl"),
+				t("sidebar.rail.more"),
+				t("sidebar.rail.settings"),
+			]);
+		});
+
+		it("lists the rest in More by name, Sessions included, and keeps the one chosen", async () => {
+			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
+			render(
+				<ActivityRail
+					onOpenSettings={vi.fn()}
+					pluginContainers={[githubContainer]}
+				/>,
+			);
+			expect(await openMore()).toEqual([
+				t("common.session"),
+				"SSH",
+				t("automations.title"),
+				"GitHub",
+				t("common.plugin"),
+			]);
+			fireEvent.click(screen.getByRole("menuitem", { name: t("common.session") }));
+			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "recovery", open: true });
+			expect(useStore.getState().uiPrefs.railViews.recovery).toBe("shown");
+			expect(screen.getByRole("button", { name: t("common.session") })).toBeTruthy();
+
+			expect(await openMore()).toContain("GitHub");
+			fireEvent.click(screen.getByRole("menuitem", { name: "GitHub" }));
+			expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
+				pluginSidebarContainerKey(githubContainer),
+			);
+			expect(useWindowSidebarStore.getState().tab).toBe("plugin");
+			expect(screen.getByRole("button", { name: "GitHub" })).toBeTruthy();
+		});
+
+		it("hides an icon from its right-click menu and brings it back from More", async () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			fireEvent.contextMenu(screen.getByRole("button", { name: t("common.file") }));
+			fireEvent.click(await screen.findByRole("menuitem", { name: t("sidebar.rail.hide") }));
+			await waitFor(() =>
+				expect(screen.queryByRole("button", { name: t("common.file") })).toBeNull(),
+			);
+			expect(useStore.getState().uiPrefs.railViews.files).toBe("hidden");
+			expect(await openMore()).toContain(t("common.file"));
+			fireEvent.click(screen.getByRole("menuitem", { name: t("common.file") }));
+			expect(screen.getByRole("button", { name: t("common.file") })).toBeTruthy();
+		});
+
+		it("adds SSH with the first server and keeps it once the server is gone", () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(screen.queryByRole("button", { name: "SSH" })).toBeNull();
+			const host = { id: "dev", name: "dev", host: "192.0.2.10", port: 22, user: "me" };
+			act(() => useStore.setState({ sshHosts: [host as never] }));
+			expect(screen.getByRole("button", { name: "SSH" })).toBeTruthy();
+			expect(useStore.getState().uiPrefs.railViews.ssh).toBe("shown");
+			act(() => useStore.setState({ sshHosts: [] }));
+			expect(screen.getByRole("button", { name: "SSH" })).toBeTruthy();
+		});
+
+		it("adds Automations with the first schedule", async () => {
+			backend.schedules = [{ id: "nightly" }];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(
+				await screen.findByRole("button", { name: t("automations.title") }),
+			).toBeTruthy();
+			expect(useStore.getState().uiPrefs.railViews).toMatchObject({
+				automations: "shown",
+			});
+		});
+
+		it("counts on Automations the schedules that wait for an answer about their folder (#3460)", () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const waiting = { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 };
+			act(() => useFailedStarts.getState().questionsChanged(new Map([["run", waiting]])));
+			expect(
+				screen.getByRole("button", {
+					name: `${t("automations.title")} · ${t("spaces.rail.needsAttention", { n: 1 })}`,
+				}),
+			).toBeTruthy();
+			act(() => useFailedStarts.getState().questionsChanged(new Map()));
+		});
+
+		it("asks again for a first schedule each time the window comes back", async () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			await waitFor(() => expect(backend.listSchedules).toHaveBeenCalledTimes(1));
+			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
+			backend.schedules = [{ id: "made-by-an-agent" }];
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			expect(
+				await screen.findByRole("button", { name: t("automations.title") }),
+			).toBeTruthy();
+			// Kept now, so the rail stops asking.
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			expect(backend.listSchedules).toHaveBeenCalledTimes(2);
+		});
+
+		it("offers Automations nowhere in Basic, the default, and asks for no schedule", async () => {
+			useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
+			}));
+			backend.schedules = [{ id: "nightly" }];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const listed = await openMore();
+			expect(listed).not.toContain(t("automations.title"));
+			expect(listed).toContain(t("common.session"));
+			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
+			expect(backend.listSchedules).not.toHaveBeenCalled();
+		});
+
+		it("adds Plugins with the first plugin the person added that has a view", () => {
+			const added = {
+				...beadsContainer,
+				plugin: { ...beadsContainer.plugin, distribution: "installed" },
+			} as DurePluginViewContainer;
+			const { rerender } = render(
+				<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[beadsContainer]} />,
+			);
+			expect(screen.queryByRole("button", { name: t("common.plugin") })).toBeNull();
+			rerender(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[added]} />);
+			expect(screen.getByRole("button", { name: t("common.plugin") })).toBeTruthy();
+		});
+
+		it("keeps an icon with something waiting on the rail though it was hidden", async () => {
+			teamSpace.shown = true;
+			try {
+				useStore.setState((state) => ({
+					uiPrefs: { ...state.uiPrefs, railViews: { channels: "hidden" } },
+				}));
+				useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+				render(<ActivityRail onOpenSettings={vi.fn()} />);
+				expect(screen.queryByRole("button", { name: t("team.title") })).toBeNull();
+				act(() => useTeamUnread.setState({ channels: 2 }));
+				const channels = screen.getByRole("button", {
+					name: `${t("team.title")} · ${t("team.rail.unread", { count: 2 })}`,
+				});
+				fireEvent.contextMenu(channels);
+				expect(
+					await screen.findByRole("menuitem", {
+						name: t("sidebar.rail.hideWhenNothingWaits"),
+					}),
+				).toBeTruthy();
+			} finally {
+				teamSpace.shown = false;
+				useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+			}
+		});
+
+		it("puts the chip on More while the open view is off the rail", () => {
+			useWindowSidebarStore.setState({ open: true, tab: "recovery" });
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const more = screen.getByRole("button", { name: t("sidebar.rail.more") });
+			const spaces = screen.getByRole("button", { name: t("common.space") });
+			// The chip is the selected surface, so More now wears what Spaces,
+			// unselected, does not.
+			expect(more.className).not.toBe(spaces.className);
+			act(() => useWindowSidebarStore.getState().setTab("files"));
+			expect(more.className).toBe(spaces.className);
+		});
 	});
 });

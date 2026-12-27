@@ -106,7 +106,7 @@ describe("client project backend guidance", () => {
       expect(result).not.toHaveProperty("profileAddCommand");
       const text = formatClientProjectBackendGuidance(result);
       expect(text).toContain(`On this host, register the folder for dure run and schedules:\n  ${result.registerCommand}`);
-      expect(text).toContain("dure run --project ID --backend buildbox");
+      expect(text).toContain("dure run --project PROJECT --backend buildbox");
       expect(text).not.toContain("--backend local");
     });
 
@@ -243,6 +243,46 @@ describe("client project backend guidance", () => {
       expect(result).toMatchObject({ state: "unregistered", registration: "failed", reason: "backend_transport_capability_missing" });
       expect(result.registerCommand).toContain("--backend local");
       expect(formatClientProjectBackendGuidance(result)).toContain("requested but not performed (backend_transport_capability_missing)");
+    });
+
+    it("names the backend's remote refusal code and gives project-root advice when registration is refused for folder permissions (#481)", async () => {
+      const { BackendTransportError } = await import("../cli/lib/backend-transport-error.mjs");
+      for (const [remoteCode, expectedAdvice] of [
+        ["backend_project_root_writable_by_others", "chmod go-w"],
+        ["backend_project_root_unsafe", "directory you own"],
+      ]) {
+        const requestBackend = async (_profile, request) => {
+          if (request.operation === "projects.register") {
+            throw new BackendTransportError("backend_transport_remote_error", { details: { code: remoteCode } });
+          }
+          return unregistered;
+        };
+        const result = await guidance(registration, { loadProfiles, requestBackend, registerBackend: true });
+        expect(result).toMatchObject({
+          state: "unregistered",
+          registration: "failed",
+          reason: remoteCode,
+        });
+        expect(result.message).toContain(expectedAdvice);
+        const formatted = formatClientProjectBackendGuidance(result);
+        expect(formatted).toContain(`requested but not performed (${remoteCode})`);
+        expect(formatted).toContain(expectedAdvice);
+      }
+
+      // Non-root remote refusals also surface their typed remote code without fabricating root advice.
+      const conflictBackend = async (_profile, request) => {
+        if (request.operation === "projects.register") {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_project_id_conflict" } });
+        }
+        return unregistered;
+      };
+      const conflict = await guidance(registration, { loadProfiles, requestBackend: conflictBackend, registerBackend: true });
+      expect(conflict).toMatchObject({
+        state: "unregistered",
+        registration: "failed",
+        reason: "backend_project_id_conflict",
+      });
+      expect(conflict.message).toBeUndefined();
     });
 
     it("still falls back to the sent values when the confirming re-read fails after a successful registration", async () => {

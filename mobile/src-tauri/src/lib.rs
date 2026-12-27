@@ -28,10 +28,14 @@ pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
 mod held_hosts;
+mod hub_agent_spawn;
 pub mod hub_client;
 pub mod hub_conversation;
+pub mod hub_folder_questions;
 pub mod hub_key_asks;
 mod hub_pairing;
+pub mod hub_personal;
+mod hub_secret;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -49,6 +53,7 @@ pub mod push_key;
 /// Run by the iOS push sync; tested everywhere.
 #[cfg(any(target_os = "ios", test))]
 mod push_sync;
+mod received_file;
 pub mod relay;
 pub mod server_conversation;
 mod server_follow;
@@ -593,8 +598,9 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
 
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
-    let roots = [config_root(&app)?, push_root(&app)?];
-    let config = roots[0].clone();
+    let config = config_root(&app)?;
+    let mut roots = vec![config.clone(), push_root(&app)?];
+    roots.extend(received_file::folder(&app));
     tauri::async_runtime::spawn_blocking(move || device_reset::reset(&roots))
         .await
         .map_err(|error| CommandError {
@@ -799,7 +805,7 @@ async fn ssh_agent_prompt(
     expected_terminal_epoch: String,
     expected_conversation_id: Option<String>,
     accepts_input_while_working: bool,
-) -> Result<dure_hub_protocol::conversation::HubAgentPromptResult, CommandError> {
+) -> Result<server_conversation::ServerAgentPromptResult, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
@@ -835,7 +841,6 @@ async fn resolve_hub_session_successor(
             _ => None,
         };
         hub_client::resolve_session_successor(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -1239,9 +1244,11 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
             // 컴퓨터가 준 것들은 전부 죽은 자물쇠다. 지우지 않으면 폰은 열리지
             // 않는 서버 목록을 계속 들고 있고, 사용자가 보는 것은 "지웠는데도
             // 남아 있는 화면" 이다.
-            if refusal.code == hub_client::HubClientError::Refused.code() {
+            if unpair::takes_back_grant(&refusal.code) {
                 let _guard = device_reset::mutation_guard(generation)?;
                 unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
+            } else {
+                remember_failed_read(&app, &id, &refusal.code, generation);
             }
             return Err(refusal);
         }
@@ -1249,6 +1256,30 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
 
     remember_catalog(&app, &mut probe, generation);
     Ok(remember_layout(&app, probe, generation))
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Keeps what a failed read of `id` says of since when nobody is there (#2537).
+fn remember_failed_read(
+    app: &AppHandle,
+    id: &str,
+    code: &str,
+    generation: device_reset::ConfigGeneration,
+) {
+    if let Ok(path) = hub_store_path(app) {
+        let at_unix_ms = now_unix_ms();
+        let guard = || device_reset::mutation_guard(generation);
+        hub_store::change(&path, guard, |document| {
+            hub_store::note_read_outcome(document, id, Some(code), at_unix_ms)
+        });
+    }
 }
 
 /// Keeps what this computer's catalog says of itself on its entry, for the
@@ -1397,13 +1428,7 @@ async fn hub_git_status(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1553,13 +1578,7 @@ async fn hub_create_pull_request(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1571,30 +1590,6 @@ async fn hub_create_pull_request(
         message: error.to_string(),
     })?;
     Ok(hub_outcome(result))
-}
-
-/// The phone consumes the same target capabilities as the Hub wire. Only the
-/// version envelope is removed here; copying every field loses new capabilities.
-#[derive(Debug, Serialize)]
-pub struct LaunchOfferOutcome {
-    /// 노트북 화면이 이 표를 한 번이라도 내려보냈는가.
-    ///
-    /// 빈 목록과 갈라 두는 이유: 방금 켜진 노트북과 폴더가 하나도 없는 노트북은
-    /// 사람이 할 일이 다르다. 전자는 기다리면 되고, 후자는 노트북에서 폴더를
-    /// 등록해야 한다.
-    pub published: bool,
-    pub targets: Vec<dure_hub_protocol::launch_offer::LaunchTarget>,
-    pub kinds: Vec<dure_hub_protocol::launch_offer::AgentKind>,
-}
-
-/// 띄우기의 결과.
-#[derive(Debug, Serialize)]
-pub struct StartAgentOutcome {
-    pub started: bool,
-    pub agent_id: Option<String>,
-    pub session_id: Option<String>,
-    pub detail: Option<String>,
-    pub code: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1623,13 +1618,7 @@ async fn folder_browser_request(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_folder_browser(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_folder_browser(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1685,122 +1674,6 @@ async fn hub_create_folder(
     .await
 }
 
-/// "새 에이전트" 폼이 열렸다. 무엇을 고를 수 있는지 노트북에 묻는다.
-///
-/// [`hub_git_status`] 와 같은 모양이다 — 블로킹 왕복을 다른 스레드에 두고,
-/// 노트북이 거절한 것은 예외가 아니라 결과로 돌려준다.
-#[tauri::command]
-async fn hub_launch_offer(app: AppHandle, id: String) -> Result<LaunchOfferOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let offer = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_launch_offer(&entry.endpoint, relay, &entry.fingerprint, &entry.token)
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_join".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-
-    Ok(LaunchOfferOutcome {
-        published: offer.published,
-        targets: offer.targets,
-        kinds: offer.kinds,
-    })
-}
-
-/// 에이전트를 하나 띄워 달라고 한다.
-///
-/// `action_id` 를 화면에서 받는 이유: 이 값은 **한 번의 누름**을 뜻하고, 누름은
-/// 화면에서 일어난 사건이다. 여기서 지으면 화면이 재시도할 때마다 새 이름이
-/// 붙어, 답을 못 받아 다시 물은 것과 사람이 한 번 더 누른 것이 같아진다 — 그
-/// 순간 에이전트가 둘 뜬다.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StartAgentInput {
-    target_id: String,
-    kind_id: String,
-    action_id: String,
-    use_worktree: bool,
-    branch: Option<String>,
-    folder_path: Option<String>,
-}
-
-#[tauri::command]
-async fn hub_start_agent(
-    app: AppHandle,
-    id: String,
-    input: StartAgentInput,
-) -> Result<StartAgentOutcome, CommandError> {
-    let entry = hub_target(&app, &id)?;
-    let StartAgentInput {
-        target_id,
-        kind_id,
-        action_id,
-        use_worktree,
-        branch,
-        folder_path,
-    } = input;
-    // A blank means "not chosen", not an empty branch name.
-    let branch = branch
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let request = match folder_path.filter(|path| !path.trim().is_empty()) {
-        Some(folder_path) => dure_hub_protocol::hello::HubRequest::StartAgentInFolder {
-            target_id,
-            folder_path,
-            kind_id,
-            action_id,
-            use_worktree,
-            branch,
-        },
-        None => dure_hub_protocol::hello::HubRequest::StartAgent {
-            target_id,
-            kind_id,
-            action_id,
-            use_worktree,
-            branch,
-        },
-    };
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let relay = match (&entry.relay_endpoint, &entry.server_id) {
-            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
-            _ => None,
-        };
-        hub_client::send_start_agent(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
-    })
-    .await
-    .map_err(|error| CommandError {
-        code: "hub_join".to_string(),
-        message: error.to_string(),
-    })?
-    .map_err(|error| CommandError {
-        code: error.code().to_string(),
-        message: error.to_string(),
-    })?;
-
-    Ok(StartAgentOutcome {
-        started: result.started,
-        agent_id: result.agent_id,
-        session_id: result.session_id,
-        detail: result.detail,
-        code: result.code,
-    })
-}
-
 /// One session's provider account, as the paired computer's selector sees it.
 ///
 /// A refusal is a result, not an exception — `code` is what the sheet branches
@@ -1835,13 +1708,7 @@ async fn session_account_request(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_session_account(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_session_account(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -1948,7 +1815,6 @@ async fn hub_mark_agent_read(
             _ => None,
         };
         hub_client::send_agent_read(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -2008,7 +1874,6 @@ async fn hub_set_agent_setting(
             _ => None,
         };
         hub_client::send_agent_setting(
-            &entry.endpoint,
             relay,
             &entry.fingerprint,
             &entry.token,
@@ -2026,6 +1891,66 @@ async fn hub_set_agent_setting(
     })?;
     Ok(AgentSettingOutcome {
         applied: result.applied,
+        detail: result.detail,
+        code: result.code,
+    })
+}
+
+/// The computer's answer to an agent removal request. A refusal is a result,
+/// not an exception: `code` is what the phone branches on.
+#[derive(Debug, Serialize)]
+pub struct AgentRemoveOutcome {
+    pub removed: bool,
+    pub detail: Option<String>,
+    pub code: Option<dure_hub_protocol::agent_remove::AgentRemoveRefusal>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveAgentInput {
+    agent_id: String,
+    action_id: String,
+}
+
+/// Stop and remove an agent on the paired computer while preserving its
+/// workspace and history, where its row's `presentation.removable` is true.
+#[tauri::command]
+async fn hub_remove_agent(
+    app: AppHandle,
+    id: String,
+    input: RemoveAgentInput,
+) -> Result<AgentRemoveOutcome, CommandError> {
+    let RemoveAgentInput {
+        agent_id,
+        action_id,
+    } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_agent_remove(
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::RemoveAgentV1 {
+                agent_id,
+                action_id,
+            },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(AgentRemoveOutcome {
+        removed: result.removed,
         detail: result.detail,
         code: result.code,
     })
@@ -2333,13 +2258,7 @@ async fn hub_set_reviewers(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2371,13 +2290,7 @@ async fn hub_commit_detail(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2421,13 +2334,7 @@ async fn hub_scm_write(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_git_status(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_git_status(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2465,13 +2372,7 @@ async fn hub_file_diff(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        hub_client::send_file_diff(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            request,
-        )
+        hub_client::send_file_diff(relay, &entry.fingerprint, &entry.token, request)
     })
     .await
     .map_err(|error| CommandError {
@@ -2788,6 +2689,7 @@ fn hub_list(app: AppHandle) -> Result<Vec<HubRow>, CommandError> {
             endpoint: entry.endpoint,
             relay_offered: entry.relay_endpoint.is_some(),
             account: entry.account,
+            offline_since_unix_ms: entry.offline_since_unix_ms,
         })
         .collect())
 }
@@ -2859,7 +2761,7 @@ fn connect_to(entry: &hub_store::HubEntry) -> Result<HubProbe, CommandError> {
         (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
         _ => None,
     };
-    hub_client::fetch_catalog(&entry.endpoint, relay, &entry.fingerprint, &entry.token)
+    hub_client::fetch_catalog(relay, &entry.fingerprint, &entry.token)
         .map(|(ack, catalog)| HubProbe {
             account: entry.account.clone(),
             ..describe(
@@ -2890,6 +2792,7 @@ fn describe(
     catalog: &dure_hub_protocol::catalog::HubCatalog,
 ) -> HubProbe {
     HubProbe {
+        now_unix_ms: catalog.now_unix_ms,
         id: id.to_string(),
         box_label: box_label.to_string(),
         device_id: ack.device_id,
@@ -2931,6 +2834,7 @@ fn describe(
                 agent_chat: false,
                 chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
+                question_answer: entry.question_answer,
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
@@ -2992,6 +2896,19 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
+        folder_questions: catalog.folder_questions.clone(),
+        folder_answer: catalog.folder_answer,
+        agent_spawn: catalog.agent_spawn.clone(),
+        personal: catalog.personal.is_some_and(|served| served.readable()),
+        secret_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.secret_v1),
+        secret_until_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.secret_v1 && served.secret_until_v1),
+        personal_answers: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.answers),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
     }
@@ -3030,6 +2947,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         agent_chat: true,
         chat_watch: entry.watch,
         approval_answer: false,
+        question_answer: false,
         prompt_while_working: false,
         prompt_images: false,
         paste_images: false,
@@ -3056,11 +2974,19 @@ pub struct HubRow {
     /// For a full Host's own hub (#2247), the account it runs as, from its
     /// code: which rows are that account's. None for a computer.
     pub account: Option<dure_hub_protocol::offer::HostMachine>,
+    /// When this phone first found nobody at the relay for this hub since its
+    /// last answer (`hub_computer_offline`, #2537), in Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline_since_unix_ms: Option<u64>,
 }
 
 /// 폰 화면이 그리는 것.
 #[derive(Debug, Serialize)]
 pub struct HubProbe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_spawn: Option<dure_hub_protocol::agent_spawn::AgentSpawnCapability>,
     /// 이 결과가 어느 저장된 컴퓨터의 것인지. [`HubRow::id`] 와 같은 값이고,
     /// 곧 인증서 지문이다.
     ///
@@ -3122,6 +3048,25 @@ pub struct HubProbe {
     /// The computer takes an answer to them (`ssh_key_answer`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// Starts that wait for the person to trust their folder (#3460). None
+    /// from an older computer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folder_questions: Vec<dure_hub_protocol::folder_question::HubFolderQuestion>,
+    /// The computer takes an answer to them (`folder_answer`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_answer: bool,
+    /// The computer serves what its agents say to the person, in the version
+    /// this phone reads (`HubCatalog::personal`, #2824).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal: bool,
+    /// It takes what the person chose or filled in for an agent's question
+    /// (`HubPersonal::answers`): the phone offers the choices only here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_answers: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret_v1: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret_until_v1: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3215,6 +3160,9 @@ pub struct HubProbeSession {
     /// The computer answers this session's approvals from the chat card
     /// (`HubCatalogEntry::approval_answer`). False from an older computer.
     pub approval_answer: bool,
+    /// The computer takes the answer to this session's question from the chat
+    /// card (`HubCatalogEntry::question_answer`). False from an older one.
+    pub question_answer: bool,
     /// The computer asks the session's Host to take a prompt during a turn
     /// too (`HubCatalogEntry::prompt_while_working`). False from an older
     /// computer, from a Host that predates it and for providers whose prompt
@@ -3444,18 +3392,12 @@ async fn attach_hub_session(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        let (transport, interrupt) = hub_client::open_transport(
-            &entry.endpoint,
-            relay,
-            &entry.fingerprint,
-            &entry.token,
-            writable,
-            &box_id,
-        )
-        .map_err(|error| CommandError {
-            code: error.code().to_string(),
-            message: error.to_string(),
-        })?;
+        let (transport, interrupt) =
+            hub_client::open_transport(relay, &entry.fingerprint, &entry.token, writable, &box_id)
+                .map_err(|error| CommandError {
+                    code: error.code().to_string(),
+                    message: error.to_string(),
+                })?;
         relay::open_relayed_terminal_surface(transport, interrupt, &attaching, access)
             .map_err(CommandError::from)
     })
@@ -3490,14 +3432,25 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     let builder = builder.manage(push_sync::PushChallenges::default());
 
-    // The camera plugin exists on Android and iOS only — its crate is literally
-    // `#![cfg(mobile)]`, so `init()` does not exist on a desktop build. The
-    // desktop shell is what `cargo test` and `tauri build --debug` exercise
-    // here, and it keeps working: `pair_from_scan` takes the scanned *text*, so
-    // the same pairing path runs from the manual-entry field with no camera at
-    // all. That is what makes the flow testable off a phone.
-    #[cfg(mobile)]
+    // The camera scanner exists on Android and iOS only. The desktop shell is
+    // what `cargo test` and `tauri build --debug` exercise here, and it keeps
+    // working: `pair_from_scan` takes the scanned *text*, so the same pairing
+    // path runs from the manual-entry field with no camera at all. That is what
+    // makes the flow testable off a phone.
+    #[cfg(target_os = "ios")]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    // Android answers the same plugin's commands under its name with the app's
+    // own class, which reads the code on the device (`QrScannerPlugin.kt`,
+    // #2869). The plugin's Android build reads through Google's ML Kit.
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<_, ()>::new("barcode-scanner")
+            .setup(|_app, api| {
+                api.register_android_plugin("dev.hebbian.ide.mobile", "QrScannerPlugin")?;
+                Ok(())
+            })
+            .build(),
+    );
     // The system file picker. Unlike the camera it exists on every target, so
     // there is no `cfg` here — the desktop shell this repo tests on gets the
     // same one dialog.
@@ -3525,6 +3478,7 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
+            received_file::clear(app);
             // At every start: nothing this phone keeps goes into a device
             // backup, and credentials an older build kept in files move into
             // the platform's credential store.
@@ -3570,18 +3524,18 @@ pub fn run() {
             take_session_census,
             pair_from_scan,
             hub_git_status,
-            hub_launch_offer,
             hub_browse_folder,
             hub_create_folder,
-            hub_start_agent,
             hub_session_accounts,
             hub_switch_session_account,
             hub_set_agent_setting,
+            hub_remove_agent,
             hub_mark_agent_read,
             hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,
             clipboard::read_terminal_clipboard,
+            received_file::show_received_file,
             hub_file_diff,
             session_paste::hub_stage_session_file,
             session_paste::ssh_stage_session_file,
@@ -3593,9 +3547,19 @@ pub fn run() {
             hub_conversation::hub_agent_chat_action,
             hub_watch::hub_agent_chat_watch,
             hub_watch::hub_conversation_watch,
+            hub_watch::hub_personal_watch,
+            hub_agent_spawn::hub_agent_spawn_offer,
+            hub_agent_spawn::hub_agent_spawn_start,
+            hub_agent_spawn::hub_agent_spawn_status,
+            hub_secret::hub_secret,
+            hub_secret::hub_secret_leave,
+            hub_personal::hub_personal_query,
+            hub_personal::hub_personal_command,
             hub_watch::hub_unwatch,
             hub_conversation::hub_agent_approval_answer,
+            hub_conversation::hub_agent_question_answer,
             hub_key_asks::hub_ssh_key_answer,
+            hub_folder_questions::hub_folder_answer,
             push::sync_push_notifications,
             push::push_activations,
             push::push_alert_actions,
@@ -3676,6 +3640,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3693,6 +3658,10 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3722,6 +3691,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3729,6 +3699,10 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
@@ -3754,6 +3728,77 @@ mod tests {
         for quiet in [NEWEST_PHONE_FEATURE, 0] {
             assert_eq!(newer(quiet), (None, None), "{quiet}");
         }
+    }
+
+    /// A computer is asked for what its agents say only where it serves that
+    /// in this phone's version.
+    #[test]
+    fn the_screen_hears_whether_a_computer_serves_what_agents_say() {
+        use dure_hub_protocol::personal::{HubPersonal, HUB_PERSONAL_VERSION};
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/personal-v1.json"
+        ))
+        .unwrap();
+        let catalog: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog"].clone()).unwrap();
+        let later = HubPersonal {
+            version: HUB_PERSONAL_VERSION + 1,
+            secret_v1: false,
+            secret_until_v1: false,
+            answers: true,
+        };
+        let before: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
+        let yes = Some(serde_json::json!(true));
+        for (personal, told, answers) in [
+            (catalog.personal, yes.clone(), yes.clone()),
+            (before.personal, yes, None),
+            (Some(later), None, None),
+            (None, None, None),
+        ] {
+            let ack = dure_hub_protocol::hello::HubHelloAck {
+                hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+                device_id: "device-1".into(),
+                device_label: "phone".into(),
+                newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+            };
+            let catalog = dure_hub_protocol::catalog::HubCatalog {
+                personal,
+                ..catalog.clone()
+            };
+            let probe = describe("hub-1", "Laptop", false, ack, &catalog);
+            let value = serde_json::to_value(&probe).unwrap();
+            assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
+            assert_eq!(
+                value.get("personal_answers").cloned(),
+                answers,
+                "{personal:?}"
+            );
+        }
+    }
+
+    /// So do the folders an agent waits to start in.
+    #[test]
+    fn the_folders_that_wait_on_the_person_reach_the_screen() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
+        ))
+        .unwrap();
+        let catalog: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog"].clone()).unwrap();
+        let ack = dure_hub_protocol::hello::HubHelloAck {
+            hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+            device_id: "device-1".into(),
+            device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+        };
+        let value =
+            serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
+        assert_eq!(value["folder_answer"], true);
+        assert_eq!(
+            value["folder_questions"],
+            vector["catalog"]["folder_questions"]
+        );
     }
 
     /// The server keys that wait on the person reach the screen as the
@@ -3782,6 +3827,10 @@ mod tests {
         let older = dure_hub_protocol::catalog::HubCatalog {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
             ..catalog
         };
         let value =
@@ -3811,6 +3860,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: vec![HubCatalogEntry {
                 session_id: "session-1".into(),
                 session_name: Some("codex-14".into()),
@@ -3830,6 +3880,7 @@ mod tests {
                 conversation: false,
                 background_work: false,
                 approval_answer: false,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
                 prompt_images: true,
@@ -3856,6 +3907,10 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3907,6 +3962,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3924,6 +3980,10 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         }
     }
 
@@ -3935,6 +3995,32 @@ mod tests {
             newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         describe("hub-1", "Laptop", false, ack, catalog)
+    }
+
+    #[test]
+    fn catalog_answer_clock_reaches_the_phone_only_when_sent() {
+        let catalog = catalog_with_a_chat_agent();
+        let older = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert!(older.get("now_unix_ms").is_none());
+        let mut wire = serde_json::to_value(catalog).unwrap();
+        wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
+        let newer = serde_json::from_value(wire).unwrap();
+        let mut shown = serde_json::to_value(probe_of(&newer)).unwrap();
+        assert_eq!(shown["now_unix_ms"].take(), 1_750_000_000_000_u64);
+        shown.as_object_mut().unwrap().remove("now_unix_ms");
+        assert_eq!(shown, older);
+    }
+
+    #[test]
+    fn working_turn_reaches_the_phone_for_chat_agents() {
+        let mut catalog = catalog_with_a_chat_agent();
+        let wire = serde_json::json!({
+            "displayState": "working", "workingSinceMs": 42,
+            "progressUnconfirmed": true, "programReport": "Running tests"
+        });
+        catalog.chat_sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let shown = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert_eq!(shown["sessions"][0]["presentation"], wire);
     }
 
     /// Which account a computer reached its boxes as, and where its chat

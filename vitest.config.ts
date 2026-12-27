@@ -2,12 +2,15 @@
 
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vitest/config";
+import { PROCESS_TEST_TIMEOUT_MS } from "./scripts/lib/process-test-timeout.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
   PROCESS_FIXTURE_TEST_PATHS,
+  SLOW_SCRIPT_TEST_PATHS,
 } from "./scripts/lib/script-test-projects.mjs";
 
+const SCRIPT_SETUP = ["./scripts/vitest-setup.mjs"];
 const EXCLUDE = ["**/.worktrees/**", "**/.claude-worktrees/**"];
 
 export default defineConfig({
@@ -38,7 +41,9 @@ export default defineConfig({
     //
     // src/**: unit tests of pure modules and components. A test that needs more
     // than 5 seconds (the Vitest default) is designed wrong, not run on a slow
-    // CI, and that rule stays.
+    // CI, and that rule stays. A file whose tests build real git repositories
+    // or start node pays what the script tests below pay, so it takes their
+    // limit by calling allowProcessTestTime() (src/test/processTests.ts).
     //
     // scripts/**: integration tests that really spawn node CLIs, git, manager
     // scripts and PTY fixtures. 1-5 seconds a case is normal even locally, and
@@ -70,43 +75,58 @@ export default defineConfig({
         extends: true,
         test: {
           name: "scripts",
+          setupFiles: SCRIPT_SETUP,
           include: ["scripts/**/*.test.mjs"],
           exclude: [
             ...EXCLUDE,
             ...NODE_TEST_PATHS,
             ...DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
             ...PROCESS_FIXTURE_TEST_PATHS,
+            ...SLOW_SCRIPT_TEST_PATHS,
           ],
-          testTimeout: 60_000,
-          hookTimeout: 60_000,
+          testTimeout: PROCESS_TEST_TIMEOUT_MS,
+          hookTimeout: PROCESS_TEST_TIMEOUT_MS,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "scripts-slow",
+          setupFiles: SCRIPT_SETUP,
+          include: SLOW_SCRIPT_TEST_PATHS,
+          exclude: EXCLUDE,
+          testTimeout: PROCESS_TEST_TIMEOUT_MS,
+          hookTimeout: PROCESS_TEST_TIMEOUT_MS,
         },
       },
       {
         extends: true,
         test: {
           name: "scripts-deadline",
+          setupFiles: SCRIPT_SETUP,
           include: DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
           exclude: EXCLUDE,
           // These suites assert user-visible 1.5-2.5s deadlines. Run one file
           // at a time so sibling child-process fixtures cannot consume the
           // deadline they are meant to measure. The deadlines stay strict.
           maxWorkers: 1,
-          testTimeout: 60_000,
-          hookTimeout: 60_000,
+          testTimeout: PROCESS_TEST_TIMEOUT_MS,
+          hookTimeout: PROCESS_TEST_TIMEOUT_MS,
         },
       },
       {
         extends: true,
         test: {
           name: "scripts-process",
+          setupFiles: SCRIPT_SETUP,
           include: PROCESS_FIXTURE_TEST_PATHS,
           exclude: EXCLUDE,
           // Each file already bounds its own useful concurrency. The script
           // runner gives every file a separate Vitest invocation so unrelated
           // Git remotes and process-ownership fixtures never overlap.
           maxWorkers: 1,
-          testTimeout: 60_000,
-          hookTimeout: 60_000,
+          testTimeout: PROCESS_TEST_TIMEOUT_MS,
+          hookTimeout: PROCESS_TEST_TIMEOUT_MS,
         },
       },
     ],

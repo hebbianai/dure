@@ -169,7 +169,7 @@ export function timelineRows(
 			message.shownAs !== "removed" &&
 			previous.author === message.author &&
 			previous.deletedAtMs === undefined &&
-			message.question === undefined &&
+			message.ask?.response === undefined &&
 			message.createdAtMs - previous.createdAtMs < GROUP_WINDOW_MS;
 		const thread = summaries?.get(message.seq);
 		rows.push({

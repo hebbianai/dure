@@ -1,15 +1,23 @@
 import { useEffect, useState } from "react";
+import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
+import {
+  AgentUpdateAutomatic,
+  AgentUpdateNotice,
+  useAgentUpdateCard,
+} from "@/components/agents/AgentUpdateNotice";
+import { FolderQuestionCorner } from "@/components/agents/FolderQuestionCard";
+import { FolderQuestionPhones } from "@/components/agents/FolderQuestionPhones";
+import { CornerNotice } from "@/components/common/CornerNotice";
+import { FilePath } from "@/components/common/FilePath";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
-import {
-  RestoreAllAgentsNotice,
-  useRestoreAllState,
-} from "@/components/common/RestoreAllAgentsNotice";
 import { TelemetryNotice } from "@/components/common/TelemetryNotice";
 import {
   LowDiskSpaceNotice,
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
+import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
+import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
 import {
   SshKeyAskCorner,
@@ -19,6 +27,8 @@ import { SshKeyAskPhones } from "@/components/ssh/SshKeyAskPhones";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useFolderQuestions } from "@/lib/agents/folderQuestions";
+import { useAnsweredDelegations } from "@/lib/workflows/answeredDelegations";
 import { t } from "@/lib/i18n";
 import {
   claimPaneToasts,
@@ -27,18 +37,34 @@ import {
   type ToastItem,
   toastsForColumn,
 } from "@/lib/toast";
+import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secretEnds";
+import { clearOfComposers } from "@/lib/ui/composerClearance";
 import { useModalOpen } from "@/lib/ui/modalPresence";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
 import { isMainWindow } from "@/lib/workspace/window/windows";
+
+/** A report's words, its file path set as every other path is. */
+function ToastText({ text, path }: ToastItem) {
+  const at = path ? text.indexOf(path) : -1;
+  if (!path || at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <FilePath path={path} />
+      {text.slice(at + path.length)}
+    </>
+  );
+}
 
 /** The brief-toast column. `className` places it: the main window puts it
  * inside the workspace `<main>` (absolute, so "centre" is the workspace's
  * centre, not the window's — with the sidebar open a window-centred toast
  * sat half a sidebar to the left; owner call 2026-09-13); a secondary window
  * has no sidebar and lets Toaster fix it to the window. With `paneId` it is
- * a pane's own column: every pane mounts one at its bottom edge, and a
- * report made in that pane lands there (owner call 2026-09-13). */
+ * a pane's own column: a pane that is seen, and wide enough to show a report
+ * whole, mounts one at its bottom edge, and a report made in that pane lands
+ * there (owner call 2026-09-13), above the pane's composer where it has one. */
 export function BriefToasts({
   className,
   paneId,
@@ -65,6 +91,7 @@ export function BriefToasts({
     // toast as wide as the box touches the pane's rim (owner report
     // 2026-09-13, a report clipped on both sides in a narrow pane).
     <div
+      ref={clearOfComposers}
       className={cn(
         "pointer-events-none z-[110] flex flex-col items-center gap-2 px-2",
         className,
@@ -114,11 +141,24 @@ export function BriefToasts({
               failure && "pointer-events-auto select-text",
             )}
           >
-            {toast.text}
+            <ToastText {...toast} />
           </Alert>
         );
       })}
     </div>
+  );
+}
+
+function SecretEndNotice({ notice }: { notice: SecretEnd }) {
+  return (
+    <CornerNotice>
+      <div ref={whenShown(notice.shown)}>
+        <Alert surface="toast" tone="neutral" role="status"
+          dismiss={{ label: t("common.close"), onClick: notice.dismiss }}>
+          {t("team.secret.stopNotice", { agent: notice.agent })}
+        </Alert>
+      </div>
+    </CornerNotice>
   );
 }
 
@@ -128,7 +168,8 @@ export function BriefToasts({
  *
  * Layers, bottom to top: a notice pinned inside a pane sits at z-20 in that
  * pane; a floating card (update, capture) at 100; the brief toasts at 110 so
- * a report is never under a card; the restart band at 200 over everything. */
+ * a report is never under a card, and so do the menus and tooltips, which open
+ * after it; the restart band at 200 over everything. */
 export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // Held, not dropped, while a modal is up: this notice stays until someone
   // dismisses it, so waiting costs nothing and it comes back the moment the
@@ -137,53 +178,81 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // bottom edge is not what pulls the eye off a modal (owner report
   // 2026-09-08: the bright notice card and its white button were).
   const modalOpen = useModalOpen();
-  const updateNotices = useUpdateNoticeSnapshot().notices;
-  const updateNotice = updateNotices.find(
-    (notice) => !notice.dismissed,
-  );
-  const visibleNotice = modalOpen ? undefined : updateNotice;
+  const updates = useUpdateNoticeSnapshot();
   const mainWindow = isMainWindow();
-  // The first-run guide has the corner before the telemetry question does.
-  const onboarding = useOnboardingPending();
-  // Agents to restore outrank the telemetry question; an update outranks both.
-  const restoreAllPhase = useRestoreAllState().phase;
-  const restoreAll = mainWindow && restoreAllPhase !== "idle";
-  // Finished worktrees to remove on a filling disk outrank the telemetry
-  // question; an update and agents to restore outrank both.
-  const lowDiskOffer = useLowDiskOffer();
-  const lowDisk = mainWindow && lowDiskOffer !== null;
-  // A server key waiting for the person: an agent may wait on the answer, so
-  // it comes after an update and agents to restore, before the rest.
+  // What an agent waits on comes first, a server's key and then a folder to
+  // trust: until the person answers, that agent stands still, while an update
+  // or a setup notice can wait (#3460).
   const keyAsks = useWaitingSshKeyAsks(mainWindow);
   const keyAsk = mainWindow && keyAsks.length > 0;
+  const folderQuestions = useFolderQuestions(mainWindow);
+  useAnsweredDelegations(folderQuestions);
+  const agentWaits = keyAsk || folderQuestions.length > 0;
+  // Then a phone that may not answer for the person yet.
+  const phonesToAllow = usePhonesToAllow(mainWindow);
+  const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length);
+  const personAsked = agentWaits || phonesToAllow.phones.length > 0 || !!interruption;
+  const updateCard = updates.open && !modalOpen && !personAsked;
+  // The first-run guide has the corner before the telemetry question does.
+  const onboarding = useOnboardingPending();
+  // Agents that still run an older Dure come after an update and a filling
+  // disk, before the telemetry question (#2694).
+  const agentUpdateCard = useAgentUpdateCard();
+  const agentUpdate = mainWindow && agentUpdateCard !== null;
+  // Finished worktrees to remove on a filling disk outrank the telemetry
+  // question; an update outranks both.
+  const lowDiskOffer = useLowDiskOffer();
+  const lowDisk = mainWindow && lowDiskOffer !== null;
   return (
     <>
       <RestartPreparationNotice />
+      {interruption && <SecretEndNotice notice={interruption} />}
       <SshRefusalStepsDialog />
-      {visibleNotice ? (
-        <div
-          aria-live="polite"
-          className="pointer-events-none fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]"
-        >
-          <UpdateNoticeQueue notices={updateNotices} />
-        </div>
+      {updateCard ? (
+        <CornerNotice live="polite" className="pointer-events-none">
+          <UpdateNoticeQueue notices={updates.notices} />
+        </CornerNotice>
       ) : null}
       {mainWindow ? (
-        <RestoreAllAgentsNotice
-          hidden={modalOpen || visibleNotice !== undefined}
+        <AgentUpdateNotice
+          hidden={
+            modalOpen ||
+            updateCard ||
+            personAsked ||
+            lowDisk
+          }
         />
       ) : null}
+      {mainWindow ? <AgentUpdateDialog /> : null}
+      {mainWindow ? <AgentUpdateAutomatic /> : null}
       {mainWindow ? (
         <SshKeyAskCorner
           waiting={keyAsks}
-          hidden={modalOpen || visibleNotice !== undefined || restoreAll}
+          hidden={modalOpen}
         />
       ) : null}
       {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
+      {mainWindow ? <FolderQuestionPhones waiting={folderQuestions} /> : null}
+      {mainWindow ? (
+        <FolderQuestionCorner
+          waiting={folderQuestions}
+          hidden={modalOpen || keyAsk}
+        />
+      ) : null}
+      {mainWindow ? (
+        <PhoneAnswersCorner
+          waiting={phonesToAllow.phones}
+          hidden={modalOpen || agentWaits}
+          onAnswered={phonesToAllow.answered}
+          onFailed={phonesToAllow.failed}
+        />
+      ) : null}
       {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
-            modalOpen || visibleNotice !== undefined || restoreAll || keyAsk
+            modalOpen ||
+            updateCard ||
+            personAsked
           }
         />
       ) : null}
@@ -194,10 +263,10 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         <TelemetryNotice
           hidden={
             modalOpen ||
-            visibleNotice !== undefined ||
+            updateCard ||
             onboarding ||
-            restoreAll ||
-            keyAsk ||
+            agentUpdate ||
+            personAsked ||
             lowDisk
           }
         />

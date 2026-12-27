@@ -3,14 +3,24 @@ import { backendReleaseNotice } from "./backend-release.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import {
+  applySelectedProbeReceipts,
+  attachCapabilitiesManifest,
+  readHmuxCapabilitiesManifest,
+  selectProbeTargets,
+} from "./hmux-capabilities-cache.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
-import { formatDuration } from "./hub-run-records.mjs";
+import {
+  MAX_SESSIONS_LIST_ITEMS,
+  parseSessionsListResult,
+} from "./contracts/sessions-list.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
-import { folderQuestionNotices } from "./run-startup-gate.mjs";
+import { folderQuestionNotices, loginWaitNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
-import { activityColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
-import { bindingProjection, namingProjection } from "./session-naming.mjs";
+import { hostBuildNotices } from "./session-host-build.mjs";
+import { bindingProjection } from "./session-naming.mjs";
+import { SESSION_TABLE_HEADER, sessionTableIds, sessionTableRow } from "./session-table.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
   compareSessionIdentities, parseSessionCursor, sessionCursor,
@@ -30,10 +40,10 @@ export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
 export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
-const MAX_SESSION_QUERY_ITEMS = 128;
+const MAX_SESSION_QUERY_ITEMS = MAX_SESSIONS_LIST_ITEMS;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
-const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
+export const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
   "sessions.list.bounded_catalog_v1";
 const BOUNDED_HMUX_SESSION_CATALOG_CAPABILITY =
   "bounded_session_catalog_query_v1";
@@ -41,14 +51,12 @@ const BOUNDED_HMUX_SESSION_CATALOG_CAPABILITY =
 // own Hmux capability and flag: receipt readers refuse keys they did not
 // request, so a Hmux without the capability is never asked for them.
 const PROBE_RECEIPT_PROJECTIONS = Object.freeze([
-  { capability: "exact_session_probe_runtime_state_v1", flag: "--include-runtime-state",
-    keys: ["outputSequence", "agentRuntimeState"] },
-  { capability: "exact_session_probe_working_directory_v1", flag: "--include-working-directory",
-    keys: ["outputSequence", "workingDirectory"] },
-  { capability: "exact_session_probe_semantic_idle_v1", flag: "--include-semantic-idle",
-    keys: ["semanticIdleMs"] },
-  { capability: "exact_session_probe_process_load_v1", flag: "--include-process-load",
-    keys: ["processLoad"] },
+  { capability: "exact_session_probe_runtime_state_v1", flag: "--include-runtime-state", keys: ["outputSequence", "agentRuntimeState"] },
+  { capability: "exact_session_probe_working_directory_v1", flag: "--include-working-directory", keys: ["outputSequence", "workingDirectory"] },
+  { capability: "exact_session_probe_semantic_idle_v1", flag: "--include-semantic-idle", keys: ["semanticIdleMs"] },
+  { capability: "exact_session_probe_process_load_v1", flag: "--include-process-load", keys: ["processLoad"] },
+  { capability: "exact_session_probe_provider_conversation_identity_v1", flag: "--include-provider-conversation-identity",
+    keys: ["providerConversationIdentity"] },
 ]);
 // What each optional receipt key must hold. All of them describe a healthy
 // exact generation; runtime facts are fenced by its output sequence.
@@ -58,8 +66,8 @@ const PROBE_RECEIPT_KEY_VALID = Object.freeze({
   workingDirectory: (receipt) => decimal(receipt.outputSequence),
   semanticIdleMs: (receipt) => decimal(receipt.semanticIdleMs),
   processLoad: (receipt) => record(receipt.processLoad),
+  providerConversationIdentity: (receipt) => record(receipt.providerConversationIdentity),
 });
-const HMUX_CAPABILITY_OUTPUT_BYTES = 64 * 1024;
 const LOCAL_HMUX_PROBE_PROCESS_GRACE_MS = 100;
 const MAX_SESSION_QUERY_TRANSPORT_BYTES =
   MAX_SESSION_QUERY_OUTPUT_BYTES + 64 * 1024;
@@ -128,7 +136,7 @@ export function sessionIdentity(session) {
     : null;
 }
 
-export const isUnprobed = (session) => session.liveness.health === "unprobed";
+export const isUnprobed = (session) => session?.liveness?.health === "unprobed";
 
 function prioritizeCurrentClientBindings(
   sessions,
@@ -228,17 +236,18 @@ function clientProjection(
   return { state, ...source, agents };
 }
 
-function boundedMilliseconds(value, fallback, minimum = 1) {
-  if (!Number.isSafeInteger(value)) return fallback;
-  return Math.min(MAX_SESSION_QUERY_DEADLINE_MS, Math.max(minimum, value));
-}
-
-function validRequestedMilliseconds(value, minimum) {
-  return (
-    Number.isSafeInteger(value) &&
-    value >= minimum &&
-    value <= MAX_SESSION_QUERY_DEADLINE_MS
-  );
+/** Validate once before backend selection and fan-out, and at the same
+ * boundary for callers that submit a single query directly. */
+export function sessionQueryTimingError(action, deadlineMs, probeBudgetMs) {
+  for (const [value, flag, minimum] of [[deadlineMs, "--deadline-ms", 1], [probeBudgetMs, "--probe-budget-ms", 0]]) {
+    if (value === undefined || (Number.isSafeInteger(value) && value >= minimum && value <= MAX_SESSION_QUERY_DEADLINE_MS)) continue;
+    return errorReport(action, "dure_session_query_invalid", Date.now(), 0, {
+      deadlineMs: DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      probeBudgetMs: DEFAULT_SESSION_PROBE_BUDGET_MS,
+      maxItems: MAX_SESSION_QUERY_ITEMS,
+      maxOutputBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
+    }, { message: `${flag} must be an integer from ${minimum} to ${MAX_SESSION_QUERY_DEADLINE_MS}.` });
+  }
 }
 
 function commandErrorCode(result) {
@@ -250,7 +259,7 @@ function commandErrorCode(result) {
   return "hmux_session_query_failed";
 }
 
-function errorReport(
+export function errorReport(
   action,
   code,
   observedAtMs,
@@ -440,6 +449,7 @@ function applyProbeReceipt(session, receipt) {
     agentRuntimeState: health === "healthy" ? receipt.agentRuntimeState ?? null : null,
     semanticIdleMs: health === "healthy" ? receipt.semanticIdleMs ?? null : null,
     processLoad: health === "healthy" ? receipt.processLoad ?? null : null,
+    providerConversationIdentity: health === "healthy" ? receipt.providerConversationIdentity ?? null : null,
     ...(health === "healthy" && receipt.workingDirectory !== undefined
       ? { workingDirectory: receipt.workingDirectory }
       : {}),
@@ -450,40 +460,7 @@ function applyProbeReceipt(session, receipt) {
 }
 
 function parseBackendPayload(result, action) {
-  if (action === "list") {
-    const allowed = new Set([
-      "schemaVersion",
-      "complete",
-      "sessions",
-      "truncation",
-    ]);
-    if (
-      !record(result) ||
-      Object.keys(result).some((key) => !allowed.has(key)) ||
-      result.schemaVersion !== SESSION_QUERY_SCHEMA_VERSION ||
-      result.complete !== true ||
-      !Array.isArray(result.sessions) ||
-      result.sessions.length > MAX_SESSION_QUERY_ITEMS
-    ) {
-      return { error: "dure_session_backend_payload_invalid" };
-    }
-    if (result.truncation === undefined) {
-      return { sessions: result.sessions, omittedCount: 0 };
-    }
-    if (
-      !record(result.truncation) ||
-      !exactKeys(result.truncation, new Set(["items", "omittedCount"])) ||
-      result.truncation.items !== true ||
-      !Number.isSafeInteger(result.truncation.omittedCount) ||
-      result.truncation.omittedCount < 1
-    ) {
-      return { error: "dure_session_backend_payload_invalid" };
-    }
-    return {
-      sessions: result.sessions,
-      omittedCount: result.truncation.omittedCount,
-    };
-  }
+  if (action === "list") return parseSessionsListResult(result);
   if (
     !exactKeys(result, new Set(["schemaVersion", "session"])) ||
     result.schemaVersion !== SESSION_QUERY_SCHEMA_VERSION ||
@@ -525,25 +502,14 @@ export async function collectSessionQuery({
   backend = null,
   execute = runBoundedCommand,
   requestBackend = performBackendProfileRequest,
+  hmuxCapabilitiesCache,
+  skipProbeIdentities,
   signal,
 } = {}) {
-  if (
-    !validRequestedMilliseconds(deadlineMs, 1) ||
-    !validRequestedMilliseconds(probeBudgetMs, 0)
-  ) {
-    const limits = {
-      deadlineMs: DEFAULT_SESSION_QUERY_DEADLINE_MS,
-      probeBudgetMs: DEFAULT_SESSION_PROBE_BUDGET_MS,
-      maxItems: MAX_SESSION_QUERY_ITEMS,
-      maxOutputBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
-    };
-    return errorReport(action, "dure_session_query_invalid", Date.now(), 0, limits);
-  }
-  const deadline = boundedMilliseconds(deadlineMs, DEFAULT_SESSION_QUERY_DEADLINE_MS);
-  const probeBudget = Math.min(
-    deadline,
-    boundedMilliseconds(probeBudgetMs, DEFAULT_SESSION_PROBE_BUDGET_MS, 0),
-  );
+  const invalid = sessionQueryTimingError(action, deadlineMs, probeBudgetMs);
+  if (invalid) return invalid;
+  const deadline = deadlineMs;
+  const probeBudget = Math.min(deadline, probeBudgetMs);
   const limits = {
     deadlineMs: deadline,
     probeBudgetMs: probeBudget,
@@ -577,6 +543,7 @@ export async function collectSessionQuery({
   let bindingSource = "local";
   let bindingHostId = "local";
   let probeProjections = [];
+  let capabilitiesManifest;
   if (backend) {
     const profile = backend.profile;
     if (backend.error || !profile) {
@@ -651,32 +618,20 @@ export async function collectSessionQuery({
           )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
     if (action === "list") {
-      const capability = await execute(
-        [hmuxCommand, "capabilities", "--json"],
-        {
-          timeoutMs: deadline,
-          maxCaptureBytes: HMUX_CAPABILITY_OUTPUT_BYTES,
-          signal,
-        },
-      );
-      const capabilityObservedAtMs = Date.now();
-      const capabilityDurationMs = Math.max(
-        0,
-        capabilityObservedAtMs - startedAt,
-      );
-      if (capability.kind !== "success") {
+      const capabilityRead = await readHmuxCapabilitiesManifest({
+        hmuxCommand, deadline, startedAt, signal, execute, hmuxCapabilitiesCache,
+      });
+      if (!capabilityRead.ok) {
         return errorReport(
           action,
-          commandErrorCode(capability),
-          capabilityObservedAtMs,
-          capabilityDurationMs,
+          commandErrorCode(capabilityRead.capability),
+          capabilityRead.observedAtMs,
+          capabilityRead.durationMs,
           limits,
         );
       }
-      let manifest;
-      try {
-        manifest = JSON.parse(capability.stdout || "");
-      } catch {}
+      const { manifest, observedAtMs: capabilityObservedAtMs, durationMs: capabilityDurationMs } = capabilityRead;
+      capabilitiesManifest = manifest;
       if (
         !supportsHmuxCapability(
           manifest,
@@ -769,10 +724,9 @@ export async function collectSessionQuery({
         parsed = { error: "hmux_session_payload_invalid" };
       } else {
         const selected = prioritized.slice(0, MAX_SESSION_QUERY_ITEMS);
-        const targets = selected.map((session) => ({
-          sessionId: session.session_id,
-          workspaceId: session.workspace_id,
-        }));
+        const { indices: toProbeIndices, targets } = selectProbeTargets(
+          selected, skipProbeIdentities, sessionIdentity,
+        );
         const remainingMs = Math.max(0, deadline - durationMs);
         const probeWindowMs = Math.min(
           probeBudget,
@@ -807,9 +761,7 @@ export async function collectSessionQuery({
               parsed = {
                 ...parsed,
                 sessions: [
-                  ...selected.map((session, index) =>
-                    applyProbeReceipt(session, receipts[index]),
-                  ),
+                  ...applySelectedProbeReceipts(selected, toProbeIndices, receipts, applyProbeReceipt),
                   ...prioritized.slice(MAX_SESSION_QUERY_ITEMS),
                 ],
               };
@@ -936,66 +888,13 @@ export async function collectSessionQuery({
       source.kind,
     );
   }
-  return report;
+  return attachCapabilitiesManifest(report, capabilitiesManifest);
 }
 
 export function sessionQueryExitCode(report) {
   if (report.kind === "dure.sessions.error") return 2;
   // A listing across backends still succeeds when only some of them answered.
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
-}
-
-// Messages unsent input holds back, and for how long, measured against the
-// same observation as IDLE. An agent with held messages is not idle.
-function heldColumn(session) {
-  const held = session.heldPrompts;
-  return held
-    ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
-    : "-";
-}
-
-// When recovery continues a row's waiting Agents, measured against the same
-// observation as IDLE. A row that names Agents its backend could not report
-// on is unknown; a wait whose time has come is due.
-function continuesColumn(session) {
-  const waits = session.recoveryWaits;
-  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
-  if (!waits?.length) return "-";
-  return waits.map((wait) => {
-    const remainingMs = wait.resumeAtMs - session.liveness.observedAtMs;
-    return remainingMs > 0 ? `in ${formatDuration(remainingMs)}` : "due";
-  }).join(",");
-}
-
-export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
-
-export function sessionTableRow(session) {
-  const named = namingProjection(session);
-  return [
-    session.sessionId,
-    session.workspaceId,
-    session.provider.id,
-    session.provider.pid,
-    session.liveness.state,
-    // Percent of one CPU, like top: a Session keeping two cores busy reads 200%.
-    session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
-    session.processLoad?.processCount ?? "-",
-    session.cwd ?? "-",
-    activityColumn(session),
-    // The age the Host measured, so the column does not grow while it is read.
-    session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
-    heldColumn(session),
-    named.agents
-      .map((agent) => agent.displayName ?? agent.name ?? agent.id ?? "?")
-      .join(",") || "-",
-    named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
-    session.failure
-      ? `${session.failure.code} (${session.failure.correlationId})`
-      : "-",
-    session.runtime?.agentRuntimeState?.progress?.progress_unconfirmed ? "progress_unconfirmed" : session.runtime?.agentRuntimeState?.progress?.report.phase ?? "unknown",
-    continuesColumn(session),
-  ].join("\t");
 }
 
 /** How to reach the rows a page left out, or null when none remain. A listing
@@ -1023,12 +922,13 @@ export function formatSessionQuery(report) {
   }
   const sessions = report.kind === "dure.sessions.list" ? report.sessions : [report.session];
   // A filtered or truncated page can be empty; keep its truncation notice.
+  const show = sessionTableIds(sessions);
   const lines = sessions.length === 0 ? ["No Dure sessions."] : [
     SESSION_TABLE_HEADER,
-    ...sessions.map(sessionTableRow),
+    ...sessions.map((session) => sessionTableRow(session, show)),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions));
+  lines.push(...folderQuestionNotices(sessions), ...loginWaitNotices(sessions), ...hostBuildNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

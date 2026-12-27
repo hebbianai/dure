@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 #[path = "standalone_create_operation/bound_broker.rs"]
 mod bound_broker;
 #[path = "standalone_create_operation/completed_target.rs"]

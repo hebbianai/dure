@@ -170,10 +170,14 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				const payload = requestPayload(frame);
 				switch (frame.action) {
 					case "bind":
-						respond(
-							requestSequence,
-							await connection.bind(payload.binding, payload.replacement),
-						);
+						// Answered once it is done, without holding up the requests behind it:
+						// it may wait for Claude's program to be downloaded, and the
+						// connection's other chats go on meanwhile.
+						connection
+							.bind(payload.binding, payload.replacement)
+							.then((receipt) => respond(requestSequence, receipt))
+							.catch((error) => reject(requestSequence, error))
+							.catch(() => socket.destroy());
 						break;
 					case "start_turn":
 						respond(
@@ -192,6 +196,15 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 							requestSequence,
 							await connection.interruptTurn(payload.identity, payload.request),
 						);
+						break;
+					case "take_turn_settings":
+						// Answered once the session has, without holding up the requests
+						// behind it.
+						connection
+							.takeTurnSettings(payload.identity, payload.settings)
+							.then((taken) => respond(requestSequence, taken))
+							.catch((error) => reject(requestSequence, error))
+							.catch(() => socket.destroy());
 						break;
 					case "answer_interaction":
 						respond(

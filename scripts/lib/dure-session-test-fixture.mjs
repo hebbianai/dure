@@ -94,6 +94,8 @@ export function installHmuxStub(
   payload,
   {
     capabilities = ["bounded_session_catalog_query_v1"],
+    // The build Hmux names as installed; real Hmux always names one.
+    installedBuildId = null,
     status = 0,
     probeBatchStatus = status,
     probeStatuses = {},
@@ -102,6 +104,11 @@ export function installHmuxStub(
   } = {},
 ) {
   const stub = join(root, "hmux-stub.mjs");
+  const manifest = {
+    schemaVersion: 2,
+    capabilities,
+    ...(installedBuildId === null ? {} : { buildInfo: { buildId: installedBuildId } }),
+  };
   writeFileSync(
     stub,
     `#!/usr/bin/env node
@@ -110,10 +117,7 @@ const args = process.argv.slice(2);
 const markerPath = ${JSON.stringify(markerPath)};
 if (markerPath !== null) writeFileSync(markerPath, "executed");
 if (args.includes("capabilities")) {
-  process.stdout.write(JSON.stringify({
-    schemaVersion: 2,
-    capabilities: ${JSON.stringify(capabilities)},
-  }) + "\\n");
+  process.stdout.write(${JSON.stringify(JSON.stringify(manifest))} + "\\n");
 } else {
 if (!args.includes("--json") || !args.includes("session")) process.exit(71);
 const required = ${JSON.stringify(requiredArguments)};
@@ -128,13 +132,15 @@ if (args.includes("probe-batch")) {
   const workingDirectory = args.includes("--include-working-directory");
   const semanticIdle = args.includes("--include-semantic-idle");
   const processLoad = args.includes("--include-process-load");
+  const conversationIdentity = args.includes("--include-provider-conversation-identity");
   // Like real Hmux: a predating binary refuses the flag, and each projection
   // follows only its own requested flag.
   if (
     (runtimeState && !capabilities.includes("exact_session_probe_runtime_state_v1")) ||
     (workingDirectory && !capabilities.includes("exact_session_probe_working_directory_v1")) ||
     (semanticIdle && !capabilities.includes("exact_session_probe_semantic_idle_v1")) ||
-    (processLoad && !capabilities.includes("exact_session_probe_process_load_v1"))
+    (processLoad && !capabilities.includes("exact_session_probe_process_load_v1")) ||
+    (conversationIdentity && !capabilities.includes("exact_session_probe_provider_conversation_identity_v1"))
   ) process.exit(2);
   const results = targets.map((target) => {
     const session = Array.isArray(payload)
@@ -177,6 +183,9 @@ if (args.includes("probe-batch")) {
         }
         if (processLoad && session.processLoad) {
           result.processLoad = session.processLoad;
+        }
+        if (conversationIdentity && session.providerConversationIdentity) {
+          result.providerConversationIdentity = session.providerConversationIdentity;
         }
         if ((runtimeState || workingDirectory) && session.output_seq) {
           result.outputSequence = session.output_seq;
@@ -224,10 +233,10 @@ if (args.includes("probe-batch")) {
       identity(left) < identity(right) ? -1 : identity(left) > identity(right) ? 1 : 0,
     );
   const selected = [...prioritized, ...remaining].slice(0, query.maxItems);
-  // Real Hmux observes no working directory or idle age without a probe.
+  // Real Hmux observes no working directory, idle age or conversation identity without a probe.
   const unprobed = (session) =>
     args.includes("--no-probe")
-      ? { ...session, workingDirectory: null, semanticIdleMs: null }
+      ? { ...session, workingDirectory: null, semanticIdleMs: null, providerConversationIdentity: null }
       : session;
   const serialize = () =>
     JSON.stringify({
@@ -252,6 +261,13 @@ if (args.includes("probe-batch")) {
     process.exit(73);
   }
   process.stdout.write(document + "\\n", () => process.exit(${status}));
+} else if (args.includes("show") && Array.isArray(payload)) {
+  // Like real Hmux: the catalog's Session with that exact identity.
+  const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+  const found = payload.find((session) => session.session_id === option("show") &&
+    [undefined, session.workspace_id].includes(option("--workspace")));
+  if (!found) process.exit(1);
+  process.stdout.write(JSON.stringify(found) + "\\n", () => process.exit(${status}));
 } else process.stdout.write(${JSON.stringify(`${JSON.stringify(payload)}\n`)}, () => {
   process.exit(${status});
 });

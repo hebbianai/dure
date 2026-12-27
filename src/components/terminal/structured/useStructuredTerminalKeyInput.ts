@@ -3,16 +3,16 @@ import { useCallback } from "react";
 import type { ShortcutOverrides } from "@/lib/settings/shortcutBindings";
 import { isTerminalFindShortcut } from "@/lib/terminal/interaction/terminalFind";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
-import { terminalEditingSequence } from "@/lib/terminal/interaction/terminalKeyBindings";
+import {
+	terminalEditingSequence,
+	terminalTakesKeydown,
+} from "@/lib/terminal/interaction/terminalKeyBindings";
 import type { TerminalInputFence } from "@/lib/terminal/state/terminalInputIntent";
 import {
 	encodeTerminalKeyIntent,
 	encodeTerminalTextIntent,
-	shouldSendTerminalKey,
 } from "@/lib/terminal/state/terminalInputIntent";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
-
-const DESKTOP_PLATFORM = detectDesktopPlatform();
 
 type SendUserInput = (
 	encode: (recordId: bigint, fence: TerminalInputFence) => Uint8Array,
@@ -52,12 +52,17 @@ export function useStructuredTerminalKeyInput({
 }: StructuredTerminalKeyInputOptions) {
 	return useCallback(
 		(event: KeyboardEvent<HTMLTextAreaElement>) => {
+			// A capture-phase shortcut listener (such as Dure-first catalog
+			// bindings) already claimed this keydown; do not also send it to
+			// the terminal session.
+			if (event.defaultPrevented) return;
+			const platform = detectDesktopPlatform();
 			if (
 				openFind &&
 				isTerminalFindShortcut(
 					event.nativeEvent,
 					shortcutOverrides,
-					DESKTOP_PLATFORM,
+					platform,
 				)
 			) {
 				event.preventDefault();
@@ -73,13 +78,11 @@ export function useStructuredTerminalKeyInput({
 			) {
 				return;
 			}
+			if (!terminalTakesKeydown(event.nativeEvent, shortcutOverrides)) return;
 			const editing = terminalEditingSequence(
 				event.nativeEvent,
 				shortcutOverrides,
 			);
-			if (editing === null && !shouldSendTerminalKey(event.nativeEvent)) {
-				return;
-			}
 			terminalInputLatency.markSemanticKeydownDecision(terminalId);
 			finishCompositionHandoff();
 			event.preventDefault();

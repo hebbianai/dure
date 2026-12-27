@@ -20,8 +20,9 @@ const presentation: StructuredAgentPanePresentationV1 = {
 	conversationFailure: null,
 	recovery: {
 		switchAccountTarget: "Work",
-		signIn: true,
-		handedOff: { fromName: "Personal", toName: "Work", resend: true },
+		signIn: "Sign in to Personal on build-box again…",
+		signInDirectory: "claude-personal",
+		answered: true,
 		continuesAtMs: 1_800_000_000_000,
 		held: { reason: "other_organization", account: "Personal" },
 		moves: [
@@ -32,10 +33,19 @@ const presentation: StructuredAgentPanePresentationV1 = {
 				sharedOrganization: null,
 			},
 		],
+		goOnWith: { provider: "codex", moving: true },
+		moveFailure: {
+			provider: "codex",
+			reason: "Work moves to another provider only between personal logins.",
+			failed: true,
+		},
 	},
 	runtimeRepair: {
 		change: "account",
 		cause: "sign_in",
+		check: null,
+		account: "Work",
+		previousAccount: "Home",
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: true,
@@ -67,6 +77,46 @@ describe("structured Agent pane presentation", () => {
 		expect(
 			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(resuming))),
 		).toEqual(resuming);
+		// The check of the account's folder behind its cause crosses too (#2662).
+		const checked = {
+			...presentation,
+			runtimeRepair: {
+				...presentation.runtimeRepair!,
+				check: "credential_overlay_unwritable",
+			},
+		};
+		expect(
+			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(checked))),
+		).toEqual(checked);
+		// The account an admitted switch waits for crosses too, the default
+		// account as null (#2662).
+		for (const waitingAccountId of ["work", null]) {
+			const waiting = { ...presentation, waitingAccountId };
+			expect(
+				parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(waiting))),
+			).toEqual(waiting);
+		}
+		// And whether the account the agent runs on ends that switch (#3836).
+		for (const waitingKeepsCurrent of [true, false]) {
+			const keeps = {
+				...presentation,
+				waitingAccountId: "work",
+				waitingKeepsCurrent,
+			};
+			expect(
+				parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(keeps))),
+			).toEqual(keeps);
+		}
+		// And the account a failed switch was moving to, which the switcher
+		// offers to sign in (#2662).
+		for (const failedAccountId of ["work", null]) {
+			const failed = { ...presentation, failedAccountId };
+			expect(
+				parseStructuredAgentPanePresentation(
+					JSON.parse(JSON.stringify(failed)),
+				),
+			).toEqual(failed);
+		}
 	});
 
 	it("refuses a presentation it cannot trust", () => {
@@ -79,13 +129,17 @@ describe("structured Agent pane presentation", () => {
 			{ ...presentation, recovery: { ...presentation.recovery, signIn: 1 } },
 			{
 				...presentation,
+				recovery: { ...presentation.recovery, signInDirectory: 1 },
+			},
+			{
+				...presentation,
 				recovery: { ...presentation.recovery, continuesAtMs: -1 },
 			},
 			{
 				...presentation,
 				recovery: {
 					...presentation.recovery,
-					handedOff: { toName: "Work", resend: true, run: "x" },
+					answered: "yes",
 				},
 			},
 			{
@@ -98,6 +152,31 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, moves: undefined },
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					goOnWith: { provider: "a-later-provider", moving: false },
+				},
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, goOnWith: "codex" },
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moveFailure: { provider: "codex", reason: "", failed: true },
+				},
+			},
+			{
+				...presentation,
+				recovery: {
+					...presentation.recovery,
+					moveFailure: { provider: "codex", reason: "Under way." },
+				},
 			},
 			{
 				...presentation,
@@ -134,6 +213,29 @@ describe("structured Agent pane presentation", () => {
 				...presentation,
 				runtimeRepair: { ...presentation.runtimeRepair, operationId: "x" },
 			},
+			// Only a check the app words, which has no other text to mirror.
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					check: "credential_overlay_new_check",
+				},
+			},
+			// An account's name is bounded text, or none (#2662).
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, account: 7 },
+			},
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					previousAccount: "x".repeat(100_000),
+				},
+			},
+			{ ...presentation, waitingAccountId: 7 },
+			{ ...presentation, waitingKeepsCurrent: "yes" },
+			{ ...presentation, failedAccountId: 7 },
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();
 		}
@@ -225,8 +327,9 @@ describe("structured Agent pane commands", () => {
 			{ kind: "new_conversation" },
 			{ kind: "dismiss_conversation_failure" },
 			{ kind: "recovery_switch_account" },
-			{ kind: "resend_last_message" },
+			{ kind: "recovery_move_provider" },
 			{ kind: "sign_in" },
+			{ kind: "signed_in" },
 			{ kind: "resume_runtime_repair" },
 		]) {
 			expect(parseStructuredAgentPaneCommand(command)).toEqual(command);

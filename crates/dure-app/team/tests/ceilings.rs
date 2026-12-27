@@ -162,7 +162,7 @@ fn each_way_to_write_counts() {
                 "open a direct message",
                 Command::OpenDm {
                     with: principal("prn-zoe"),
-                    via: conversation("general"),
+                    via: Some(conversation("general")),
                 },
             ),
         ]

@@ -1,47 +1,37 @@
 /**
- * The results home's Has a result section no longer shows (#1958): an
- * agent's results the person saw with its screen up on this phone, or
- * dismissed. Both are one fact for the section: the person is done with that
- * agent's results up to a moment.
+ * An agent's results the person saw with its screen up on this phone (#1958):
+ * the person is done with that agent's results up to a moment.
  *
- * What the person read on the computer reaches this phone as its backend's
- * read mark (`HomeRow.read`), which clears a card on its own. What they see
- * here is told to a computer that takes marks (`sharedReadMarks.ts`), and
- * there the mark alone decides, in turns, never by this record's times
- * (#2056). This record decides for the computers that take none, and for a
- * count nobody has marked yet.
+ * What they see here is told to a computer that takes marks
+ * (`sharedReadMarks.ts`), and there the mark alone decides, in turns, never by
+ * this record's times (#2056). This record keeps a computer from being told
+ * twice.
  *
  * # Up to when
  *
  * A result is dated by when its turn ended (`activityAt`, the computer's
- * clock), as the section already dates it. The record holds, per agent, the
- * moment the person was last done with it. A dismissed card records its
- * result's turn. An agent's screen records the phone's time while it is up
- * and shown, and when the person leaves it or the phone hides the app, so a
+ * clock). The record holds, per agent, the moment the person was last done
+ * with it. An agent's screen records the phone's time while it is up and
+ * shown, and when the person leaves it or the phone hides the app, so a
  * result that lands while they watch counts, though the phone reads no
  * catalog meanwhile. One that lands while the app is hidden counts only once
  * the screen has stayed up for [`SHOWN_SETTLE_MS`] after the app shows again:
  * a screen the app only passes through, on its way to an alert's agent, shows
- * the person nothing. The agent's next turn ends after that moment and brings
- * a card back. For a screen, that takes the phone's and the computer's clocks
- * to agree: a skew moves which results count as watched by as much.
+ * the person nothing. For a screen, that takes the phone's and the computer's
+ * clocks to agree: a skew moves which results count as watched by as much.
  *
  * The record lives in localStorage and is read from there each time, so it
  * holds across launches and Forget this phone clears it (`phoneForget.ts`).
- * Moments older than the section's window are dropped: they hide nothing.
+ * Moments older than [`SEEN_WINDOW_MS`] are dropped.
  */
 
 import { queueKey } from "./chatQueue";
-import {
-	dismissedAtKey,
-	dismissedTurnKey,
-	type FinishedCard,
-	RECENTLY_FINISHED_WINDOW_MS,
-	type SeenResults,
-	seenResult,
-} from "./homeProjection";
+import { type SeenResults, seenResult } from "./homeProjection";
 
 const STORAGE_KEY = "dure.homeSeenResults.v1";
+
+/** How long a moment is kept: a day, past which no computer is told of it. */
+export const SEEN_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** How long an agent's screen stays up after the app shows again before what
  * it shows counts as seen. An open the person makes counts at once. */
@@ -69,8 +59,8 @@ export interface AgentScreen {
  * account (`heldAgentKey`), by the hub and session its screen came from. */
 type HeldAgent = (hubId: string, sessionId: string) => string | undefined;
 
-/** The card key (`FinishedCard.key`) of the agent `screen` shows, if it
- * shows one from a computer: a server's session has no card. */
+/** The key (`agentKey`) of the agent `screen` shows, if it shows one from a
+ * computer: a server's session has none. */
 export function agentOnScreen(
 	screen: AgentScreen,
 	heldAgent: HeldAgent = () => undefined,
@@ -116,15 +106,13 @@ export interface SeenResultsRecord {
 	 * Leaving an agent's screen sees them up to that moment too, and so does
 	 * `opening` another session, before that one's screen comes up. */
 	look(screen: AgentScreen, opening?: string): void;
-	/** The person dismissed the card: its result is seen. */
-	dismiss(card: FinishedCard): void;
 	/** Stops following `page`. */
 	dispose(): void;
 }
 
 /** The record this phone keeps in `storage`, following whether `page` is
- * shown. `onSee` hears each agent whose results the person saw or dismissed,
- * by card key, so its computer can be told (`sharedReadMarks.ts`). `heldAgent`
+ * shown. `onSee` hears each agent whose results the person saw, by its key,
+ * so its computer can be told (`sharedReadMarks.ts`). `heldAgent`
  * names the agents on a full Host's account. */
 export function createSeenResults(
 	storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
@@ -155,7 +143,7 @@ export function createSeenResults(
 			if (parsed?.raw !== raw)
 				parsed = {
 					raw,
-					seen: readSeen(raw, now() - RECENTLY_FINISHED_WINDOW_MS),
+					seen: readSeen(raw, now() - SEEN_WINDOW_MS),
 				};
 			return parsed.seen;
 		} catch {
@@ -166,7 +154,7 @@ export function createSeenResults(
 	const keep = (key: string, at: number) => {
 		const seen = read();
 		if (seenResult(seen, key, at)) return;
-		const cutoff = now() - RECENTLY_FINISHED_WINDOW_MS;
+		const cutoff = now() - SEEN_WINDOW_MS;
 		const next = new Map([...seen].filter(([, kept]) => kept >= cutoff)).set(
 			key,
 			at,
@@ -216,18 +204,6 @@ export function createSeenResults(
 			}
 			watching = next;
 			watch();
-		},
-		dismiss(card) {
-			const { activityAt, read } = card.view;
-			if (activityAt === undefined) return;
-			if (!read) {
-				see(card.key, activityAt);
-				return;
-			}
-			// By its turn, where its backend counts them (`seenHere`).
-			onSee(card.key);
-			keep(dismissedTurnKey(card.key, read), now());
-			keep(dismissedAtKey(card.key), activityAt);
 		},
 		dispose() {
 			page.removeEventListener("visibilitychange", visibility);

@@ -406,7 +406,7 @@ fn resolve_upgrade_source(
     catalog: &LocalSessionCatalog,
     identifier: &str,
 ) -> Result<LocalSession, Box<dyn std::error::Error>> {
-    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
     let sessions = list_local_sessions_isolated(catalog, &worker, CATALOG_CENSUS_BUDGET)?;
     let mut ready_named = sessions
         .iter()

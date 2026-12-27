@@ -15,6 +15,7 @@
 
 use super::places::{Budget, PHONES, TEAM};
 use super::relay_dial::MAX_DECLINES;
+use super::trouble::{HubTrouble, report};
 use std::fmt;
 
 /// The soft limit a host asks for. A hard limit below it is kept: only a
@@ -65,14 +66,10 @@ impl Link {
 /// and the refusals it may be dialling.
 const RELAY_OWN: usize = 2 + MAX_DECLINES;
 
-/// The hub's links. The desktop app hosts the phones' two, and the backend the
-/// phones' relay link. The team's is the backend's to host once it hosts
-/// organizations (#1433). Counting all three covers either, and a process that
-/// hosts them all.
-const LINKS: [Link; 3] = [
-    // The phones' listener on the local network: its socket, and one it
-    // accepted past its places and closes again at once.
-    Link::through(PHONES, PHONE_CONNECTION, 2),
+/// The hub's links: the phones' relay link, and the team's, which the backend
+/// hosts once it hosts organizations (#1433). Counting both covers a process
+/// that hosts them all.
+const LINKS: [Link; 2] = [
     // The phones' relay link.
     Link::through(PHONES, PHONE_CONNECTION, RELAY_OWN),
     // The team's relay link.
@@ -100,6 +97,28 @@ const NEEDED: libc::rlim_t = (HUB_LINKS + REST_OF_PROCESS) as libc::rlim_t;
 // the target.
 const _: () = assert!(NEEDED * 2 <= TARGET);
 
+/// A soft limit that is lower than what a hosting process needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LowLimit {
+    pub limit: u64,
+    pub needed: u64,
+}
+
+impl LowLimit {
+    fn of(soft: libc::rlim_t) -> Option<Self> {
+        (soft < NEEDED).then_some(Self {
+            limit: soft,
+            needed: NEEDED,
+        })
+    }
+}
+
+/// This process's limit as it is now, when it is too low for the hub's links.
+/// Nothing when the system does not tell it.
+pub fn too_low() -> Option<LowLimit> {
+    LowLimit::of(current().ok()?.rlim_cur)
+}
+
 /// A process's open-file limit, before and after [`raise`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OpenFileLimit {
@@ -114,7 +133,7 @@ struct OpenFileLimit {
 impl OpenFileLimit {
     /// Whether the hub's links fit beside the rest of the process.
     fn covers_hub(&self) -> bool {
-        self.soft >= NEEDED
+        LowLimit::of(self.soft).is_none()
     }
 }
 
@@ -172,21 +191,34 @@ fn current() -> std::io::Result<libc::rlimit> {
     Ok(limit)
 }
 
-/// [`raise`], and say in the process's log what it got. A host calls it once,
+/// [`raise`], and report a limit that stays too low. A host calls it once,
 /// when it starts, before it opens any of the hub's links.
 pub fn raise_at_startup() {
-    match raise() {
-        Ok(limit) if limit.covers_hub() => eprintln!("[open-files] {limit}"),
-        Ok(limit) => eprintln!(
-            "[open-files] {limit}, below the {NEEDED} the phone hub may need; connections may fail with \"too many open files\""
-        ),
-        Err(error) => eprintln!("[open-files] Could not raise the open-file limit: {error}"),
+    report_if_low(raise());
+}
+
+fn report_if_low(raised: std::io::Result<OpenFileLimit>) {
+    let low = |limit| HubTrouble::OpenFilesLow {
+        limit,
+        needed: NEEDED,
+    };
+    match raised {
+        Ok(limit) if limit.covers_hub() => {}
+        Ok(limit) => report(low(Some(limit.soft)), None, &limit),
+        Err(error) => {
+            // What it could not raise may be enough as it is.
+            let soft = current().ok().map(|limit| limit.rlim_cur);
+            if soft.is_none_or(|soft| LowLimit::of(soft).is_some()) {
+                report(low(soft), error.raw_os_error(), &error);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trouble::take_reported;
     use std::net::{TcpListener, TcpStream};
     use std::os::fd::OwnedFd;
     use std::process::{Command, Output};
@@ -244,6 +276,24 @@ mod tests {
         assert!(at(NEEDED).covers_hub());
         assert!(!at(NEEDED - 1).covers_hub());
         assert!(!at(MACOS_LAUNCH_LIMIT).covers_hub());
+    }
+
+    #[test]
+    fn only_a_limit_that_stays_too_low_is_reported() {
+        let at = |soft| OpenFileLimit {
+            was: MACOS_LAUNCH_LIMIT,
+            soft,
+            hard: soft,
+        };
+        let _ = take_reported();
+        report_if_low(Ok(at(NEEDED)));
+        assert_eq!(take_reported(), []);
+        report_if_low(Ok(at(NEEDED - 1)));
+        let low = HubTrouble::OpenFilesLow {
+            limit: Some(NEEDED - 1),
+            needed: NEEDED,
+        };
+        assert_eq!(take_reported(), [(low, None)]);
     }
 
     /// The hub's links at their most fit once the limit is raised: in a process

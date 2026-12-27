@@ -2,6 +2,7 @@ import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
+import { BackendRecoverySummary } from "@/components/settings/BackendRecoverySummary";
 import {
 	BackendMessages,
 	type ClientLinkConsentsRead,
@@ -28,6 +29,7 @@ import {
 } from "@/components/settings/BackendRowLine";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
+import { ServerIdLine, useServerIds } from "@/components/settings/ServerIds";
 import {
 	SettingRow,
 	SettingsSection,
@@ -76,17 +78,19 @@ import {
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
-import type { SshHostConfig } from "@/types";
+import type { Provider, SshHostConfig } from "@/types";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 
-/** Settings → Backends: every SSH backend this app reaches and how it stands
+/** Settings → Servers: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
  * then every Host without one (#1949). The title bar warns about a replaced
  * or an outdated one; this page also says which have an update, can't be
  * reached, or pin no host key (#2232). It sets one up on a Host, updates one
  * on an older release to this app's, pins one another generation replaced
  * again (#1932), and pins one that pins no host key again, once the person
- * accepts its Host's key on the card (#2232); one another computer updated
+ * accepts its Host's key on the card (#2232); one that reports an ID this app
+ * hasn't pinned gets none of the person's answers until they confirm it
+ * (#3460); one another computer updated
  * was pinned again by itself and says so, or says which check kept it from
  * that (#1995). Each says
  * whether its agents may message this computer's agents, and turns that on
@@ -99,11 +103,14 @@ export function BackendsPage({
 	onClose,
 	shown,
 	removal = backendRemoval,
+	onOpenAccounts,
 }: {
 	onClose: () => void;
 	/** The backend profile whose row the person was sent to, if any. */
 	shown?: string;
 	removal?: BackendRemoval;
+	/** Navigates to Settings → Accounts focused on this backend and provider. */
+	onOpenAccounts?: (backendId: string, provider?: Provider) => void;
 }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	// Once, when the rows are final: they go on changing while the person does
@@ -118,12 +125,13 @@ export function BackendsPage({
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
 	}, [sentTo, shown]);
+	const serverIds = useServerIds(backends);
 	const consents = useClientLinkConsents();
 	const { reload } = consents;
 	// While an older backend is in this computer's way, nothing here can read
 	// what its own backend holds. Its row says why; the others don't repeat it.
 	const inTheWay = usePreviousBackendStore(
-		(state) => state.shown.backend !== null,
+		(state) => state.shown.backend !== null || state.shown.updatingData,
 	);
 	const read: ClientLinkConsentsRead =
 		inTheWay && consents.read.kind === "unreadable"
@@ -191,17 +199,18 @@ export function BackendsPage({
 					(row.host !== undefined && row.host.id === run.hostId),
 			),
 	);
-	/** The title of a backend's row. */
+	/** The title of a backend's row, or of its Host's that offers to set it up again. */
 	const nameOf = (profileId: string) =>
-		rows.find(
-			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		rows.find((row) =>
+			row.kind === "backend"
+				? row.backend.profileId === profileId
+				: row.setup.kind === "offer" && row.setup.profileId === profileId,
 		)?.host?.name ?? profileId;
 	return (
 		<>
-			<PageTitle
-				title={t("settings.backends.title")}
-				desc={t("settings.backends.description")}
-			/>
+			<div data-backend-section>
+				<PageTitle title={t("settings.nav.servers")} desc={t("settings.backends.description")} />
+			</div>
 			<SettingsSection first>
 				<ThisComputerRow />
 				{rows.length === 0 ? (
@@ -220,6 +229,17 @@ export function BackendsPage({
 								onKeyCard={onClose}
 								onLeave={(ask) => startLeaving(ask, row.backend, row.host)}
 							>
+								{serverIds.notices
+									.filter(({ profileId }) => profileId === row.backend.profileId)
+									.map((notice) => (
+										<ServerIdLine
+											key={notice.profileId}
+											notice={notice}
+											server={nameOf(notice.profileId)}
+											nameOf={nameOf}
+											onAnswered={serverIds.readAgain}
+										/>
+									))}
 								{/* Its agents can't be reached while its profile must
 								    be pinned again, and one that is gone has none:
 								    nothing to let them message. */}
@@ -242,6 +262,10 @@ export function BackendsPage({
 								<BackendLaunchFeatures
 									backend={row.backend}
 									name={nameOf(row.backend.profileId)}
+								/>
+								<BackendRecoverySummary
+									backend={row.backend}
+									onOpenAccounts={onOpenAccounts}
 								/>
 							</BackendRow>
 						) : (

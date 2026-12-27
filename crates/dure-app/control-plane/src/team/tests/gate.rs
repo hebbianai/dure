@@ -1423,6 +1423,8 @@ impl Harbor {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: name.client_id.clone(),
+            ask: None,
+            answers: None,
             signed: Some(SignedPost {
                 sent_at_ms,
                 log: head,

@@ -9,6 +9,8 @@ use dure_app::{AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1};
 use reqwest::{Client, Method, Response, StatusCode};
 use serde_json::{Value, json};
 
+use crate::managed_provider_connection::RequestPatience;
+
 /// What the client keeps of one answer, unless it is one provider record.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// What the client keeps of one provider record: one message, alone or as a
@@ -77,9 +79,15 @@ pub(crate) struct OpenCodeSessionClient {
     origin: String,
     password: String,
     directory: String,
+    patience: RequestPatience,
 }
 
 impl OpenCodeSessionClient {
+    /// The same client, whose requests wait as `patience` says.
+    pub(crate) fn with_patience(self, patience: RequestPatience) -> Self {
+        Self { patience, ..self }
+    }
+
     pub(crate) async fn connect(endpoint: &Path, directory: &Path) -> Result<Self, Error> {
         use tokio::io::AsyncReadExt;
         let receipt = tokio::time::timeout(Duration::from_secs(5), async {
@@ -122,6 +130,7 @@ impl OpenCodeSessionClient {
             origin: format!("http://127.0.0.1:{port}"),
             password,
             directory,
+            patience: RequestPatience::default(),
         })
     }
 
@@ -144,7 +153,9 @@ impl OpenCodeSessionClient {
         body: Option<Value>,
         bound: usize,
     ) -> Result<Value, Error> {
-        let mut request = self.request(method, path).timeout(Duration::from_secs(30));
+        let mut request = self
+            .request(method, path)
+            .timeout(self.patience.request_timeout());
         if let Some(body) = body {
             request = request.json(&body);
         }
@@ -168,7 +179,9 @@ impl OpenCodeSessionClient {
     }
 
     pub(crate) async fn catalog(&self) -> Result<Value, Error> {
-        let response = self.json(Method::GET, "/config/providers", None).await?;
+        // It only fills the pickers, so nobody waits longer than usual for it.
+        let usual = self.clone().with_patience(RequestPatience::default());
+        let response = usual.json(Method::GET, "/config/providers", None).await?;
         let mut models = Vec::new();
         for provider in response
             .get("providers")
@@ -347,7 +360,7 @@ impl OpenCodeSessionClient {
         let response = self
             .request(Method::GET, &format!("/session/{}/message", id.as_str()))
             .query(&query)
-            .timeout(Duration::from_secs(30))
+            .timeout(self.patience.request_timeout())
             .send()
             .await
             .map_err(|_| Error::Unavailable)?;

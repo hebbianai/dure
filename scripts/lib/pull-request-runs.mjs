@@ -1,8 +1,8 @@
 // The workflow runs of a pull request's head, and starting one again from the
 // beginning: what a maintainer does by hand when a label must reach a run that
-// already started (restart-urgent-checks.mjs, fork-pr.mjs). Runs read labels
-// when they start, and a rerun of the failed jobs keeps the run's plan, so only
-// a rerun of all jobs makes a run read a new label.
+// already started (fork-pr.mjs). Runs read labels when they start, and a rerun
+// of the failed jobs keeps the run's plan, so only a rerun of all jobs makes a
+// run read a new label.
 import { setTimeout as delay } from "node:timers/promises";
 
 const POLL_MS = 5_000;

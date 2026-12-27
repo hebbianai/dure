@@ -4,8 +4,6 @@
 // recomputes the whole unopened list, so rows are compared by what the row
 // draws, not by identity, and an unrelated update leaves this subtree alone.
 import { type ComponentProps, memo } from "react";
-import { cn } from "@/lib/utils";
-import type { SpacesGroupLevel } from "@/components/spaces/SpacesGroupHeader";
 import { SpacesRepositoryFold } from "@/components/spaces/SpacesRepositoryFold";
 import { UnopenedAgentRow } from "@/components/spaces/SpacesRows";
 import type {
@@ -25,6 +23,7 @@ interface UnopenedAgentGroupRow extends RepositorySpaceRow {
 	readonly agent: RowProps["agent"];
 	readonly state: RowProps["displayState"];
 	readonly unread: boolean;
+	readonly computer?: string;
 	readonly detail: string;
 	readonly conversation: RowProps["conversation"];
 }
@@ -36,11 +35,6 @@ type RowHandlers = Pick<
 
 interface SpacesUnopenedRepositoryGroupProps extends RowHandlers {
 	group: SpaceRepositoryGroup<UnopenedAgentGroupRow>;
-	/** The size the open list draws its repository rows at, so the two lists
-	 *  read as one: `group` (13px, 16px column) under the repository-first
-	 *  hierarchy, `sub` (11px, 21px column) under the space-first one. */
-	level: SpacesGroupLevel;
-	isFirst: boolean;
 	/** Id of the section heading — the fold's landmark names both. */
 	sectionHeadingId: string;
 	projects: readonly Project[];
@@ -53,6 +47,7 @@ const sameRow = (a: UnopenedAgentGroupRow, b: UnopenedAgentGroupRow) =>
 	a.unread === b.unread &&
 	a.detail === b.detail &&
 	a.projectName === b.projectName &&
+	a.computer === b.computer &&
 	a.conversation === b.conversation;
 
 function propsEqual(
@@ -66,8 +61,6 @@ function propsEqual(
 		prev.group.spaces.every((row, index) =>
 			sameRow(row, next.group.spaces[index]),
 		) &&
-		prev.level === next.level &&
-		prev.isFirst === next.isFirst &&
 		prev.sectionHeadingId === next.sectionHeadingId &&
 		prev.projects === next.projects &&
 		prev.sshHosts === next.sshHosts &&
@@ -82,8 +75,6 @@ function propsEqual(
 export const SpacesUnopenedRepositoryGroup = memo(
 	function SpacesUnopenedRepositoryGroup({
 		group,
-		level,
-		isFirst,
 		sectionHeadingId,
 		projects,
 		sshHosts,
@@ -100,24 +91,11 @@ export const SpacesUnopenedRepositoryGroup = memo(
 			<SpacesRepositoryFold
 				group={group}
 				foldKey={unopenedFoldKey(group.key)}
-				level={level}
-				heading="h4"
-				isFirst={isFirst}
 				labelledBy={sectionHeadingId}
 				projects={projects}
 				sshHosts={sshHosts}
-				quickAdd={false}
 			>
-				{/* The rows touch, like session rows everywhere, and step one rung
-				    in under the folder that holds them: the card 8 in so the glyph
-				    stands at 24 against the folder's 16, and nothing above — a row
-				    directly under a folder, with no label between, sits the way
-				    the Sessions tab's do, its own 8px of card padding the whole
-				    gap. The 6px a label leaves above its rows is for labels; here
-				    it made this folder's rows sit 6 lower than an empty
-				    repository's "No sessions yet" (owner report 2026-09-14). At
-				    the sub level the fold's own content box brings the step. */}
-				<div className={cn("flex flex-col", level === "group" && "pl-2")}>
+				<div className="flex flex-col pl-2">
 					{group.spaces.map((row) => (
 						<UnopenedAgentRow
 							key={row.agent.id}
@@ -125,6 +103,7 @@ export const SpacesUnopenedRepositoryGroup = memo(
 							displayState={row.state}
 							unread={row.unread}
 							projectName={row.projectName}
+							computer={row.computer}
 							detail={row.detail}
 							conversation={row.conversation}
 							onOpen={onOpen}

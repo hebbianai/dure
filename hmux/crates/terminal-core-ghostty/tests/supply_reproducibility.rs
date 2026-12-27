@@ -54,6 +54,32 @@ fn distinct_output_roots_produce_identical_linux_artifacts() {
 
 #[test]
 #[ignore = "requires the reviewed Ghostty source and Zig provenance closure"]
+fn builds_that_start_together_in_one_output_root_share_the_artifact() {
+    let input = PathBuf::from(
+        std::env::var_os("HMUX_GHOSTTY_SUPPLY_INPUT_ROOT")
+            .expect("HMUX_GHOSTTY_SUPPLY_INPUT_ROOT must name the reviewed artifact root"),
+    );
+    let root = tempfile::tempdir().expect("create shared supply root");
+    let output = root.path().join("artifacts");
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| stage(&input, TARGETS[0], &output));
+        let second = scope.spawn(|| stage(&input, TARGETS[0], &output));
+        (
+            first.join().expect("first supply caller panicked"),
+            second.join().expect("second supply caller panicked"),
+        )
+    });
+
+    assert_eq!(first, second);
+    assert_eq!(
+        fs::read_dir(&output).expect("read shared output").count(),
+        1,
+        "a build left its staging folder behind"
+    );
+}
+
+#[test]
+#[ignore = "requires the reviewed Ghostty source and Zig provenance closure"]
 fn distinct_output_roots_produce_identical_windows_artifacts() {
     let input = PathBuf::from(
         std::env::var_os("HMUX_GHOSTTY_SUPPLY_INPUT_ROOT")

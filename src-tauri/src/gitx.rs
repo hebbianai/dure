@@ -3,7 +3,58 @@ use std::process::Command;
 
 use crate::shell_words;
 use dure_app::worktree_directory_name;
+use hebbian_bounded_process::without_console_window;
 use serde::{Deserialize, Serialize};
+
+/// The file name of the stand-in for an askpass program. The app installs no
+/// file of this name.
+#[cfg(any(windows, test))]
+const NO_ASKPASS_PROGRAM: &str = "no-askpass-program";
+
+/// The stand-in for an askpass program: a file that isn't there, beside the
+/// app's own program (`own_program`), so ssh refuses a question instead of
+/// asking it. It is a full path, so nothing is looked up. Where the app's own
+/// program is not known by its full path, there is no stand-in.
+#[cfg(any(windows, test))]
+fn no_askpass_program(own_program: &Path) -> Option<PathBuf> {
+    let beside = own_program.parent()?.join(NO_ASKPASS_PROGRAM);
+    beside.is_absolute().then_some(beside)
+}
+
+/// The askpass program a git on a console nobody sees is given: the person's
+/// own (`own_askpass`) when they gave its full path, otherwise the stand-in.
+/// One is named because the ssh that comes with Windows goes to its console
+/// unless a program is, and a question asked there would wait for good.
+#[cfg(any(windows, test))]
+fn askpass_for_unseen_git(
+    own_askpass: Option<std::ffi::OsString>,
+    own_program: Option<&Path>,
+) -> Option<std::ffi::OsString> {
+    own_askpass
+        .filter(|named| Path::new(named).has_root())
+        .or_else(|| no_askpass_program(own_program?).map(Into::into))
+}
+
+/// How the app starts git on Windows; elsewhere this changes nothing. Git
+/// gets no console window: one would come to the front and take the keys at
+/// every command (#3742). Nobody sees the console it has instead, so git is
+/// told not to ask on a terminal, and ssh to ask through an askpass program
+/// only. A question then fails at once with git's or ssh's own words, as it
+/// does where the app has no terminal.
+pub(crate) fn unseen(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("SSH_ASKPASS_REQUIRE", "force");
+        let own_program = std::env::current_exe().ok();
+        match askpass_for_unseen_git(std::env::var_os("SSH_ASKPASS"), own_program.as_deref()) {
+            Some(program) => command.env("SSH_ASKPASS", program),
+            None => command.env_remove("SSH_ASKPASS"),
+        };
+    }
+    without_console_window(command)
+}
 
 /// Child Git commands must not inherit repository-routing variables from the
 /// process that launched Dure. In particular, linked-worktree test runners can
@@ -68,7 +119,7 @@ pub(crate) fn run_git(repo: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     scrub_git_environment(&mut command);
-    let out = command
+    let out = unseen(&mut command)
         .output()
         .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
@@ -95,7 +146,9 @@ pub struct ExecOut {
 /// Run an arbitrary git subcommand in `repo`, returning combined output +
 /// exit code (never errors on non-zero — the caller shows stderr to the user).
 pub fn exec(repo: &str, args: &[String]) -> ExecOut {
-    match Command::new("git").arg("-C").arg(repo).args(args).output() {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).args(args);
+    match unseen(&mut command).output() {
         Ok(out) => ExecOut {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -510,7 +563,8 @@ fn ignored_names(dir: &str, names: &[String]) -> std::collections::HashSet<Strin
     if names.is_empty() {
         return std::collections::HashSet::new();
     }
-    let mut child = match Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(["check-ignore", "--stdin", "-z"])
@@ -519,9 +573,8 @@ fn ignored_names(dir: &str, names: &[String]) -> std::collections::HashSet<Strin
         .env_remove("GIT_INDEX_FILE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
+        .stderr(std::process::Stdio::null());
+    let mut child = match unseen(&mut command).spawn() {
         Ok(child) => child,
         Err(_) => return std::collections::HashSet::new(),
     };
@@ -594,6 +647,52 @@ mod status_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the app's own program is in these tests: a folder of its own.
+    fn the_apps_program() -> PathBuf {
+        std::env::temp_dir().join("the-apps-folder").join("dure")
+    }
+
+    #[test]
+    fn the_stand_in_askpass_is_a_full_path_beside_the_apps_own_program() {
+        let own_program = the_apps_program();
+        let stand_in = no_askpass_program(&own_program).expect("a stand-in");
+
+        assert!(stand_in.is_absolute());
+        assert_eq!(stand_in.parent(), own_program.parent());
+        assert!(!stand_in.exists());
+        // Not in the folder a command runs in, and not in this repository.
+        let working = std::env::current_dir().expect("the working folder");
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the repository");
+        assert!(!stand_in.starts_with(working));
+        assert!(!stand_in.starts_with(repository));
+    }
+
+    #[test]
+    fn there_is_no_stand_in_askpass_where_the_apps_program_has_no_full_path() {
+        assert_eq!(no_askpass_program(Path::new("dure")), None);
+        assert_eq!(no_askpass_program(Path::new("target/debug/dure")), None);
+    }
+
+    #[test]
+    fn a_git_nobody_can_answer_gets_the_persons_askpass_program_only_by_its_full_path() {
+        let own_program = the_apps_program();
+        let stand_in = no_askpass_program(&own_program).map(PathBuf::into_os_string);
+        let given = |own: &Path| {
+            askpass_for_unseen_git(Some(own.as_os_str().to_owned()), Some(&own_program))
+        };
+        let full = std::env::temp_dir().join("tools").join("ask");
+
+        assert!(stand_in.is_some());
+        assert_eq!(given(&full), Some(full.clone().into_os_string()));
+        assert_eq!(given(Path::new("ask")), stand_in);
+        assert_eq!(given(Path::new("tools/ask")), stand_in);
+        assert_eq!(given(Path::new("")), stand_in);
+        assert_eq!(askpass_for_unseen_git(None, Some(&own_program)), stand_in);
+        assert_eq!(askpass_for_unseen_git(Some("ask".into()), None), None);
+    }
 
     #[test]
     fn parse_check_ignore_reads_nul_separated_names() {

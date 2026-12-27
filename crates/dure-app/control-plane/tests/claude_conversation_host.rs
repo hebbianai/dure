@@ -202,6 +202,7 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(2),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::new(),
             permission_mode: dure_app::ProviderPermissionModeV1::Default,
             model: None,
@@ -214,24 +215,37 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
         .await
         .unwrap();
     // A chat the host can't start says why in the host's own words.
-    let refused = host
-        .attach(ClaudeConversationAttachmentV1 {
-            binding: binding(1),
-            cwd: temporary.path().to_path_buf(),
-            environment: BTreeMap::from([("DURE_FIXTURE_REFUSES".into(), "No room here.".into())]),
-            permission_mode: dure_app::ProviderPermissionModeV1::Default,
-            model: None,
-            effort: None,
-            process: None,
-            relay_id: "relay-claude-shared-1".into(),
-            replacement_authority: None,
-            conversation_observer: None,
-        })
-        .await
-        .expect_err("the fixture refuses this chat");
-    assert_eq!(refused.reason(), "bind_remote_runtime_provision_no_room");
-    assert_eq!(refused.detail(), Some("No room here."));
-    assert!(refused.is_without_room());
+    for (reason, without_room, program_changed) in [
+        ("provision_no_room", true, false),
+        ("executable_digest_mismatch", false, true),
+        // These can pass by themselves, as while a hard link to the program exists.
+        ("executable_unsafe", false, false),
+        ("executable_replaced", false, false),
+    ] {
+        let refused = host
+            .attach(ClaudeConversationAttachmentV1 {
+                binding: binding(1),
+                cwd: temporary.path().to_path_buf(),
+                launch_settings: Default::default(),
+                environment: BTreeMap::from([
+                    ("DURE_FIXTURE_REFUSES".into(), "In its own words.".into()),
+                    ("DURE_FIXTURE_REFUSAL".into(), reason.into()),
+                ]),
+                permission_mode: dure_app::ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                process: None,
+                relay_id: "relay-claude-shared-1".into(),
+                replacement_authority: None,
+                conversation_observer: None,
+            })
+            .await
+            .expect_err("the fixture refuses this chat");
+        assert_eq!(refused.reason(), format!("bind_remote_runtime_{reason}"));
+        assert_eq!(refused.detail(), Some("In its own words."));
+        assert_eq!(refused.is_without_room(), without_room, "{reason}");
+        assert_eq!(refused.is_program_changed(), program_changed, "{reason}");
+    }
     let mut notifications = service.subscribe();
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
     let response = api
@@ -376,6 +390,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
             host.attach(ClaudeConversationAttachmentV1 {
                 binding: binding(index),
                 cwd: temporary.path().to_path_buf(),
+                launch_settings: Default::default(),
                 environment: BTreeMap::from([(
                     "CLAUDE_CONFIG_DIR".into(),
                     config.to_string_lossy().into_owned(),
@@ -409,6 +424,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(3),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([("DURE_TEST_HISTORY_INCOMPLETE".into(), "1".into())]),
             permission_mode: dure_app::ProviderPermissionModeV1::Default,
             model: None,
@@ -515,6 +531,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(1),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
                 temporary
@@ -539,6 +556,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: binding(1),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
                 temporary
@@ -590,6 +608,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
     host.attach(ClaudeConversationAttachmentV1 {
         binding: ghost_binding.clone(),
         cwd: temporary.path().to_path_buf(),
+        launch_settings: Default::default(),
         environment: BTreeMap::from([(
             "CLAUDE_CONFIG_DIR".into(),
             ghost_config.to_string_lossy().into_owned(),
@@ -623,6 +642,7 @@ async fn two_conversations_share_one_node_host_and_one_dch1_connection() {
         .attach(ClaudeConversationAttachmentV1 {
             binding: ghost_binding.clone(),
             cwd: temporary.path().to_path_buf(),
+            launch_settings: Default::default(),
             environment: BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
                 ghost_config.to_string_lossy().into_owned(),

@@ -37,6 +37,22 @@ describe("hostTurnMoved", () => {
 		);
 	});
 
+	// The Host keeps a turn that ended with background work left working and
+	// raises no count: its end is the background work being granted.
+	it("dates a turn that ends with background work left, and one that starts from it", () => {
+		const background = {
+			...state("working", "1"),
+			backgroundWork: true as const,
+		};
+		expect(hostTurnMoved(state("working", "1"), background)).toBe(true);
+		// A reader that missed the turn running still sees it end.
+		expect(hostTurnMoved(state("waiting", "1"), background)).toBe(true);
+		expect(hostTurnMoved(background, { ...background, revision: "2" })).toBe(
+			false,
+		);
+		expect(hostTurnMoved(background, state("working", "1"))).toBe(true);
+	});
+
 	it("does not date what the UI first sees, or a new Host generation's count", () => {
 		expect(hostTurnMoved(undefined, state("working", "3"))).toBe(false);
 		expect(

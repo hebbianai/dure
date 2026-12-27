@@ -90,7 +90,7 @@ pub(crate) fn main_opened<R: Runtime>(app: &AppHandle<R>) {
 /// from the configuration when it has none. A `main` there after it and not
 /// before is the one it built: no other window is created while the main
 /// thread runs it. One a page made while main was closed is only revealed.
-#[cfg(any(target_os = "macos", test))]
+/// The quick message shortcut brings main back the same way on every desktop.
 pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnce()) {
     let absent = app.get_webview_window(MAIN_WINDOW_LABEL).is_none();
     reopen();
@@ -120,7 +120,7 @@ fn holds_panes<R: Runtime>(webview: &Webview<R>) -> bool {
     caller(webview).is_some() || (labelled && shows_own_page(webview))
 }
 
-fn shows_own_page<R: Runtime>(webview: &Webview<R>) -> bool {
+pub(crate) fn shows_own_page<R: Runtime>(webview: &Webview<R>) -> bool {
     // Where this build's development server is (`pnpm app:dev` gives each
     // checkout its own port). A release build has no pages there.
     let config = webview.app_handle().config();
@@ -161,6 +161,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_start_agent_result",
     "hub_session_account_result",
     "hub_agent_setting_result",
+    "hub_agent_remove_result",
     "hub_git_status_result",
     "hub_file_diff_result",
     "hub_push_agent_notification",
@@ -193,6 +194,10 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "notification_open_settings",
     "open_privacy_pane",
     "request_privacy_prompt",
+    // The quick message box's shortcut, and showing the box from the menu bar.
+    "quick_message_shortcut_set",
+    "quick_message_shortcut_state",
+    "quick_message_show",
 ];
 
 /// The app's commands that answer every window that holds panes, and no other:
@@ -213,7 +218,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     "ssh_copy_account",
     "ssh_prepare_account_overlay",
     // A folder that becomes a project is trusted in Codex.
-    "codex_trust_workspace",
+    "trust_project_folder",
 ];
 
 /// `handler`, with the listed commands answered only to the windows their list

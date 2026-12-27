@@ -70,6 +70,21 @@ describe("project move transport", () => {
 			body: { schemaVersion: 1, plan, confirmRestart: true },
 		});
 	});
+	it("reads why no move of the agent can work, and null when one may (#3893)", async () => {
+		const f = fixture();
+		const code = "agent_project_move_provider_version_unsupported";
+		for (const refusal of [code, null]) {
+			f.invokeCommand.mockResolvedValue({
+				...f.envelope,
+				result: { schemaVersion: 1, refusal },
+			});
+			expect(await f.client.refusal("agent-1")).toBe(refusal);
+		}
+		expect(f.invokeCommand.mock.calls[0][1]).toMatchObject({
+			operation: "agent_runtime.project_move.availability.v1",
+			body: { schemaVersion: 1, agentId: "agent-1" },
+		});
+	});
 	it("refuses a destructive preview before apply", async () => {
 		const f = fixture();
 		f.invokeCommand.mockResolvedValue({

@@ -5,6 +5,7 @@ import {
 	nativeAgentInputFailure,
 	nativeAgentInputFailureOver,
 	nativeAgentInputMayHaveBeenWritten,
+	nativeAgentUnreportedSinceStart,
 	presentNativeAgentInputFailure,
 } from "@/lib/agents/chat/nativeAgentInputFailure";
 import { t } from "@/lib/i18n";
@@ -49,6 +50,40 @@ describe("an unconfirmed send", () => {
 		expect(
 			nativeAgentInputMayHaveBeenWritten(failed("hmux_agent_prompt_refused")),
 		).toBe(false);
+	});
+});
+
+describe("a send to an agent that has reported nothing since it started (#4104)", () => {
+	const RESTS = {
+		lifecycle: "running",
+		activity: "waiting",
+		source: "process_lifecycle",
+	} as const;
+
+	it("is told from one that reported, works or doesn't run", () => {
+		expect(nativeAgentUnreportedSinceStart(RESTS)).toBe(true);
+		// The person answered a startup question.
+		expect(nativeAgentUnreportedSinceStart({ ...RESTS, source: "controller_input" })).toBe(true);
+		for (const other of [
+			{ source: "provider_event" },
+			{ activity: "working", source: "controller_input" },
+			{ lifecycle: "starting" },
+			{ lifecycle: "exited" },
+		] as const) {
+			expect(nativeAgentUnreportedSinceStart({ ...RESTS, ...other })).toBe(false);
+		}
+	});
+
+	it("changes the words of that refusal and of no other", () => {
+		const notice = (code: string) =>
+			presentNativeAgentInputFailure(failed(code), {}, false, true);
+		expect(notice("agent_runtime_native_not_idle")).toMatchObject({
+			message: t("agents.nativeChat.error.notReported"),
+			inTerminal: true,
+		});
+		expect(notice("hmux_input_draft_pending")).toEqual(
+			presentNativeAgentInputFailure(failed("hmux_input_draft_pending")),
+		);
 	});
 });
 
@@ -101,6 +136,30 @@ describe("a refused send", () => {
 		).toEqual({ message: "hmux_capability_missing", atMs: AT, retry: false });
 	});
 
+	it("names what the backend's second look after a Host refusal found", () => {
+		// The backend's English sentence goes along for older windows; this
+		// one says it in the person's language, and nothing was written.
+		for (const [code, key] of [
+			[
+				"agent_runtime_native_attention_pending",
+				"agents.nativeChat.error.attentionPending",
+			],
+			["agent_runtime_native_not_idle", "agents.nativeChat.error.notIdle"],
+			["agent_runtime_native_changed", "agents.nativeChat.error.changed"],
+			["hmux_agent_prompt_runtime_changed", "agents.nativeChat.error.changed"],
+		] as const) {
+			const refusal = failed(code, "Backend sentence.");
+			expect(presentNativeAgentInputFailure(refusal)).toEqual({
+				message: t(key),
+				detail: code,
+				atMs: AT,
+				retry: false,
+			});
+			expect(nativeAgentInputMayHaveBeenWritten(refusal)).toBe(false);
+			expect(backendFailureCause(code)).toBeUndefined();
+		}
+	});
+
 	it("stands until the next send, whatever the backend answers since", () => {
 		expect(
 			nativeAgentInputFailureOver(failed("hmux_agent_prompt_refused"), {
@@ -116,6 +175,14 @@ describe("a refused send", () => {
 });
 
 describe("a send the backend failed", () => {
+	it("keeps a queued send retryable without declaring the backend unreachable", () => {
+		const code = "backend_transport_queue_timeout";
+		expect(presentNativeAgentInputFailure(failed(code))).toMatchObject({
+			message: t("agents.chat.error.deadline"), detail: code, retry: true,
+		});
+		expect(nativeAgentInputFailureOver(failed(code), { answeredSince: true })).toBe(true);
+	});
+
 	it("says the backend did not answer, not that the CLI installation is at fault", () => {
 		const notice = presentNativeAgentInputFailure(STARTUP_FAILED);
 		expect(notice).toEqual({
@@ -128,7 +195,6 @@ describe("a send the backend failed", () => {
 		for (const code of [
 			"backend_reconcile_failed",
 			"backend_transport_startup_unavailable",
-			"backend_transport_queue_timeout",
 		]) {
 			expect(
 				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),

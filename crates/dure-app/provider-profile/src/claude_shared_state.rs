@@ -5,13 +5,13 @@
 //! one key/value authority; every unreviewed field stays in its source file.
 
 use super::{
-    FaultInjection, FileGeneration, OverlayTransaction, atomic_replace_regular_file, lock_profile,
-    require_owned_real_directory, typed_error,
+    FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
+    lock_profile, require_owned_real_directory, typed_error,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -25,8 +25,15 @@ const MAX_ATTEMPTS: usize = 3;
 /// same flock around its read-modify-write of the default `.claude.json`.
 const LOCK_NAME: &str = "claude-shared-state-v1";
 
-/// Observe a prior user decision without granting trust or rewriting provider state.
-/// Claude accepts trusted ancestors; a nearer explicit refusal remains a refusal.
+/// Whether Claude starts in `workspace` without its folder question, read from
+/// the person's prior answers without granting trust or rewriting its state.
+///
+/// Claude Code 2.1.354 accepts an answer for the folder or one above it, up to
+/// the top of its checkout, and one for the repository's main folder, which
+/// also covers every linked worktree. A folder above a repository covers only
+/// folders outside any repository. An entry of `false` never made it ask. A
+/// folder whose `.git` names a repository that does not name it back gets none
+/// of that repository's trust.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let source = read_source("unattended-launch".into(), config.to_path_buf())?;
     let workspace = workspace.canonicalize().map_err(|_| {
@@ -35,19 +42,75 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
             "workspace is unavailable",
         )
     })?;
-    for path in workspace.ancestors() {
-        let Some(path) = path.to_str() else {
-            return Ok(false);
-        };
-        if let Some(value) = source.state.get(&SharedKey::ProjectField(
-            path.into(),
-            "hasTrustDialogAccepted".into(),
-        )) {
-            return Ok(value == &Value::Bool(true));
-        }
-    }
-    Ok(false)
+    // Whatever `.git` is there, the folders above it are not its checkout's.
+    let checkout = workspace.ancestors().find(|folder| {
+        std::fs::symlink_metadata(folder.join(".git"))
+            .map_or_else(|error| error.kind() != ErrorKind::NotFound, |_| true)
+    });
+    let accepted = |folder: &Path| {
+        folder.to_str().is_some_and(|folder| {
+            source.state.get(&SharedKey::ProjectField(
+                folder.into(),
+                "hasTrustDialogAccepted".into(),
+            )) == Some(&Value::Bool(true))
+        })
+    };
+    Ok(workspace
+        .ancestors()
+        .take_while(|folder| checkout.is_none_or(|checkout| folder.starts_with(checkout)))
+        .any(accepted)
+        || checkout
+            .and_then(dure_git_checkout::linked_worktree_repository)
+            .is_some_and(|repository| accepted(&repository)))
 }
+
+/// Records `folder`, which the person chose as a project, as trusted, and says
+/// whether it wrote. Nothing is written where Claude would not ask.
+pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    if workspace_trusted(state, Path::new(folder))? {
+        return Ok(false);
+    }
+    settings_file(state).edit(|document| {
+        let document = document
+            .as_object_mut()
+            .ok_or("Claude settings are not an object")?;
+        // Refuses a document whose projects are of another shape.
+        extract(document)?;
+        object_at(object_at(document, "projects"), folder)
+            .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+        Ok(true)
+    })
+}
+
+pub(crate) fn settings_file(path: &Path) -> crate::trust_file::TrustFile<'_> {
+    crate::trust_file::TrustFile {
+        path,
+        name: "Claude settings",
+        max_bytes: MAX_BYTES,
+        takes_entries: crate::trust_file::is_json,
+    }
+}
+
+/// Whether `state` holds an answer that trusts exactly `folder`.
+pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    let source = read_source("folder-answer".into(), state.to_path_buf())?;
+    let answer = SharedKey::ProjectField(folder.into(), "hasTrustDialogAccepted".into());
+    Ok(source.state.get(&answer) == Some(&Value::Bool(true)))
+}
+
+/// Takes out the answer for exactly `folder` and leaves everything else Claude
+/// keeps about it. The other accounts drop it when their state next converges.
+pub(crate) fn untrust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    settings_file(state).edit(|document| {
+        Ok(document
+            .get_mut("projects")
+            .and_then(|projects| projects.get_mut(folder))
+            .and_then(Value::as_object_mut)
+            .and_then(|project| project.remove("hasTrustDialogAccepted"))
+            .is_some())
+    })
+}
+
 const PROJECT_FIELDS: &[&str] = &[
     "disabledMcpjsonServers",
     "enabledMcpjsonServers",
@@ -627,6 +690,14 @@ fn converge_once(
     transaction.commit()
 }
 
+/// Held by whoever writes the Claude state of the home or of an account.
+pub(super) fn lock(account_root: &Path) -> Result<ProfileLock, String> {
+    lock_profile(
+        &require_owned_real_directory(account_root, "account root")?,
+        LOCK_NAME,
+    )
+}
+
 pub(super) fn converge(
     home: &Path,
     account_root: &Path,
@@ -651,7 +722,7 @@ pub(super) fn converge(
             Ok(profile)
         })
         .transpose()?;
-    let _lock = lock_profile(&account_root, LOCK_NAME)?;
+    let _lock = lock(&account_root)?;
     let mut retry = None;
     for _ in 0..MAX_ATTEMPTS {
         match converge_once(home, &account_root, current_profile.as_deref(), fail_after) {

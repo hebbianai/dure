@@ -192,7 +192,7 @@ fn owner_only_directory(metadata: &std::fs::Metadata) -> bool {
     metadata.is_dir() && current_user_owns(metadata.uid()) && metadata.mode() & 0o777 == 0o700
 }
 
-fn valid_path(path: &Path) -> bool {
+pub(crate) fn valid_path(path: &Path) -> bool {
     path.is_absolute()
         && path
             .to_str()
@@ -592,18 +592,31 @@ pub fn resolve(
     if compatibility.profile_id.as_deref() != Some(selected_profile_id) {
         return Err(unavailable());
     }
-    let known_hosts_file =
-        pinned_known_hosts(compatibility.known_hosts_file.ok_or_else(unavailable)?)?;
+    from_paths(
+        auth,
+        compatibility.known_hosts_file.ok_or_else(unavailable)?,
+        compatibility.identity_file,
+        None,
+    )
+}
+
+pub(crate) fn from_paths(
+    auth: &ProfileAuth,
+    known_hosts: PathBuf,
+    identity: Option<PathBuf>,
+    ssh_config_alias: Option<String>,
+) -> Result<SshReferences, DureBackendTransportError> {
+    let known_hosts_file = pinned_known_hosts(known_hosts)?;
     let identity_file = match auth {
-        ProfileAuth::IdentityFile { .. } => Some(material_identity(
-            compatibility.identity_file.ok_or_else(unavailable)?,
-        )?),
+        ProfileAuth::IdentityFile { .. } => {
+            Some(material_identity(identity.ok_or_else(unavailable)?)?)
+        }
         ProfileAuth::SshAgent => None,
         ProfileAuth::Peer => return Err(unavailable()),
     };
     Ok(SshReferences {
         known_hosts_file,
         identity_file,
-        ssh_config_alias: None,
+        ssh_config_alias,
     })
 }

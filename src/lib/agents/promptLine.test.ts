@@ -3,6 +3,8 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { lastPrompt, promptLine } from "@/lib/agents/promptLine";
 import { t } from "@/lib/i18n";
+import { cutNoticeWith } from "@/test/cutNoticeFixture";
+import workMessages from "../../../crates/dure-app/testdata/work-message-v1.json";
 
 describe("promptLine", () => {
 	it("shows a dure send message's own words, whoever sent it", () => {
@@ -21,6 +23,29 @@ describe("promptLine", () => {
 			);
 		}
 	});
+
+	it("shows a message Dure gave its agent again by the message's own words", () => {
+		const header = formatDureSendHeader({ agentName: "lead" });
+		expect(promptLine(cutNoticeWith("Check the changelog links."))).toBe(
+			"Check the changelog links.",
+		);
+		expect(promptLine(cutNoticeWith(`${header} Check the changelog links.`))).toBe(
+			"Check the changelog links.",
+		);
+	});
+
+	it("shows a message sent in Work by the person's words", () => {
+		const [direct] = workMessages.messages;
+		expect(promptLine(direct.prompt)).toBe("Which one?");
+	});
+
+	it.each(workMessages.messages.filter((message) => message.case.startsWith("a reply")))(
+		"previews only the new words of $case",
+		({ prompt, preview }) => {
+			expect(promptLine(prompt)).toBe(preview);
+			expect(lastPrompt([{ role: "user", text: prompt }])).toEqual({ kind: "line", line: preview });
+		},
+	);
 
 	it("keeps a header the person wrote about", () => {
 		const text = "why does it say [dure send · unregistered] here?";

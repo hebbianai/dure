@@ -260,7 +260,7 @@ describe("Tooltip", () => {
     // Dockview pane chrome reaches z-index 99. The shared tooltip must clear
     // that ceiling. A fully opaque semantic inverse surface and matching
     // Radix arrow form one crisp speech-bubble silhouette in every theme.
-    expect(classes).toContain("z-[100]");
+    expect(classes).toContain("z-[110]");
     expect(classes).toContain("rounded-md");
     // Frosted glass in the inverse tone — light on dark, like the system
     // tooltip — with the menus' blur and a hairline instead of a shadow.

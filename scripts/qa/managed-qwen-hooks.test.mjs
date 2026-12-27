@@ -58,11 +58,28 @@ test("provider events distinguish work, permission, tool errors and turn complet
     assert.equal(report.turn_completed, false);
   }
   assert.equal(normalizeQwenReport(event("Notification", { notification_type: "permission_prompt" }), fence).report.attention, "approval_required");
-  for (const name of ["PermissionDenied", "StopFailure", "SessionStart", "SessionEnd"]) {
+  for (const name of ["PermissionDenied", "SessionStart", "SessionEnd"]) {
     const { report } = normalizeQwenReport(event(name), fence);
     assert.equal(report.activity, "waiting");
+    assert.equal(report.attention, "none");
     assert.equal(report.turn_completed, false);
+    assert.equal(report.turn_failure, undefined);
     assert.equal(report.conversation_identity.provider_id, "qwen-code");
+  }
+  // Qwen's StopFailure ends a turn an API error or its loop detection
+  // stopped. One that names the account's limit ends it as that limit, so a
+  // move to another account goes at once (#3246). A failed sign-in names
+  // nothing, and any other is a provider error, which replaces an earlier
+  // limit at the Host.
+  for (const [error, turnFailure] of [
+    ["rate_limit", "rate_limit"], ["billing_error", "usage_limit"], ["server_error", "provider_error"],
+    ["loop_detected", "provider_error"], ["authentication_failed", undefined], [undefined, "provider_error"],
+  ]) {
+    const { report } = normalizeQwenReport(event("StopFailure", { error }), fence);
+    assert.equal(report.activity, "waiting", error);
+    assert.equal(report.attention, "error", error);
+    assert.equal(report.turn_completed, false, error);
+    assert.equal(report.turn_failure, turnFailure, error);
   }
   const first = normalizeQwenReport(event("Stop", { last_assistant_message: "Done" }), fence).report;
   const replay = normalizeQwenReport(event("Stop", { last_assistant_message: "Done", timestamp: "2026-09-17T10:00:01Z" }), fence).report;

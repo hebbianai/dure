@@ -1,21 +1,18 @@
 // @vitest-environment jsdom
 
-import {
-	act,
-	cleanup,
-	fireEvent,
-	render,
-	screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
@@ -132,7 +129,7 @@ function recoveryHandlers(withTarget = true): ChatTurnFailureRecovery {
 			? { switchAccount: { targetName: "work", run: vi.fn() } }
 			: {}),
 		manageAccounts: vi.fn(),
-		signIn: vi.fn(),
+		signIn: { label: "Sign in to work on build-box again…", run: vi.fn() },
 	};
 }
 
@@ -182,7 +179,7 @@ describe("a failed turn's actions", () => {
 		fireEvent.click(switchTo!);
 		expect(recovery.switchAccount?.run).toHaveBeenCalledOnce();
 		// A usage limit is not a sign-in problem.
-		expect(button(t("agents.chat.recovery.signIn"))).toBeNull();
+		expect(button(recovery.signIn!.label)).toBeNull();
 	});
 
 	it("are offered by the latest failure only, and not while a turn runs", () => {
@@ -286,7 +283,6 @@ describe("a failed turn's actions", () => {
 				session={failedSession(rows)}
 				recovery={{
 					manageAccounts: vi.fn(),
-					handedOff: { fromName: "work", toName: "spare", resend: vi.fn() },
 					moves,
 				}}
 			/>,
@@ -308,13 +304,6 @@ describe("a failed turn's actions", () => {
 				to: t("agents.chat.recovery.moveSideUnknown", { account: "spare" }),
 			}),
 		]);
-		// The named move says where it went; the handoff adds no second line.
-		expect(
-			screen.queryByText(
-				t("agents.chat.recovery.handedOff", { from: "work", to: "spare" }),
-			),
-		).toBeNull();
-		expect(button(t("agents.chat.recovery.resend"))).toBeTruthy();
 	});
 
 	it("offer sign-in and switch for an expired sign-in, and nothing for a generic failure", () => {
@@ -327,8 +316,8 @@ describe("a failed turn's actions", () => {
 				recovery={recovery}
 			/>,
 		);
-		fireEvent.click(button(t("agents.chat.recovery.signIn"))!);
-		expect(recovery.signIn).toHaveBeenCalledOnce();
+		fireEvent.click(button(recovery.signIn!.label)!);
+		expect(recovery.signIn!.run).toHaveBeenCalledOnce();
 		cleanup();
 
 		render(
@@ -340,54 +329,250 @@ describe("a failed turn's actions", () => {
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
-	// The shared table offers to send a transient failure's message again; a
-	// surface offers only what it performs, and this one has no retry yet.
-	it("offer nothing of their own for a transient failure the desktop cannot retry", () => {
+	it("keep managing accounts as the way on where the pane can't sign the login in", () => {
+		const recovery: ChatTurnFailureRecovery = { manageAccounts: vi.fn() };
 		render(
 			<AgentChatSurface
 				session={failedSession(
-					failedTurns({
-						reason: "provider_error",
-						cause: { error: "server_error", status: 529 },
-						words: "API Error: 529 Overloaded.",
-					}),
+					failedTurns({ reason: "authentication_failed" }),
 				)}
-				recovery={recoveryHandlers()}
+				recovery={recovery}
 			/>,
 		);
-		expect(
-			screen.getByText(t("agents.chat.turnFailure.providerUnavailable")),
-		).toBeTruthy();
-		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+		const offered = document.querySelectorAll(
+			"[data-turn-failure-actions] button",
+		);
+		expect([...offered].map((action) => action.textContent)).toEqual([
+			t("agents.chat.recovery.manageAccounts"),
+		]);
+		fireEvent.click(offered[0]!);
+		expect(recovery.manageAccounts).toHaveBeenCalledOnce();
 	});
 
-	it("say where a handoff moved the conversation and resend the failed message on request", async () => {
-		const resend = vi
-			.fn()
-			.mockRejectedValueOnce(new Error("agent_chat_turn_already_pending"));
-		const value = failedSession(failedTurns({ reason: "usage_limit" }));
-		render(
+	const overloaded = { error: "server_error", status: 529 };
+
+	it.each([
+		["the provider is unavailable", overloaded, "providerUnavailable"],
+		[
+			"the connection was lost",
+			{ error: "server_error", status: null },
+			"connectionLost",
+		],
+	])("offer to send the message again when %s", (_name, cause, copy) => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause }),
+		);
+		const view = render(<AgentChatSurface session={value} />);
+		expect(
+			screen.getByText(t(`agents.chat.turnFailure.${copy}`)),
+		).toBeTruthy();
+		const again = button(t("common.retry"));
+		expect(again?.closest("[data-turn-failure-actions]")).toBeTruthy();
+		// Only the person's press sends it.
+		expect(value.resendFailedTurn).not.toHaveBeenCalled();
+		fireEvent.click(again!);
+		expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+		// The session says it was sent, for every surface that shows it.
+		view.rerender(
 			<AgentChatSurface
-				session={value}
-				recovery={{
-					manageAccounts: vi.fn(),
-					handedOff: { fromName: "personal", toName: "work", resend },
+				session={{
+					...value,
+					resentFailureItemId: value.page!.latestFailure!.itemId,
 				}}
 			/>,
 		);
+		expect(button(t("common.retry"))).toBeNull();
+	});
+
+	it.each([
+		["was answered", { reason: null, answered: true }],
+		[
+			"failed on something nobody can send again",
+			{ reason: "context_window_exceeded" as const, answered: false },
+		],
+	])("never offer to send an older message again once a newer turn %s", (_name, newer) => {
+		const rows = failedTurns(
+			{ reason: "provider_error", cause: overloaded },
+			{ reason: newer.reason },
+		);
+		if (newer.answered)
+			rows[rows.length - 1]!.item.body = {
+				type: "lifecycle",
+				state: "turn_completed",
+				detail: null,
+			};
+		const older = t("agents.chat.turnFailure.providerUnavailable");
+		// Opened, then opened again as after a reload: a new view and a session
+		// that remembers no press.
+		for (let opened = 0; opened < 2; opened++) {
+			render(<AgentChatSurface session={failedSession(rows)} />);
+			expect(screen.getByText(older)).toBeTruthy();
+			expect(button(t("common.retry"))).toBeNull();
+			cleanup();
+		}
+	});
+
+	it("do not offer to send it again beside an answer the failure cut off", () => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause: overloaded }),
+		);
+		const liveText = heldLiveText([
+			{
+				streamId: "stream-1",
+				itemId: "stream-1",
+				kind: "assistant",
+				text: "Reading",
+				turnId: null,
+				clientMessageId: "message-1",
+				providerMessageId: "answer-1",
+				updatedAtMs: 3,
+			},
+		]);
+		render(<AgentChatSurface session={{ ...value, liveText }} />);
+		expect(screen.getByText("Reading")).toBeTruthy();
+		expect(button(t("common.retry"))).toBeNull();
+	});
+
+	it("do not offer to send it again while the surface closes its composer", () => {
+		const value = failedSession(
+			failedTurns({ reason: "provider_error", cause: overloaded }),
+		);
+		const view = render(<AgentChatSurface session={value} disabled />);
+		expect(button(t("common.retry"))).toBeNull();
+		view.rerender(<AgentChatSurface session={value} replacing />);
+		expect(button(t("common.retry"))).toBeNull();
+		view.rerender(<AgentChatSurface session={value} />);
+		expect(button(t("common.retry"))).toBeTruthy();
+	});
+
+	it("offer another provider first, saying who picks up the conversation, once no account has room", () => {
+		const run = vi.fn();
+		const manageAccounts = vi.fn();
+		const surface = (recovery: ChatTurnFailureRecovery) => (
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={recovery}
+			/>
+		);
+		const view = render(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: false, run },
+			}),
+		);
+		const goOn = button(
+			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
+		);
+		const manage = button(t("agents.chat.recovery.manageAccounts"));
+		const actions = document.querySelector("[data-turn-failure-actions]");
+		expect(actions?.contains(goOn)).toBe(true);
+		// The move is the step that works now, so it comes first.
+		expect(goOn?.nextElementSibling).toBe(manage);
+		// The line after the row's buttons says who picks the conversation up.
+		expect(manage?.nextElementSibling?.textContent).toBe(
+			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
+		);
+		fireEvent.click(goOn!);
+		expect(run).toHaveBeenCalledOnce();
+
+		// While it moves, every action on the line waits for its receipt.
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: true, run },
+			}),
+		);
+		const movingButton = button(
+			t("agents.chat.recovery.goOnWithMoving", { provider: "Codex" }),
+		);
+		expect(movingButton).toBeTruthy();
+		expect((movingButton as HTMLButtonElement).disabled).toBe(true);
 		expect(
-			screen.getByText(
-				t("agents.chat.recovery.handedOff", { from: "personal", to: "work" }),
-			),
-		).toBeTruthy();
-		// A handled failure offers no account action of its own.
-		expect(button(t("agents.chat.recovery.manageAccounts"))).toBeNull();
-		// A rejected resend settles without submitting another request.
-		await act(async () => {
-			fireEvent.click(button(t("agents.chat.recovery.resend"))!);
+			(button(t("agents.chat.recovery.manageAccounts")) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+
+		// A move that didn't happen says why on the same line, and the
+		// buttons come back.
+		const reason = "Work moves to another provider only between personal logins.";
+		const failed = t("agents.chat.recovery.goOnWithFailed", {
+			provider: "Codex",
+			reason,
 		});
-		expect(resend).toHaveBeenCalledOnce();
-		expect(value.send).not.toHaveBeenCalled();
+		view.rerender(
+			surface({
+				manageAccounts,
+				goOnWith: { provider: "codex", moving: false, run },
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
+		);
+		const again = button(
+			t("agents.chat.recovery.goOnWith", { provider: "Codex" }),
+		) as HTMLButtonElement;
+		expect(again.disabled).toBe(false);
+		expect(
+			(button(t("agents.chat.recovery.manageAccounts")) as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
+		const line = document.querySelector("[data-turn-failure-actions]");
+		expect(line?.textContent).toContain(failed);
+		expect(line?.textContent).not.toContain(
+			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
+		);
+
+		// Where the offer no longer holds, the reason stays on the line.
+		view.rerender(
+			surface({
+				manageAccounts,
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
+		);
+		expect(
+			document.querySelector("[data-turn-failure-actions]")?.textContent,
+		).toContain(failed);
+
+		// A move under way, or one Dure couldn't learn of in time, didn't fail:
+		// its sentence stands alone (#2662).
+		const underWay =
+			"The switch to “Work” is under way. It waits for the old session to stop, and finishes on its own once that session has.";
+		view.rerender(
+			surface({
+				manageAccounts,
+				moveFailure: { provider: "codex", reason: underWay, failed: false },
+			}),
+		);
+		const pending = document.querySelector(
+			"[data-turn-failure-actions]",
+		)?.textContent;
+		expect(pending).toContain(underWay);
+		expect(pending).not.toContain(
+			t("agents.chat.recovery.goOnWithFailed", {
+				provider: "Codex",
+				reason: "",
+			}).trim(),
+		);
+		cleanup();
+
+		// Once a move answered the failure, it is gone with the rest.
+		render(
+			surface({
+				manageAccounts,
+				answered: true,
+				goOnWith: { provider: "codex", moving: false, run },
+				moveFailure: { provider: "codex", reason, failed: true },
+			}),
+		);
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+	});
+
+	it("offer nothing more once a move to another account answered the failure", () => {
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{ manageAccounts: vi.fn(), answered: true }}
+			/>,
+		);
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
 	const runtimeOutdated = () =>
@@ -404,12 +589,17 @@ describe("a failed turn's actions", () => {
 		);
 
 	it("name Dure's runtime for a model it is too old for, and offer another model or an update", () => {
-		render(
-			<AgentChatSurface
-				session={runtimeOutdated()}
-				launchSelection={agentLaunchSelectionFixture()}
-			/>,
-		);
+		const launch = agentLaunchSelectionFixture();
+		// The pane's own surface, which owns the launch selection.
+		function PaneSurface({ value }: { value: AgentChatSessionView }) {
+			const { launchSelection } = useChatLaunchSelectionOwner(value, {
+				agentId: value.draftIdentity.agentId,
+				launch,
+				busy: false,
+			});
+			return <AgentChatSurface session={value} launchSelection={launchSelection} />;
+		}
+		render(<PaneSurface value={runtimeOutdated()} />);
 		expect(
 			screen.getByText(t("agents.chat.turnFailure.runtimeOutdated")),
 		).toBeTruthy();

@@ -1,4 +1,5 @@
-//! Reading from a connection that hasn't said who it is yet.
+//! Reading from a connection until one moment: for a connection that hasn't said
+//! who it is yet, and for a control connection's ping interval.
 
 use std::io::{ErrorKind, Read, Result};
 use std::net::TcpStream;

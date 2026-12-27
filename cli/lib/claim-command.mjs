@@ -4,6 +4,7 @@ import { isAbsolute, posix, relative, resolve } from "node:path";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 const CLAIM_CAPABILITY = "work_claim.v1";
@@ -31,6 +32,11 @@ dure claim reports other holders' claims with the same issue, branch or
 worktree, or with paths that can name the same file. --check reports them
 without recording anything. Exit status: 0 no overlap, 3 overlap found,
 2 nothing was claimed or the backend refused.
+
+--release without HOLDER releases the current session's claim or, when it
+holds none, the one claim recorded for this checkout, such as one the agent
+made in an earlier session. When several are, it names each with the command
+that releases it.
 
 dure claims lists the claims in the current repository; --all lists every
 repository on the backend.`;
@@ -96,6 +102,7 @@ export function parseClaimCommand(command, args) {
   if (options.all) throw usage("--all belongs to dure claims.");
   if (options.positional.length > 1) throw usage("Name at most one holder.");
   const holder = options.positional[0];
+  if (holder !== undefined && holder.trim() === "") throw usage("HOLDER must not be empty.");
   if (options.release) {
     const refused = ["issue", "branch", "worktree", "note", "check"].find(
       (key) => options[key] !== undefined,
@@ -137,6 +144,9 @@ export function inspectRepository(directory, { git = defaultGit, realpath = real
   };
 }
 
+/** The root of the checkout `path` is in, as Git names it, else `path`. */
+const checkoutRoot = (path, tools) => inspectRepository(path, tools)?.root ?? path;
+
 /** Repository-relative, `/`-separated patterns without `.` or `..`. A pattern
  *  naming the whole checkout becomes `**`. */
 export function normalizeClaimPaths(patterns, { root, prefix }, platform = process.platform) {
@@ -161,6 +171,8 @@ export function normalizeClaimPaths(patterns, { root, prefix }, platform = proce
   }
   return normalized;
 }
+
+const releaseCommand = (holder) => dureCommandLine(["claim", "--release", holder]);
 
 function describeClaim(record) {
   const claim = record.claim;
@@ -204,7 +216,7 @@ function formatClaimReceipt(receipt, nowMs = Date.now()) {
     for (const overlap of receipt.overlaps) {
       if (nowMs - overlap.held.updatedAtMs > 24 * 60 * 60 * 1000) {
         lines.push(
-          `  ${overlap.held.claim.holder} last claimed ${ageAgo(nowMs - overlap.held.updatedAtMs)}; release a stale claim with: dure claim --release ${overlap.held.claim.holder}`,
+          `  ${overlap.held.claim.holder} last claimed ${ageAgo(nowMs - overlap.held.updatedAtMs)}; release a stale claim with: ${releaseCommand(overlap.held.claim.holder)}`,
         );
       }
     }
@@ -230,6 +242,80 @@ export function formatClaimList(result, nowMs = Date.now()) {
   }
   if (!result.complete) lines.push("", "More claims exist; filter with --repo.");
   return lines.join("\n");
+}
+
+/** The claim `dure claim` records or checks, or why there is none. Claiming
+ *  for the current session records its branch and worktree by default. A
+ *  worktree is recorded as Git names its checkout, as the default is, so every
+ *  claim on one checkout names it alike. */
+function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform, git, realpath }) {
+  const holder = parsed.holder ?? sessionId;
+  if (!holder) {
+    return { error: "Name the holder (dure claim HOLDER ...); outside a Dure session there is no default." };
+  }
+  const self = parsed.holder === undefined;
+  let paths;
+  try {
+    paths = normalizeClaimPaths(parsed.paths, checkout, platform);
+  } catch (error) {
+    return { error: error.message };
+  }
+  const branch = parsed.branch ?? (self ? checkout.branch : null);
+  const worktree =
+    parsed.worktree === undefined
+      ? self ? checkout.root : null
+      : checkoutRoot(resolve(cwd, parsed.worktree), { git, realpath });
+  const claim = {
+    repository: checkout.repository,
+    holder,
+    ...(self ? { sessionId } : {}),
+    ...(self && environment.HMUX_WORKSPACE_ID?.trim()
+      ? { workspaceId: environment.HMUX_WORKSPACE_ID.trim() }
+      : {}),
+    ...(parsed.issue ? { issue: parsed.issue.replace(/^#/u, "") } : {}),
+    ...(branch ? { branch } : {}),
+    ...(worktree ? { worktree } : {}),
+    paths,
+    ...(parsed.note ? { note: parsed.note } : {}),
+  };
+  if (!claim.issue && !claim.branch && !claim.worktree && paths.length === 0) {
+    return { error: "Say what you claim: --issue, --branch, --worktree or --paths." };
+  }
+  return { claim };
+}
+
+/** Releases the named holder's claim or, without one, the session's claim,
+ *  else the one claim recorded for this checkout: the agent working here may
+ *  have made it in an earlier session. When nothing is released,
+ *  `checkoutClaims` holds the claims recorded for this checkout. */
+async function releaseClaim(request, { repository, root }, { named, sessionId }) {
+  const release = async (holder) =>
+    (await request("work_claim.release", { schemaVersion: 1, repository, holder })).released ?? null;
+  const holder = named ?? sessionId;
+  const released = holder ? await release(holder) : null;
+  if (released) return { holder, released, checkoutClaims: [] };
+  const { claims } = await request("work_claim.list", { schemaVersion: 1, repository });
+  const checkoutClaims = claims.filter((record) => record.claim.worktree === root);
+  if (named !== undefined || checkoutClaims.length !== 1) return { holder, released: null, checkoutClaims };
+  const previous = checkoutClaims[0].claim.holder;
+  return { holder: previous, released: await release(previous), viaCheckout: true, checkoutClaims: [] };
+}
+
+function formatRelease({ holder, released, viaCheckout, checkoutClaims }, repository) {
+  const where = repositoryDisplay(repository);
+  if (released) {
+    return `Released the claim of ${released.claim.holder}${viaCheckout ? " for this checkout" : ""} in ${where}.`;
+  }
+  const listed = checkoutClaims.map((record) => `  ${describeClaim(record)}: ${releaseCommand(record.claim.holder)}`);
+  if (!holder) {
+    return listed.length === 0
+      ? `No claim in ${where} is recorded for this checkout.`
+      : [`Several claims in ${where} are recorded for this checkout; release one by its holder:`, ...listed].join("\n");
+  }
+  return [
+    `${holder} holds no claim in ${where}.`,
+    ...(listed.length > 0 ? ["Claims recorded for this checkout:", ...listed] : []),
+  ].join("\n");
 }
 
 function errorText(report, action, profile) {
@@ -271,55 +357,27 @@ export async function runClaimCommand(
     return 2;
   }
 
+  const sessionId = environment.HMUX_SESSION_ID?.trim() || null;
   let operation;
   let body;
   if (parsed.action === "list") {
     operation = "work_claim.list";
     body = { schemaVersion: 1, ...(checkout ? { repository: checkout.repository } : {}) };
-  } else {
-    const sessionId = environment.HMUX_SESSION_ID?.trim() || null;
-    const holder = parsed.holder ?? sessionId;
-    if (!holder) {
-      errorOutput("Name the holder (dure claim HOLDER ...); outside a Dure session there is no default.");
+  } else if (parsed.action !== "release") {
+    const { claim, error } = claimToRecord(parsed, checkout, {
+      environment,
+      sessionId,
+      cwd,
+      platform,
+      git,
+      realpath,
+    });
+    if (error) {
+      errorOutput(error);
       return 2;
     }
-    if (parsed.action === "release") {
-      operation = "work_claim.release";
-      body = { schemaVersion: 1, repository: checkout.repository, holder };
-    } else {
-      const self = parsed.holder === undefined;
-      let paths;
-      try {
-        paths = normalizeClaimPaths(parsed.paths, checkout, platform);
-      } catch (error) {
-        errorOutput(error.message);
-        return 2;
-      }
-      const branch = parsed.branch ?? (self ? checkout.branch : null);
-      const worktree =
-        parsed.worktree === undefined
-          ? self ? checkout.root : null
-          : resolve(cwd, parsed.worktree);
-      const claim = {
-        repository: checkout.repository,
-        holder,
-        ...(self ? { sessionId } : {}),
-        ...(self && environment.HMUX_WORKSPACE_ID?.trim()
-          ? { workspaceId: environment.HMUX_WORKSPACE_ID.trim() }
-          : {}),
-        ...(parsed.issue ? { issue: parsed.issue.replace(/^#/u, "") } : {}),
-        ...(branch ? { branch } : {}),
-        ...(worktree ? { worktree } : {}),
-        paths,
-        ...(parsed.note ? { note: parsed.note } : {}),
-      };
-      if (!claim.issue && !claim.branch && !claim.worktree && paths.length === 0) {
-        errorOutput("Say what you claim: --issue, --branch, --worktree or --paths.");
-        return 2;
-      }
-      operation = "work_claim.put";
-      body = { schemaVersion: 1, claim, dryRun: parsed.action === "check" };
-    }
+    operation = "work_claim.put";
+    body = { schemaVersion: 1, claim, dryRun: parsed.action === "check" };
   }
 
   let backend;
@@ -329,26 +387,32 @@ export async function runClaimCommand(
       backendSpecified: parsed.backend !== undefined,
     });
     if (backend.error) throw backend.error;
-    const response = await requestBackend(
-      backend.profile,
-      { operation, body, requiredCapabilities: [CLAIM_CAPABILITY] },
-      backend.transportOptions,
-    );
-    const result = response.result;
+    const request = async (name, payload) =>
+      (
+        await requestBackend(
+          backend.profile,
+          { operation: name, body: payload, requiredCapabilities: [CLAIM_CAPABILITY] },
+          backend.transportOptions,
+        )
+      ).result;
+    if (parsed.action === "release") {
+      const outcome = await releaseClaim(request, checkout, { named: parsed.holder, sessionId });
+      output(
+        parsed.json
+          ? JSON.stringify({
+              schemaVersion: 1,
+              released: outcome.released,
+              ...(outcome.checkoutClaims.length > 0 ? { checkoutClaims: outcome.checkoutClaims } : {}),
+            })
+          : formatRelease(outcome, checkout.repository),
+      );
+      return 0;
+    }
+    const result = await request(operation, body);
     const nowMs = now();
     if (parsed.json) output(JSON.stringify(result));
     if (parsed.action === "list") {
       if (!parsed.json) output(formatClaimList(result, nowMs));
-      return 0;
-    }
-    if (parsed.action === "release") {
-      if (!parsed.json) {
-        output(
-          result.released
-            ? `Released the claim of ${body.holder} in ${repositoryDisplay(body.repository)}.`
-            : `${body.holder} holds no claim in ${repositoryDisplay(body.repository)}.`,
-        );
-      }
       return 0;
     }
     if (!parsed.json) output(formatClaimReceipt(result, nowMs));

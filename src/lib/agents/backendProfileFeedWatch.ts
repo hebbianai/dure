@@ -31,6 +31,8 @@ type FeedFailure = { kind: "error" };
 export interface BackendProfileFeed<Event extends { kind: string }> {
 	/** The backend profiles this window needs the feed of. */
 	profiles(state: StoreState): ReadonlySet<string>;
+	/** Profiles supplied outside the agent and project stores. */
+	onProfilesChanged?(reconcile: () => void): () => void;
 	subscribe: SubscribeBackendFeed<Event>;
 	/** One event from a live subscription of `profileId`. */
 	apply(profileId: string, event: Exclude<Event, FeedFailure>): void;
@@ -148,11 +150,13 @@ export function installBackendProfileFeedWatch<Event extends { kind: string }>(
 		)
 			reconcile();
 	});
+	const stopProfiles = feed.onProfilesChanged?.(reconcile);
 	reconcile();
 	return () => {
 		if (disposed) return;
 		disposed = true;
 		unsubscribe();
+		stopProfiles?.();
 		for (const stop of active.values()) stop();
 		active.clear();
 	};

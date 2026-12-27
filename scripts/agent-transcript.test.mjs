@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   agentTranscriptFromProvider,
@@ -52,14 +53,14 @@ function promptState(sequence, clientMessageId, state) {
   });
 }
 
-function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn = null } = {}) {
+function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn = null, pendingRequests = [] } = {}) {
   return {
     type: "page",
     page: {
       binding,
       rows,
       liveText,
-      pendingRequests: [],
+      pendingRequests,
       activeTurn, latestFailure: null,
       finalCursor: {
         epoch: "timeline-1",
@@ -71,6 +72,20 @@ function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn 
 }
 
 describe("agent transcript policy", () => {
+  it.each(["refused_steer", "unconfirmed"])("prints no blank entry for %s delivery evidence", async (kind) => {
+    const evidence = row(1, { type: "provider_evidence", namespace: "dure.delivery",
+      kind, value: { queuedClientMessageId: "remote-1-queued" } });
+    // The CLI reads v7: the backend shapes a notice as its user message.
+    const notice = row(2, { type: "message", role: "user", markdown: "The build is green." });
+    const read = (rows) => collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null, readPage: async () => page(rows) });
+    const plain = await read([notice]);
+    const replaced = await read([evidence, notice]);
+    expect(replaced.entries).toEqual(plain.entries);
+    expect(formatAgentTranscript(replaced)).toEqual(formatAgentTranscript(plain));
+    expect((await read([evidence])).entries).toEqual([]);
+  });
+
   it("exports automatic goal input without assigning it to a human author", async () => {
     const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
       interactionSessionId: "interaction-1", entryLimit: null,
@@ -97,6 +112,82 @@ describe("agent transcript policy", () => {
       expect(output).toContain("Finish the agreed report");
       expect(output).not.toContain("fixture-secret-value");
     }
+  });
+
+  it("names the connector a person reconnected or is asked to, never its page", async () => {
+    const request = { requestId: "reconnect-1", kind: "question", createdAtMs: 9, payload: {
+      presentation: { description: "Reconnect GitHub on ChatGPT." },
+      reconnect: { connector: "GitHub", url: "https://chatgpt.com/apps/github/connector_1" },
+    } };
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "pending_answer", idempotency_key: "answer-1",
+        request: { request }, answer: { decision: "allow" },
+      })], { pendingRequests: [{ request }] }),
+    });
+    expect(transcript.entries.map(({ text }) => text)).toEqual([
+      "allow\n\nReconnect GitHub", "Reconnect GitHub\n\nReconnect GitHub on ChatGPT.",
+    ]);
+    expect(formatAgentTranscript(transcript)).not.toContain("https://");
+  });
+
+  it("ends with what the agent waits for a person to answer", async () => {
+    const waiting = (requestId, kind, payload) => ({
+      interactionSessionId: "interaction-1", runtime: binding.runtime,
+      request: { requestId, kind, turnId: "turn-1", clientMessageId: "message-1", payload, createdAtMs: 9 },
+    });
+    const read = (entryLimit) => collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit,
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown: "Which branch is this?" })], {
+        liveText: [{ streamId: "stream-1", itemId: "item-live", kind: "assistant", text: "Let me look.", updatedAtMs: 8 }],
+        pendingRequests: [
+          waiting("approval-1", "permission", {
+            presentation: { description: "Run it outside the sandbox?", blockedPath: "/work/tree" },
+            input: { command: "git rev-parse --abbrev-ref HEAD" },
+            providerRequest: { id: 7, method: "item/commandExecution/requestApproval", params: { itemId: "route-only" } },
+          }),
+          waiting("question-1", "question", { input: { questions: [
+            { id: "base", question: "Which base?", options: [{ label: "main", description: "The default" }, { label: "next" }] },
+          ] } }),
+        ],
+      }),
+    });
+    const transcript = await read(null);
+    expect(transcript.entries.map(({ kind, text }) => [kind, text])).toEqual([
+      ["message", "Which branch is this?"],
+      ["message", "Let me look."],
+      ["pending_request", 'Permission requested\n\nRun it outside the sandbox?\n\n/work/tree\n\n{\n  "command": "git rev-parse --abbrev-ref HEAD"\n}'],
+      ["pending_request", "Which base?\n• main — The default\n• next"],
+    ]);
+    expect(transcript.entries.slice(2)).toMatchObject([{ id: "pending:approval-1", request: "permission" }, { id: "pending:question-1", request: "question" }]);
+    const output = formatAgentTranscript(transcript);
+    expect(output).toContain("## Waiting for approval (a person answers it in the Dure app)\n\nPermission requested");
+    expect(output).toContain("## Waiting for an answer (a person answers it in the Dure app)\n\nWhich base?");
+    // The last entries are what waits, however few are asked for.
+    expect((await read(1)).entries.map(({ id }) => id)).toEqual(["pending:question-1"]);
+  });
+
+  it("keeps the transcript when it cannot read a waiting request", async () => {
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown: "Which branch is this?" })], {
+        pendingRequests: [
+          { request: { requestId: "request-1", kind: "other", payload: {}, createdAtMs: 9 } },
+          { request: { requestId: "request-2", kind: "permission", payload: "text", createdAtMs: 9 } },
+          { request: { kind: "question", payload: { input: { questions: [{ question: "Which base?", options: [] }] } } } },
+          null,
+        ],
+      }),
+    });
+    const unreadable = "Dure could not display this request.";
+    expect(transcript.entries).toEqual([
+      expect.objectContaining({ kind: "message", text: "Which branch is this?" }),
+      { id: "pending:request-1", createdAtMs: 9, kind: "pending_request", request: "unknown", text: unreadable },
+      { id: "pending:request-2", createdAtMs: 9, kind: "pending_request", request: "permission", text: unreadable },
+      { id: "pending:unreadable-2", createdAtMs: 0, kind: "pending_request", request: "question", text: "Which base?" },
+      { id: "pending:unreadable-3", createdAtMs: 0, kind: "pending_request", request: "unknown", text: unreadable },
+    ]);
+    expect(formatAgentTranscript(transcript)).toContain(`## Waiting for an answer (a person answers it in the Dure app)\n\n${unreadable}`);
   });
 
   it("resolves the same exact native conversation source for UI and CLI", () => {
@@ -201,6 +292,28 @@ describe("agent transcript policy", () => {
     ).toEqual({ kind: "unsupported" });
   });
 
+  it("reads Antigravity's own conversation as it reads Claude's and Codex's transcripts", () => {
+    expect(
+      nativeAgentTranscriptSource({
+        id: "agent-agy",
+        provider: "antigravity",
+        sessionKind: "pty",
+        runtimeBinding: {
+          source: "local",
+          conversationIdentity: {
+            providerId: "antigravity",
+            conversationId: "agy-conversation",
+          },
+        },
+      }),
+    ).toEqual({
+      kind: "local",
+      agentId: "agent-agy",
+      provider: "antigravity",
+      conversationId: "agy-conversation",
+    });
+  });
+
   it("applies the same last-entry selection to native provider transcripts", () => {
     const transcript = agentTranscriptFromProvider({
       source: {
@@ -230,6 +343,37 @@ describe("agent transcript policy", () => {
     expect(formatAgentTranscript(transcript)).toContain(
       "Provider conversation: `conversation-1`",
     );
+  });
+
+  it("lists the person's attached files by name in Markdown and preserves the prompt in JSON", async () => {
+    const reference = String.raw`Read the attached image 1 before starting: \\?\C:\drop\shot 1.png`;
+    const markdown = `compare\n\n${reference}\nRead the attached image 2 before starting: /tmp/a\\b.log`;
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([
+        row(1, { type: "message", role: "user", markdown }),
+        row(2, { type: "message", role: "assistant", markdown: reference }),
+      ]),
+    });
+    const output = formatAgentTranscript(transcript);
+    expect(output).toContain("## User\n\ncompare\n\n### Attached files\n\n    shot 1.png\n    a\\b.log");
+    expect(output).toContain(`## Assistant\n\n${reference}`);
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].text).toBe(markdown);
+  });
+
+  it("reads a message sent in Work as the person's words in Markdown and whole in JSON", async () => {
+    const { messages } = JSON.parse(
+      readFileSync(new URL("../crates/dure-app/testdata/work-message-v1.json", import.meta.url), "utf8"),
+    );
+    const markdown = messages[0].prompt;
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown })]),
+    });
+    const output = formatAgentTranscript(transcript);
+    expect(output).toContain("## User\n\nWhich one?");
+    expect(output).not.toContain("dure notify");
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries[0].text).toBe(markdown);
   });
 
   it("keeps what a person attached as references beside their words", () => {
@@ -327,6 +471,40 @@ describe("agent transcript policy", () => {
     expect(printed).not.toContain("## Assistant");
   });
 
+  it("shows a lost Codex Cloud client without saying the chat ended", async () => {
+    const cause = "Dure restarted while the turn was running.";
+    const reason = "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. " + cause + " Check the thread in Codex before asking again.";
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: JSON.stringify({ kind: "codex_cloud_contact_lost", reason, cause, resumable: true }) }),
+        turnRow(2, "turn-1", "prompt-1", { type: "lifecycle", state: "session_ready", detail: null }),
+      ]),
+    });
+    expect(transcript.entries).toMatchObject([{ kind: "error", text: reason }]);
+    expect(formatAgentTranscript(transcript)).not.toContain("Session ended");
+  });
+
+  it("keeps a process exit status even when the row names a prompt", async () => {
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([
+        turnRow(1, "turn-1", "prompt-1", { type: "lifecycle", state: "session_exited", detail: '{"code":143}' }),
+        turnRow(2, "turn-2", "prompt-2", { type: "lifecycle", state: "session_exited", detail: '{"reason":"sdk_stream_failed:initialize_cwd_mismatch"}' }),
+      ]),
+    });
+    expect(transcript.entries).toMatchObject([
+      { kind: "session_exited", text: "exit 143" },
+      { kind: "session_exited", text: "sdk_stream_failed:initialize_cwd_mismatch" },
+    ]);
+  });
+
   it("prints a session that did not end cleanly with its reason, as the desktop chat does", async () => {
     const exited = (sequence, detail) =>
       row(sequence, { type: "lifecycle", state: "session_exited", detail });
@@ -342,7 +520,8 @@ describe("agent transcript policy", () => {
           exited(3, '{"code":null,"signal":"SIGKILL"}'),
           exited(4, '{"code":143,"signal":null}'),
           exited(5, '{"reason":"sdk_stream_failed:result_without_turn"}'),
-          row(6, { type: "lifecycle", state: "session_ready", detail: null }),
+          exited(6, '{"reason":"future_reason:some_detail"}'),
+          row(7, { type: "lifecycle", state: "session_ready", detail: null }),
         ]),
     });
 
@@ -351,10 +530,42 @@ describe("agent transcript policy", () => {
       ["session_exited", "signal SIGKILL"],
       ["session_exited", "exit 143"],
       ["session_exited", "sdk_stream_failed:result_without_turn"],
+      ["session_exited", "future_reason:some_detail"],
     ]);
-    expect(formatAgentTranscript(transcript)).toContain(
-      "## Session ended\n\nsdk_stream_failed:result_without_turn",
-    );
+    const json = JSON.parse(formatAgentTranscript(transcript, { json: true }));
+    expect(json.entries).toEqual(transcript.entries);
+    const text = formatAgentTranscript(transcript);
+    expect(text).toContain("## Session ended\n\nDure lost track of Claude.\n\n    sdk_stream_failed:result_without_turn");
+    expect(text).toContain("## Session ended\n\nDure couldn't tell why the chat ended.\n\n    future_reason:some_detail");
+    expect(text).toContain("## Session ended\n\nsignal SIGKILL");
+    expect(text).toContain("## Session ended\n\nexit 143");
+    expect(text).not.toContain("exit 0");
+    expect(text.match(/## Session ended/g)).toHaveLength(4);
+  });
+
+  it.each([
+    ["chat_move_failed:agent_runtime_transition_conflict", "Dure tried to restart the chat after a Dure update, but it didn't start."],
+    ["chat_move_interrupted", "Restarting the chat after a Dure update was interrupted."],
+    ["sdk_stream_failed:initialize_cwd_mismatch", "Dure lost track of Claude."],
+    ["process_exit_invalid", "Claude stopped without saying why."],
+    ["relay_transport_error", "Dure lost contact with Claude."],
+    ["runtime_start_failed", "This session couldn't start several times in a row."],
+    ["managed_provider_launch_failed: codex", "Codex couldn't restart the session."],
+    ["managed_provider_launch_failed: codex: thread/resume refused", "Codex couldn't restart the session and reported “thread/resume refused”."],
+  ])("prints the cause followed by the complete reason for %s", async (reason, sentence) => {
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage: async () => page([row(1, {
+        type: "lifecycle", state: "session_exited", detail: JSON.stringify({ reason }),
+      })]),
+    });
+    expect(formatAgentTranscript(transcript)).toContain(`## Session ended\n\n${sentence}\n\n    ${reason}`);
+    expect(JSON.parse(formatAgentTranscript(transcript, { json: true })).entries).toMatchObject([
+      { kind: "session_exited", text: reason },
+    ]);
   });
 
   it("pages backward until it has the requested transcript entries", async () => {
@@ -682,5 +893,280 @@ describe("agent transcript policy", () => {
       { kind: "tool", name: "Read", state: "completed" },
       { kind: "tool_input", text: '{"path":"README.md"}' },
     ]);
+  });
+
+  it("shows an ended call's input once, on the row that ended it", async () => {
+    const call = (state, input, output) => ({
+      type: "tool",
+      tool_call_id: "call-1",
+      name: "Bash",
+      state,
+      input,
+      output,
+    });
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      // The page ends between the two rows.
+      readPage: vi
+        .fn()
+        .mockResolvedValueOnce(page([row(2, call("completed", { command: "ls" }, "README.md"))], { hasMore: true }))
+        .mockResolvedValueOnce(page([row(1, call("running", null, null))])),
+    });
+    expect(transcript.entries).toHaveLength(2);
+
+    const text = formatAgentTranscript(transcript);
+    expect(text.match(/### Input/g)).toHaveLength(1);
+    expect(text).toMatch(/## Tool · Bash \(completed\)\n\n### Input\n\n[^#]*"command": "ls"/);
+  });
+});
+
+describe("a message Dure gave again after its turn was cut (#3633)", () => {
+  // The pages on which the desktop chat and the phone hub show such input once.
+  const { cases } = JSON.parse(
+    readFileSync(new URL("../crates/dure-app/testdata/input-shown-once-v1.json", import.meta.url), "utf8"),
+  );
+  const rowsOf = (name) => {
+    const found = cases.find((entry) => entry.case === name);
+    if (!found) throw new Error(`no case "${name}"`);
+    return found.rows;
+  };
+  const printed = async (readPage, entryLimit = null) => {
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit, readPage });
+    return transcript.entries.map(({ kind, role, text }) => (kind === "message" ? `${role}: ${text}` : kind));
+  };
+  const QUESTION = "user: What is the capital of France?";
+
+  it("prints it once, where a turn took it", async () => {
+    const rows = rowsOf("a turn took the copy");
+    expect(await printed(async () => page(rows))).toEqual(["session_exited", QUESTION, "assistant: Paris."]);
+  });
+
+  it("prints each message of the cut turn once", async () => {
+    const rows = rowsOf("two messages of one cut turn were queued again");
+    expect(await printed(async () => page(rows))).toEqual([
+      "session_exited", QUESTION, "user: And of Italy?", "assistant: Paris, and Rome.",
+    ]);
+  });
+
+  it.each(["the copy waits, as its queue row says", "the copy left the queue unsent"])(
+    "keeps it where its person sent it, for a transcript prints no queue: %s", async (name) => {
+      expect(await printed(async () => page(rowsOf(name)))).toEqual([QUESTION, "session_exited"]);
+    });
+
+  it("prints Dure's notice of the cut, which holds the turn's messages, in their place", async () => {
+    const rows = rowsOf("the copy is Dure's notice of the cut, which holds each message of the turn");
+    const notice = rows.find(({ item }) => item.clientMessageId === "m1-queued" && item.body.type === "message")
+      .item.body.markdown;
+    expect(notice).toContain("What is the capital of France?");
+    expect(notice).toContain("And of Italy?");
+    expect(await printed(async () => page(rows))).toEqual([`user: ${notice}`, "assistant: Paris, and Rome."]);
+  });
+
+  it("keeps Dure's notice where it stood while its copy, refused as a steer, waits again", async () => {
+    const message = (markdown) => ({ type: "message", role: "user", markdown });
+    const life = (sequence, turnId, clientMessageId, state, detail = null) =>
+      turnRow(sequence, turnId, clientMessageId, { type: "lifecycle", state, detail });
+    const queue = (sequence, clientMessageId, state) =>
+      turnRow(sequence, null, clientMessageId, { type: "queued_input", state });
+    // A message and a notice of Dure's, which this reader gets as a user
+    // message, were in a cut turn and were queued again. A turn took the
+    // message. The notice was steered into that turn and refused there, so it
+    // waits under a third ID, and the store's read gives the refused steer as
+    // evidence, never as a message.
+    const refused = [
+      life(1, "turn-1", "m1", "turn_started"),
+      turnRow(2, "turn-1", "m1", message("What is the capital of France?")),
+      turnRow(3, "turn-1", "n1", message("The build is green.")),
+      life(4, "turn-1", "m1", "turn_failed", "runtime_replaced"),
+      queue(5, "m1-queued", "queued"),
+      queue(6, "n1-queued", "queued"),
+      queue(7, "m1-queued", "dispatched"),
+      life(8, "turn-2", "m1-queued", "turn_started"),
+      turnRow(9, "turn-2", "m1-queued", message("What is the capital of France?")),
+      queue(10, "n1-queued", "dispatched"),
+      turnRow(11, "turn-2", "n1-queued", { type: "provider_evidence", namespace: "dure.delivery",
+        kind: "refused_steer", value: { queuedClientMessageId: "n1-queued-queued" } }),
+      queue(12, "n1-queued-queued", "queued"),
+      turnRow(13, "turn-2", null, { type: "message", role: "assistant", markdown: "Paris." }),
+      life(14, "turn-2", "m1-queued", "turn_completed"),
+    ];
+    // The queue says the notice was dispatched, and no row prints it but the first.
+    expect(await printed(async () => page(refused))).toEqual([
+      "user: The build is green.", QUESTION, "assistant: Paris.",
+    ]);
+    const taken = [
+      ...refused,
+      queue(15, "n1-queued-queued", "dispatched"),
+      life(16, "turn-3", "n1-queued-queued", "turn_started"),
+      turnRow(17, "turn-3", "n1-queued-queued", message("The build is green.")),
+      turnRow(18, "turn-3", null, { type: "message", role: "assistant", markdown: "Noted." }),
+    ];
+    expect(await printed(async () => page(taken))).toEqual([
+      QUESTION, "assistant: Paris.", "user: The build is green.", "assistant: Noted.",
+    ]);
+  });
+
+  it("prints it once when the turn that took the copy was cut as well", async () => {
+    const rows = rowsOf("the turn that ran the copy was cut too, and nothing queued that one again");
+    expect(await printed(async () => page(rows))).toEqual(["session_exited", QUESTION, "session_exited"]);
+  });
+
+  it("finds the cut turn on an older page than the turn that took the copy", async () => {
+    const rows = rowsOf("a turn took the copy");
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page(rows.slice(7), { hasMore: true }))
+      .mockResolvedValueOnce(page(rows.slice(0, 7), { finalSequence: 1 }));
+    expect(await printed(readPage)).toEqual(["session_exited", QUESTION, "assistant: Paris."]);
+    expect(readPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("prints a follow-up its provider refused as a steer once, where a turn took its copy", async () => {
+    // The journal keeps the steer's row in the turn that never took it.
+    const rows = rowsOf("a turn took the copy of a follow-up whose steer was refused");
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+    // While its copy waits, it prints where its person sent it.
+    const waits = rowsOf("a person's follow-up whose steer was refused waits as its copy");
+    expect(await printed(async () => page(waits))).toEqual(["user: Run the tests.", "user: And the linter."]);
+  });
+
+  it("prints a cut turn's message once when its copy was refused as a steer and ran under a third ID", async () => {
+    const refused = rowsOf("a copy of a cut turn's message that was refused as a steer waits again under a third ID");
+    const ITALY = "user: And of Italy?";
+    // It waits under the third ID: it prints once, at the refused steer.
+    expect(await printed(async () => page(refused))).toEqual(["session_exited", QUESTION, ITALY, "assistant: Paris."]);
+    const at = (sequence, turnId, body) => turnRow(sequence, turnId, "m2-queued-queued", body);
+    const taken = [
+      ...refused,
+      at(16, null, { type: "queued_input", state: "dispatched" }),
+      at(17, "m2-queued-queued", { type: "lifecycle", state: "turn_started", detail: null }),
+      at(18, "m2-queued-queued", { type: "message", role: "user", markdown: "And of Italy?" }),
+      turnRow(19, "m2-queued-queued", null, { type: "message", role: "assistant", markdown: "Rome." }),
+    ];
+    expect(await printed(async () => page(taken))).toEqual([
+      "session_exited", QUESTION, "assistant: Paris.", ITALY, "assistant: Rome.",
+    ]);
+  });
+
+  it("prints input an older backend sent again both times, for its provider may have taken the first", async () => {
+    const at = (sequence, turnId, clientMessageId, body) => turnRow(sequence, turnId, clientMessageId, body);
+    const said = (markdown, role = "user") => ({ type: "message", role, markdown });
+    const start = { type: "lifecycle", state: "turn_started", detail: null };
+    // The store's read gives the queue rows of such a second ID as this evidence.
+    const unconfirmed = { type: "provider_evidence", namespace: "dure.delivery", kind: "unconfirmed",
+      value: { queuedClientMessageId: "d1-queued" } };
+    const rows = [
+      at(1, "turn-1", "m0", start),
+      at(2, "turn-1", "m0", said("Run the tests.")),
+      at(3, "turn-1", "d1", said("And the linter.")),
+      at(4, null, "d1-queued", unconfirmed),
+      at(5, "turn-1", null, said("All passed.", "assistant")),
+      at(6, null, "d1-queued", unconfirmed),
+      at(7, "d1-queued", "d1-queued", start),
+      at(8, "d1-queued", "d1-queued", said("And the linter.")),
+      at(9, "d1-queued", null, said("Clean.", "assistant")),
+    ];
+    expect(await printed(async () => page(rows))).toEqual([
+      "user: Run the tests.", "user: And the linter.", "assistant: All passed.", "user: And the linter.", "assistant: Clean.",
+    ]);
+  });
+
+  it("prints a message whose ID is not a string as it did", async () => {
+    const rows = [turnRow(1, "turn-1", 7, { type: "message", role: "user", markdown: "hello" })];
+    expect(await printed(async () => page(rows))).toEqual(["user: hello"]);
+  });
+
+  it("reads on for the entries asked for when the newest page holds the message twice", async () => {
+    const cut = (sequence, state, detail = null) =>
+      turnRow(sequence, "turn-1", "m1", { type: "lifecycle", state, detail });
+    const again = (sequence, turnId, body) => turnRow(sequence, turnId, "m1-queued", body);
+    const message = { type: "message", role: "user", markdown: "What is the capital of France?" };
+    const newest = [
+      cut(2, "turn_started"),
+      turnRow(3, "turn-1", "m1", message),
+      cut(4, "turn_failed", "runtime_replaced"),
+      again(5, null, { type: "queued_input", state: "queued" }),
+      again(6, null, { type: "queued_input", state: "dispatched" }),
+      again(7, "turn-2", { type: "lifecycle", state: "turn_started", detail: null }),
+      again(8, "turn-2", message),
+      turnRow(9, "turn-2", null, { type: "message", role: "assistant", markdown: "Paris." }),
+    ];
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page(newest, { hasMore: true }))
+      .mockResolvedValueOnce(page([row(1, { type: "message", role: "assistant", markdown: "Ready." })], { finalSequence: 1 }));
+    // Three entries were asked for: the message counts once among them.
+    expect(await printed(readPage, 3)).toEqual(["assistant: Ready.", QUESTION, "assistant: Paris."]);
+    expect(readPage).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** `body` as `agent_conversation.read.v7` gives it: a notice is the user
+ * message it was before notices were typed (`AgentTimelineItemBodyV1::for_read`
+ * in dure-app). */
+const inOldForm = (body) =>
+  body.type === "notice" ? { type: "message", role: "user", markdown: body.markdown } : body;
+const rowsInOldForm = (rows) =>
+  rows.map((value) => ({ ...value, item: { ...value.item, body: inOldForm(value.item.body) } }));
+
+describe("a notice of Dure's (#4272)", () => {
+  const { cases } = JSON.parse(
+    readFileSync(new URL("../crates/dure-app/testdata/input-shown-once-v1.json", import.meta.url), "utf8"),
+  );
+  // Each kind the wire can carry (`AgentNoticeKindV1` in dure-app), and one
+  // that a newer backend may add.
+  const notices = [
+    { kind: "child_results", revision: "child-result", summary: "builder reported back.",
+      parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }] },
+    { kind: "remote_message", parts: [], revision: "remote-message", summary: "A message from an agent on build-box.",
+      sender: { label: "an agent on build-box" } },
+    { kind: "account_move", parts: [], revision: "account-move", stoppedBy: "usage_limit",
+      summary: "Moved to another account after a usage limit. The agent continues." },
+    { kind: "later_kind", parts: [], revision: "later", summary: "Something happened." },
+  ];
+  const notice = (value, markdown) => ({ type: "notice", notice: value, markdown });
+  const collected = (rows, options) =>
+    collectAgentTranscript({ agentId: "agent-1", providerId: "codex", interactionSessionId: "interaction-1",
+      entryLimit: null, readPage: async () => page(rows, options) });
+
+  it.each(notices)("is the words its agent was given, as a read without typed notices gives it: $kind", async (value) => {
+    const words = `The words given for ${value.kind}.\n\nThey have two lines.`;
+    const rows = [
+      turnRow(1, "turn-1", "n1", notice(value, words)),
+      row(2, { type: "message", role: "assistant", markdown: "Noted." }),
+    ];
+    const typed = await collected(rows);
+    expect(typed).toEqual(await collected(rowsInOldForm(rows)));
+    expect(typed.entries).toHaveLength(2);
+    const text = formatAgentTranscript(typed);
+    expect(text).toContain(`## User\n\n${words}\n\n---\n\n## Assistant\n\nNoted.`);
+    expect(text).not.toContain(value.summary);
+  });
+
+  it.each(cases)("leaves the transcript the same in both forms of one conversation: $case", async ({ rows }) => {
+    expect(await collected(rows)).toEqual(await collected(rowsInOldForm(rows)));
+  });
+
+  it("is marked as queued while its agent has not taken it up", async () => {
+    const rows = [
+      turnRow(1, "turn-1", "n1", notice(notices[1], "The build is green.")),
+      promptState(2, "n1", "waiting"),
+    ];
+    const options = { activeTurn: { turnId: "turn-1", clientMessageId: "n1" } };
+    const typed = await collected(rows, options);
+    expect(typed).toEqual(await collected(rowsInOldForm(rows), options));
+    expect(typed.entries).toMatchObject([{ text: "The build is green.", held: true }]);
+  });
+
+  it("fails the read when it holds no words, as a message without them does", async () => {
+    const rows = [row(1, notice(notices[0], undefined))];
+    await expect(collected(rows)).rejects.toMatchObject({ code: "agent_transcript_response_invalid" });
+    await expect(collected(rowsInOldForm(rows))).rejects.toMatchObject({ code: "agent_transcript_response_invalid" });
   });
 });

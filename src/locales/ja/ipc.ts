@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"実行ホストでプロバイダーの実行ファイルが見つかりません。選択したプロバイダーをそのホストにインストールするか PATH を修正してから、このリクエストを再試行してください。",
+		"このエージェントを実行する場所に CLI がインストールされていないか、PATH にありません。インストールしてから、もう一度お試しください。",
 	"ipc.dureRun.providerNotExecutable":
 		"プロバイダーの実行ファイルを実行できません。実行ホストのパスと実行権限を確認してから、このリクエストを再試行してください。",
 	"ipc.dureRun.providerLookupFailed":
@@ -26,7 +26,9 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "メッセージの送信を確認できませんでした。再送信する前に会話を確認してください。",
 	"ipc.dureBackend.generationChanged": "Dureバックエンドの世代が変更されました。同じリクエストで再試行してください。",
 	"ipc.dureBackend.operationNotListed": "このバージョンのDureではこの操作を実行できません。Dureをアップデートしてから、もう一度お試しください。",
-	"ipc.dureBackend.stoppedOnTheWay": "踏み台ホストを経由してバックエンドに接続できませんでした。理由は「設定」→「バックエンド」で確認できます。",
+	"ipc.dureBackend.projectRootUnsafe": "プロジェクトフォルダーは、自分が所有し、シンボリックリンクを含まない実際のパスで指定され、他のユーザーが書き込めないディレクトリである必要があります。フォルダーを修正するか別のフォルダーを選んでから再試行してください。",
+	"ipc.dureBackend.projectRootWritableByOthers": "他のユーザーがこのプロジェクトフォルダーに書き込めるため、Dureはここでエージェントを実行しません。chmod go-w <project-folder> で書き込み権限を削除してから再試行してください。グループ書き込みは、フォルダーのグループが自分のプライベートグループである場合のみ許可されます。",
+	"ipc.dureBackend.stoppedOnTheWay": "踏み台ホストを経由してバックエンドに接続できませんでした。理由は「設定」→「サーバー」で確認できます。",
 	"ipc.dureCoordinator.bindingMismatch": "コーディネーターバインディングの応答が現在のペインと一致しません。",
 	"ipc.dureDelegation.invalidResponse": "Dureバックエンドが無効な委任応答を返しました。",
 	"ipc.dureDelegation.receiptMismatch": "Dureバックエンドがリクエストと一致しない委任レシートを返しました。",
@@ -40,8 +42,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureOrchestration.requestFailed": "Dureオーケストレーションのリクエストに失敗しました。",
 	"ipc.dureOrchestration.responseMismatch": "Dureオーケストレーションの応答がリクエストと一致しません。",
 	"ipc.dureRun.invalidResponse": "Dureバックエンドが無効なRun応答を返しました。",
-	"ipc.dureRun.stageFailed": "エージェントを開始できませんでした — {stage} ステップが失敗しました ({code})。再試行してください。",
-	"ipc.dureRun.promptUncertain": "エージェントは起動しましたが、プロンプトを受け取った確認がありません ({code})。再送する前にターミナルを確認してください。",
+	"ipc.dureRun.promptUncertain": "エージェントは起動しましたが、プロンプトを受け取った確認がありません。再送する前にターミナルを確認してください。",
 	"ipc.dureRun.receiptMismatch": "Dureバックエンドがリクエストと一致しないRunレシートを返しました。",
 	"ipc.dureRun.requestFailed": "DureバックエンドへのRunリクエストに失敗しました。",
 	"ipc.browser.installationFailed": "ブラウザーのインストールが完了しませんでした。接続を確認して、もう一度インストールしてください。",

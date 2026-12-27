@@ -8,10 +8,12 @@
 use super::desktop_host::{gateway_within, paste_listed, remembered_boxes};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::ChatBackend;
+use dure_phone_hub::folder_questions::FolderAnswers;
 use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
-use dure_phone_hub::screen_link::{chats, key_asks, remote_boxes, wire};
+use dure_phone_hub::screen_link::server_messages::{self, ServerMessages};
+use dure_phone_hub::screen_link::{chats, folder_questions, key_asks, remote_boxes, wire};
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
 use std::os::unix::net::UnixStream;
@@ -24,10 +26,14 @@ pub struct ScreenAnswers {
     pub layout: Arc<LayoutState>,
     /// The backends this app reaches.
     pub chats: Arc<dyn ChatBackend>,
+    /// What agents on those servers say to the person.
+    pub servers: Box<dyn ServerMessages>,
     /// Shows the phones' terminal widths.
     pub widths: Box<dyn Fn(Snapshot) + Send + Sync>,
     /// Answers a phone's answer to a server key that waits on the person.
     pub key_answers: Box<dyn KeyAnswers>,
+    /// Answers a phone's answer to whether a folder may be trusted.
+    pub folder_answers: Box<dyn FolderAnswers>,
 }
 
 impl ScreenAnswers {
@@ -46,7 +52,10 @@ impl Answers for ScreenAnswers {
             wire::REMOTE_PASTE,
             wire::CHAT_REQUEST,
             wire::CHAT_WATCH,
+            wire::SERVER_MESSAGES,
+            wire::SERVER_MESSAGES_WATCH,
             wire::SSH_KEY_ANSWER,
+            wire::FOLDER_ANSWER,
         ]
         .map(String::from)
         .into()
@@ -55,8 +64,8 @@ impl Answers for ScreenAnswers {
     fn answer(&self, serves: &str, stream: UnixStream) {
         match serves {
             wire::REMOTE_ATTACH => {
-                remote_boxes::answer_attach(stream, |host_id, writable, within| {
-                    gateway_within(&self.remote_host(host_id)?, writable, within)
+                remote_boxes::answer_attach(stream, |host_id, writable, within, permission| {
+                    gateway_within(&self.remote_host(host_id)?, writable, within, permission)
                 });
             }
             // Only for one of this app's own Hosts and a session it lists,
@@ -64,17 +73,33 @@ impl Answers for ScreenAnswers {
             // published, `paste_listed` its rows, and building the connection
             // refuses a Host whose key is not pinned.
             wire::REMOTE_PASTE => {
-                remote_boxes::answer_paste(stream, |host_id, target, image, picture, within| {
-                    match self.remote_host(host_id) {
-                        Ok(host) => paste_listed(&host, target, image, picture, within),
+                remote_boxes::answer_paste(
+                    stream,
+                    |host_id, target, image, picture, within, permission| match self
+                        .remote_host(host_id)
+                    {
+                        Ok(host) => paste_listed(&host, target, image, picture, within, permission),
                         Err(detail) => SessionFileResult::refused(detail),
-                    }
-                });
+                    },
+                );
             }
             wire::CHAT_REQUEST => chats::answer_request(stream, self.chats.as_ref()),
             wire::CHAT_WATCH => chats::answer_watch(stream, self.chats.as_ref()),
+            wire::SERVER_MESSAGES => {
+                server_messages::answer_request(stream, self.servers.as_ref());
+            }
+            wire::SERVER_MESSAGES_WATCH => {
+                server_messages::answer_watch(stream, self.servers.as_ref());
+            }
             wire::SSH_KEY_ANSWER => {
-                key_asks::answer_key(stream, |answer| self.key_answers.answer(answer));
+                key_asks::answer_key(stream, |answer, permission| {
+                    self.key_answers.answer(answer, permission)
+                });
+            }
+            wire::FOLDER_ANSWER => {
+                folder_questions::answer_folder(stream, |answer, phone, permission| {
+                    self.folder_answers.answer(answer, phone, permission)
+                });
             }
             // The hub asks only for what `serves` names.
             _ => {}
@@ -108,8 +133,39 @@ mod tests {
         fn answer(
             &self,
             _: &dure_hub_protocol::ssh_key_ask::SshKeyAnswer,
+            _: &dure_phone_hub::permission::PhonePermission,
         ) -> dure_hub_protocol::ssh_key_ask::HubSshKeyAnswerResult {
             unreachable!("no key is answered")
+        }
+    }
+
+    impl FolderAnswers for NoKeyAnswers {
+        fn answer(
+            &self,
+            _: &dure_hub_protocol::folder_question::FolderAnswer,
+            _: &dure_phone_hub::folder_questions::AnsweringPhone,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> dure_hub_protocol::folder_question::HubFolderAnswerResult {
+            unreachable!("no folder is answered")
+        }
+    }
+
+    struct NoServers;
+
+    impl ServerMessages for NoServers {
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+            _: Duration,
+            _: dure_phone_hub::permission::Asks<'_>,
+        ) -> Result<Value, BackendFailure> {
+            unreachable!("no server is asked")
+        }
+
+        fn changes(&self, _: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
+            unreachable!("no server is watched")
         }
     }
 
@@ -123,6 +179,7 @@ mod tests {
             _: Value,
             _: Duration,
             _: Option<dure_app::AgentInputOriginV1>,
+            _: dure_phone_hub::permission::Asks<'_>,
         ) -> Result<Value, BackendFailure> {
             unreachable!("no chat is asked")
         }
@@ -143,8 +200,10 @@ mod tests {
         let screen = ScreenAnswers {
             layout: Arc::new(LayoutState::default()),
             chats: Arc::new(NoChats),
+            servers: Box::new(NoServers),
             widths: Box::new(|_| {}),
             key_answers: Box::new(NoKeyAnswers),
+            folder_answers: Box::new(NoKeyAnswers),
         };
         // A PNG's signature and the header of a 64×64 image.
         let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -238,8 +297,10 @@ mod tests {
         let screen = ScreenAnswers {
             layout: Arc::new(layout),
             chats: Arc::new(NoChats),
+            servers: Box::new(NoServers),
             widths: Box::new(|_| {}),
             key_answers: Box::new(NoKeyAnswers),
+            folder_answers: Box::new(NoKeyAnswers),
         };
         let within = Duration::from_secs(1);
         let asked = Instant::now();
@@ -248,5 +309,31 @@ mod tests {
         assert!(listed.is_err(), "{listed:?}");
         // Sooner, it was refused before it was asked.
         assert!((within..within * 8).contains(&took), "{took:?}: {listed:?}");
+
+        // A terminal that the hub no longer asks for, as its phone was removed, is
+        // given up at once.
+        use dure_hub_protocol::frame;
+        use std::io::Write as _;
+        let question = wire::RemoteAttachRequest {
+            host_id: "gate".into(),
+            writable: true,
+            within_ms: 12_000,
+        };
+        let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
+        hub_end
+            .write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
+            .unwrap();
+        let asked = Instant::now();
+        std::thread::scope(|scope| {
+            let answers = scope.spawn(|| screen.answer(wire::REMOTE_ATTACH, screen_end));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!answers.is_finished(), "it was refused before it was asked");
+            drop(hub_end);
+        });
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
     }
 }

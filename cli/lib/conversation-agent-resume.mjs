@@ -3,6 +3,9 @@ import { posix, win32 } from "node:path";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview, recoveryGuidance } from "./managed-rehost-preview.mjs";
+import { SHARE_CONVERSATIONS_FLAG, sharingLines } from "./account-conversation-sharing.mjs";
+import { SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
+import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
@@ -59,7 +62,7 @@ export const conversationAgentArgs = ({ conversationId, providerId, agentId, acc
  * the caller's word makes it this Agent's conversation, and `recorded` that the
  * backend knows it. */
 export async function collectConversationAgentResume({
-  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, claimed = false, recorded = true, confirmRestart, backend, backendProfileId,
+  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, claimed = false, recorded = true, confirmRestart, shareConversations, backend, backendProfileId,
   requestBackend, native, wait = {},
 }) {
   const { agentId } = agent;
@@ -76,8 +79,9 @@ export async function collectConversationAgentResume({
   const switchInstead = ["switch-account", "--account", account ?? "ACCOUNT"];
   const restart = (collect) => collect({ opts: { rest: ["rehost", agentId], confirmRestart }, agentId, onlyIfEnded: true, conversationId,
     resolveBackend: async () => backend, requestBackend, ...native });
+  // An interruption before a switch is sent sends none.
   const switchTo = (options) => collectRunAccountSwitch({ run: { agentId, providerId }, account, backend, requestBackend,
-    native, ...options });
+    native, shareConversations, signal: wait.signal, ...options });
 
   const planned = await restart(collectManagedRehostPreview);
   const { observation, continuation } = planned;
@@ -111,6 +115,16 @@ export async function collectConversationAgentResume({
   // An Agent that is hibernated or between two runtimes moves once it runs.
   if (move && !move.ok) return refuse(move.error, planned.ok && continuation.kind ? ["resume"] : undefined);
   const moves = move !== undefined && move.state !== "unchanged";
+  // Agreed to before anything starts, also before a restore on its own account.
+  const sharing = move?.sharesConversations;
+  if (sharing) {
+    base.sharesConversations = sharing;
+    base.continuation.apply.splice(base.continuation.apply.indexOf("--confirm-restart") + 1, 0, SHARE_CONVERSATIONS_FLAG);
+    if (confirmRestart && !shareConversations) {
+      return { ...base, ok: false, state: "refused", execution: "refused", error: { code: SHARING_NOT_AGREED,
+        message: `Nothing was started. --confirm-restart does not agree to this; ${SHARE_CONVERSATIONS_FLAG} does.` } };
+    }
+  }
   if (!planned.ok && !(moves && !unrecorded && BACKEND_DECIDES.has(planned.error.code))) {
     const running = planned.error.code === "rehost_source_running";
     if (running && retry && !moves) return { ...base, moves, ok: true, state: "unchanged", execution: "not_needed" };
@@ -136,7 +150,8 @@ export async function collectConversationAgentResume({
     Object.assign(details, { recovery });
     if (!recovery.ok || !moves) {
       return { ...base, ...details, ok: recovery.ok, state: recovery.state ?? "refused",
-        execution: recovery.ok ? "completed" : recovery.state ? "unconfirmed" : "refused",
+        execution: recovery.ok ? "completed" : !recovery.state || recovery.state === "refused" ? "refused"
+          : "unconfirmed",
         ...(recovery.ok ? {} : { error: recovery.error }) };
     }
     const restored = await restart(collectManagedRehostPreview);
@@ -170,12 +185,17 @@ export function formatConversationAgentResume(report) {
     `${report.providerId} conversation ${report.conversationId}: ${report.state}`,
     report.claimed
       ? `Agent: ${reference.name}. Nothing recorded which conversation it ran: this goes by your word that it was this one.`
-      : `Agent: ${reference.name} has this conversation and keeps it`,
+      // Hmux refused its restart: another session wrote or holds the conversation now.
+      : recovery?.writer || (recovery?.state === "refused" &&
+          CONVERSATION_WRITER_REASONS.includes(/\((\w+)\)$/.exec(recovery.error?.targetFailure ?? "")?.[1]))
+        ? `Agent: ${reference.name}`
+        : `Agent: ${reference.name} has this conversation and keeps it`,
     ...(report.state === "preview" ? [
       sourceLine(report),
       `Apply gives the same Agent a new session on ${report.moves ? `account ${report.account}` : "its own account"}. ` +
         "Its manager, children, inbox, goal and name stay. Add --new-agent to start another Agent instead.",
       ...(report.restores ? ["It is restored on its own account first, and moves once it is idle."] : []),
+      ...sharingLines(report),
       `Apply: ${dureCommandLine(report.continuation.apply.filter((word) => word !== "--json"))}`,
     ] : []),
     ...(report.state === "unchanged" ? ["It already runs as asked, so nothing was started."] : []),
@@ -185,6 +205,8 @@ export function formatConversationAgentResume(report) {
     ...(accountSwitch ? [formatRunAccountSwitch(accountSwitch, reference)] : [
       ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ` +
         namedMessage(report.error.message ?? "Resume failed", reference)] : []),
+      ...(report.error?.code === SHARING_NOT_AGREED ? [...sharingLines(report),
+        `Apply and agree: ${dureCommandLine(report.continuation.apply.filter((word) => word !== "--json"))}`] : []),
       ...(report.state !== "preview" && recovery?.continuation ? formatRunRecovery(recovery, reference) : []),
       ...(report.restores && !report.ok
         ? [`It has not moved to account ${report.account}. Once it runs again: ` +

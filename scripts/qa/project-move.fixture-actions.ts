@@ -14,7 +14,13 @@ export async function prepareAgentProjectMove() {
     projects: [{ id: "destination", displayName: "Destination project" }], complete: true,
     recoveredPlan: attempted ? plan : undefined,
     recoveredStatus: attempted ? "repair_required" : undefined,
-    preview: async () => { evidence.previews++; return plan; },
+    preview: async () => {
+      evidence.previews++;
+      // `?preview=<code>`: the backend refuses the preview with that code.
+      const code = new URLSearchParams(location.search).get("preview");
+      if (code) throw Object.assign(new Error(code), { code });
+      return plan;
+    },
     apply: async (reviewed: unknown) => {
       if (reviewed !== plan) throw new Error("fixture plan was replaced");
       evidence.applies++; attempted = true;

@@ -59,7 +59,8 @@ vi.mock("@/lib/ipc/dureWorkflow", () => ({
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.registerCredential,
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	resolveSelectedDureBackendRouteAuthority: mocks.resolveRouteAuthority,
 }));
 vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
@@ -649,7 +650,10 @@ describe("managed Agent fresh start", () => {
 		expect(useStore.getState().agents[0].sessionId).toBe("session-exited");
 	});
 
-	it("switches an untouched ready Agent with a fresh credential launch and no invented conversation id", async () => {
+	it.each([
+		["its own ID", "account-crispy"],
+		["its folder's name", "codex-crispy"],
+	])("switches an untouched ready Agent to a login that goes by %s with a fresh credential launch and no invented conversation id", async (_, referenceId) => {
 		const crispy = {
 			id: "account-crispy",
 			provider: "codex" as const,
@@ -699,27 +703,27 @@ describe("managed Agent fresh start", () => {
 
 		const inspection = await inspectFreshManagedAgentCredentialSwitch(
 			"agent-managed",
-			"account-crispy",
+			referenceId,
 			"agent:agent-managed",
 		);
 		expect(inspection).toMatchObject({
 			sourceDiscoveryState: "ready",
 			sourceConversationId: undefined,
 			sourceCredentialId: undefined,
-			targetCredentialId: "account-crispy",
+			targetCredentialId: referenceId,
 		});
 
 		await switchFreshManagedAgentCredential(
 			"agent-managed",
-			"account-crispy",
+			referenceId,
 			"agent:agent-managed",
 		);
 
 		expect(mocks.preflightFresh).toHaveBeenCalledWith(
 			expect.objectContaining({
-				credentialId: "account-crispy",
+				credentialId: referenceId,
 				runtimeBinding: expect.objectContaining({
-					credentialId: "account-crispy",
+					credentialId: referenceId,
 					credentialGeneration: undefined,
 				}),
 			}),
@@ -729,7 +733,7 @@ describe("managed Agent fresh start", () => {
 			expect.objectContaining({
 				kind: "managed_provider_fresh",
 				managedLaunch: expect.objectContaining({
-					credentialId: "account-crispy",
+					credentialId: referenceId,
 					credentialDirectory: "/profiles/codex-crispy",
 					credentialGeneration: undefined,
 				}),
@@ -739,15 +743,15 @@ describe("managed Agent fresh start", () => {
 			"conversationId",
 		);
 		expect(useStore.getState().agents[0]).toMatchObject({
-			accountId: "account-crispy",
-			credentialId: "account-crispy",
+			accountId: referenceId,
+			credentialId: referenceId,
 			conversationId: undefined,
 			pendingCmd: undefined,
 		});
 		expect(rehostCalls()[rehostCalls().length - 1]?.[1]).toMatchObject({
 			launchKind: "fresh",
 			conversationId: null,
-			targetCredentialId: "account-crispy",
+			targetCredentialId: referenceId,
 		});
 	});
 

@@ -376,3 +376,90 @@ it("hands a box back when the computer answers but no longer lists sessions on i
   await settle();
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
 });
+
+it("records offline_since_unix_ms only on hub_computer_offline, keeps it across unreachable, and clears it on answer (#2537)", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_unreachable" });
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
+
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_computer_offline" });
+  await census.hubs({ fresh: true });
+  const firstOffline = state.hubs[0].offline_since_unix_ms;
+  expect(typeof firstOffline).toBe("number");
+
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_computer_offline" });
+  vi.setSystemTime(Date.now() + 5_000);
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBe(firstOffline);
+
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_unreachable" });
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBe(firstOffline);
+
+  native.hubOpen.mockResolvedValueOnce(probe);
+  await census.hubs({ fresh: true });
+  expect(state.hubs[0].offline_since_unix_ms).toBeUndefined();
+});
+
+it("never publishes a clock-only answer, and waits for a post-return read even if an old one lands", async () => {
+  state.hubs = [hubs[0]];
+  const start = Date.now();
+  const timed = (now_unix_ms?: number) => ({
+    ...probe, now_unix_ms, sessions: [{ ...session, presentation: { workingSinceMs: start } }],
+  });
+  native.hubOpen.mockResolvedValue(timed(start));
+  await census.hubs();
+  const clock = state.hubSessions.fast.turnClock!;
+  expect(clock.now()).toBe(start);
+  const late = deferred<HubProbe>();
+  native.hubOpen.mockReturnValueOnce(late.promise);
+  await vi.advanceTimersByTimeAsync(2_000);
+  window.dispatchEvent(new Event("pagehide"));
+  await vi.advanceTimersByTimeAsync(60_000);
+  const fresh = deferred<HubProbe>();
+  native.hubOpen.mockReturnValueOnce(fresh.promise);
+  window.dispatchEvent(new Event("pageshow"));
+  publish.mockClear();
+  late.resolve(timed(start + 10_000));
+  await settle();
+  expect(clock.now()).toBe(start + 2_000);
+  fresh.resolve(timed(start + 62_000));
+  await settle();
+  expect(clock.now()).toBe(start + 62_000);
+  native.hubOpen.mockResolvedValueOnce(timed());
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(clock.now()).toBeUndefined();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("redraws once at the Work deadline without polling or asking a Hub", () => {
+  state.hubs = [];
+  const at = Date.now() + 60_000;
+  for (let i = 0; i < 300; i++) census.finishAt(at);
+  expect(vi.getTimerCount()).toBe(1);
+  vi.advanceTimersByTime(59_999);
+  expect(publish).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(publish.mock.calls).toEqual([[{}, true, true]]);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(native.hubOpen).not.toHaveBeenCalled();
+  census.finishAt(at + 1_000);
+  census.finishAt(undefined);
+  expect(vi.getTimerCount()).toBe(0);
+  census.finishAt(at + 1_000);
+  census.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("catches up on returning to Work when the day elapsed in the background", () => {
+  state.hubs = [];
+  census.finishAt(Date.now() + 60_000);
+  window.dispatchEvent(new Event("pagehide"));
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(120_000);
+  expect(publish).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event("pageshow"));
+  expect(publish.mock.calls).toEqual([[{}, true, true]]);
+  expect(vi.getTimerCount()).toBe(0);
+});

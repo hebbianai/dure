@@ -4,13 +4,16 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::ask::AskTo;
 use super::log::Happened;
 use super::signed::{SignedDelete, SignedEdit, SignedPost};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::ask::{Answers, Ask, Question};
 use crate::audit::AuditEntry;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, SignedAs, Visibility,
 };
+use crate::decision::Decision;
 use crate::file::{Received, Upload};
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, InviteId, LimitKind,
@@ -81,10 +84,12 @@ pub enum Command {
     },
     /// Opens the direct conversation with `with`, or names the one that
     /// exists: sent again, it opens nothing more. `via` is a conversation
-    /// both can read: nobody is reached who shares none.
+    /// both can read: nobody is reached who shares none. An agent and its
+    /// owner need none: each is the other's to reach (#2651).
     OpenDm {
         with: PrincipalId,
-        via: ResourceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<ResourceId>,
     },
     Join {
         conversation: ResourceId,
@@ -210,6 +215,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentId>,
         client_id: ClientId,
+        /// What an agent asks its person with it, in their direct
+        /// conversation ([`crate::ask`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<Box<Question>>,
+        /// Which message of the same direct conversation it answers or
+        /// refers to. With a value it answers a question, and its words are
+        /// the value's: its own text is empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<Box<Answers>>,
         /// The author's signature. In a team organization every person's
         /// message has one, and an agent's has none.
         #[serde(flatten)]
@@ -256,6 +270,12 @@ pub enum Command {
         seq: u64,
         emoji: String,
         on: bool,
+    },
+    /// The agent that asked a question says what became of it.
+    SetAsk {
+        conversation: ResourceId,
+        seq: u64,
+        to: AskTo,
     },
     /// An agent's backend says what became of a delivery.
     Settle {
@@ -312,6 +332,18 @@ pub enum Command {
         conversation: Option<ResourceId>,
         #[serde(deserialize_with = "crate::wire::stated")]
         to: Option<Retention>,
+    },
+    /// Keeps what the person answered on the card of message `seq`'s
+    /// question as decided for its project (#2846): every agent of the
+    /// project reads it before it asks. Only the person keeps one, and kept
+    /// again it is the same decision.
+    KeepDecision {
+        conversation: ResourceId,
+        seq: u64,
+    },
+    /// Takes a decision away. Only the person does.
+    RemoveDecision {
+        number: u64,
     },
     /// A command this build does not know. It is refused, never guessed at.
     #[serde(other)]
@@ -382,6 +414,14 @@ pub enum Reply {
     /// The file is kept, under this id, for its uploader to attach.
     Uploaded {
         attachment: AttachmentId,
+    },
+    /// The decision is kept under `number`. `left` is the oldest of its
+    /// project, which it pushed out: a project keeps at most
+    /// [`MAX_DECISIONS`](crate::decision::MAX_DECISIONS).
+    Decided {
+        number: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<Box<Decision>>,
     },
     /// A reply a newer host gave that this build does not know. The
     /// command was carried out; no more is known of what it answered.
@@ -499,6 +539,14 @@ pub enum Refusal {
     InvalidReaction(Why),
     InvalidFile(Why),
     InvalidSearch(Why),
+    /// What a message asks can't be asked, or not there, or not changed so.
+    InvalidAsk(Why),
+    /// What a message answers can't be answered so.
+    InvalidAnswer(Why),
+    /// What the person would keep can't be decided for a project: no
+    /// question answered on its card, a permission, or one asked for no
+    /// project.
+    InvalidDecision(Why),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -703,9 +751,17 @@ pub enum Change {
         /// The signature in the place of the one it had.
         signed: Option<SignedAs>,
     },
+    /// Replaces where the question a message asks stands. One that is open
+    /// waits for the person; any other no longer does.
+    SetAsk {
+        conversation: ResourceId,
+        seq: u64,
+        ask: Box<Ask>,
+    },
     /// Takes away what the message said and whom it named, its reactions, its
-    /// files with their bytes and the time it was sent, and marks it deleted
-    /// ([`Message::empty`]). Its place stays, and so does what names it.
+    /// files with their bytes, what it asked or answered and the time it was
+    /// sent, and marks it deleted ([`Message::empty`]). Its place stays, and
+    /// so does what names it.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
@@ -726,6 +782,8 @@ pub enum Change {
         on: bool,
     },
     AddDelivery(Delivery),
+    /// What became of a delivery. It is sent no more, and its copy of the
+    /// text goes; the row stays, as the record a turn it started acts by.
     SettleDelivery {
         id: DeliveryId,
         state: DeliveryState,
@@ -780,6 +838,12 @@ pub enum Change {
         conversation: ResourceId,
         id: AttachmentId,
     },
+    /// Keeps a decision of the person's for its project.
+    PutDecision(Box<Decision>),
+    /// Takes the decision numbered `number` away.
+    DropDecision {
+        number: u64,
+    },
     /// Appends an entry to the audit log. It names its own place and the
     /// hash of the entry before it: a store that finds either wrong
     /// refuses the whole change set.
@@ -833,6 +897,7 @@ impl Change {
             | Self::AppendMessage(_)
             | Self::EditMessage { .. }
             | Self::PutUpload(_)
+            | Self::PutDecision(_)
             | Self::AddDelivery(_) => true,
             Self::SetReaction { on, .. } => *on,
             // An entry that lets someone in adds them, and one of a kind this
@@ -851,6 +916,8 @@ impl Change {
             | Self::Forget(_)
             | Self::SetManagers { .. }
             | Self::RevokeRelation(_)
+            // Where a question stands is one small mark on its message.
+            | Self::SetAsk { .. }
             | Self::DeleteMessage { .. }
             | Self::SettleDelivery { .. }
             | Self::SetNotifications { .. }
@@ -860,6 +927,7 @@ impl Change {
             | Self::SetRetention { .. }
             | Self::Purge { .. }
             | Self::DropUpload { .. }
+            | Self::DropDecision { .. }
             | Self::Audit(_)
             | Self::SetLimit { .. }
             | Self::Count { .. }

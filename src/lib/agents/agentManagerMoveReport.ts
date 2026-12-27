@@ -19,9 +19,7 @@ const REFUSAL_REASONS: Readonly<Record<string, string>> = {
 };
 
 /** The sentence for agents a move left where they were. */
-export function agentManagerMoveFailureText(
-	failure: AgentManagerMoveFailure,
-): string {
+function agentManagerMoveFailureText(failure: AgentManagerMoveFailure): string {
 	const reason = t(
 		failure.reason === "backend_outdated"
 			? "agents.manager.backendOutdated"

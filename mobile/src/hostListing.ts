@@ -82,7 +82,7 @@ export interface HostListing {
 const READY = "ready";
 
 /** The box every hub calls itself by. */
-const OWN_BOX = "this-laptop";
+export const OWN_BOX = "this-laptop";
 
 /** The states that wait for the person: an approval, or a question, as which
  *  a sign-in reaches the phone too. */

@@ -135,6 +135,23 @@ it("publishes new schedules without old graphs when the graph read fails", async
 	expect(result.current.loading).toBe(false);
 });
 
+it("reads a backend without the graph engine as one with no graphs", async () => {
+	const route = authority("first");
+	invoke.mockImplementation(async (_command, args) => {
+		if (args.operation === "schedule.list")
+			return envelope(route, { schedules: [], complete: true });
+		throw {
+			code: "orchestration_method_unsupported",
+			message: "orchestration_method_unsupported",
+		};
+	});
+	const { result } = renderHook(() => useAutomations());
+	await waitFor(() => expect(result.current.loading).toBe(false));
+	expect(result.current.graphs).toEqual({ authority: route, workflows: [] });
+	expect(result.current.graphError).toBeUndefined();
+	expect(result.current.error).toBeUndefined();
+});
+
 it("keeps the last catalog when schedule refresh fails", async () => {
 	const { routes } = catalogTransport();
 	const { result } = renderHook(() => useAutomations());

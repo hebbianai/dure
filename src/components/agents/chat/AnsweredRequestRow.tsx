@@ -13,14 +13,21 @@ export function AnsweredRequestRow({
 	return (
 		<div className="w-full whitespace-pre-wrap break-words">
 			<p className="text-muted-foreground">
-				{t(
-					answer.decision === "allow"
-						? "agents.chat.answer.allowed"
-						: answer.decision === "deny"
-							? "agents.chat.answer.declined"
-							: "agents.chat.answer.delivered",
-				)}
+				{answer.reconnect && answer.decision === "allow"
+					? t("agents.chat.answer.reconnected", { connector: answer.reconnect })
+					: t(
+							answer.decision === "allow"
+								? "agents.chat.answer.allowed"
+								: answer.decision === "deny"
+									? "agents.chat.answer.declined"
+									: "agents.chat.answer.delivered",
+						)}
 			</p>
+			{answer.reconnect && answer.decision !== "allow" && (
+				<p data-selectable>
+					{t("agents.chat.reconnect.title", { connector: answer.reconnect })}
+				</p>
+			)}
 			{answer.permission && (
 				<p
 					data-selectable

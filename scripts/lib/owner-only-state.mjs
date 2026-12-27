@@ -1,8 +1,8 @@
 import { lstatSync, mkdirSync } from "node:fs";
 
 /** Host-wide state that one account's processes share (build storage
- * reservations, the release host lease) lives in directories and files only
- * that account can read or replace, and never behind a link. */
+ * reservations) lives in directories and files only that account can read or
+ * replace, and never behind a link. */
 
 export function safeLstat(pathname) {
   try {

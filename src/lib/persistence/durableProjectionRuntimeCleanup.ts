@@ -2,18 +2,16 @@ import { sameAgentOperationalIdentity } from "@/lib/agents/resourceOperationalId
 import { terminalSessionsFromLayout } from "@/lib/workspace/layout/terminalSessionRefs";
 import { exactLayoutRevision } from "@/lib/workspace/layout/layoutCloseIdentity";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
-import type { Agent, Project, SshHostConfig } from "@/types";
+import type { Agent, SshHostConfig } from "@/types";
 
 interface DurableProjectionReferenceState {
 	readonly agents: readonly Agent[];
-	readonly projects: readonly Project[];
 	readonly sshHosts: readonly SshHostConfig[];
 	readonly layouts: Readonly<Record<string, unknown>>;
 }
 
 export interface DurableProjectionSnapshot {
 	readonly agents: ReadonlyMap<string, Agent>;
-	readonly projects: ReadonlyMap<string, Project>;
 	readonly sshHosts: ReadonlyMap<string, SshHostConfig>;
 	readonly sessionIds: ReadonlySet<string>;
 	readonly paneOccurrences: ReadonlySet<string>;
@@ -23,15 +21,13 @@ export interface DurableProjectionSnapshot {
 export interface DurableProjectionDepartures {
 	/** Agent registrations whose runtime-owned projection was replaced or removed. */
 	readonly agentIds: ReadonlySet<string>;
-	/** Project IDs that disappeared; same-ID successors retain discovery state. */
-	readonly projectIds: ReadonlySet<string>;
 	readonly sessionIds: ReadonlySet<string>;
 	readonly paneOccurrences: ReadonlySet<string>;
 	readonly projectionSpaceIds: ReadonlySet<string>;
 }
 
 export type DurableProjectionCleanupCandidates = Partial<
-	Pick<DurableProjectionDepartures, "agentIds" | "projectIds" | "sessionIds">
+	Pick<DurableProjectionDepartures, "agentIds" | "sessionIds">
 >;
 
 function paneOccurrenceKey(spaceId: string, panelId: string): string {
@@ -50,7 +46,6 @@ export function durableProjectionReferences(
 ): DurableProjectionSnapshot {
 	return {
 		agents: byId(state.agents),
-		projects: byId(state.projects),
 		sshHosts: byId(state.sshHosts),
 		sessionIds: new Set([
 			...state.agents.map((agent) => agent.sessionId),
@@ -101,9 +96,6 @@ export function removedDurableProjectionReferences(
 				: [id],
 		),
 	);
-	const projectIds = new Set(
-		[...previous.projects.keys()].filter((id) => !current.projects.has(id)),
-	);
 	const paneOccurrences = removed(
 		previous.paneOccurrences,
 		current.paneOccurrences,
@@ -114,7 +106,6 @@ export function removedDurableProjectionReferences(
 	);
 	return {
 		agentIds,
-		projectIds,
 		sessionIds: removed(previous.sessionIds, current.sessionIds),
 		paneOccurrences,
 		projectionSpaceIds: changedSpaces,
@@ -142,12 +133,6 @@ export async function rehydrateDurableProjectionRuntime(deps: {
 				(id) => !current.agents.has(id),
 			),
 		]),
-		projectIds: new Set([
-			...observed.projectIds,
-			...[...(deps.additionalDepartures?.projectIds ?? [])].filter(
-				(id) => !current.projects.has(id),
-			),
-		]),
 		sessionIds: new Set([
 			...observed.sessionIds,
 			...[...(deps.additionalDepartures?.sessionIds ?? [])].filter(
@@ -155,11 +140,7 @@ export async function rehydrateDurableProjectionRuntime(deps: {
 			),
 		]),
 	};
-	if (
-		departed.agentIds.size > 0 ||
-		departed.projectIds.size > 0 ||
-		departed.sessionIds.size > 0
-	) {
+	if (departed.agentIds.size > 0 || departed.sessionIds.size > 0) {
 		deps.remove(departed);
 	}
 	return departed;

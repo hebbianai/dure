@@ -1,8 +1,9 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { sameAgentRuntimeFence } from "./contracts/agent-runtime.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { withResumeLoginGuidance } from "./runtime-source-busy.mjs";
 
 const AGENT_CONVERSATION_RECOVER = "agent_conversation.recover";
 /** The backend's recover relaunches a provider whose process ended. Before it
@@ -15,7 +16,7 @@ const REFUSAL_GUIDANCE = {
   agent_conversation_conflict:
     "This Agent's runtime changed since it was read, for example it switched mode or another client recovered it. Inspect it with the Status command, then run Recover again.",
   agent_conversation_runtime_unavailable:
-    "The backend could not relaunch this Agent's provider now, for example because its account needs to sign in again. Check the account in Dure's account settings, then run Recover again.",
+    "The backend could not relaunch this Agent's provider now. Inspect it with the Status command, then run Recover again.",
 };
 
 function withRecoverGuidance(error, profile) {
@@ -33,11 +34,14 @@ function withRecoverGuidance(error, profile) {
  * through the same recover the app uses. The backend owns liveness: it
  * relaunches only a provider it no longer finds running and leaves a running
  * one as it is, so a repeat never replaces a live provider. `relaunched` says
- * whether the returned binding names a new provider runtime.
+ * whether the returned binding names a new provider runtime, and `refused`
+ * that the backend refused it for the session's own login, so nothing
+ * started.
  */
 export async function recoverAgentConversation({
-  backend, expectedBinding, requestId, deadlineMs = 45_000, requestBackend = performBackendProfileRequest,
+  backend, expectedBinding, requestId, requestBackend = performBackendProfileRequest,
 }) {
+  const deadlineMs = BACKEND_WORKFLOW_DEADLINE_MS;
   let response;
   try {
     response = await requestBackend(
@@ -48,7 +52,10 @@ export async function recoverAgentConversation({
       { ...backend.transportOptions, deadlineMs },
     );
   } catch (error) {
-    return { ok: false, error: withRecoverGuidance(backendRequestFailure(error, backend.profile), backend.profile) };
+    const failure = backendRequestFailure(error, backend.profile);
+    const refused = withResumeLoginGuidance(failure);
+    return refused ? { ok: false, refused: true, error: refused }
+      : { ok: false, error: withRecoverGuidance(failure, backend.profile) };
   }
   const binding = response?.result?.binding;
   if (!record(binding) || binding.agentId !== expectedBinding.agentId ||

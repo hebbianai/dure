@@ -3,8 +3,14 @@
 //! Agent of a live Session. Identity only: the Host stays the liveness
 //! authority and callers re-read the Agent's runtime projection before acting.
 use super::*;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use dure_app::{AgentRuntimeBindingAuthorityV1, AgentSpawnJournalStore as _};
+use futures_util::{StreamExt as _, stream};
 
 pub(super) const OPERATION: &str = "agent_runtime.native_session.resolve.v1";
+pub(super) const LIST_OPERATION: &str = "agent_runtime.native_session.list";
+/// As many Sessions as one listing request names; a longer listing asks again.
+const MAX_LISTED_SESSIONS: usize = 256;
 const HMUX_RUNTIME_KIND: &str = "runtime.hmux";
 /// A Session has one owner per exact generation; more rows are legacy
 /// duplicates, reported as incomplete instead of being paged.
@@ -56,6 +62,78 @@ pub(super) async fn resolve(
             .collect::<Vec<_>>(),
         "complete": complete,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeSessionListBodyV1 {
+    schema_version: u16,
+    session_ids: Vec<String>,
+}
+
+/// The Agents that run in each of these Sessions, with the name of each one's
+/// Run and the account it runs on, for a listing that would otherwise ask
+/// several times for every row (#4264). A Session is left out when the store
+/// cannot say. It waits for no operation on an Agent; the runtime generation
+/// tells a caller whether an answer is about the Session it sees.
+pub(super) async fn list(
+    state: &ServiceState,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let body: NativeSessionListBodyV1 = serde_json::from_value(body.clone())
+        .ok()
+        .filter(|body: &NativeSessionListBodyV1| {
+            body.schema_version == 1 && body.session_ids.len() <= MAX_LISTED_SESSIONS
+        })
+        .ok_or("agent_runtime_native_session_resolve_request_invalid")?;
+    let sessions: Vec<_> = stream::iter(body.session_ids)
+        .map(|session_id| listed_session(state, session_id))
+        .buffered(8)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    Ok(json!({ "schemaVersion": 1, "sessions": sessions }))
+}
+
+async fn listed_session(state: &ServiceState, session_id: String) -> Option<serde_json::Value> {
+    if !valid_token(&session_id) {
+        return None;
+    }
+    let mut agents = Vec::new();
+    for owner in session_owners(state, &session_id, None, MAX_SESSION_OWNERS).await? {
+        let agent_id = owner.binding.agent_id;
+        let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
+        let AgentRuntimeObservedV1::Stable {
+            selection,
+            authority,
+        } = observed
+        else {
+            continue;
+        };
+        let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = *authority else {
+            continue;
+        };
+        if authority.binding.session_id != session_id {
+            continue;
+        }
+        // An Agent the app launched has no Run record; its ID names it.
+        let run = state.store.agent_spawn_receipt_by_agent_id(&agent_id).await;
+        agents.push(json!({
+            "agentId": agent_id,
+            "name": run.ok().flatten().map(|run| run.plan.request.agent_name),
+            "workspaceId": authority.runtime_workspace_id,
+            "executionProfile": selection.execution_profile,
+            "credentialReferenceId": authority.binding.credential_reference_id,
+            "generation": {
+                "runnerPrincipal": authority.runner_principal,
+                "runnerInstance": authority.runner_instance,
+                "channelEpoch": authority.channel_epoch,
+                "hostInstanceId": authority.host_instance_id,
+                "terminalEpoch": authority.terminal_epoch,
+            },
+        }));
+    }
+    Some(json!({ "sessionId": session_id, "agents": agents }))
 }
 
 /// The one Agent whose current binding names this exact Hmux Session. None

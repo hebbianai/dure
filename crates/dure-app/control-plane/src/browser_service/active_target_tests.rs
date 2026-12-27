@@ -16,7 +16,7 @@ async fn shared_selection_is_explicit_fenced_recoverable_and_cleared_on_close() 
             workspace_id: BrowserWorkspaceId::new("workspace:dure-browser").unwrap(),
             generation: service.generation.clone(),
         };
-        let runtime = Arc::new(BrowserRuntime::new(identity.clone(), root.path()));
+        let runtime = Arc::new(BrowserRuntime::new(identity.clone(), root.path(), || {}));
         service.resources.lock().await.insert(
             identity.resource_id.clone(),
             ManagedBrowser {

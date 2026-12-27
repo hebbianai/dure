@@ -115,6 +115,27 @@ describe("NativeTranscriptReads", () => {
 		expect(reads.readFailure("owner")).toBeUndefined();
 	});
 
+	it("marks each read that failed by its cursor, another mark for each, and none once one succeeds", async () => {
+		const { reads, answers } = desktop();
+		reads.retain("owner");
+		expect(reads.failedRead("owner")).toBeUndefined();
+		reads.readAt("owner", at("c1"));
+		answers[0]?.fail();
+		await vi.advanceTimersByTimeAsync(0);
+		const first = reads.failedRead("owner");
+		expect(first).toEqual({ cursor: "c1" });
+		// The same cursor asked again fails again: it is another read.
+		reads.readAt("owner", at("c1"));
+		answers[1]?.fail();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(reads.failedRead("owner")).toEqual({ cursor: "c1" });
+		expect(reads.failedRead("owner")).not.toBe(first);
+		reads.readAt("owner", at("c2"));
+		answers[2]?.answer(read(["one"]));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(reads.failedRead("owner")).toBeUndefined();
+	});
+
 	it("follows once while any view follows, and appends what was written", async () => {
 		const { io, reads, answers, report, unfollow } = desktop();
 		reads.retain("owner");

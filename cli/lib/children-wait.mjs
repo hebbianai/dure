@@ -1,6 +1,5 @@
-import { Buffer } from "node:buffer";
+import { KEPT_OUTCOMES, encodeChildrenCursor, resolveChildrenCursor } from "./children-cursor.mjs";
 import { UNREAD_CHILD_REASONS } from "./run-children.mjs";
-import { boundedString } from "./session-runtime-projection.mjs";
 
 /**
  * When `dure wait --children MODE` is met, judged on one observation of
@@ -36,10 +35,6 @@ const MODES = Object.freeze({
 });
 export const CHILDREN_WAIT_MODES = Object.freeze(Object.keys(MODES));
 
-const CURSOR_PREFIX = "c1.";
-const MAX_CURSOR_LENGTH = 65536;
-// The outcomes kept per child: a finished turn and the waits after it.
-const KEPT_OUTCOMES = 4;
 // Starts a mark the wait infers itself, where the backend names no outcome.
 const INFERRED = "~";
 
@@ -67,29 +62,6 @@ function afterReading(known, child) {
   };
 }
 
-function encodeCursor(marks) {
-  return CURSOR_PREFIX + Buffer.from(JSON.stringify(Object.fromEntries(marks))).toString("base64url");
-}
-
-/** The outcomes an earlier result's `observation.cursor` knows each child
- * reached, keyed by Run operation ID; null when the text is not such a
- * cursor. */
-export function parseChildrenCursor(text) {
-  if (typeof text !== "string" || !text.startsWith(CURSOR_PREFIX) || text.length > MAX_CURSOR_LENGTH) return null;
-  let marks;
-  try {
-    marks = JSON.parse(Buffer.from(text.slice(CURSOR_PREFIX.length), "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
-  if (marks === null || typeof marks !== "object" || Array.isArray(marks)) return null;
-  const entries = Object.entries(marks);
-  return entries.every(([operationId, known]) => boundedString(operationId) && Array.isArray(known) &&
-      known.length > 0 && known.length <= KEPT_OUTCOMES && known.every((mark) => boundedString(mark)))
-    ? new Map(entries)
-    : null;
-}
-
 /**
  * Judges each observation of a parent's children for one wait. `next`
  * counts a child only when it reports an outcome the wait has not seen. A
@@ -98,9 +70,9 @@ export function parseChildrenCursor(text) {
  * starts from `after`, an earlier result's cursor, or else from its own
  * first observation. Every judgement carries the cursor to resume from.
  */
-export function childrenCondition(mode, after = null) {
+export function childrenCondition(mode, after = null, environment = process.env) {
   const { counted: countedOf, met } = MODES[mode];
-  let seen = after;
+  let seen = resolveChildrenCursor(after, environment);
   return (children) => {
     const marks = new Map();
     const fresh = [];
@@ -116,7 +88,20 @@ export function childrenCondition(mode, after = null) {
       actionRequired: counted.some((child) => ACTION_REQUIRED_STATES.has(child.state)),
       // Every child that could still count is one dure wait can't observe.
       unobservable: children.every((child) => counted.includes(child) || child.state === "unobservable"),
-      cursor: encodeCursor(marks),
+      // Only the final observation needs a snapshot, never intermediate polls.
+      report: () => childrenReport(children, encodeChildrenCursor(marks, environment)),
     };
+  };
+}
+
+function childrenReport(children, cursor) {
+  const observation = { children, cursor };
+  if (cursor) return { observation };
+  return {
+    observation,
+    diagnostic: {
+      code: "wait_cursor_unavailable",
+      message: "Could not save this large cursor. Check that the Dure home cache is private and writable.",
+    },
   };
 }

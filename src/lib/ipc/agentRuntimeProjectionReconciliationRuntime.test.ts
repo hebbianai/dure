@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
+import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
@@ -177,6 +178,7 @@ function setAgents(
 		agentActivity: {},
 		sessionAgentRuntimeState: {},
 		agentRuntimeLaunchPresentation: {},
+		sessionScheduleNotices: {},
 	});
 }
 
@@ -184,6 +186,7 @@ function harness() {
 	let censusListener: ((value: HmuxControlPlaneCensus) => void) | undefined;
 	const inspect = vi.fn();
 	const projectRuntime = vi.fn();
+	const projectAtRest = vi.fn();
 	const warn = vi.fn();
 	const convergeUnmanaged = vi.fn().mockResolvedValue(true);
 	const runtime = installAgentRuntimeProjectionReconciliationRuntime({
@@ -197,12 +200,14 @@ function harness() {
 		inspect,
 		convergeUnmanaged,
 		project: projectRuntime,
+		projectAtRest,
 		warn,
 	});
 	return {
 		inspect,
 		convergeUnmanaged,
 		projectRuntime,
+		projectAtRest,
 		publish: (value: HmuxControlPlaneCensus) => censusListener?.(value),
 		runtime,
 		warn,
@@ -775,6 +780,43 @@ it("records an unchanged answer as handled only after its bounded rereads", asyn
 	runtime.stop();
 });
 
+it("projects a Chat account change only on the computer that announced it", async () => {
+	vi.useFakeTimers();
+	const chat = agentFixture({
+		interactionProfile: {
+			schemaVersion: 1,
+			kind: "structured_protocol",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		},
+		credentialId: "previous",
+	});
+	const other = agentFixture({
+		id: chat.id,
+		runtimeBinding: managedBindingFixture({ backendProfileId: "other" }),
+	});
+	setAgents([other, chat]);
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	inspect.mockResolvedValue(stableStructured(chat));
+	runtime.request({
+		agentId: chat.id,
+		backendProfileId: "local",
+		evidence: "changed-account",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	expect(inspect).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ agentId: chat.id, backendProfileId: "local" }),
+	);
+	const [unchanged, updated] = useStore.getState().agents;
+	expect(unchanged).toBe(other);
+	expect(updated?.executionProfile).toEqual({ kind: "provider_default" });
+	expect(updated?.credentialId).toBeUndefined();
+	expect(updated?.interactionProfile).toEqual(chat.interactionProfile);
+	runtime.stop();
+});
+
 it("settles a backend announcement with one read", async () => {
 	vi.useFakeTimers();
 	const agent = nativeAgent();
@@ -795,6 +837,59 @@ it("settles a backend announcement with one read", async () => {
 	await vi.runAllTimersAsync();
 	expect(inspect).toHaveBeenCalledOnce();
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("shows on the agent's record the change its backend keeps for its rest, and takes it off once the agent is closed (#3902)", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectAtRest, projectRuntime, runtime } = harness();
+	const kept = {
+		changeId: "change-1",
+		askedRevision: 1,
+		choice: { model: { id: "opus" } },
+		askedAtMs: 1,
+		deadlineMs: 2,
+	};
+	const stable = stableNative(agent);
+	inspect.mockResolvedValue({ ...stable, atRest: kept });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:1",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	// With what the agent runs with: the change is drawn over it.
+	expect(projectAtRest).toHaveBeenCalledExactlyOnceWith(
+		agent.id,
+		kept,
+		"local",
+		expect.objectContaining({
+			selectionRevision: stable.selectionRevision,
+			launchSelection: stable.launchSelection,
+		}),
+	);
+	// The read changed nothing else this window shows.
+	expect(projectRuntime).not.toHaveBeenCalled();
+
+	// A stop and a removal delete the change that waited.
+	inspect.mockResolvedValue({
+		state: "closed",
+		agentId: agent.id,
+		operationId: "stop-1",
+		stage: "source_stopped",
+		backend: stable.backend,
+		backendProfileId: stable.backendProfileId,
+		routeAuthority: stable.routeAuthority,
+	});
+	runtime.request({
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:2",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	expect(projectAtRest).toHaveBeenLastCalledWith(agent.id, undefined, "local");
 	runtime.stop();
 });
 
@@ -1005,5 +1100,36 @@ it("rejects an SSH snapshot whose exact backend target was remapped", async () =
 	});
 	await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("refreshes a schedule warning's route after reconnect without losing a namesake's warning", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	const other = {
+		...agent,
+		sessionId: "other-session",
+		runtimeBinding: managedBindingFixture({ sessionId: "other-session", backendProfileId: "other", stopFence: stopFenceFixture() }),
+	};
+	setAgents([agent, other]);
+	const scheduleNotice = { state: "failed", revision: 2 } as const;
+	const local = { ...stableNative(agent), scheduleNotice };
+	projectAgentRuntimeTransition(agent.id, local);
+	projectAgentRuntimeTransition(other.id, { ...stableNative(other), scheduleNotice });
+	const notices = () => useStore.getState().sessionScheduleNotices;
+	expect(notices()[agent.sessionId].local.revision).toBe(2);
+	expect(notices()[other.sessionId].other.revision).toBe(2);
+
+	const { inspect, projectRuntime, runtime } = harness();
+	projectRuntime.mockImplementation(projectAgentRuntimeTransition);
+	const routeAuthority = testDureBackendRouteAuthority("backend-1", "generation-2");
+	inspect.mockResolvedValue({ ...local, backend: routeAuthority.backend, routeAuthority });
+	runtime.request({ agentId: agent.id, backendProfileId: "local", origin: "backend", evidence: "resync" });
+	await vi.runAllTimersAsync();
+	expect(notices()[agent.sessionId].local.routeAuthority).toEqual(routeAuthority);
+	expect(notices()[other.sessionId].other.routeAuthority.profileId).toBe("other");
+	const cleaned = omitRemovedAgentRecords(useStore.getState(), new Set([other.id]), new Set([other.sessionId]));
+	expect(cleaned.sessionScheduleNotices[agent.sessionId].local.revision).toBe(2);
+	expect(cleaned.sessionScheduleNotices[other.sessionId]).toBeUndefined();
 	runtime.stop();
 });

@@ -1,8 +1,9 @@
 name: Report a failed night
 
-# A red night run on its own is easy to miss. The nightly runs of main call this
-# when they fail: it opens one issue with the title it is given, and while that
-# issue stays open, every further failed night adds a comment to it.
+# A red run that nobody waits for is easy to miss. The nightly runs of main and the
+# checks after the merge call this when they fail: it opens one issue with the title
+# it is given, and while that issue stays open, every further failed run adds a
+# comment to it.
 on:
   workflow_call:
     inputs:

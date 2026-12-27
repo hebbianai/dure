@@ -5,8 +5,9 @@ use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::phone_hub::test_support::{Phone, operation, relay, turn_on, wait_registered};
 use dure_app::{
-    AgentClientMessageIdV1, AgentInputReceiptV1, AgentQueuedTurnStore as _, AgentStartTurnIntentV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTurnEffectStateV1,
+    AgentClientMessageIdV1, AgentInputReceiptV1, AgentPendingRequestKindV1,
+    AgentQueuedTurnStore as _, AgentStartTurnIntentV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTurnEffectStateV1,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatDelivery, AgentChatItem, AgentChatRefusal,
@@ -64,7 +65,7 @@ async fn send_to(
 }
 
 /// A phone that has a chat open is cut off at once when it is removed, alone or
-/// with all of a server's phones.
+/// with all of a server's phones, and whoever does it waits no longer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_phones_open_watch_ends_at_once() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -110,11 +111,13 @@ async fn a_removed_phones_open_watch_ends_at_once() {
         .expect("cut off")
         .unwrap();
     assert!(!last.is_finished(), "the other one goes on");
-    hub(
+    let off = hub(
         "phone_hub.disable",
         json!({ "schemaVersion": 1, "host": true }),
-    )
-    .await;
+    );
+    tokio::time::timeout(soon, off)
+        .await
+        .expect("it doesn't wait for a quiet watch");
     tokio::time::timeout(soon, last)
         .await
         .expect("cut off")
@@ -235,7 +238,7 @@ async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one
                 let intent =
                     crate::agent_inbox::input_intent(binding, "inbox-1".into(), message).unwrap();
                 let conversations = &state.agent_conversations;
-                conversations.deliver_input(&intent).await.unwrap();
+                conversations.deliver_input(&intent, None).await.unwrap();
                 let started = conversations.start_queued_turn(binding).await.unwrap();
                 assert!(started.is_some());
             }
@@ -289,8 +292,9 @@ enum NoSteer {
 }
 
 /// A message to a busy agent whose provider does not take it mid-turn waits
-/// in the conversation's queue under IDs of its own, and a second press of it
-/// does not queue it again (#1814).
+/// in the conversation's queue, and a second press of it does not queue it
+/// again (#1814). It waits under its own ID, or under the second one a steer
+/// its provider refused leaves it (#2133).
 async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut conversation, provider) = chat_coordinator(&state).await;
@@ -329,10 +333,11 @@ async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
         .await
         .unwrap();
     assert_eq!(queue.inputs.len(), 1, "{no_steer:?}");
-    assert_eq!(
-        queue.inputs[0].client_message_id.as_str(),
-        "phone-queued-press-1"
-    );
+    let queued_as = match no_steer {
+        NoSteer::Channel => "phone-message-press-1",
+        NoSteer::Refused(_) => "phone-message-press-1-queued",
+    };
+    assert_eq!(queue.inputs[0].client_message_id.as_str(), queued_as);
     assert_eq!(queue.inputs[0].preview, "Then run lint");
     let steer = state
         .store
@@ -343,7 +348,10 @@ async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
         .await
         .unwrap();
     match no_steer {
-        NoSteer::Channel => assert_eq!(steer, None),
+        NoSteer::Channel => assert!(
+            matches!(&steer, Some(AgentInputReceiptV1::Queued { .. })),
+            "{steer:?}"
+        ),
         NoSteer::Refused(_) => assert!(
             matches!(&steer, Some(AgentInputReceiptV1::Turn { receipt }) if receipt.state == AgentTurnEffectStateV1::Failed),
             "{steer:?}"
@@ -505,6 +513,8 @@ async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_cha
             workspace_move: None,
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -703,4 +713,399 @@ async fn next_signal(
     })
     .await
     .unwrap()
+}
+
+/// The hub's way to this backend's real conversation, with something done
+/// right before the first request for an operation goes in, as another thread
+/// of the hub does it.
+struct Interleaved {
+    state: Arc<ServiceState>,
+    runtime: tokio::runtime::Handle,
+    before: std::sync::Mutex<Vec<Before>>,
+}
+
+/// What is done right before the first request for an operation goes in.
+type Before = (&'static str, Box<dyn FnOnce() + Send>);
+
+impl dure_phone_hub::host::ChatAgents for Interleaved {
+    fn list(
+        &self,
+        _: &dure_phone_hub::layout::SidebarLayout,
+        _: Duration,
+    ) -> dure_phone_hub::host::ListedChats {
+        unreachable!("no phone lists")
+    }
+
+    fn find(
+        &self,
+        agent_id: &str,
+        _: Duration,
+    ) -> Result<Option<dure_phone_hub::layout::ChatAgent>, String> {
+        Ok(Some(dure_phone_hub::layout::ChatAgent {
+            agent_id: agent_id.into(),
+            backend_profile_id: dure_phone_hub::host::LOCAL_PROFILE.into(),
+            provider_id: "codex".into(),
+            name: None,
+            rest: None,
+            runs_on: None,
+        }))
+    }
+}
+
+impl dure_phone_hub::agent_chat::ChatBackend for Interleaved {
+    fn request(
+        &self,
+        _: &str,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        origin: Option<dure_app::AgentInputOriginV1>,
+        _: dure_phone_hub::permission::Asks<'_>,
+    ) -> Result<Value, dure_phone_hub::agent_chat::BackendFailure> {
+        let first = {
+            let mut before = self.before.lock().unwrap();
+            let at = before.iter().position(|(at, _)| *at == operation);
+            at.map(|at| before.remove(at).1)
+        };
+        if let Some(first) = first {
+            first();
+        }
+        let conversations = &self.state.agent_conversations;
+        let form = crate::agent_conversation_api::ReadForm::V7;
+        self.runtime
+            .block_on(conversations.dispatch_as(operation, &body, form, origin))
+            .expect("a conversation operation")
+            .map_err(|error| dure_phone_hub::agent_chat::BackendFailure {
+                code: error.code().into(),
+                message: "refused".into(),
+            })
+    }
+
+    fn subscribe(
+        &self,
+        _: &str,
+        _: Value,
+        _: Duration,
+    ) -> Result<dure_phone_hub::agent_chat::ChatChanges, dure_phone_hub::agent_chat::BackendFailure>
+    {
+        unreachable!("no phone watches")
+    }
+}
+
+/// The phone's connection drops in the middle of a press, and it sends the
+/// same press again while the hub still works on the first (#2133): a turn
+/// starts, and the second press steers into it before the first reaches the
+/// backend. The backend finds the message under the press's IDs, and the
+/// agent hears it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_press_sent_again_before_the_first_reaches_the_backend_is_heard_once() {
+    use dure_phone_hub::agent_chat::{AgentChatSink as _, BackendAgentChats, ChatAction};
+    use dure_phone_hub::permission::PhonePermission;
+
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut conversation, provider) = chat_coordinator(&state).await;
+    let session = conversation.binding.interaction_session_id.clone();
+    let state = Arc::new(state);
+    let backend = Arc::new(Interleaved {
+        state: Arc::clone(&state),
+        runtime: tokio::runtime::Handle::current(),
+        before: std::sync::Mutex::default(),
+    });
+    let chats = Arc::new(BackendAgentChats {
+        agents: backend.clone(),
+        backend: backend.clone(),
+        now_ms: || 1_000,
+        deadline: Duration::from_secs(30),
+    });
+    let press = {
+        let chats = Arc::clone(&chats);
+        move || {
+            let text = ChatAction::Send {
+                text: "Then run lint",
+            };
+            chats.act(AGENT, "press-1", text, &PhonePermission::always())
+        }
+    };
+    let (runtime, turn_state) = (backend.runtime.clone(), Arc::clone(&state));
+    let (second, heard) = std::sync::mpsc::channel();
+    let again = press.clone();
+    let meanwhile = move || {
+        runtime.block_on(async {
+            let rows = vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix the build"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            ];
+            conversation.commit(&turn_state, rows).await;
+        });
+        second.send(again()).unwrap();
+    };
+    backend
+        .before
+        .lock()
+        .unwrap()
+        .push(("agent_conversation.deliver_input", Box::new(meanwhile)));
+
+    let first = tokio::task::spawn_blocking(press).await.unwrap();
+    let second = heard.try_recv().expect("the second press went first");
+    for (press, sent) in [("first", &first), ("second", &second)] {
+        assert_eq!(
+            sent.delivery,
+            Some(AgentChatDelivery::Steered),
+            "{press}: {sent:?}"
+        );
+    }
+    let queue = state.store.read_queued_agent_turns(&session, 0).await;
+    let queued = queue.unwrap().inputs.len();
+    let (started, steered) = (provider.inputs().len(), provider.steered().len());
+    assert_eq!(
+        (started, steered, queued),
+        (0, 1, 0),
+        "the first press heard {first:?}, the second {second:?}"
+    );
+}
+
+/// An approval that waits is the person's to answer: a message from their
+/// phone goes into the running turn, and the approval still waits (#2133).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut conversation, provider) = chat_coordinator(&state).await;
+    let rows = vec![
+        conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix the build"),
+        conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+        conversation.ask("permission-1", AgentPendingRequestKindV1::Permission),
+    ];
+    conversation.commit(&state, rows).await;
+    let (state, phone) = hosted(state).await;
+
+    let sent = send(&phone, "press-1", "Use the other folder").await;
+    assert_eq!(sent.delivery, Some(AgentChatDelivery::Steered), "{sent:?}");
+    assert_eq!(provider.steered().len(), 1);
+    let read = timeline(&phone).await;
+    let waiting = read.timeline.expect("a timeline").pending;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    state.phone_hub.shutdown().await;
+}
+
+async fn remove(
+    phone: &Phone,
+    agent_id: &str,
+    action_id: &str,
+) -> dure_hub_protocol::agent_remove::HubAgentRemoveResult {
+    phone
+        .ask(HubRequest::RemoveAgentV1 {
+            agent_id: agent_id.into(),
+            action_id: action_id.into(),
+        })
+        .await
+}
+
+async fn offered_remove(phone: &Phone) -> Vec<bool> {
+    let chats = phone.catalog().await.chat_sessions;
+    let rows = chats.into_iter();
+    rows.map(|chat| chat.presentation.is_some_and(|said| said.removable))
+        .collect()
+}
+
+/// The removal this backend recorded for the agent.
+async fn recorded_removal(state: &ServiceState) -> dure_app::AgentRuntimeRemovalV1 {
+    let agent_id = AgentIdV1::new(AGENT).unwrap();
+    let close = state.store.effective_agent_runtime_close(&agent_id).await;
+    let operation = close.unwrap().expect("a close").intent.operation_id;
+    let removal = state.store.agent_runtime_removal(&operation).await;
+    removal.unwrap().expect("a removal")
+}
+
+/// The list offers it, the press removes it once however often it is sent, and
+/// the record names the phone (#3587).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let provider_id = conversation.binding.provider_id.clone();
+    let stops = install_runtime(&mut state, provider_id, None);
+    let (state, phone) = hosted(state).await;
+    assert_eq!(offered_remove(&phone).await, [true]);
+
+    let dm = super::team_personal_files_tests::direct_with(&state, AGENT).await;
+    let note = super::team_personal_tests::post(&dm, "Keep this conversation", "kept");
+    super::team_personal_tests::command(&state, None, &note)
+        .await
+        .unwrap();
+
+    // The answer to the first may be lost, so the phone sends the press again.
+    for sent in ["first", "again"] {
+        let answer = remove(&phone, AGENT, "press-1").await;
+        assert!(answer.removed, "{sent}: {answer:?}");
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(offered_remove(&phone).await, Vec::<bool>::new());
+
+    let recent = super::new_agent_tests::phone_recent(&phone, 50).await;
+    assert_eq!(recent[0]["conversation"], json!(dm));
+    assert_eq!(recent[0]["with"][0]["here"], false);
+    assert!(recent[0].get("failedStart").is_none());
+    let removal = recorded_removal(&state).await;
+    assert!(removal.completed_at_ms.is_some());
+    let requester = removal.requested_by.expect("the phone that asked");
+    assert_eq!(
+        (
+            requester.device_label.as_str(),
+            requester.action_id.as_str()
+        ),
+        ("phone", "press-1")
+    );
+
+    // Another press, from a list read before the removal, removes nothing.
+    let stale = remove(&phone, AGENT, "press-2").await;
+    assert_eq!(
+        stale.code,
+        Some(dure_hub_protocol::agent_remove::AgentRemoveRefusal::NotRemovable)
+    );
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(recorded_removal(&state).await.requested_by, Some(requester));
+    state.phone_hub.shutdown().await;
+}
+
+/// What the desktop's Remove runs here is what the phone's runs: once the
+/// desktop removed the agent, a phone's old row removes nothing, and the
+/// record names no phone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_cannot_remove_what_the_desktop_removed() {
+    use dure_hub_protocol::agent_remove::AgentRemoveRefusal;
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let provider_id = conversation.binding.provider_id.clone();
+    let stops = install_runtime(&mut state, provider_id, None);
+    let (state, phone) = hosted(state).await;
+
+    let body = crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: AgentIdV1::new(AGENT).unwrap(),
+    };
+    crate::agent_runtime_remove_apply::apply(&state, "desktop-remove", body)
+        .await
+        .unwrap();
+    let late = remove(&phone, AGENT, "press-1").await;
+    assert_eq!(late.code, Some(AgentRemoveRefusal::NotRemovable));
+    let unknown = remove(&phone, "nobody", "press-1").await;
+    assert_eq!(unknown.code, Some(AgentRemoveRefusal::AgentUnknown));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(recorded_removal(&state).await.requested_by, None);
+    state.phone_hub.shutdown().await;
+}
+
+/// A provider that keeps its process keeps the agent. The same press hears
+/// that again without another stop, and a new press may try once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_does_not_stop_stays_and_can_be_removed_later() {
+    use dure_hub_protocol::agent_remove::AgentRemoveRefusal;
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let provider_id = conversation.binding.provider_id.clone();
+    let busy = structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy;
+    let stops = install_runtime(&mut state, provider_id, Some(busy));
+    let (state, phone) = hosted(state).await;
+
+    for _ in 0..2 {
+        let kept = remove(&phone, AGENT, "press-1").await;
+        assert_eq!(kept.code, Some(AgentRemoveRefusal::SourceRetained));
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(offered_remove(&phone).await, [true]);
+    let kept = remove(&phone, AGENT, "press-2").await;
+    assert_eq!(kept.code, Some(AgentRemoveRefusal::SourceRetained));
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    state.phone_hub.shutdown().await;
+}
+
+/// A Chat agent that rests is listed as one that ended, with since when it
+/// rests (#3928). One that a schedule started is left out, so sleeping runs
+/// never flood the mobile Work list (#3595). The phone reads both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_chat_agent_is_listed_unless_a_schedule_started_it() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (conversation, _provider) = chat_coordinator(&state).await;
+    let agent_id = conversation.binding.agent_id.clone();
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let operation_id = OperationIdV1::new("dormant-phone-catalog-1").unwrap();
+    let intent = AgentRuntimeTransitionIntentV1 {
+        schema_version: 1,
+        operation_id: operation_id.clone(),
+        idempotency_key: "dormant-phone-catalog-key-1".into(),
+        source: selection.clone(),
+        source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: conversation.binding.clone(),
+        },
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::from_option(
+            conversation.binding.provider_conversation_ref.clone(),
+        )
+        .unwrap(),
+        target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+        target_execution_profile: selection.execution_profile,
+        target_launch_selection: None,
+        workspace_move: None,
+        requested_at_ms: conversation.binding.updated_at_ms + 1,
+        pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
+    };
+    let admitted = state
+        .store
+        .admit_deferred_agent_runtime_transition(&intent)
+        .await
+        .unwrap();
+    let dormant = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: conversation.binding.updated_at_ms + 2,
+        })
+        .await
+        .unwrap();
+    assert!(dormant.is_dormant());
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(state.store.database_path())
+        .foreign_keys(false);
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    let (state, phone) = hosted(state).await;
+    let listed = phone.catalog().await.chat_sessions;
+    assert_eq!(listed.len(), 1);
+    let shown = listed[0].presentation.as_ref().unwrap();
+    assert_eq!(shown.display_state.as_deref(), Some("exited"));
+    assert_eq!(
+        shown.resting_since_ms,
+        u64::try_from(dormant.updated_at_ms).ok()
+    );
+
+    for sql in [
+        "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+         VALUES ('scheduled-run', 'scheduled-key', 'plan', 'succeeded', 1, json_object('plan', json_object('agentId', ?1)), 1, 1)",
+        "INSERT INTO schedule_occurrences (idempotency_key, schedule_id, schema_version, schedule_revision, run_template_json, state, operation_id, created_at_ms, updated_at_ms) \
+         SELECT 'scheduled-key', 'schedule-1', 2, 1, '{}', 'started', 'scheduled-run', 1, 1 WHERE ?1 <> ''",
+    ] {
+        sqlx::query(sql)
+            .bind(agent_id.as_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    pool.close().await;
+    assert_eq!(phone.catalog().await.chat_sessions, []);
+    let read = timeline(&phone).await;
+    assert!(
+        read.timeline.is_some(),
+        "dormant chat must stay reachable: {read:?}"
+    );
+    state.phone_hub.shutdown().await;
 }

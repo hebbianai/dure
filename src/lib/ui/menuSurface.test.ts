@@ -9,6 +9,7 @@ import {
   MENU_LABEL_CLASS,
   MENU_SIDE_OFFSET,
   MENU_SURFACE_CLASS,
+  MENU_WIDTH_FITS_ITEMS_CLASS,
   OPAQUE_SURFACE_CLASS,
 } from "@/lib/ui/menuSurface"
 import { cn } from "@/lib/utils"
@@ -97,5 +98,16 @@ describe("menuSurface", () => {
   it("체크 없는 항목과 그룹 제목은 좌측 8px로 정렬을 맞춘다", () => {
     expect(MENU_ITEM_PLAIN_CLASS).toContain("px-2")
     expect(MENU_LABEL_CLASS).toContain("px-2")
+  })
+
+  it("a menu sized by its items keeps none of a menu's own widths", () => {
+    // The widths a dropdown menu and its inner menu start from.
+    for (const own of ["w-(--radix-dropdown-menu-trigger-width) min-w-32", "min-w-[96px]"]) {
+      expect(cn(own, MENU_WIDTH_FITS_ITEMS_CLASS).split(" ")).toEqual([
+        "w-max",
+        "min-w-56",
+        "max-w-[calc(100vw-1rem)]",
+      ])
+    }
   })
 })

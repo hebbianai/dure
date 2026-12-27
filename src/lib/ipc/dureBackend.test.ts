@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import {
 	assertDureBackendRouteAuthority,
 	createDureBackendRequester,
@@ -238,6 +239,65 @@ describe("DureBackendAuthorityFence", () => {
 			code: "changed",
 			failure: { kind: "authority_changed" },
 		});
+	});
+
+	it("takes an answer that a later request overtook when both name one route", async () => {
+		const answers: ((value: unknown) => void)[] = [];
+		const request = createDureBackendRequester({
+			invokeCommand: vi.fn(
+				() => new Promise<unknown>((resolve) => answers.push(resolve)),
+			),
+			invalidResponseCode: "invalid",
+			invalidResponseMessage: "invalid",
+			backendChangedCode: "changed",
+			backendChangedMessage: "changed",
+			requestFailedCode: "failed",
+			requestFailedMessage: "failed",
+		});
+		const answer = {
+			schemaVersion: 1,
+			backendId: "backend-local",
+			backendGeneration: "generation-1",
+			routeAuthority: route(),
+			result: { schemaVersion: 1 },
+		};
+		// As two conversations of one backend are read at once (#3632).
+		const read = () =>
+			request(
+				"agent_conversation.read",
+				{ schemaVersion: 1 },
+				{ kind: "complete_selected_snapshot" },
+			);
+		const first = read();
+		const second = read();
+
+		answers[1]?.(answer);
+		await expect(second).resolves.toMatchObject({ routeAuthority: route() });
+		answers[0]?.(answer);
+		await expect(first).resolves.toMatchObject({ routeAuthority: route() });
+	});
+
+	it("refuses an overtaken answer that names another route, and observes nothing from one it takes", () => {
+		const authority = new DureBackendAuthorityFence();
+		const current = route(undefined, "generation-2");
+		const overtaken = authority.begin();
+		const fromTheBackendBefore = authority.begin();
+		expect(authority.accept(authority.begin(), current, "complete_snapshot")).toBe(
+			true,
+		);
+		expect(authority.accept(overtaken, current)).toBe(true);
+		expect(
+			authority.accept(
+				fromTheBackendBefore,
+				route(undefined, "generation-1"),
+				"complete_snapshot",
+			),
+		).toBe(false);
+		expect(authority.currentRouteAuthority()).toEqual(current);
+		// A later answer from another route is still judged against the newest.
+		expect(
+			authority.accept(authority.begin(), route(undefined, "generation-3")),
+		).toBe(false);
 	});
 });
 
@@ -503,6 +563,11 @@ describe("Dure backend route IPC", () => {
 	});
 });
 
+it.each(["backend_transport_unavailable", "backend_transport_ssh_route_refused", "backend_transport_timeout"])(
+	"keeps %s as a reach failure for callers without a status check",
+	(code) => expect(dureBackendReachFailure({ code })).toBe("unreachable"),
+);
+
 describe("a profile that pins no host key", () => {
 	const notPinned = {
 		code: "backend_transport_host_key_not_pinned",
@@ -523,5 +588,31 @@ describe("a profile that pins no host key", () => {
 				),
 			),
 		).toBe(false);
+	});
+});
+
+describe("project root refusal copy", () => {
+	it.each([
+		[
+			"backend_project_root_writable_by_others",
+			"ipc.dureBackend.projectRootWritableByOthers",
+		],
+		["backend_project_root_unsafe", "ipc.dureBackend.projectRootUnsafe"],
+	])("explains %s as a terminal refusal in the active locale", (code, key) => {
+		const error = dureBackendInvokeFailure(
+			{ code, message: code },
+			"unused",
+			"unused",
+		);
+		expect(error.code).toBe(code);
+		expect(error.message).toBe(t(key));
+		expect(error.failure).toEqual({
+			kind: "operation",
+			disposition: "terminal",
+		});
+
+		const runError = new DureAgentRunError(code, code);
+		expect(runError.code).toBe(code);
+		expect(runError.message).toBe(t(key));
 	});
 });

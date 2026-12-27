@@ -10,11 +10,12 @@ import { DEFAULT_UI_PREFS, type UiPrefs, useStore } from "@/store";
 export { DEFAULT_UI_PREFS };
 
 export function useAppearancePageState() {
+  const accounts = useStore((s) => s.accounts);
   const fontSize = useStore((s) => s.terminalFontSize);
   const setFontSize = useStore((s) => s.setTerminalFontSize);
   const rawUi = useStore((s) => s.uiPrefs);
   const setUi = useStore((s) => s.setUiPrefs);
   // Closed over store values only, so the defaults merge may live here.
   const ui: UiPrefs = { ...DEFAULT_UI_PREFS, ...rawUi };
-  return { fontSize, setFontSize, ui, setUi };
+  return { accounts, fontSize, setFontSize, ui, setUi };
 }

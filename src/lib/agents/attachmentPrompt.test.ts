@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildPromptWithAttachments,
+	isShownImageFile,
 	splitPromptAttachments,
 } from "@/lib/agents/attachmentPrompt";
+
+describe("which attached files show as thumbnails", () => {
+	it("is the image types every client draws, by extension in any case", () => {
+		for (const name of ["shot.png", "photo.JPG", "a.jpeg", "loop.gif", "x.webp"])
+			expect(isShownImageFile(name), name).toBe(true);
+		for (const name of ["build.log", "diagram.svg", "scan.heic", "png", ".png", "notes"])
+			expect(isShownImageFile(name), name).toBe(false);
+	});
+});
 
 describe("buildPromptWithAttachments", () => {
 	it("returns the trimmed body untouched without attachments", () => {
@@ -59,6 +69,26 @@ describe("splitPromptAttachments", () => {
 		expect(splitPromptAttachments("plain text")).toEqual({
 			body: "plain text",
 			attachments: [],
+		});
+	});
+
+	it("round-trips Windows drive and UNC attachment paths with clean file names", () => {
+		const prompt = buildPromptWithAttachments("look at this", [
+			"C:\\Users\\a\\.dure\\chat-attachments\\s1\\shot.png",
+			"\\\\server\\share\\.dure\\chat-attachments\\s1\\clip.webp",
+		]);
+		expect(splitPromptAttachments(prompt)).toEqual({
+			body: "look at this",
+			attachments: [
+				{
+					path: "C:\\Users\\a\\.dure\\chat-attachments\\s1\\shot.png",
+					fileName: "shot.png",
+				},
+				{
+					path: "\\\\server\\share\\.dure\\chat-attachments\\s1\\clip.webp",
+					fileName: "clip.webp",
+				},
+			],
 		});
 	});
 });

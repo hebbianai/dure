@@ -33,26 +33,32 @@ describe("needs-person coverage", () => {
 	});
 
 	it("routes every counting surface through the authority", () => {
-		// Next up, and through readNextUp the Dock badge and the shortcut.
+		// Next up, and through readNextUp the shortcut and the one number the
+		// Dock badge and the menu bar item show (#3098).
 		expect(source("lib/agents/nextUp.ts")).toContain("NeedsPersonMap");
-		expect(source("lib/agents/nextUpNavigation.ts")).toContain("readNeedsPerson()");
-		expect(source("lib/agents/appIconBadge.ts")).toContain("readNextUp()");
+		expect(source("lib/agents/nextUpNavigation.ts")).toContain("readWorkNeedsPerson()");
+		expect(source("lib/work/workRows.ts")).toContain("readNeedsPerson()");
+		expect(source("lib/agents/waitingCount.ts")).toContain("readNextUp()");
+		expect(source("lib/agents/appIconBadge.ts")).toContain("waitingCount()");
+		expect(source("lib/menuBar/menuBarItem.ts")).toContain("waitingCount()");
 		expect(source("components/agents/useNextUp.ts")).toContain("useNeedsPerson()");
-		// The rail badge.
-		expect(source("components/sidebar/ActivityRail.tsx")).toContain(
-			"useNeedsPerson().size",
-		);
-		// The Spaces rows carry the authority's verdict, and the heading rollups
-		// and status groups read only that.
+		// The rail badge: the authority's map, counted whole, or on Work narrowed
+		// to rows waiting on the person less agents whose unread words count
+		// there instead (#2970, #3407).
+		const rail = source("components/sidebar/ActivityRail.tsx");
+		expect(rail).toContain("const needsPerson = useNeedsPerson();");
+		expect(rail).toContain("const workNeeds = useWorkNeedsPerson();");
+		expect(rail).toContain("needYouOnly(workNeeds.keys(), teamUnread)");
+		expect(rail).toContain(": needsPerson.size;");
+		expect(source("components/agents/useNeedsPerson.ts")).toContain("readWorkNeedsPerson");
+		// Each Space counts the authority's verdicts, including folded panes.
 		expect(source("components/spaces/useSpaces.ts")).toContain("useNeedsPerson()");
-		for (const file of ["lib/spaces/spacesHierarchy.ts", "lib/spaces/spacesViewProjection.ts"]) {
-			expect(source(file)).toContain("countsTowardNeedsPersonRollup(row)");
-		}
-		// The phone's home: its Needs you and its results read the same
-		// authority and predicate over what the computer reported.
+		expect(source("lib/spaces/spacesHierarchy.ts")).toContain("all.filter(countsTowardNeedsPersonRollup)");
+		expect(source("lib/spaces/spacesStateFilter.ts")).toContain("row.needsPerson !== undefined");
+		// The phone's home: its Needs you reads the same authority over what
+		// the computer reported.
 		const phoneHome = source("../mobile/src/homeProjection.ts");
 		expect(phoneHome).toContain("needsPersonOf(");
 		expect(phoneHome).toContain("currentEpochFailure(");
-		expect(phoneHome).toContain("hasResult(");
 	});
 });

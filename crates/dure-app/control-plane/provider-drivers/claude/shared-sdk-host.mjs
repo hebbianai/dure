@@ -73,6 +73,14 @@ function turnFailureCause(error) {
 		? {}
 		: { cause: { error: errorClass, message, requiredRuntimeVersion, status } };
 }
+
+/** What a failed turn reports, from the driver's classification of it
+ * (`reason`, `resetsAtMs`, `providerCause`), each bounded. */
+function turnFailurePayload(failure) {
+	const reason = turnFailureReasonToken(failure);
+	return { reason, ...turnFailureReset(failure, reason), ...turnFailureCause(failure) };
+}
+
 const MAX_HISTORY_ITEM_BYTES = 128 * 1024;
 const MAX_HISTORY_PAGE_ITEMS = 64;
 const MAX_HISTORY_PAGE_BYTES = 192 * 1024;
@@ -260,6 +268,7 @@ function sameBinding(left, right) {
 		left.permissionMode === right.permissionMode &&
 		left.providerSessionId === right.providerSessionId &&
 		JSON.stringify(left.env) === JSON.stringify(right.env) &&
+		JSON.stringify(left.launchSettings) === JSON.stringify(right.launchSettings) &&
 		JSON.stringify(left.process) === JSON.stringify(right.process)
 	);
 }
@@ -331,6 +340,49 @@ function queryBinding(value) {
 		}
 		env[key] = entry;
 	}
+	let launchSettings;
+	if (value.launchSettings !== undefined) {
+		if (
+			!value.launchSettings ||
+			typeof value.launchSettings !== "object" ||
+			Array.isArray(value.launchSettings)
+		) {
+			throw hostContractError("launch_settings_invalid");
+		}
+		for (const key of Object.keys(value.launchSettings)) {
+			if (key !== "env") {
+				throw hostContractError("launch_settings_invalid");
+			}
+		}
+		if (value.launchSettings.env !== undefined) {
+			if (
+				!value.launchSettings.env ||
+				typeof value.launchSettings.env !== "object" ||
+				Array.isArray(value.launchSettings.env)
+			) {
+				throw hostContractError("launch_settings_invalid");
+			}
+			const settingsEnv = Object.create(null);
+			const keys = Object.keys(value.launchSettings.env).sort();
+			for (const key of keys) {
+				const entry = value.launchSettings.env[key];
+				if (
+					!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+					typeof entry !== "string" ||
+					entry.includes("\0") ||
+					key === "CLAUDE_AGENT_SDK_VERSION" ||
+					key === "CLAUDE_CODE_ENTRYPOINT" ||
+					(key === "DISABLE_AUTOUPDATER" && entry !== "1")
+				) {
+					throw hostContractError("launch_settings_invalid");
+				}
+				settingsEnv[key] = entry;
+			}
+			if (keys.length > 0) {
+				launchSettings = Object.freeze({ env: Object.freeze(settingsEnv) });
+			}
+		}
+	}
 	let processBinding = null;
 	if (value.process !== undefined) {
 		if (!value.process || typeof value.process !== "object" || Array.isArray(value.process)) {
@@ -373,6 +425,7 @@ function queryBinding(value) {
 		...(value.autoMemoryDirectory === undefined
 			? {}
 			: { autoMemoryDirectory: value.autoMemoryDirectory }),
+		...(launchSettings === undefined ? {} : { launchSettings }),
 		env: Object.freeze(env),
 		instructions: value.instructions,
 		effort: effortSelection(value.effort),
@@ -532,6 +585,25 @@ function controllerPendingInteractionCount(controller) {
 		throw hostContractError("pending_interactions_invalid");
 	}
 	return count;
+}
+
+/** Whether a live Query takes a pick of its model and effort without a
+ * restart (#3902). A controller that predates the pick has no word for it. */
+function controllerTakesTurnSettings(record) {
+	const controller = record.controller;
+	if (
+		!record.active ||
+		record.retiring ||
+		typeof controller?.takeTurnSettings !== "function" ||
+		typeof controller.takesTurnSettings !== "function"
+	) {
+		return false;
+	}
+	try {
+		return controller.takesTurnSettings() === true;
+	} catch {
+		return false;
+	}
 }
 
 /** Background tasks (shells, subagents, workflows, monitors) the provider
@@ -760,6 +832,11 @@ class HostConnection {
 	interruptTurn(identity, request) {
 		this.#requireAttached();
 		return this.#host.interruptTurn(identity, request);
+	}
+
+	takeTurnSettings(identity, settings) {
+		this.#requireAttached();
+		return this.#host.takeTurnSettings(identity, settings);
 	}
 
 	answerInteraction(identity, answer) {
@@ -1130,9 +1207,19 @@ class SharedClaudeSdkHost {
 			interrupting: undefined,
 			replay: new QueryReplay(this.#replayLimits, replayBase),
 			replacementAuthority,
+			// The fence that names this Query as the exact target of the one it
+			// replaces. Its own events are checked against it for as long as
+			// it runs, also once the replacement is over.
+			replacementFence,
 			retiring: false,
 			state: "starting",
 			terminal: undefined,
+			// The turn the Query runs now, and the promise that its end, or
+			// the last turn's, is recorded.
+			turn: undefined,
+			turnEnded: undefined,
+			// The last pick of its model and effort, taken or refused.
+			turnSettings: undefined,
 		};
 		this.#queries.set(binding.identity.runtimeGeneration, record);
 		const emit = (kind, payload) => {
@@ -1161,6 +1248,7 @@ class SharedClaudeSdkHost {
 			const controller = await this.#createQuery({
 				binding,
 				emit,
+				ownTurn: (turn) => this.#runOwnTurn(record, turn),
 				signal: record.abort.signal,
 				terminal,
 			});
@@ -1312,6 +1400,59 @@ class SharedClaudeSdkHost {
 		return acceptance;
 	}
 
+	/** Runs `turn`, a prompt's or one Claude began by itself, until its
+	 * `completion` settles: the Query reads running until then, and the end
+	 * is recorded under the turn's ID. */
+	#runTurn(record, turn, completion) {
+		record.state = "running";
+		record.turn = turn;
+		const end = (kind, payload) => {
+			if (record.turn === turn) {
+				record.state = "waiting_for_input";
+				record.turn = undefined;
+			}
+			turn.receipt.finalEventSequence = this.#append(record, kind, {
+				clientMessageId: turn.clientMessageId,
+				...payload,
+			}).sequence;
+		};
+		record.turnEnded = completion
+			.then((result) => {
+				if (record.active) end("turn_completed", { result: structuredClone(result ?? null) });
+			})
+			.catch((error) => {
+				// The driver's bounded classification, and Claude's own cause
+				// bounded, so the failure names what went wrong.
+				if (record.active) end("turn_failed", turnFailurePayload(error));
+			});
+	}
+
+	/** Claude began a turn by itself: a background task it started reported
+	 * back, or a wakeup it scheduled fired. It runs as a prompt's turn does:
+	 * it reads running, a steer joins it, an interrupt stops it and its end
+	 * is recorded as a turn's. It starts once the end of the turn before it,
+	 * which the driver may have settled a moment ago, is recorded; the
+	 * driver reads Claude's stream on after that. */
+	async #runOwnTurn(record, { clientMessageId, completion }) {
+		try {
+			await record.turnEnded;
+		} catch {
+			// The turn before it had its own outcome recorded, or none could be.
+		}
+		// A prompt's turn that began meanwhile took this one in.
+		if (!record.active || record.turn) return;
+		clientMessageId = token(clientMessageId, "client_message_id");
+		const receipt = {
+			acceptance: null,
+			finalEventSequence: null,
+			inputDigest: null,
+			interrupt: undefined,
+		};
+		record.messages.set(clientMessageId, receipt);
+		this.#append(record, "turn_started", { clientMessageId });
+		this.#runTurn(record, { clientMessageId, own: true, receipt }, completion);
+	}
+
 	startTurn(identity, value) {
 		if (this.#state === "failed") throw hostContractError("failed");
 		const record = this.#record(identity);
@@ -1331,13 +1472,30 @@ class SharedClaudeSdkHost {
 			}
 			return existingReceipt.acceptance;
 		}
-		if (record.interrupting || record.retiring || record.state !== "waiting_for_input") {
+		// A prompt can reach the host in the moment Claude began a turn by
+		// itself, before the backend recorded that turn. The backend started
+		// the prompt's turn then, so the running turn goes on as the prompt's.
+		const joins = record.state === "running" && record.turn?.own === true;
+		if (
+			record.interrupting ||
+			record.retiring ||
+			(record.state !== "waiting_for_input" && !joins)
+		) {
 			throw hostContractError("query_busy");
 		}
 		if (record.messages.size >= MAX_UNCOMMITTED_TURN_RECEIPTS) {
 			throw hostContractError("turn_receipt_capacity_exceeded");
 		}
-
+		// The driver's join settles with the running turn, whose end that
+		// turn's run records; the acceptance is committed once the prompt
+		// reached the provider.
+		if (joins) {
+			try {
+				record.controller.startTurn({ clientMessageId, input: value.input });
+			} catch (error) {
+				throw controllerActionError(error);
+			}
+		}
 		const acceptedEvent = this.#append(record, "user_message_accepted", { clientMessageId });
 		const acceptance = Object.freeze({
 			acceptedEventSequence: acceptedEvent.sequence,
@@ -1350,47 +1508,24 @@ class SharedClaudeSdkHost {
 			interrupt: undefined,
 		};
 		record.messages.set(clientMessageId, receipt);
-		record.state = "running";
-		record.activeClientMessageId = clientMessageId;
-		record.activeTurn = Promise.resolve()
-			.then(() =>
-				record.controller.startTurn({
-					clientMessageId,
-					input: value.input,
-				}),
-			)
-			.then((result) => {
-				if (!record.active) return;
-				const completion = Object.freeze({
-					clientMessageId,
-					result: structuredClone(result ?? null),
-				});
-				record.state = "waiting_for_input";
-				record.activeClientMessageId = undefined;
-				receipt.finalEventSequence = this.#append(
-					record,
-					"turn_completed",
-					completion,
-				).sequence;
-			})
-			.catch((error) => {
-				if (record.active) {
-					record.state = "waiting_for_input";
-					record.activeClientMessageId = undefined;
-					// The driver's bounded classification, and Claude's own
-					// cause bounded, so the failure names what went wrong.
-					const reason = turnFailureReasonToken(error);
-					receipt.finalEventSequence = this.#append(record, "turn_failed", {
-						clientMessageId,
-						reason,
-						...turnFailureReset(error, reason),
-						...turnFailureCause(error),
-					}).sequence;
-				}
-			})
-			.finally(() => {
-				record.activeTurn = undefined;
-			});
+		if (joins) {
+			// Claude's turn ends under the prompt's ID; its own ID never ends.
+			record.messages.delete(record.turn.clientMessageId);
+			Object.assign(record.turn, { clientMessageId, own: false, receipt });
+		} else {
+			// The driver takes the prompt in this same tick, so Claude's stream
+			// cannot begin a turn by itself between the two. A refusal ends the
+			// accepted turn as a failure.
+			let completion;
+			try {
+				completion = Promise.resolve(
+					record.controller.startTurn({ clientMessageId, input: value.input }),
+				);
+			} catch (error) {
+				completion = Promise.reject(error);
+			}
+			this.#runTurn(record, { clientMessageId, own: false, receipt }, completion);
+		}
 		return acceptance;
 	}
 
@@ -1414,7 +1549,7 @@ class SharedClaudeSdkHost {
 			}
 			return turnReceipt.interrupt.promise;
 		}
-		if (record.activeClientMessageId !== request.clientMessageId) {
+		if (record.turn?.clientMessageId !== request.clientMessageId) {
 			throw hostContractError("stale_turn_identity");
 		}
 		// Query ownership outlives a client socket, a turn result and replay ACK.
@@ -1445,6 +1580,63 @@ class SharedClaudeSdkHost {
 			promise,
 		});
 		return promise;
+	}
+
+	/** Has a live Query run a pick of its model and effort without a restart
+	 * (#3902). The pick is the Query's selection from then on, whether or not
+	 * its session takes it: a later bind or replacement of the Query is
+	 * compared with the selection, and the session's controller tells it
+	 * again. A pick that leaves a model or effort for the provider's default
+	 * is refused, since clearing the key gives Claude's own default and not
+	 * what a Query started without it runs; so is one for a Query that is
+	 * still starting or whose controller knows no pick. Picks of one Query
+	 * are taken one after the other. */
+	async takeTurnSettings(identity, value) {
+		if (this.#state === "failed") throw hostContractError("failed");
+		const record = this.#record(identity);
+		if (!value || typeof value !== "object" || Array.isArray(value)) {
+			throw hostContractError("turn_settings_invalid");
+		}
+		const pick = Object.freeze({
+			effort: effortSelection(value.effort),
+			model: optionalLaunchSelection(value.model, "model"),
+		});
+		const taken = (record.turnSettings ?? Promise.resolve()).then(async () => {
+			const selected = record.binding;
+			if (
+				(selected.effort !== null && pick.effort === null) ||
+				(selected.model !== null && pick.model === null) ||
+				(record.active && typeof record.controller?.takeTurnSettings !== "function")
+			) {
+				throw hostContractError("turn_settings_unsupported");
+			}
+			this.#rebind(record, Object.freeze({ ...selected, ...pick }));
+			if (!record.active) throw hostContractError("query_exited");
+			try {
+				await record.controller.takeTurnSettings(pick);
+			} catch (error) {
+				throw controllerActionError(error);
+			}
+			return pick;
+		});
+		record.turnSettings = taken.catch(() => {});
+		return taken;
+	}
+
+	/** Makes `binding` the one of `record`'s Query, also where a fence names
+	 * the Query as the exact target of the one it replaced. */
+	#rebind(record, binding) {
+		const previous = record.binding;
+		record.binding = binding;
+		const fences = [record.replacementFence];
+		if (record.replacementAuthority !== null) {
+			fences.push(this.#retired.get(record.replacementAuthority.source.runtimeGeneration));
+		}
+		for (const fence of fences) {
+			if (fence && fence.targetBinding !== null && sameBinding(fence.targetBinding, previous)) {
+				fence.targetBinding = binding;
+			}
+		}
 	}
 
 	async answerInteraction(identity, answer) {
@@ -1490,6 +1682,7 @@ class SharedClaudeSdkHost {
 					pendingInteractionCount,
 					providerSessionId: record.binding.providerSessionId,
 					state: record.state,
+					takesTurnSettings: controllerTakesTurnSettings(record),
 					replay: record.replay.status(afterSequence),
 				});
 			})

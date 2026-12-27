@@ -4,6 +4,7 @@
 // 옮겨졌고, 소비자는 barrel(src/lib/ipc.ts)을 통해 기존 경로를 유지한다.
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
+import { invokePageRead } from "./invokePageRead";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -12,6 +13,7 @@ import {
 	readHubHostState,
 } from "@/lib/hub/hostState";
 import type { HubTerminalWidthSnapshot } from "@/lib/hub/terminalWidthStore";
+import type { HubAgentRemoveReply } from "@/lib/hub/agentRemoveWire";
 import type { HubAgentSettingReply } from "@/lib/hub/agentSettingWire";
 import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge";
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
@@ -22,6 +24,7 @@ import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
 import type { ProvStats } from "@/lib/usage/providerStats";
 import {
 	createRecentUsageClient,
+	type UsageRefreshOutcome,
 	type UsageRefreshProvider,
 } from "@/lib/usage/recentUsageClient";
 import type { Provider } from "@/types";
@@ -39,12 +42,10 @@ export const routeSessionFiles = (request: {
 	opts?: SshConnectOpts;
 }) => invoke<string[]>("route_session_files", request);
 
-/** 이 워크스페이스를 Codex 신뢰 목록에 넣는다(이미 있으면 false).
- *  세션 시작 전에 해둬야 첫 화면 trust modal이 뜨지 않는다 — modal이 떠 있으면
- *  보낸 텍스트는 버려지고 Enter는 modal이 먹는다 (hebbian-frontend-onzg). */
-
-export const codexTrustWorkspace = (path: string) =>
-	invoke<boolean>("codex_trust_workspace", { path });
+/** Record a folder the person chose in the app as trusted by each provider, so
+ * an agent started there gets to work without the provider's own question. */
+export const trustProjectFolder = (path: string) =>
+	invoke<void>("trust_project_folder", { path });
 
 /** provider별 배선 상태 — 읽기 전용 프로브(백엔드가 mutate-to-probe 금지 계약). */
 export interface CodexOverlayWiring {
@@ -125,7 +126,7 @@ export interface AccountLoginIdentity {
 
 /** dir 미지정(또는 빈 문자열) = 시스템 기본 로그인(canonical 홈). */
 export const accountLoginIdentity = (provider: Provider, dir?: string) =>
-	invoke<AccountLoginIdentity>("account_login_identity", { provider, dir });
+	invokePageRead<AccountLoginIdentity>("account_login_identity", { provider, dir });
 
 /** One account the app's periodic account usage check reads. A null
  * credential is the provider's default login (never Antigravity's). */
@@ -135,68 +136,14 @@ export interface AccountUsageProfileInput {
 	directory: string | null;
 }
 
-export interface CodexPolledRateLimit {
-	limitId: string;
-	limitName: string | null;
-	usedPercent: number | null;
-	usedPercentWeekly: number | null;
-	resetsAt: number | null;
-	weeklyResetsAt: number | null;
-	/** Optional for snapshots collected before credit reporting was supported. */
-	credits?: {
-		hasCredits: boolean;
-		unlimited: boolean;
-		balance: string | null;
-	} | null;
-}
-
-/** One account's latest periodic usage check. `capturedAt` is the last
- * success, whose reading is kept; a failed check sets only `attemptedAt`
- * and `error`. A null credential is the provider's default login. */
-export interface AccountUsageCheck {
+/** One account of the usage check's catalog with its limits as this
+ * computer's usage caches describe them, read by the reader the backend
+ * observes logins with. `usage` has the shape `provider_recovery.get` serves
+ * a login's (`parseLoginUsage`); null when nothing describes the account. A
+ * null credential is the provider's default login. */
+export interface AccountLoginUsage {
 	credentialId: string | null;
-	capturedAt: number | null;
-	attemptedAt: number | null;
-	error: string | null;
-}
-
-export interface CodexUsageSnapshot extends AccountUsageCheck {
-	rateLimits: CodexPolledRateLimit[];
-	/** Earned usage-limit resets; absent when the service has not reported them. */
-	rateLimitResetsAvailable?: number | null;
-}
-
-/** One limit window Claude's account usage request reported. `other` is a
- * window Dure does not know yet, kept under the response's name (`id`). */
-export interface ClaudeUsageWindow {
-	id: string;
-	kind: "fiveHour" | "weekly" | "modelWeekly" | "other";
-	/** The model a `modelWeekly` window limits, as Claude names it. */
-	model: string | null;
-	usedPercent: number;
-	/** Epoch seconds; null when the window has not started. */
-	resetsAt: number | null;
-}
-
-export interface ClaudeUsageSnapshot extends AccountUsageCheck {
-	windows: ClaudeUsageWindow[];
-}
-
-/** One quota an Antigravity account reported: a window over one group of
- * agy's models, by agy's names for the group and the window (`5h`,
- * `weekly`). */
-export interface AntigravityUsageBucket {
-	id: string;
-	name: string;
-	group: string;
-	window: string;
-	usedPercent: number;
-	/** Epoch seconds; null when agy reports no reset. */
-	resetsAt: number | null;
-}
-
-export interface AntigravityUsageSnapshot extends AccountUsageCheck {
-	buckets: AntigravityUsageBucket[];
+	usage: unknown;
 }
 
 /** 등록된 Claude·Codex credential catalog를 backend 수집기에 동기화한다. 토큰이나
@@ -208,21 +155,27 @@ export const accountUsageProfilesSync = (
 /** Whether a provider's account readings are behind the account usage
  * check's schedule, as after the computer slept through a check. */
 export const accountUsageCheckBehind = (provider: UsageRefreshProvider) =>
-	invoke<boolean>("account_usage_check_behind", { provider });
+	invokePageRead<boolean>("account_usage_check_behind", { provider });
 
 export interface UsageRecentReport {
 	claude: import("@/lib/usage/usageMeter").ProviderUsage;
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;
-	/** 계정별 Claude 실측 한도 — 토큰은 계정 공유 저장소라 분해 불가. */
-	claudeAccounts: import("@/lib/usage/usageAccounts").ClaudeAccountRateLimit[];
 	/** 계정별 Codex 사용량 + 미분류 묶음. */
 	codexAccounts: import("@/lib/usage/usageAccounts").CodexAccountUsage[];
-	/** 사용 여부와 무관하게 주기 수집한 credential별 마지막 성공 snapshot. */
-	codexAccountSnapshots?: CodexUsageSnapshot[];
-	/** Each Claude account's latest account usage check, used or not. */
-	claudeAccountSnapshots?: ClaudeUsageSnapshot[];
-	/** Each Dure Antigravity account's latest account usage check. */
-	antigravityAccountSnapshots?: AntigravityUsageSnapshot[];
+	/** Each Codex account's limits from its account usage check, read as
+	 * the backend reads them, with how its latest check went; its session
+	 * logs' are in `codexAccounts`. */
+	codexLogins?: AccountLoginUsage[];
+	/** Each Claude account's limits: its check, with the statusLine
+	 * collector's 5-hour and weekly windows when that reading is newer
+	 * (`source` says which), and how its latest check went. Only limits:
+	 * Claude's accounts share one transcript store, so tokens cannot be told
+	 * apart by account. */
+	claudeLogins?: AccountLoginUsage[];
+	/** Each Dure Antigravity account's quotas from its account usage check,
+	 * read as the backend reads them: a window over one group of models
+	 * each (`groupWindows`), and how its latest check went. */
+	antigravityLogins?: AccountLoginUsage[];
 }
 
 interface UsageScanTelemetry {
@@ -239,12 +192,13 @@ interface UsageRecentSnapshot {
 	fiveHours: UsageRecentReport;
 	twentyFourHours: UsageRecentReport;
 	telemetry: UsageScanTelemetry;
+	refresh?: UsageRefreshOutcome;
 }
 
 const recentUsageClient = createRecentUsageClient<
 	UsageRecentReport,
 	UsageScanTelemetry
->((refresh) => invoke<UsageRecentSnapshot>("usage_recent_snapshot", { refresh }));
+>((refresh) => invokePageRead<UsageRecentSnapshot>("usage_recent_snapshot", { refresh }));
 
 /** 5시간/24시간 사용량을 한 backend snapshot으로 공유한다. 느린 refresh가
  * 2분 poll을 넘겨도 다음 호출은 같은 in-flight 작업에 합류한다. */
@@ -256,7 +210,7 @@ export const usageRefresh = (provider: UsageRefreshProvider) =>
 /** 최근 N일 세션·턴·일별 통계 (설정 > 통계 및 사용량) — src-tauri usage_stats.
  *  스캔하는 공급자는 Rust 쪽이 정한다 (lib/usageScope.SCANNABLE_PROVIDERS). */
 export const usageStats = (days: number) =>
-	invoke<UsageStatsReport>("usage_stats", { days });
+	invokePageRead<UsageStatsReport>("usage_stats", { days });
 
 export interface UsageStatsReport {
 	claude: ProvStats;
@@ -312,6 +266,32 @@ export interface DroppedFilePayload {
 
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
+
+/** Saves a conversation's file at the path the save dialog gave, over a file
+ *  the dialog already agreed to replace (#3114). */
+export const saveFileAs = (path: string, dataB64: string) =>
+	invoke<void>("save_file_as", { path, dataB64 });
+
+/** The same for a file on this computer: its bytes are copied as they are,
+ *  and none pass through here. */
+export const copyFileAs = (source: string, path: string) =>
+	invoke<void>("copy_file_as", { source, path });
+
+/** A private temporary copy of a file a conversation carries, to share; the
+ *  app marks it as downloaded. */
+export const saveReceivedCopy = (file: DroppedFilePayload) =>
+	invoke<string>("save_received_copy", { file });
+
+/** Where a file from a conversation was put (#2651): `binary`, a kind the
+ * file window doesn't show, is in Downloads; any other kind alone in a new
+ * private folder of the system's temporary folder. */
+export interface ReceivedFile {
+	path: string;
+	kind: "text" | "markdown" | "image" | "pdf" | "video" | "binary";
+}
+
+export const saveReceivedFile = (file: DroppedFilePayload) =>
+	invoke<ReceivedFile>("save_received_file", { file });
 
 export const saveFilesToDirectory = (
 	directory: string,
@@ -488,6 +468,15 @@ export interface PairedDevice {
 	/** The servers the phone says it reaches by itself, by the SSH Host this
 	 *  computer lists each as (`box_id`). */
 	held_hosts?: { box_id: string; device_id: string }[];
+	/** When it was paired (Unix ms). Absent for one paired before Dure kept it. */
+	paired_at_ms?: number;
+	/** Whether the person allowed it to answer for them. Absent while no phone
+	 *  has connected as it, and from a hub that takes every phone's answers. */
+	answers_allowed?: boolean;
+	/** The person chose Don't allow: they are asked again only when they want. */
+	answers_declined?: boolean;
+	/** Whether this app drew its code. */
+	drawn_here?: boolean;
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
@@ -507,6 +496,11 @@ export type DeviceAlerts =
 export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
+
+/** Whether a paired phone may answer for the person. Only the main window may
+ * say it, and there only its card does. */
+export const hubPhoneAnswers = (deviceId: string, allow: boolean) =>
+	invoke<void>("hub_phone_answers", { deviceId, allow });
 
 /** The push service phone alerts go to now (#660): the official one, a custom
  * one a file in the Dure home names, or none when that file (`file`, an
@@ -552,6 +546,8 @@ export interface Removal {
 	/** The servers that may still let it in, once they were asked. `gone`: its
 	 *  backend was removed from Dure, so it can't be asked again. */
 	left: { name: string; failure: string; gone: boolean }[];
+	/** The key was removed but the server could not confirm the connection ended. */
+	connections?: string[];
 	/** Why the app can't say which servers hold its keys. */
 	unsure: string | null;
 	/** False while the removal here or what is left to do could not be saved. */
@@ -701,6 +697,12 @@ export const hubAgentSettingResult = (
 	requestId: string,
 	result: HubAgentSettingReply,
 ) => invoke<boolean>("hub_agent_setting_result", { requestId, result });
+
+/** The answer to a phone's agent removal request. */
+export const hubAgentRemoveResult = (
+	requestId: string,
+	result: HubAgentRemoveReply,
+) => invoke<boolean>("hub_agent_remove_result", { requestId, result });
 
 /**
  * 폰이 물은 "이 세션이 뭘 바꿨나" 에 대한 답.

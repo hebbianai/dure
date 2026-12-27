@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -390,6 +391,9 @@ function scriptedQuery(
 		supportedModels = null,
 		supportedCommands = null,
 		initialization = null,
+		// The status Claude Code exits with when the query is closed: 1 for
+		// a real one, which an abort ends.
+		closeExit = [0, null],
 	} = {},
 ) {
 	return ({ prompt, options }) => {
@@ -499,7 +503,7 @@ function scriptedQuery(
 				if (closed) return;
 				closed = true;
 				observations.closeCalls += 1;
-				child.exit(0, null);
+				child.exit(...closeExit);
 				output.close();
 			},
 			...(supportedModels
@@ -529,6 +533,9 @@ function observations(prepared) {
 		interactionAbortControllers: [],
 		interactionResults: [],
 		interruptCalls: 0,
+		// Each turn Claude began by itself, as the host heard of it, with
+		// how it ended once it did.
+		ownTurns: [],
 		queryOptions: [],
 		relayConfigurations: [],
 		spawnOptions: [],
@@ -543,6 +550,27 @@ async function waitForCondition(predicate) {
 		await new Promise((resolve) => setTimeout(resolve, 1));
 	}
 	throw new Error("agent_sdk_query_condition_timeout");
+}
+
+// The host's side of a turn Claude begins by itself: it records the turn
+// and lets Claude's stream go on.
+// The host's side of `ownTurn`: it notes each turn Claude began by itself,
+// what had streamed before it heard, and how the turn ended. A test that
+// sets `observed.ownTurnHeard` holds Claude's stream until it settles.
+function ownTurnRecorder(observed) {
+	return ({ clientMessageId, completion }) => {
+		const turn = { clientMessageId, eventsBefore: observed.events.length, outcome: undefined };
+		observed.ownTurns.push(turn);
+		completion.then(
+			(result) => {
+				turn.outcome = { result };
+			},
+			(error) => {
+				turn.outcome = { error };
+			},
+		);
+		return observed.ownTurnHeard?.promise ?? Promise.resolve();
+	};
 }
 
 function interactiveQuery(observed) {
@@ -856,6 +884,7 @@ async function createController(prepared, observed, query, factoryOptions = {}) 
 	return factory({
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
 		signal: new AbortController().signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -871,6 +900,41 @@ test("managed memory settings reach the SDK without changing credential or permi
 	assert.equal(observed.queryOptions[0].permissionMode, "default");
 	assert.deepEqual(observed.queryOptions[0].settingSources, ["user", "project", "local"]);
 	await controller.close();
+});
+
+test("launch feature settings reach the SDK initialize settings alongside managed memory", async () => {
+	const codeMode = { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } };
+	for (const [label, extra, expectedSettings] of [
+		["code mode alone", { launchSettings: codeMode }, codeMode],
+		[
+			"code mode with autoMemoryDirectory",
+			{
+				autoMemoryDirectory: "/data/dure/memories/claude/work/project",
+				launchSettings: codeMode,
+			},
+			{
+				autoMemoryDirectory: "/data/dure/memories/claude/work/project",
+				env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
+			},
+		],
+	]) {
+		const prepared = { ...binding(), ...extra };
+		const observed = observations(prepared);
+		const controller = await createController(prepared, observed, scriptedQuery(observed));
+		assert.deepEqual(observed.queryOptions[0].settings, expectedSettings, label);
+		assert.equal(observed.queryOptions[0].settingsDelivery, "initialize", label);
+		assert.equal(
+			Object.hasOwn(observed.queryOptions[0].env, "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"),
+			false,
+			label,
+		);
+		await controller.close();
+	}
+	const bad = { ...binding(), launchSettings: { env: { CLAUDE_CODE_ENTRYPOINT: "cli" } } };
+	await assert.rejects(
+		createController(bad, observations(bad), scriptedQuery(observations(bad))),
+		/dure_claude_agent_sdk_launch_settings_invalid/u,
+	);
 });
 
 test("conversation instructions append to the preset without changing the human input", async () => {
@@ -1097,37 +1161,191 @@ test("the provider's background task level outlives the turn and replaces itself
 	await controller.close();
 });
 
-test("a turn Claude runs on its own after a background task leaves the Query open", async () => {
+// hebbianai/dure#2836: a background task that ends after the turn reports
+// back, and Claude begins a turn by itself to work on it. That turn runs as
+// one the host started, so the agent reads working and the turn's answer is
+// the conversation's latest. Its order is the one the pinned CLI streams:
+// the turn ends, the task reports, Claude's own turn starts and then ends.
+test("a turn Claude runs on its own after a background task is a turn of its own", async () => {
 	const prepared = binding();
 	const observed = observations(prepared);
 	const controller = await createController(prepared, observed, interactiveQuery(observed));
 
-	await controller.startTurn({ clientMessageId: "provider-turn-message-1", input: "provider turn after" });
+	const first = await controller.startTurn({
+		clientMessageId: "provider-turn-message-1",
+		input: "provider turn after",
+	});
 	await waitForCondition(
-		() =>
-			observed.terminals.length > 0 ||
-			observed.events.some(
-				({ kind, payload }) => kind === "provider_event" && payload.type === "result",
-			),
+		() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
 	);
 	assert.deepEqual(observed.terminals, [], "Claude's own turn is not a stream failure");
 	assert.equal(observed.closeCalls, 0);
 	assert.equal(observed.children[0].killed, false);
+	const [own] = observed.ownTurns;
+	assert.equal(observed.ownTurns.length, 1);
+	assert.match(own.clientMessageId, /^provider-turn-[0-9a-f-]{36}$/u);
+	const kinds = observed.events.map(({ kind }) => kind);
+	assert.ok(
+		kinds.indexOf("provider_turn_result") < own.eventsBefore &&
+			kinds.lastIndexOf("provider_session_initialized") >= own.eventsBefore,
+		"the host hears of Claude's turn after the turn before it ended and before Claude's turn streams",
+	);
+	assert.equal(first.durationMs, 11, "the host's turn ends on its own result");
+	assert.deepEqual(
+		own.outcome,
+		{ result: { ...first, durationMs: 99, sdkUserMessageId: null } },
+		"Claude's turn ends on its own result",
+	);
 	assert.ok(
 		observed.events.some(
 			({ kind, payload }) =>
 				kind === "assistant_delta" && payload.text === "background task finished",
 		),
-		"what Claude said in its own turn still reaches the timeline",
-	);
-	assert.equal(
-		observed.events.filter(({ kind }) => kind === "provider_turn_result").length,
-		1,
-		"only the host's turn has a turn result",
+		"what Claude said in its own turn reaches the timeline",
 	);
 
 	const next = await controller.startTurn({ clientMessageId: "provider-turn-message-2", input: "hello" });
 	assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+	assert.equal(observed.ownTurns.length, 1, "a prompt's turn is the host's");
+	await controller.close();
+});
+
+test("Claude's stream waits until the host has heard of a turn Claude began by itself", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	observed.ownTurnHeard = Promise.withResolvers();
+	const controller = await createController(prepared, observed, interactiveQuery(observed));
+
+	await controller.startTurn({ clientMessageId: "own-turn-heard-message-1", input: "provider turn after" });
+	await waitForCondition(() => observed.ownTurns.length > 0);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	const initialized = () =>
+		observed.events.filter(({ kind }) => kind === "provider_session_initialized").length;
+	assert.equal(initialized(), 1, "Claude's turn streams nothing before the host heard of it");
+	observed.ownTurnHeard.resolve();
+	await waitForCondition(() => observed.ownTurns[0].outcome !== undefined);
+	assert.equal(initialized(), 2);
+	assert.equal(observed.ownTurns[0].outcome.result?.durationMs, 99);
+	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
+// The CLI's level signal: every live background task after a change.
+function backgroundLevel(count) {
+	return {
+		session_id: SESSION_ID,
+		subtype: "background_tasks_changed",
+		tasks: Array.from({ length: count }, (_, index) => ({
+			description: `Background task ${index}`,
+			task_id: `task-${index}`,
+			task_type: "local_bash",
+		})),
+		type: "system",
+		uuid: "dddddddd-eeee-4fff-8000-222222222222",
+	};
+}
+
+// A background task ended and reports back: the pinned CLI streams this,
+// then the level without it, then begins a turn on the report.
+function taskReport() {
+	return {
+		output_file: "/tmp/task-0.output",
+		session_id: SESSION_ID,
+		status: "completed",
+		subtype: "task_notification",
+		summary: "Background task 0 completed",
+		task_id: "task-0",
+		type: "system",
+		uuid: "dddddddd-eeee-4fff-8000-333333333333",
+	};
+}
+
+test("a task's report at rest counts as work until Claude's turn on it begins", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	let output;
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (stream, inputs) => {
+			output = stream;
+			answerPrompt(stream, inputs.at(-1).uuid, "started the build", "message-1");
+			stream.push(backgroundLevel(1));
+		}),
+		{ reportedTaskGraceMs: 50 },
+	);
+	const reported = () =>
+		observed.events.filter(({ payload }) => payload?.subtype === "task_notification").length;
+	await controller.startTurn({ clientMessageId: "reported-task-message-1", input: "build" });
+	await waitForCondition(() => controller.backgroundTaskCount() === 1);
+	output.push(taskReport());
+	output.push(backgroundLevel(0));
+	await waitForCondition(() => reported() === 1);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(controller.backgroundTaskCount(), 1, "the agent reads working until Claude's turn begins");
+	pushOwnTurn(output, prepared, "the build passed");
+	await waitForCondition(() => observed.ownTurns[0]?.outcome !== undefined);
+	assert.equal(controller.backgroundTaskCount(), 0);
+
+	// A report Claude takes up in no turn counts for the grace at most.
+	output.push(backgroundLevel(1));
+	output.push(taskReport());
+	output.push(backgroundLevel(0));
+	await waitForCondition(() => reported() === 2);
+	assert.equal(controller.backgroundTaskCount(), 1);
+	await waitForCondition(() => controller.backgroundTaskCount() === 0);
+	assert.equal(observed.ownTurns.length, 1);
+	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
+test("a task's report during a turn counts as work from that turn's end until Claude's turn on it begins", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	let output;
+	let prompt;
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (stream, inputs) => {
+			output = stream;
+			prompt = inputs.at(-1).uuid;
+			stream.push(commandLifecycle(prompt, "queued"));
+			stream.push(commandLifecycle(prompt, "started"));
+			stream.push(backgroundLevel(1));
+		}),
+		{ reportedTaskGraceMs: 50 },
+	);
+	const reported = () =>
+		observed.events.filter(({ payload }) => payload?.subtype === "task_notification").length;
+	// The task ends after the turn's last tool call: Claude reports it while
+	// it writes the turn's answer.
+	const reportDuring = async (clientMessageId) => {
+		const turn = controller.startTurn({ clientMessageId, input: "build" });
+		await waitForCondition(() => controller.backgroundTaskCount() === 1);
+		const before = reported();
+		output.push(taskReport());
+		output.push(backgroundLevel(0));
+		await waitForCondition(() => reported() === before + 1);
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		pushAssistantMessage(output, { delta: "the build runs", providerMessageId: "message-1" });
+		output.push(successResult(prompt, "the build runs"));
+		await turn;
+	};
+
+	// Claude begins a turn on the report right after that turn.
+	await reportDuring("turn-report-message-1");
+	assert.equal(controller.backgroundTaskCount(), 1, "the grace runs from the turn's end");
+	pushOwnTurn(output, prepared, "the build passed");
+	await waitForCondition(() => observed.ownTurns[0]?.outcome !== undefined);
+	assert.equal(controller.backgroundTaskCount(), 0);
+
+	// A report Claude took into the turn counts for the grace after it.
+	await reportDuring("turn-report-message-2");
+	assert.equal(controller.backgroundTaskCount(), 1);
+	await waitForCondition(() => controller.backgroundTaskCount() === 0);
+	assert.equal(observed.ownTurns.length, 1);
+	assert.deepEqual(observed.terminals, []);
 	await controller.close();
 });
 
@@ -1257,6 +1475,126 @@ test("ultracode spawns at xhigh and applies the session setting", async () => {
 	await controller.close();
 });
 
+test("a pick of the model or effort reaches the running session as settings", async () => {
+	const prepared = Object.freeze({ ...binding(), effort: "high", model: "claude-sonnet-4-6" });
+	const observed = observations(prepared);
+	const controller = await createController(prepared, observed, scriptedQuery(observed));
+	assert.equal(controller.takesTurnSettings(), true);
+
+	// What the Query runs already is not sent again.
+	await controller.takeTurnSettings({ effort: "high", model: "claude-sonnet-4-6" });
+	assert.deepEqual(observed.flagSettings ?? [], []);
+	await controller.takeTurnSettings({ effort: "high", model: "claude-opus-4-6" });
+	await controller.takeTurnSettings({ effort: "max", model: "claude-opus-4-6" });
+	// ultracode is xhigh with the standing mode on, and leaving it turns the
+	// mode off again.
+	await controller.takeTurnSettings({ effort: "ultracode", model: "claude-opus-4-6" });
+	await controller.takeTurnSettings({ effort: "low", model: "claude-opus-4-6" });
+	// A key the pick does not name is not cleared.
+	await controller.takeTurnSettings({ effort: null, model: null });
+	assert.deepEqual(observed.flagSettings, [
+		{ model: "claude-opus-4-6" },
+		{ effortLevel: "max" },
+		{ effortLevel: "xhigh", ultracode: true },
+		{ effortLevel: "low", ultracode: false },
+	]);
+
+	await controller.close();
+	assert.equal(controller.takesTurnSettings(), false);
+	await assert.rejects(
+		controller.takeTurnSettings({ effort: "max", model: "claude-opus-4-6" }),
+		/query_closed/u,
+	);
+});
+
+test("a session that never answers a pick does not hold it, and is asked again", async () => {
+	const prepared = Object.freeze({ ...binding(), model: "claude-sonnet-4-6" });
+	const observed = observations(prepared);
+	const scripted = scriptedQuery(observed);
+	const asked = [];
+	const silent = (input) => ({
+		...scripted(input),
+		applyFlagSettings(settings) {
+			asked.push(settings);
+			return new Promise(() => {});
+		},
+	});
+	const controller = await createController(prepared, observed, silent, {
+		turnSettingsTimeoutMs: 20,
+	});
+	const pick = { effort: null, model: "claude-opus-4-6" };
+	await assert.rejects(controller.takeTurnSettings(pick), /turn_settings_timeout/u);
+	await assert.rejects(controller.takeTurnSettings(pick), /turn_settings_timeout/u);
+	assert.deepEqual(asked, [{ model: "claude-opus-4-6" }, { model: "claude-opus-4-6" }]);
+	// It may have taken either or neither, so the next pick names all it was
+	// told, and so does the start of its next turn.
+	await assert.rejects(
+		controller.takeTurnSettings({ effort: "high", model: null }),
+		/turn_settings_timeout/u,
+	);
+	assert.deepEqual(asked.at(-1), { effortLevel: "high", model: "claude-opus-4-6" });
+	const turn = controller.startTurn({ clientMessageId: "owed-turn-1", input: "go on" });
+	assert.equal(asked.length, 4);
+	assert.deepEqual(asked.at(-1), { effortLevel: "high", model: "claude-opus-4-6" });
+	await turn;
+	await controller.close();
+});
+
+test("a turn Claude begins by itself is sent the pick its session has yet to answer for", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const interactive = interactiveQuery(observed);
+	const asked = [];
+	const silent = (input) => ({
+		...interactive(input),
+		applyFlagSettings(settings) {
+			asked.push(settings);
+			return new Promise(() => {});
+		},
+	});
+	const controller = await createController(prepared, observed, silent, {
+		turnSettingsTimeoutMs: 20,
+	});
+	await assert.rejects(
+		controller.takeTurnSettings({ effort: null, model: "claude-opus-4-6" }),
+		/turn_settings_timeout/u,
+	);
+	await controller.startTurn({
+		clientMessageId: "provider-turn-message-1",
+		input: "provider turn after",
+	});
+	await waitForCondition(() => observed.ownTurns.length > 0);
+	// Once by the pick, once ahead of the prompt, once ahead of Claude's own
+	// turn.
+	assert.deepEqual(asked, Array(3).fill({ model: "claude-opus-4-6" }));
+	await waitForCondition(() => observed.ownTurns[0].outcome !== undefined);
+	await controller.close();
+});
+
+test("a pick decides whether the session's next turn is put into ultracode", async () => {
+	const prepared = Object.freeze({ ...binding(21, null), effort: "high" });
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		scriptedQuery(observed, { initializationAfterInput: true }),
+		{ initializationTimeoutMs: 20 },
+	);
+	await controller.takeTurnSettings({ effort: "ultracode", model: null });
+	await controller.startTurn({ clientMessageId: "into-ultracode-1", input: "go on" });
+	await waitForCondition(() => observed.flagSettings.length === 2);
+	assert.deepEqual(observed.flagSettings, [
+		{ effortLevel: "xhigh", ultracode: true },
+		{ ultracode: true },
+	]);
+
+	await controller.takeTurnSettings({ effort: "high", model: null });
+	await controller.startTurn({ clientMessageId: "left-ultracode-1", input: "go on" });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.deepEqual(observed.flagSettings.slice(2), [{ effortLevel: "high", ultracode: false }]);
+	await controller.close();
+});
+
 test("auto_edit maps to acceptEdits while keeping the approval channel", async () => {
 	const prepared = Object.freeze({
 		...binding(),
@@ -1361,9 +1699,14 @@ test("one persistent SDK Query receives turns through immutable relay-backed opt
 		observed.events.find(({ kind }) => kind === "assistant_delta").payload.text,
 		"hello from Claude",
 	);
+	assert.deepEqual(
+		observed.ownTurns,
+		[],
+		"an init before the first prompt begins no turn of Claude's own",
+	);
 
 	await controller.close();
-	assert.deepEqual(observed.terminals, [{ code: 0, signal: null }]);
+	assert.deepEqual(observed.terminals, [{ reason: "closed" }]);
 	assert.equal(observed.closeCalls, 1);
 });
 
@@ -2165,6 +2508,7 @@ test("parallel Query bindings retain distinct credential environments without sh
 			factory({
 				binding: value,
 				emit: (kind, payload) => observed[index].events.push({ kind, payload }),
+				ownTurn: ownTurnRecorder(observed[index]),
 				signal: new AbortController().signal,
 				terminal: (terminalValue) => observed[index].terminals.push(terminalValue),
 			}),
@@ -2192,6 +2536,7 @@ test("host abort reaches the SDK controller and invalidation closes exactly once
 	const controller = await factory({
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
 		signal: hostAbort.signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -2214,11 +2559,39 @@ test("a planned close names no host failure to the relay", async () => {
 	assert.deepEqual(observed.children[0].hostFailures, []);
 });
 
-// Once without settings, once with the managed memory folder, which goes
-// to Claude in the initialize request and must be confirmed there.
-for (const [name, autoMemoryDirectory] of [
-	["", undefined],
-	[" with its settings over stdin", "/private/tmp/dure-fake-agent-sdk-memory"],
+// A switch or an idle stop closes the query, and Claude Code exits 1 on it
+// (#2790): the session ends as planned. A close on Dure's own failure keeps
+// the status Claude Code exited with.
+test("a close the host asked for ends as closed, whatever status Claude Code exits with", async () => {
+	for (const [end, expected] of [
+		[(controller) => controller.close(), { reason: "closed" }],
+		[(controller) => controller.invalidate("host_failed"), { code: 1, signal: null }],
+	]) {
+		const prepared = binding(5, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { closeExit: [1, null] }),
+		);
+		await end(controller);
+		assert.deepEqual(observed.terminals, [expected]);
+	}
+});
+
+// Once without settings, once with the managed memory folder, and once with
+// launch feature settings (such as Code Mode), which go to Claude in the
+// initialize request and must be confirmed there.
+for (const [name, extraBinding] of [
+	["", {}],
+	[" with its settings over stdin", { autoMemoryDirectory: "/private/tmp/dure-fake-agent-sdk-memory" }],
+	[
+		" with launch feature settings over stdin",
+		{
+			autoMemoryDirectory: "/private/tmp/dure-fake-agent-sdk-memory",
+			launchSettings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } },
+		},
+	],
 ]) test(`the pinned SDK consumes a persistent fake stream-json CLI without network access${name}`, async () => {
 	const runtime = await loadPinnedClaudeSdkRuntime();
 	const executable = path.resolve(
@@ -2227,7 +2600,7 @@ for (const [name, autoMemoryDirectory] of [
 	);
 	const prepared = Object.freeze({
 		...binding(6, null),
-		...(autoMemoryDirectory ? { autoMemoryDirectory } : {}),
+		...extraBinding,
 		cwd: process.cwd(),
 		env: Object.freeze({
 			CLAUDE_CONFIG_DIR: "/private/tmp/dure-fake-agent-sdk-config",
@@ -2267,6 +2640,8 @@ for (const [name, autoMemoryDirectory] of [
 		controller = await factory({
 			binding: prepared,
 			emit: (kind, payload) => observed.events.push({ kind, payload }),
+			ownTurn: ownTurnRecorder(observed),
+		ownTurn: ownTurnRecorder(observed),
 			signal: new AbortController().signal,
 			terminal: (value) => observed.terminals.push(value),
 		});
@@ -2325,6 +2700,7 @@ test("through the pinned SDK, a message the driver cannot follow ends the sessio
 	const controller = await factory({
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
+		ownTurn: ownTurnRecorder(observed),
 		signal: new AbortController().signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -2337,6 +2713,141 @@ test("through the pinned SDK, a message the driver cannot follow ends the sessio
 	assert.deepEqual(observed.terminals, [{ reason }]);
 	assert.deepEqual(hostFailures, [reason]);
 });
+
+// A child as the relay hands one to the host. The relay sends the end of
+// Claude's output and its exit only once the host has taken the last bytes
+// before them, so they reach the host in a later turn of its event loop than
+// those bytes. `hold()` keeps back what Claude writes from then on, and once
+// Claude has exited it is handed over in the closest order the relay allows:
+// the bytes in one turn of the loop, the end and the exit in the next.
+class RelayShapedChild extends EventEmitter {
+	#held;
+
+	constructor(options) {
+		super();
+		const claude = spawn(options.command, options.args, {
+			cwd: options.cwd,
+			env: options.env,
+			shell: false,
+			stdio: ["pipe", "pipe", "ignore"],
+		});
+		this.stdin = claude.stdin;
+		this.stdout = new Readable({ read() {} });
+		this.killed = false;
+		this.exitCode = null;
+		this.signalCode = null;
+		this.kill = (signal) => {
+			this.killed = true;
+			return claude.kill(signal);
+		};
+		let ended = false;
+		let exit;
+		const end = () => {
+			this.stdout.push(null);
+			[this.exitCode, this.signalCode] = exit;
+			this.emit("exit", ...exit);
+		};
+		const settle = () => {
+			if (!ended || exit === undefined) return;
+			if (!this.#held?.length) {
+				setImmediate(end);
+				return;
+			}
+			setImmediate(() => {
+				this.stdout.push(Buffer.concat(this.#held));
+				setImmediate(end);
+			});
+		};
+		claude.stdout.on("data", (chunk) => {
+			if (this.#held) this.#held.push(chunk);
+			else this.stdout.push(chunk);
+		});
+		claude.stdout.on("end", () => {
+			ended = true;
+			settle();
+		});
+		claude.on("exit", (code, signal) => {
+			exit = [code, signal];
+			settle();
+		});
+		claude.on("error", (error) => this.emit("error", error));
+	}
+
+	hold() {
+		this.#held = [];
+	}
+
+	// A plain child has no relay to tell why the host ends it.
+	recordHostFailure() {}
+}
+
+// #3633: a message is given again only when its turn holds the exit status
+// of Claude's process and nothing of Claude's. So what Claude wrote in its
+// last moment is in the journal before that exit: here its whole answer and
+// the end of its turn, which a turn the exit had cut would lack.
+test(
+	"through the pinned SDK, what Claude wrote last is in its turn when its exit follows at once",
+	{ timeout: 10_000 },
+	async () => {
+		const runtime = await loadPinnedClaudeSdkRuntime();
+		const executable = path.resolve(
+			path.dirname(fileURLToPath(import.meta.url)),
+			"../../tests/fixtures/fake-claude-agent-sdk-cli",
+		);
+		const prepared = Object.freeze({
+			...binding(8, null),
+			cwd: process.cwd(),
+			env: Object.freeze({
+				CLAUDE_CONFIG_DIR: path.join(runtimeFixtureRoot, "claude-config"),
+				HOME: process.env.HOME ?? os.tmpdir(),
+				PATH: process.env.PATH ?? "/usr/bin:/bin",
+			}),
+			process: Object.freeze({ ...binding(8, null).process, command: executable }),
+			// A first launch: the host is given no session of Claude's to resume.
+			providerSessionId: undefined,
+		});
+		let child;
+		const host = createSharedClaudeSdkHost({
+			hostGeneration: "host-last-output",
+			createQuery: createClaudeAgentSdkQueryFactory({
+				claudeCodeVersion: runtime.metadata.claudeCodeVersion,
+				createRelaySpawner: () => (options) => {
+					child = new RelayShapedChild(options);
+					return child;
+				},
+				runtimeArtifact,
+				sdkVersion: runtime.metadata.sdkVersion,
+				startup: runtime.startup,
+			}),
+			readHistory: async () => ({ items: [], status: "complete" }),
+		});
+		const client = host.attach({
+			hostGeneration: host.hostGeneration,
+			clientGeneration: "first",
+		});
+		await client.bind(prepared);
+		child.hold();
+		client.startTurn(prepared.identity, {
+			clientMessageId: "pinned-sdk-last-output-1",
+			input: "exit-after-turn",
+		});
+		const journal = () => client.replay(prepared.identity, 0).events;
+		await waitForCondition(() => journal().at(-1)?.kind === "query_exited");
+		const events = journal();
+		assert.equal(
+			events.find(({ kind }) => kind === "assistant_delta").payload.text,
+			"sdk-echo:exit-after-turn",
+		);
+		assert.deepEqual(
+			events.slice(-2).map(({ kind, payload }) => [kind, payload.clientMessageId ?? payload]),
+			[
+				["turn_completed", "pinned-sdk-last-output-1"],
+				["query_exited", { code: 0, signal: null }],
+			],
+		);
+		client.detach();
+	},
+);
 
 // What the pinned CLI reports for each uuid-stamped prompt it queues: queued
 // on arrival, started once folded into the running turn or begun as a turn
@@ -2889,8 +3400,34 @@ async function ownTurnOpened(observed, providerMessageId) {
 	);
 }
 
+// hebbianai/dure#2790: the turn Claude runs on its own when a background
+// task reports back is refused at the account's limit as the pinned CLI
+// streams it (Claude Code 2.1.351 against a stand-in API): a rejected
+// reading, the synthetic message, then a result that says it failed.
+const WEEKLY_LIMIT = "You've hit your weekly limit · resets 11:37am (UTC)";
+const OWN_RESULT_UUID = "eeeeeeee-0000-4111-8222-333333333333";
+
+function rejectedReading(resetsAt) {
+	return {
+		rate_limit_info: { isUsingOverage: false, rateLimitType: "seven_day", resetsAt, status: "rejected" },
+		session_id: SESSION_ID,
+		type: "rate_limit_event",
+		uuid: "bbbbbbbb-0000-4111-8222-333333333333",
+	};
+}
+
+function limitedOwnTurnResult(ownTurn) {
+	return {
+		...ownTurnResultMessage(ownTurn, WEEKLY_LIMIT),
+		api_error_status: 429,
+		is_error: true,
+		terminal_reason: "api_error",
+		uuid: OWN_RESULT_UUID,
+	};
+}
+
 for (const ownTurn of OWN_TURNS) {
-	test(`${ownTurn.name} between host turns stays provider evidence`, { timeout: 5_000 }, async () => {
+	test(`${ownTurn.name} between host turns runs as a turn of Claude's own`, { timeout: 5_000 }, async () => {
 		const prepared = binding();
 		const observed = observations(prepared);
 		const controller = await createController(
@@ -2908,28 +3445,30 @@ for (const ownTurn of OWN_TURNS) {
 
 		await controller.startTurn({ clientMessageId: "own-between-message-1", input: "go" });
 		await waitForCondition(
-			() =>
-				observed.terminals.length > 0 ||
-				observed.events.some(
-					({ kind, payload }) => kind === "provider_event" && payload.type === "result",
-				),
+			() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
 		);
 		assert.deepEqual(observed.terminals, [], "Claude's own result is not a stream failure");
 		assert.deepEqual(observed.children[0].hostFailures, []);
+		assert.equal(observed.ownTurns[0].outcome.result?.durationMs, 99);
 		assert.ok(
 			observed.events.some(
 				({ kind, payload }) => kind === "assistant_delta" && payload.text === "Claude's own answer",
 			),
-			"what Claude said in its own turn still reaches the timeline",
+			"what Claude said in its own turn reaches the timeline",
 		);
 
 		const next = await controller.startTurn({ clientMessageId: "own-between-message-2", input: "hello" });
 		assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
 		assert.deepEqual(
 			turnResults(observed),
-			observed.inputs.map(({ uuid }) => [uuid, 11]),
-			"only the host's turns have turn results",
+			[
+				[observed.inputs[0].uuid, 11],
+				[null, 99],
+				[observed.inputs[1].uuid, 11],
+			],
+			"Claude's own turn has its result between the host's",
 		);
+		assert.equal(observed.ownTurns.length, 1);
 		assert.deepEqual(observed.terminals, []);
 		await controller.close();
 	});
@@ -2973,6 +3512,8 @@ for (const ownTurn of OWN_TURNS) {
 
 		await controller.startTurn({ clientMessageId: "own-tool-message-1", input: "go" });
 		await ownTurnOpened(observed, "message-own");
+		// The backend had not recorded Claude's turn yet, so it started one for
+		// the prompt; the running turn goes on as the prompt's.
 		const turn = controller.startTurn({ clientMessageId: "own-tool-message-2", input: "a prompt" });
 		await waitForCondition(() => observed.inputs.length === 2);
 		controller.steerTurn({ clientMessageId: "own-tool-message-3", input: "and a steer" });
@@ -2980,18 +3521,80 @@ for (const ownTurn of OWN_TURNS) {
 		assert.equal(result.durationMs, 99, "Claude's own turn answered the prompt and the steer");
 		assert.equal(result.sdkUserMessageId, observed.inputs[1].uuid);
 		assert.deepEqual(observed.terminals, [], "the call's result is not a stream failure");
+		assert.equal(observed.ownTurns.length, 1);
+		assert.deepEqual(
+			observed.ownTurns[0].outcome,
+			{ result },
+			"the prompt's turn is the one Claude began",
+		);
 		assert.deepEqual(
 			observed.events
 				.filter(({ kind }) => kind === "tool_started" || kind === "tool_result")
-				.map(({ payload }) => payload.toolCallId),
-			[],
-			"the call was Claude's own, not the host turn's",
+				.map(({ kind, payload }) => [kind, payload.toolCallId]),
+			[
+				["tool_started", "tool-use-1"],
+				["tool_result", "tool-use-1"],
+			],
+			"the call belongs to the turn that runs it",
 		);
 
 		const next = await controller.startTurn({ clientMessageId: "own-tool-message-4", input: "hello" });
 		assert.equal(next.sdkUserMessageId, observed.inputs[3].uuid);
 		assert.deepEqual(observed.terminals, []);
 		assert.equal(observed.closeCalls, 0);
+		await controller.close();
+	});
+
+	test(`a message the person sends while ${ownTurn.name} runs steers that turn`, { timeout: 5_000 }, async () => {
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					answerPrompt(output, latest, "first answer", "message-1");
+					pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+					pushAssistantMessage(output, {
+						delta: "checking on its own",
+						providerMessageId: "message-own",
+						toolUse: true,
+					});
+					return;
+				}
+				if (inputs.length > 2) {
+					answerPrompt(output, latest, "next answer", "message-next");
+					return;
+				}
+				// Claude takes the steer up at the call's boundary and answers it
+				// in its own turn, whose result names it.
+				output.push(commandLifecycle(latest, "queued"));
+				output.push(toolResultMessage("tool-use-1"));
+				output.push(commandLifecycle(latest, "started"));
+				pushAssistantMessage(output, { delta: "answered the steer", providerMessageId: "message-2" });
+				output.push(ownTurnResultMessage(ownTurn, "answered the steer", latest));
+			}),
+		);
+
+		await controller.startTurn({ clientMessageId: "own-steer-message-1", input: "go" });
+		await ownTurnOpened(observed, "message-own");
+		controller.steerTurn({ clientMessageId: "own-steer-message-2", input: "a steer" });
+		await waitForCondition(
+			() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
+		);
+		assert.deepEqual(observed.terminals, []);
+		assert.equal(observed.inputs.length, 2, "the steer rode into the running turn");
+		const { result } = observed.ownTurns[0].outcome;
+		assert.equal(result?.durationMs, 99, "the steer's answer ends Claude's turn");
+		assert.equal(result.isError, false);
+		assert.ok(
+			observed.events.some(
+				({ kind, payload }) => kind === "assistant_delta" && payload.text === "answered the steer",
+			),
+		);
+		const next = await controller.startTurn({ clientMessageId: "own-steer-message-3", input: "hello" });
+		assert.equal(next.sdkUserMessageId, observed.inputs[2].uuid);
 		await controller.close();
 	});
 
@@ -3036,6 +3639,96 @@ for (const ownTurn of OWN_TURNS) {
 				.filter(({ kind }) => kind === "assistant_delta")
 				.map(({ payload }) => payload.text),
 			["first answer", "Claude's own answer", "the prompt's answer"],
+		);
+		await controller.close();
+	});
+
+	test(`${ownTurn.name} that its limit refuses fails as a turn of Claude's own`, { timeout: 5_000 }, async () => {
+		const soon = Math.floor(Date.now() / 1000) + 3600;
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				answerPrompt(output, inputs.at(-1).uuid, `answer ${inputs.length}`, `message-${inputs.length}`);
+				if (inputs.length > 1) return;
+				pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+				output.push(rejectedReading(soon));
+				output.push(apiErrorMessage("rate_limit", WEEKLY_LIMIT));
+				output.push(limitedOwnTurnResult(ownTurn));
+			}),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+
+		await controller.startTurn({ clientMessageId: "own-limit-message-1", input: "go" });
+		await waitForCondition(
+			() => observed.terminals.length > 0 || observed.ownTurns[0]?.outcome !== undefined,
+		);
+		assert.deepEqual(observed.terminals, [], "Claude's own stop is not a stream failure");
+		const { error } = observed.ownTurns[0].outcome;
+		assert.equal(error?.message, "dure_claude_agent_sdk_turn_failed");
+		// Claude labels the refusal `rate_limit`; the rejected reading says
+		// a usage window refused it.
+		assert.equal(error.reason, "usage_limit");
+		assert.equal(error.resetsAtMs, soon * 1000);
+		assert.deepEqual(error.providerCause, {
+			error: "rate_limit",
+			message: WEEKLY_LIMIT,
+			requiredRuntimeVersion: null,
+			status: 429,
+		});
+		// The next prompt starts a turn of the host's, which Claude answers.
+		const next = await controller.startTurn({ clientMessageId: "own-limit-message-2", input: "hello" });
+		assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+		assert.equal(observed.ownTurns.length, 1);
+		await controller.close();
+	});
+
+	test(`a prompt Claude holds behind ${ownTurn.name} that its limit refuses reports the stop as its own`, { timeout: 5_000 }, async () => {
+		const soon = Math.floor(Date.now() / 1000) + 3600;
+		const prepared = binding();
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			steeredQuery(observed, (output, inputs) => {
+				const latest = inputs.at(-1).uuid;
+				if (inputs.length === 1) {
+					answerPrompt(output, latest, "first answer", "message-1");
+					pushOwnTurnOpening(output, observed.bindings.at(-1), { ownTurn });
+					output.push(rejectedReading(soon));
+					output.push(apiErrorMessage("rate_limit", WEEKLY_LIMIT));
+					return;
+				}
+				// Claude ends its own turn at the limit, then the prompt's turn
+				// meets the same limit.
+				output.push(commandLifecycle(latest, "queued"));
+				output.push(limitedOwnTurnResult(ownTurn));
+				output.push(commandLifecycle(latest, "started"));
+				output.push(initializationMessage(observed.bindings.at(-1)));
+				output.push(rejectedReading(soon));
+				output.push(apiErrorMessage("rate_limit", WEEKLY_LIMIT));
+				output.push({
+					...successResult(latest, WEEKLY_LIMIT),
+					api_error_status: 429,
+					is_error: true,
+					terminal_reason: "api_error",
+				});
+			}),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+
+		await controller.startTurn({ clientMessageId: "own-held-limit-message-1", input: "go" });
+		await ownTurnOpened(observed, "message-api-error");
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "own-held-limit-message-2", input: "hello" }),
+			(error) => error.reason === "usage_limit" && error.resetsAtMs === soon * 1000,
+		);
+		assert.deepEqual(
+			observed.events.filter(({ kind }) => kind === "provider_turn_failed"),
+			[],
+			"the open host turn reports where the conversation stopped",
 		);
 		await controller.close();
 	});
@@ -3261,6 +3954,170 @@ test("a failure's words keep no credential they quote", async () => {
 		},
 	);
 	await controller.close();
+});
+
+// Claude Code 2.1.351 labels a turn its weekly limit refuses `rate_limit`,
+// beside a rejected reading of that usage window (#2790). The reading only
+// says which limit refused a turn that failed on one.
+test("a limit refusal with a rejected reading is a usage limit, and the reading reclassifies nothing else", async () => {
+	const soon = Math.floor(Date.now() / 1000) + 3600;
+	const throttled = "API Error: 429 Too many requests";
+	const overloaded = "API Error: 529 Overloaded.";
+	const onOverage = { ...rejectedReading(soon) };
+	onOverage.rate_limit_info = { ...onOverage.rate_limit_info, isUsingOverage: true };
+	const refused = (status, words) => ({ api_error_status: status, is_error: true, result: words });
+	for (const [name, beforeResult, resultPatch, expected] of [
+		["refused beside the reading", [rejectedReading(soon), apiErrorMessage("rate_limit", WEEKLY_LIMIT)], refused(429, WEEKLY_LIMIT), "usage_limit"],
+		["a bare 429 beside the reading", [rejectedReading(soon)], refused(429, ""), "usage_limit"],
+		["refused with no reading", [apiErrorMessage("rate_limit", throttled)], refused(429, throttled), "rate_limit"],
+		["refused while extra usage carries the account", [onOverage, apiErrorMessage("rate_limit", throttled)], refused(429, throttled), "rate_limit"],
+		["overloaded after the reading", [rejectedReading(soon), apiErrorMessage("server_error", overloaded)], refused(529, overloaded), "provider_error"],
+		[
+			"a full context after the reading",
+			[rejectedReading(soon)],
+			{ is_error: true, result: "Prompt is too long", terminal_reason: "prompt_too_long" },
+			"context_window_exceeded",
+		],
+	]) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "refused-turn-1", input: "go" }),
+			(error) => {
+				assert.equal(error.reason, expected, name);
+				return true;
+			},
+		);
+		assert.equal(
+			observed.events.find(({ kind }) => kind === "provider_turn_result").payload
+				.failureReason,
+			expected,
+			name,
+		);
+		await controller.close();
+	}
+});
+
+/** The members of a string union the pinned SDK declares in its types. */
+function pinnedSdkUnion(name) {
+	const entry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
+	const types = fs.readFileSync(path.join(path.dirname(entry), "sdk.d.ts"), "utf8");
+	const declared = types.match(new RegExp(`export declare type ${name} = ([^;]+);`, "u"));
+	assert.ok(declared, `the pinned SDK declares ${name}`);
+	return declared[1].split("|").map((member) => member.trim().replace(/^'|'$/gu, ""));
+}
+
+// Every typed signal the pinned SDK gives a failed turn (its
+// `SDKAssistantMessageError` and `TerminalReason`, read from its types, so a
+// new member fails here until it has a row) and each HTTP status that says
+// the account's limit or login stopped it classifies so, and a move to
+// another account goes at once (#3246). A budget the person set on the
+// session is theirs, not the account's: `five_hour_line_reached` is the share
+// of the 5-hour limit they allowed this session (Claude Code 2.1.353), and
+// `budget_exhausted` its spend budget. Another account would stop there too.
+test("every Claude signal of the account's limit or login classifies so, and the session's own budgets do not", async () => {
+	const assistantErrors = {
+		authentication_failed: "authentication_failed",
+		oauth_org_not_allowed: "authentication_failed",
+		account_on_hold: "provider_error",
+		verification_required: "provider_error",
+		billing_error: "usage_limit",
+		// With no rejected reading of a usage window.
+		rate_limit: "rate_limit",
+		overloaded: "provider_error",
+		invalid_request: "provider_error",
+		model_not_found: "provider_error",
+		server_error: "provider_error",
+		unknown: "provider_error",
+		max_output_tokens: "provider_error",
+		cloud_credential_error: "provider_error",
+	};
+	const terminalReasons = {
+		blocking_limit: "usage_limit",
+		prompt_too_long: "context_window_exceeded",
+		five_hour_line_reached: "provider_error",
+		budget_exhausted: "provider_error",
+		rapid_refill_breaker: "provider_error",
+		image_error: "provider_error",
+		model_error: "provider_error",
+		api_error: "provider_error",
+		malformed_tool_use_exhausted: "provider_error",
+		aborted_streaming: "provider_error",
+		aborted_tools: "provider_error",
+		stop_hook_prevented: "provider_error",
+		hook_stopped: "provider_error",
+		tool_deferred: "provider_error",
+		max_turns: "provider_error",
+		background_requested: "provider_error",
+		// Claude ended the conversation itself, which no account changes.
+		conversation_ended: "provider_error",
+		completed: "provider_error",
+		structured_output_retry_exhausted: "provider_error",
+		tool_deferred_unavailable: "provider_error",
+		turn_setup_failed: "provider_error",
+	};
+	assert.deepEqual(
+		Object.keys(assistantErrors).sort(),
+		pinnedSdkUnion("SDKAssistantMessageError").sort(),
+		"a row for every error class the pinned SDK declares",
+	);
+	assert.deepEqual(
+		Object.keys(terminalReasons).sort(),
+		pinnedSdkUnion("TerminalReason").sort(),
+		"a row for every terminal reason the pinned SDK declares",
+	);
+	const words = "API Error";
+	const failed = (patch) => ({ is_error: true, result: words, ...patch });
+	const cases = [
+		...Object.entries(assistantErrors).map(([error, expected]) => [
+			error,
+			[apiErrorMessage(error, words)],
+			failed({}),
+			expected,
+		]),
+		...Object.entries(terminalReasons).map(([reason, expected]) => [
+			reason,
+			[],
+			failed({ terminal_reason: reason }),
+			expected,
+		]),
+		["HTTP 402", [], failed({ api_error_status: 402 }), "usage_limit"],
+		["HTTP 401", [], failed({ api_error_status: 401 }), "authentication_failed"],
+		// A 403 can be a policy, plan or region refusal that signing in again
+		// cannot fix: one rule with `AgentTurnFailureReasonV1::from_http_status`.
+		["HTTP 403", [], failed({ api_error_status: 403 }), "provider_error"],
+		["HTTP 529", [], failed({ api_error_status: 529 }), "provider_error"],
+	];
+	for (const [name, beforeResult, resultPatch, expected] of cases) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "limit-signal-turn-1", input: "go" }),
+			(error) => {
+				assert.equal(error.reason, expected, name);
+				return true;
+			},
+		);
+		assert.equal(
+			observed.events.find(({ kind }) => kind === "provider_turn_result").payload
+				.failureReason,
+			expected,
+			name,
+		);
+		await controller.close();
+	}
 });
 
 test("an API auth status classifies as authentication_failed and other errors stay provider_error", async () => {

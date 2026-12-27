@@ -481,3 +481,192 @@ it("offers no Resume while a session the app could not list holds the conversati
 	expect(resumeButton()).toBeTruthy();
 	expect(resume).not.toHaveBeenCalled();
 });
+
+it("forgets a held-elsewhere resume refusal once a later check reports nobody holds it (#2416)", async () => {
+	const resume = vi
+		.fn()
+		.mockRejectedValueOnce(
+			new ManagedCreateRejectedError(
+				"hmux_managed_conversation_writer_conflict",
+				CONFLICT,
+			),
+		)
+		.mockResolvedValue(undefined);
+	const ended = (continuationCheckRevision: number) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:refusal-clears"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:refusal-clears",
+				heldElsewhere: false,
+				continuationCheckRevision,
+				resume,
+				close: vi.fn(),
+			}}
+		/>
+	);
+	const view = render(ended(1));
+	await act(async () => resumeButton()?.click());
+	expect(resumeButton()).toBeNull();
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.heldElsewhere"),
+	);
+
+	// A later ledger read confirms the competing start failed and nobody holds it.
+	await act(async () => view.rerender(ended(2)));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeTruthy();
+});
+
+it("offers Open in Sessions when a running unlisted session holds the conversation (#2415)", async () => {
+	const openHeldSession = vi.fn();
+	const close = vi.fn();
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:open-sessions"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:open-sessions",
+				heldElsewhere: true,
+				openHeldSession,
+				close,
+				resume: vi.fn(async () => {}),
+			}}
+		/>,
+	);
+	await act(async () => {});
+	expect(resumeButton()).toBeNull();
+	expect(paneActionSnapshot("agent:open-sessions")?.actions).toEqual([
+		"open_in_sessions",
+		"close",
+	]);
+	screen.getByRole("button", { name: t("terminal.recovery.openInSessions") }).click();
+	expect(openHeldSession).toHaveBeenCalledOnce();
+	expect(close).not.toHaveBeenCalled();
+});
+
+it("offers Close without Resume when an ended session cannot be resumed (#2181)", async () => {
+	const resume = vi.fn(async () => {});
+	const close = vi.fn();
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:unresumable"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:unresumable",
+				unresumable: true,
+				automatic: true,
+				resume,
+				close,
+			}}
+		/>,
+	);
+	await act(async () => {});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeNull();
+	expect(paneActionSnapshot("agent:unresumable")?.actions).toEqual(["close"]);
+	await act(async () =>
+		screen.getByRole("button", { name: t("common.close") }).click(),
+	);
+	expect(close).toHaveBeenCalledOnce();
+	expect(resume).not.toHaveBeenCalled();
+});
+
+it.each([
+	["remote_hmux_session_not_found", "terminal.recovery.sessionEndUnconfirmed"],
+	["hmux_managed_conversation_writer_conflict: owner", "terminal.recovery.heldElsewhere"],
+	["managed_exited_conversation_recovery_required", "terminal.recovery.sessionEndUnconfirmed"],
+	["ssh: connection refused", undefined],
+])("says why an SSH Agent's Resume failed: %s", async (cause, sentence) => {
+	const recovery = {
+		ownerKey: "fixture-remote",
+		intent: "resume" as const,
+		context: "pane=agent:remote",
+		resume: async () => {
+			throw new Error(cause);
+		},
+	};
+	const press = () =>
+		act(async () =>
+			screen.getByRole("button", { name: t("terminal.recovery.resume") }).click(),
+		);
+	const view = render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:remote"
+			error="session_exited"
+			attachRecovery={{ ...recovery, remote: true }}
+		/>,
+	);
+	await press();
+	const status = screen.getByRole("status").textContent;
+	expect(status).toContain(t("terminal.recovery.startFailed"));
+	expect(status).toContain(sentence ? t(sentence) : cause);
+	expect(status).not.toContain(t("terminal.recovery.resumeFailed"));
+	view.unmount();
+
+	// One on this computer keeps its cause in the details.
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:local"
+			error="session_exited"
+			attachRecovery={recovery}
+		/>,
+	);
+	await press();
+	expect(screen.getByRole("status").textContent).toContain(
+		t("terminal.recovery.resumeFailed"),
+	);
+});
+
+it("shows a failed first start's cause in the pane body after Resume from Spaces and after Reconnect", async () => {
+	const healthId = hmuxPaneHealthId(undefined, "agent:first-start");
+	const missingCli = "Claude Code isn't installed on Build box.";
+	const startSession = vi.fn(async (): Promise<boolean> => {
+		throw new Error("Claude Code still missing on Build box.");
+	});
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:first-start"
+			error="remote_hmux_session_not_found"
+			attachRecovery={{
+				ownerKey: "fixture-first-start",
+				intent: "reconnect",
+				context: "pane=agent:first-start",
+				resume: async () => startSession(),
+				startSession,
+			}}
+		/>,
+	);
+	let recovery!: HmuxPaneRecovery;
+	act(() => {
+		recovery = beginHmuxPaneRecovery(healthId, "first_start");
+	});
+	act(() => recovery.fail(missingCli));
+
+	// Failed Resume from Spaces shows the localized sentence with the cause
+	// muted beneath, without requiring hover or Reconnect (#2392).
+	const status = screen.getByRole("status").textContent;
+	expect(status).toContain(t("terminal.recovery.reconnectFailed"));
+	expect(status).toContain(missingCli);
+
+	// Reconnect failing shows the new cause in the pane body too.
+	await act(async () =>
+		screen
+			.getByRole("button", { name: t("terminal.recovery.reconnect") })
+			.click(),
+	);
+	const afterReconnect = screen.getByRole("status").textContent;
+	expect(afterReconnect).toContain(t("terminal.recovery.reconnectFailed"));
+	expect(afterReconnect).toContain("Claude Code still missing on Build box.");
+	act(() => clearHmuxPaneHealth(healthId));
+});

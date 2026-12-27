@@ -1,7 +1,8 @@
 mod backups;
 mod migration;
-pub(crate) use backups::is_recoverable_backup;
+pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
+pub(crate) use backups::{is_recoverable_backup, remove_spent_backups};
 use migration::migrate_schema;
 
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ use crate::error::{io, map_sqlx, storage};
 use crate::schedule_schema::*;
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most all tries of the schema inspection take together: the CLI waits
+/// 15 s for a starting backend, which has to say within that why it failed.
+const INSPECTION_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const MAX_CONNECTIONS: u32 = 4;
 
 pub(crate) const CREATE_METADATA: &str = r#"
@@ -456,6 +460,9 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
 )
 "#;
 
+const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
+
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
 ON agent_runtime_closes (
@@ -837,6 +844,10 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_binding_authorities (
 )
 "#;
 
+// Nothing reads or writes agent_checkpoints or agent_checkpoint_receipts since
+// #3019. They stay because a backend from before #3019 (store 89 or older)
+// still reads them, and Stable may run one; a store step drops them once
+// Stable's oldest reader is past 89.
 const CREATE_AGENT_CHECKPOINTS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_checkpoints (
     agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id) ON DELETE CASCADE,
@@ -2115,14 +2126,27 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
+    crate::held_agent_starts::CREATE_HELD_STARTS,
+    crate::agent_start_names::CREATE_START_NAMES,
+    crate::agent_last_starts::CREATE_LAST_STARTS,
+    crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
+    crate::agent_kept_awake::CREATE_KEPT_AWAKE,
+    crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
+    crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
     crate::agent_runtime_checkout::roots::ROOTS_BY_REGISTRATION,
     crate::agent_runtime_checkout::ADD_AGENT_CHECKOUT_OWNER,
+    crate::agent_names::ADD_GIVEN_NAME,
+    crate::agent_names::ADD_NAMED_BY,
     CREATE_AGENT_INTERACTION_SESSIONS,
     CREATE_AGENT_PROVIDER_STREAMS,
     CREATE_AGENT_TIMELINE_ROWS,
+    crate::agent_timeline::ADD_BODY_TYPE,
+    crate::agent_timeline::ADD_LIFECYCLE_STATE,
+    crate::agent_timeline::CREATE_LIFECYCLE_INDEX,
+    crate::agent_timeline::CREATE_LIFECYCLE_SEQUENCE_INDEX,
     CREATE_AGENT_TIMELINE_LIVE_TEXT,
     CREATE_AGENT_TIMELINE_SOURCE_RECEIPTS,
     CREATE_AGENT_PROVIDER_GAPS,
@@ -2138,6 +2162,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
+    ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -2157,6 +2182,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_CLIENT_VIEW_WRITE_RECEIPTS,
     CREATE_AGENT_SPAWN_EVENTS,
     CREATE_AGENT_SPAWN_RECEIPTS,
+    crate::agent_spawn::ADD_PLANNED_AGENT_ID,
+    crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX,
     CREATE_AGENT_DISPATCH_STOPS,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_AGENT_INDEX,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_SPAWN_INDEX,
@@ -2166,6 +2195,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_PROVIDER_LAUNCH_DEFAULTS_PUT_RECEIPTS,
     CREATE_PROVIDER_CREDENTIAL_PROFILES,
     CREATE_PROVIDER_CREDENTIAL_PROFILE_ALIASES,
+    crate::provider_account_names::CREATE_NAMES,
     crate::workflow_graph::execution_schema::RUNS,
     CREATE_WORKFLOW_TASKS,
     crate::workflow_graph::execution_schema::DISPATCHES,
@@ -2202,6 +2232,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+    crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
+    crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
+    crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
+    crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
     crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS,
     crate::agent_recovery_pin::ADD_PIN_CHOICE,
     crate::client_outbox::CREATE_ALL[0],
@@ -2227,6 +2261,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[1],
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[0],
+    crate::remote_servers::CREATE_ALL[1],
+    crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2255,6 +2292,7 @@ pub(crate) async fn open_database(
     // written for the new one ("table has 7 columns but 6 values were
     // supplied", "index already exists"). Migrating on its own pool, closed
     // before the store's pool opens, leaves no such connection behind.
+    create_private_file(&path)?;
     let migration_pool = connect_pool(&path).await?;
     let migrated = initialize_or_migrate(&migration_pool, &path).await;
     migration_pool.close().await;
@@ -2280,6 +2318,20 @@ pub(crate) async fn open_database(
     // no longer recovery points.
     prune_backups(&path);
     Ok((pool, path, metadata.schema_info))
+}
+
+/// Makes a missing database file its owner's only. SQLite would give it the
+/// umask's mode instead (#4085).
+fn create_private_file(path: &Path) -> Result<(), DomainStoreErrorV1> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(io("create_database", error)),
+    }
 }
 
 async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {
@@ -2312,7 +2364,60 @@ pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErr
     Ok(())
 }
 
+const UPGRADE_PROBE_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Returns `true` when `path` is an existing store database whose committed
+/// schema version is older than [`CURRENT_STORE_SCHEMA_VERSION`].
+///
+/// Opens the database read-only with a short busy timeout so callers can probe
+/// safely while a migration transaction or `VACUUM INTO` backup is running.
+pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(UPGRADE_PROBE_BUSY_TIMEOUT);
+    let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+        return false;
+    };
+
+    let needs_upgrade = match table_exists(&mut connection, "store_metadata").await {
+        Ok(true) => match read_metadata(&mut connection).await {
+            Ok(metadata) => {
+                (1..CURRENT_STORE_SCHEMA_VERSION).contains(&metadata.schema_info.schema_version)
+                    && metadata.schema_info.validate_for_current_host().is_ok()
+            }
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    let _ = connection.close().await;
+    needs_upgrade
+}
+
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
+    // Another process may still be closing the last WAL connection. Only
+    // repeat the read-only inspection, before any initialization or migration.
+    let inspection = retry_busy_start(BEGIN_IMMEDIATE_RETRY_DELAYS, || {
+        inspect_existing_database_once(path)
+    });
+    tokio::time::timeout(INSPECTION_BUDGET, inspection)
+        .await
+        .unwrap_or(Err(DomainStoreErrorV1::Busy {
+            operation: "inspect_schema",
+        }))
+}
+
+async fn inspect_existing_database_once(
+    path: &Path,
+) -> Result<Option<Metadata>, DomainStoreErrorV1> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) if metadata.len() > 0 => metadata,
         Ok(_) => return Ok(None),
@@ -2353,7 +2458,7 @@ async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, Doma
 
 async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), DomainStoreErrorV1> {
     let mut metadata = initialize_if_empty(pool).await?;
-    let mut backup = UpgradeBackup::new(path);
+    let mut backup = UpgradeBackup::new(path, metadata.schema_info.schema_version);
     loop {
         metadata.schema_info.validate_for_current_host()?;
         match metadata.schema_info.schema_version {
@@ -2361,6 +2466,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 if let Some(marker) = metadata.migration {
                     return Err(interrupted_migration_error(&marker));
                 }
+                backup.finish();
                 return Ok(());
             }
             1 => {
@@ -3722,6 +3828,347 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            84 => {
+                // What people call each registered login, which the app, the
+                // CLI and the phone read here (#2659). An older host cannot
+                // read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    84,
+                    85,
+                    &[crate::provider_account_names::CREATE_NAMES],
+                    "migrate_v84_to_v85",
+                )
+                .await?;
+            }
+            85 => {
+                // A Message's sender can name where on this backend it came
+                // from, such as a channel that mentioned the agent (#2651).
+                // The table keeps its shape; the version tells an older
+                // host, which cannot read such a sender, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    85,
+                    86,
+                    &[],
+                    "migrate_v85_to_v86",
+                )
+                .await?;
+            }
+            86 => {
+                // Only a new stop can establish which turn the Agent rested
+                // after. Earlier closes keep NULL, so they still notify.
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_closes", "resting_turn_json")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    86,
+                    87,
+                    &statements,
+                    "migrate_v86_to_v87",
+                )
+                .await?;
+            }
+            87 => {
+                // The servers this computer's SSH profiles reach, and which
+                // of its agents each server's agents are under (#2823). An
+                // older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    87,
+                    88,
+                    &crate::remote_servers::CREATE_ALL,
+                    "migrate_v87_to_v88",
+                )
+                .await?;
+            }
+            88 => {
+                // The name somebody gave each Agent, and who (#1978). Earlier
+                // Agents keep NULL: nobody named them yet.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("given_name", crate::agent_names::ADD_GIVEN_NAME),
+                    ("named_by", crate::agent_names::ADD_NAMED_BY),
+                ] {
+                    if !table_column_exists(pool, "agents", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    88,
+                    89,
+                    &statements,
+                    "migrate_v88_to_v89",
+                )
+                .await?;
+            }
+            89 => {
+                // Lifecycle lookups use derived, indexed metadata instead of
+                // parsing every message body in a conversation (#1245).
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("body_type", crate::agent_timeline::ADD_BODY_TYPE),
+                    (
+                        "lifecycle_state",
+                        crate::agent_timeline::ADD_LIFECYCLE_STATE,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "agent_timeline_rows", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.extend([
+                    crate::agent_timeline::CREATE_LIFECYCLE_INDEX,
+                    crate::agent_timeline::CREATE_LIFECYCLE_SEQUENCE_INDEX,
+                ]);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    89,
+                    90,
+                    &statements,
+                    "migrate_v89_to_v90",
+                )
+                .await?;
+            }
+            90 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    90,
+                    91,
+                    &[crate::held_agent_starts::CREATE_HELD_STARTS],
+                    "migrate_v90_to_v91",
+                )
+                .await?;
+            }
+            91 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    91,
+                    92,
+                    &[crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES],
+                    "migrate_v91_to_v92",
+                )
+                .await?;
+            }
+            92 => {
+                // What a start calls its Agent, until it is registered
+                // (#3745). An older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    92,
+                    93,
+                    &[crate::agent_start_names::CREATE_START_NAMES],
+                    "migrate_v92_to_v93",
+                )
+                .await?;
+            }
+            93 => {
+                // A transition keeps why its stop kept the source, and a
+                // target failure the login check it failed (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    93,
+                    94,
+                    &[],
+                    "migrate_v93_to_v94",
+                )
+                .await?;
+            }
+            94 => {
+                // A kept transition names the login its reason is about,
+                // when that isn't the Agent's own (#2662). As at 93, the
+                // table keeps its shape and the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    94,
+                    95,
+                    &[],
+                    "migrate_v94_to_v95",
+                )
+                .await?;
+            }
+            95 => {
+                // What started each Agent last (#3249).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    95,
+                    96,
+                    &[crate::agent_last_starts::CREATE_LAST_STARTS],
+                    "migrate_v95_to_v96",
+                )
+                .await?;
+            }
+            96 => {
+                // The change an Agent keeps until it rests (#3902). A
+                // transition names the one its commit ends and a request's
+                // stored answer may be that it waits, either of which an
+                // older host would reject on load: it refuses this store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    96,
+                    97,
+                    &[crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES],
+                    "migrate_v96_to_v97",
+                )
+                .await?;
+            }
+            97 => {
+                // The Agents that stay awake however long they are idle
+                // (#3928).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    97,
+                    98,
+                    &[crate::agent_kept_awake::CREATE_KEPT_AWAKE],
+                    "migrate_v97_to_v98",
+                )
+                .await?;
+            }
+            98 => {
+                // A waiting change may hold a terminal Agent's move into
+                // Chat (#3902). Every row keeps NULL: no change of it. An
+                // older host refuses this store, so none applies a change
+                // without the move its row holds.
+                let statements = if table_column_exists(
+                    pool,
+                    "agent_runtime_at_rest_changes",
+                    "interaction_profile",
+                )
+                .await?
+                {
+                    Vec::new()
+                } else {
+                    vec![crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE]
+                };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    98,
+                    99,
+                    &statements,
+                    "migrate_v98_to_v99",
+                )
+                .await?;
+            }
+            99 => {
+                // A Run is looked up by its Agent or name through an index,
+                // where every Run's JSON was read (#4218). A column a store
+                // already has is not added twice.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("planned_agent_id", crate::agent_spawn::ADD_PLANNED_AGENT_ID),
+                    (
+                        "planned_agent_name",
+                        crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "agent_spawn_receipts", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX);
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    99,
+                    100,
+                    &statements,
+                    "migrate_v99_to_v100",
+                )
+                .await?;
+            }
+            100 => {
+                // Finding an agent's or a session's children, or a turn's
+                // message, reads its own rows (#4217). Indexes only: no row
+                // changes, and a host that writes this store keeps them.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    100,
+                    101,
+                    &[
+                        crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
+                        crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
+                        crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
+                        crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
+                    ],
+                    "migrate_v100_to_v101",
+                )
+                .await?;
+            }
+            101 => {
+                // The queued inputs a client sent to the agent (#4189).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    101,
+                    102,
+                    &[crate::agent_sent_inputs::CREATE_SENT_INPUTS],
+                    "migrate_v101_to_v102",
+                )
+                .await?;
+            }
+            102 => {
+                // A rest keeps the failure its Agent's last turn stopped on
+                // (#3928). An older host would reject that transition on load:
+                // it refuses this store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    102,
+                    103,
+                    &[],
+                    "migrate_v102_to_v103",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",
@@ -3846,6 +4293,15 @@ fn migration_step_is_already_complete(metadata: &Metadata, to_version: u32) -> b
             .migration
             .as_ref()
             .is_none_or(|marker| marker.from_version >= to_version)
+}
+
+/// Whether the store is at this release's schema with no upgrade in progress.
+pub(crate) async fn is_settled_at_current_schema(
+    connection: &mut SqliteConnection,
+) -> Result<bool, DomainStoreErrorV1> {
+    let metadata = read_metadata(connection).await?;
+    Ok(metadata.migration.is_none()
+        && metadata.schema_info.schema_version == CURRENT_STORE_SCHEMA_VERSION)
 }
 
 async fn read_pool_metadata(pool: &SqlitePool) -> Result<Metadata, DomainStoreErrorV1> {
@@ -3977,6 +4433,8 @@ async fn table_column_exists(
             .fetch_one(pool)
             .await
             .map_err(|error| map_sqlx("inspect_table_schema", error))?;
+    #[cfg(test)]
+    migration::steps::checked(table_name, column_name, count == 1);
     Ok(count == 1)
 }
 
@@ -4004,8 +4462,8 @@ pub(crate) async fn begin_immediate(
     Ok(())
 }
 
-/// Delays between write-transaction start attempts once the pool's busy
-/// timeout has already expired. A checkpoint cleanup, a bulk close or a busy
+/// Delays between attempts at a write-transaction start, or at the schema
+/// inspection of an open, once the busy timeout has already expired. A checkpoint cleanup, a bulk close or a busy
 /// background loop that holds the write lock for a few seconds then delays a
 /// write instead of failing it; a lock held past the last delay still
 /// surfaces as `Busy`.
@@ -4015,10 +4473,9 @@ pub(crate) const BEGIN_IMMEDIATE_RETRY_DELAYS: &[Duration] = &[
     Duration::from_millis(900),
 ];
 
-/// Runs `begin`, a write-transaction start, again after each of `delays`
-/// while it reports `Busy`. Any other error, and a `Busy` after the last
-/// delay, is returned unchanged. Only the start is repeated: no work inside
-/// the transaction has run, so a retried write still applies at most once.
+/// Retry a read-only inspection or write-transaction start after each of
+/// `delays` while it reports `Busy`. Return any other error or the final
+/// `Busy` unchanged. Never include work inside a write transaction.
 pub(crate) async fn retry_busy_start<T, F, Fut>(
     delays: &[Duration],
     mut begin: F,

@@ -1,15 +1,15 @@
-import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
+import { BackendProfileError, loadBackendProfiles, sshProfileReferences } from "./backend-profiles.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
-import { folderQuestionNotices } from "./run-startup-gate.mjs";
+import { folderQuestionNotices, loginWaitNotices } from "./run-startup-gate.mjs";
+import { hostBuildNotices } from "./session-host-build.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
-  SESSION_TABLE_HEADER,
   sessionIdentity,
   sessionPageNotice,
-  sessionTableRow,
 } from "./session-query.mjs";
+import { SESSION_TABLE_HEADER, sessionTableIds, sessionTableRow } from "./session-table.mjs";
 
 const LIST_KIND = "dure.sessions.list";
 const NO_CATALOG_BACKEND_ID = "local";
@@ -23,9 +23,9 @@ function backendIdentity(profile, report, hostKeysOf) {
   return generation && hostKeys?.length > 0 ? JSON.stringify([generation, hostKeys]) : null;
 }
 
-function hostKeysFromEnvironment({ auth, id, trust }) {
+function hostKeysFromEnvironment(profile) {
   try {
-    return resolveBackendSshReferencesFromEnvironment({ auth, profileId: id, trust }).hostKeys();
+    return resolveBackendSshReferencesFromEnvironment(sshProfileReferences(profile)).hostKeys();
   } catch {
     return null;
   }
@@ -201,13 +201,16 @@ export function formatAllBackendsSessionQuery(report) {
   const unavailable = report.backends.some((backend) => backend.status === "error");
   // An unreachable backend may still be running sessions, so an empty table
   // only means "no sessions" when every backend answered.
+  const show = sessionTableIds(report.sessions);
   const table = report.sessions.length > 0
     ? [
         `BACKEND\t${SESSION_TABLE_HEADER}`,
         ...report.sessions.map(
-          (session) => `${session.backendProfileId}\t${sessionTableRow(session)}`,
+          (session) => `${session.backendProfileId}\t${sessionTableRow(session, show)}`,
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];
-  return [...table, ...folderQuestionNotices(report.sessions), ...report.backends.flatMap((backend) => backendNotices(backend, report))].join("\n");
+  return [...table, ...folderQuestionNotices(report.sessions), ...loginWaitNotices(report.sessions),
+    ...hostBuildNotices(report.sessions),
+    ...report.backends.flatMap((backend) => backendNotices(backend, report))].join("\n");
 }

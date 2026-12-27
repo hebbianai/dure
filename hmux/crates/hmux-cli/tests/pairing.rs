@@ -15,13 +15,17 @@
 //! subcommand, so clap exits 2 and no payload is ever printed.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 use base64::Engine as _;
+use fixture_executable::write_fixture_executable;
 use russh::keys::{Algorithm, PrivateKey};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -189,7 +193,7 @@ impl Fixture {
     /// only when the known_hosts file it is given holds the remote's key.
     fn write_ssh_stub(&self) {
         let stub = self.path("ssh-stub.sh");
-        std::fs::write(
+        write_fixture_executable(
             &stub,
             r#"#!/bin/sh
 destination=""
@@ -243,11 +247,13 @@ if [ -n "$debug_log" ]; then
 fi
 echo "Welcome to build.example"
 export HOME="$FAKE_REMOTE_HOME"
+if [ "$FAKE_OLDER" = yes ]; then
+  "$HMUX_UNDER_TEST" pair "$mode" | sed 's/,"connections":"[a-z_]*"//'
+  exit $?
+fi
 exec "$HMUX_UNDER_TEST" pair "$mode"
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     fn command(&self) -> Command {
@@ -938,4 +944,46 @@ fn revocation_uses_the_current_credential_for_the_same_recorded_endpoint() {
                 .unwrap()
                 .contains(&device_id)
     );
+}
+
+#[test]
+fn removal_on_an_older_server_names_the_connection_and_the_update() {
+    let fixture = Fixture::new();
+    let pairing = fixture.start_pairing();
+    let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(4)));
+    let id = answer["device_id"].as_str().unwrap();
+    pairing.finish();
+    let revoked = fixture
+        .command()
+        .env("FAKE_OLDER", "yes")
+        .args(["pair", "revoke", id])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success());
+    let report = String::from_utf8(revoked.stdout).unwrap();
+    for expected in [
+        "build.example",
+        "couldn't check",
+        "end the phone's SSH connection",
+        "hmux:provision",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+}
+
+#[test]
+fn a_busy_pairing_registry_reports_a_retryable_removal() {
+    let fixture = Fixture::remote_only();
+    let mut path = fixture.devices().into_os_string();
+    path.push(".lock");
+    let lock = std::fs::File::create(path).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let result = fixture
+        .command()
+        .args(["pair", "revoke", "phone", "--json"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["registryBusy"], true);
 }

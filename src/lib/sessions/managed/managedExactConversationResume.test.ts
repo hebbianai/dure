@@ -159,16 +159,39 @@ describe("Resume replays a create the backend could not take yet", () => {
 
 	it("backs off and replays the same request until a busy store lets the Host start", async () => {
 		answerCreates([busy, busy, busy]);
-		const resume = await startResume();
-		resume.finish();
-		await resume.done;
+		// The delays are read on the fake clock. Measured by Date.now(), a real
+		// 500 ms timer came out at 498 on a hosted Linux runner (#2862).
+		vi.useFakeTimers();
+		try {
+			const done = resumeExactManagedAgentPane(
+				"agent-1",
+				"agent:agent-1",
+				`conversation-${generation}`,
+			);
+			completions.push(done);
+			let settled = false;
+			const settle = () => {
+				settled = true;
+			};
+			void done.then(settle, settle);
+			for (let step = 0; presentations.length === 0 && step < 100; step++) {
+				await vi.advanceTimersByTimeAsync(50);
+			}
+			expect(presentations).toHaveLength(1);
+			presentations[0]();
+			for (let step = 0; !settled && step < 100; step++) {
+				await vi.advanceTimersByTimeAsync(50);
+			}
+			await done;
+		} finally {
+			vi.useRealTimers();
+		}
 		const requests = createRequests();
 		expect(requests).toHaveLength(4);
 		for (const request of requests) expect(request).toEqual(requests[0]);
 		const gaps = createTimes.slice(1).map((at, index) => at - createTimes[index]);
-		// One immediate replay, then increasing delays (a timer may fire 1 ms early).
-		expect(gaps[1]).toBeGreaterThanOrEqual(249);
-		expect(gaps[2]).toBeGreaterThanOrEqual(499);
+		// One immediate replay, then increasing delays.
+		expect(gaps).toEqual([0, 250, 500]);
 		expect(useStore.getState().agents[0].sessionId).toBe("session-1");
 	});
 

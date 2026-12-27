@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "（空）",
 	"sidebar.fileTree.loadFailedRetry": "読み込めませんでした — 再試行",
 	"sidebar.fileTree.noFiles": "ファイルがありません",
-	"sidebar.fileTree.revealInFinder": "Finderで表示",
 	"sidebar.fileTree.search": "ファイルを検索",
 	"sidebar.fileTree.searchResults": "ファイル検索結果",
 	"sidebar.files.allFiles": "すべてのファイル",
@@ -46,5 +45,9 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "対応が必要なアップデートは {count} 件です",
 	"sidebar.rail.hideSidebar": "サイドバーを隠す",
 	"sidebar.rail.showSidebar": "サイドバーを表示",
+	"sidebar.rail.more": "その他",
+	"sidebar.rail.moreEmpty": "すべてのビューを表示しています。アイコンを右クリックすると非表示にできます。",
+	"sidebar.rail.hide": "非表示",
+	"sidebar.rail.hideWhenNothingWaits": "待っているものがなくなったら非表示",
 	"sidebar.recentFiles.title": "最近のファイル",
 };

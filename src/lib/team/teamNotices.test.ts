@@ -27,11 +27,15 @@ describe("notice tables", () => {
 		for (const reason of [
 			"agent.incoming",
 			"agent.queued",
+			"agent.step",
+			"agent.approval",
+			"agent.question",
 			"conversation.agent_run",
 			"member.mentions",
 			"agent.posts",
 			"delivery.refused",
 			"delivery.expired",
+			"delivery.unconfirmed",
 		]) {
 			expect(notDeliveredKey(reason)).not.toBe("team.notDelivered.other");
 			expect(en[notDeliveredKey(reason)], reason).toBeTruthy();
@@ -51,6 +55,19 @@ describe("notice tables", () => {
 		for (const name of ["constructor", "toString", "__proto__"]) {
 			expect(notDeliveredKey(name)).toBe("team.notDelivered.other");
 			expect(noticeKey(name)).toBe("team.notice.notDone");
+		}
+	});
+
+	it("names this computer only for a request to its own backend", () => {
+		expect(noticeKey("unavailable", "local")).toBe("team.notice.localUnavailable");
+		expect(noticeKey("unavailable", "ssh-office")).toBe("team.notice.unavailable");
+		expect(noticeKey("unavailable")).toBe("team.notice.unavailable");
+	});
+
+	it("names the server, not this computer, for what a server could not do", () => {
+		for (const reason of ["hosting.server_storage", "hosting.server_update"]) {
+			expect(noticeKey(reason)).not.toBe("team.notice.notDone");
+			expect(en[noticeKey(reason)], reason).toMatch(/\bserver\b/);
 		}
 	});
 

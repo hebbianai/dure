@@ -172,6 +172,7 @@ async fn replace_runtime_and_plan(
             target_execution_profile: source.execution_profile,
             provider_conversation_ref: Some("thread-successor".into()),
             replaced_at_ms: planned_at_ms - 1,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -832,6 +833,8 @@ async fn unfenced_plan_cannot_supersede_a_transition_fenced_plan() {
             workspace_move: None,
             requested_at_ms: 201,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1121,6 +1124,8 @@ async fn transition_convergence_commits_only_with_stop_authorization() {
             workspace_move: None,
             requested_at_ms: 201,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

@@ -1,7 +1,6 @@
 mod input;
 mod inspection;
 
-#[cfg(feature = "ghostty-core")]
 use crate::local_discovery::{LifetimeLock, SessionDiscovery};
 use crate::local_protocol::{
     ProcessProof, ReconnectCursor, RecoveredPresentation, ScreenSnapshot, ScreenSnapshotProfile,
@@ -10,20 +9,16 @@ use crate::local_protocol::{
 use crate::provider_epoch::{CompletedProviderEpoch, ExitTombstone, ProviderExitStatus};
 use crate::terminal_replay::{
     AgentIdentityObservation, AgentRuntimeObservation, AgentStateReportFold,
-    AgentStateReportObservation, ExecutionLocationObservation, IngestedTerminalOutput,
-    PreparedTerminalResize, ProcessLoadObservation, ProviderConversationIdentityObservation,
-    ReplayResult, TerminalCheckpoint, TerminalPresentationDegradation, TerminalReplay,
-    TerminalReplayError, TerminalReplayLimits, WorkingDirectoryObservation,
-};
-#[cfg(feature = "ghostty-core")]
-use crate::terminal_replay::{
-    CapturedViewportFrame, CapturedViewportSource, ViewProjection, ViewportCaptureRequest,
-    ViewportIntentApplication, ViewportIntentDisposition, WheelPtySink,
+    AgentStateReportObservation, CapturedViewportFrame, CapturedViewportSource,
+    ExecutionLocationObservation, IngestedTerminalOutput, PreparedTerminalResize,
+    ProcessLoadObservation, ProviderConversationIdentityObservation, ReplayResult,
+    TerminalCheckpoint, TerminalPresentationDegradation, TerminalReplay, TerminalReplayError,
+    TerminalReplayLimits, ViewProjection, ViewportCaptureRequest, ViewportIntentApplication,
+    ViewportIntentDisposition, WheelPtySink, WorkingDirectoryObservation,
 };
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt;
-#[cfg(feature = "ghostty-core")]
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -32,6 +27,7 @@ pub struct SessionHost {
     retained: VecDeque<CompletedProviderEpoch>,
     retained_epoch_limit: usize,
     controller_generation: u64,
+    exited_terminal_state_revision: u64,
     rows: u16,
     columns: u16,
     replay_limits: TerminalReplayLimits,
@@ -71,7 +67,6 @@ enum ProviderEpoch {
     Transitioning,
 }
 
-#[cfg(feature = "ghostty-core")]
 pub struct DurableTerminalHistory<'a> {
     discovery: &'a SessionDiscovery,
     lifetime_lock: Arc<LifetimeLock>,
@@ -79,7 +74,6 @@ pub struct DurableTerminalHistory<'a> {
     terminal_default_colors: TerminalDefaultColors,
 }
 
-#[cfg(feature = "ghostty-core")]
 impl<'a> DurableTerminalHistory<'a> {
     pub fn new(
         discovery: &'a SessionDiscovery,
@@ -150,7 +144,6 @@ impl SessionHost {
         ))
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn new_with_durable_terminal_history(
         fence: SessionFence,
         provider_process: ProcessProof,
@@ -194,6 +187,7 @@ impl SessionHost {
         replay_limits: TerminalReplayLimits,
         retained_epoch_limit: usize,
     ) -> Self {
+        let exited_terminal_state_revision = replay.current_terminal_state_revision();
         Self {
             current: ProviderEpoch::Running {
                 provider_process,
@@ -202,6 +196,7 @@ impl SessionHost {
             retained: VecDeque::new(),
             retained_epoch_limit,
             controller_generation: 1,
+            exited_terminal_state_revision,
             rows,
             columns,
             replay_limits,
@@ -230,7 +225,6 @@ impl SessionHost {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn encode_structured_input(
         &mut self,
         expected_fence: &SessionFence,
@@ -279,7 +273,6 @@ impl SessionHost {
         Ok(())
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn activate_durable_terminal_history(
         &self,
         expected_fence: &SessionFence,
@@ -294,7 +287,6 @@ impl SessionHost {
         Ok(())
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn reconcile_terminal_history(
         &mut self,
         expected_fence: &SessionFence,
@@ -385,12 +377,12 @@ impl SessionHost {
         Ok(())
     }
 
-    /// How to tell a review a program left open at its own prompt; see
-    /// `TerminalReplay::recognize_open_reviews`.
-    pub fn recognize_open_reviews(
+    /// How to read what this terminal's program reports of itself; see
+    /// `TerminalReplay::read_program_status_with`.
+    pub fn read_program_status_with(
         &mut self,
         expected_fence: &SessionFence,
-        is_one: crate::terminal_replay::OpenReviewCheck,
+        adapter: crate::terminal_replay::ProgramStatusAdapter,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -398,17 +390,16 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.recognize_open_reviews(is_one);
+        replay.read_program_status_with(adapter);
         Ok(())
     }
 
-    /// The provider's own state says its launch's first-run question is
-    /// still unanswered, and what `ends` it in this terminal; see
-    /// `TerminalReplay::expect_first_run_prompt`.
-    pub fn expect_first_run_prompt(
+    /// The provider this session launched reports its own start; see
+    /// `TerminalReplay::expect_start`.
+    pub fn expect_start(
         &mut self,
         expected_fence: &SessionFence,
-        ends: crate::terminal_replay::FirstRunPromptEnd,
+        expected: crate::terminal_replay::ExpectedStart,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -416,7 +407,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.expect_first_run_prompt(std::time::Instant::now(), ends);
+        replay.expect_start(std::time::Instant::now(), expected);
         Ok(())
     }
 
@@ -604,19 +595,21 @@ impl SessionHost {
             }
             return Err(SessionHostError::FenceMismatch);
         }
-        let (final_snapshot, final_output_seq) = match &mut self.current {
+        let (final_snapshot, final_output_seq, changed_state) = match &mut self.current {
             ProviderEpoch::Running { replay, .. } => {
                 expected_fence
                     .ensure_matches(replay.fence())
                     .map_err(|_| SessionHostError::FenceMismatch)?;
-                if replay.has_agent_runtime_state() {
-                    replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?;
-                }
+                let changed_state = if replay.has_agent_runtime_state() {
+                    replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?
+                } else {
+                    None
+                };
                 let mut final_snapshot = replay.snapshot(ScreenSnapshotProfile::Full)?;
                 // An exited provider has no load; its last reading must not
                 // outlive it in the retained epoch.
                 final_snapshot.process_load = None;
-                (final_snapshot, replay.current_output_seq())
+                (final_snapshot, replay.current_output_seq(), changed_state)
             }
             ProviderEpoch::Transitioning => return Err(SessionHostError::ProviderStillRunning),
             ProviderEpoch::Exited(_) => unreachable!("the exited case returned above"),
@@ -632,6 +625,7 @@ impl SessionHost {
         else {
             unreachable!("the running state was verified before replacement");
         };
+        self.exited_terminal_state_revision = replay.current_terminal_state_revision();
         let completed = CompletedProviderEpoch {
             tombstone: ExitTombstone {
                 provider_conversation_identity: final_snapshot
@@ -650,6 +644,7 @@ impl SessionHost {
                 failure: status.failure,
             },
             final_snapshot,
+            changed_agent_runtime_state: changed_state,
         };
         self.controller_generation = self.controller_generation.saturating_add(1);
         self.current = ProviderEpoch::Exited(Box::new(completed));
@@ -809,7 +804,6 @@ impl SessionHost {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn attach_view_projection(
         &mut self,
         expected_fence: &SessionFence,
@@ -823,7 +817,6 @@ impl SessionHost {
         Ok(replay.attach_view_projection()?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn apply_viewport_intent(
         &mut self,
         expected_fence: &SessionFence,
@@ -839,7 +832,6 @@ impl SessionHost {
         Ok(replay.apply_viewport_intent(projection, ingress)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn route_viewport_intent(
         &mut self,
         expected_fence: &SessionFence,
@@ -856,7 +848,6 @@ impl SessionHost {
         Ok(replay.route_viewport_intent(projection, ingress, wheel_pty_sink)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn set_view_projection_rows(
         &mut self,
         expected_fence: &SessionFence,
@@ -872,7 +863,6 @@ impl SessionHost {
         Ok(replay.set_view_projection_rows(projection, viewport_rows)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn capture_latest_viewport_frame(
         &mut self,
         expected_fence: &SessionFence,
@@ -890,7 +880,6 @@ impl SessionHost {
     /// Carries the attachment's active find forward after output advanced.
     /// Returns whether the find changed. On error the previous answer is kept
     /// and no longer refreshed; a frame can still be captured.
-    #[cfg(feature = "ghostty-core")]
     pub fn refresh_view_find(
         &mut self,
         expected_fence: &SessionFence,
@@ -906,7 +895,6 @@ impl SessionHost {
         Ok(replay.refresh_view_find(projection)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn capture_viewport_source(
         &mut self,
         expected_fence: &SessionFence,
@@ -922,7 +910,6 @@ impl SessionHost {
         Ok(replay.capture_viewport_source(requests, maximum_capture_bytes)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn detach_view_projection(
         &mut self,
         expected_fence: &SessionFence,
@@ -1004,12 +991,12 @@ impl SessionHost {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[must_use]
     pub fn current_terminal_state_revision(&self) -> u64 {
         match &self.current {
             ProviderEpoch::Running { replay, .. } => replay.current_terminal_state_revision(),
-            ProviderEpoch::Exited(_) | ProviderEpoch::Transitioning => 0,
+            ProviderEpoch::Exited(_) => self.exited_terminal_state_revision,
+            ProviderEpoch::Transitioning => 0,
         }
     }
 
@@ -1266,6 +1253,140 @@ mod tests {
             snapshot.provider_conversation_identity.as_deref(),
             Some(&first)
         );
+    }
+
+    fn during_stalled_history_sync<T: Send + 'static>(
+        run: impl FnOnce(SessionHost, SessionFence) -> T + Send + 'static,
+    ) -> T {
+        use crate::local_discovery::{DiscoveryKey, DiscoveryRoot};
+        use std::time::{Duration, Instant};
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = DiscoveryRoot::create(directory.path().join("hmux")).unwrap();
+        let discovery = root
+            .session(DiscoveryKey::new("workspace", "session", "runner-1", 1).unwrap())
+            .unwrap();
+        let lock = Arc::new(discovery.acquire_lifetime_lock().unwrap());
+        let current = fence("runner-1", 1, "terminal-1");
+        let mut host = SessionHost::new_with_durable_terminal_history(
+            current.clone(),
+            process(11),
+            24,
+            80,
+            TerminalReplayLimits::default(),
+            2,
+            DurableTerminalHistory::new(&discovery, lock, None),
+        )
+        .unwrap();
+        let hold = root.path().join(".test-hold-history-sync");
+        std::fs::write(&hold, []).unwrap();
+        host.ingest_output(&current, &b"line\r\n".repeat(5_000))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !root.path().join(".test-history-sync-blocked").exists() {
+            assert!(Instant::now() < deadline, "no history chunk reached sync");
+            std::thread::yield_now();
+        }
+        assert!(!host.reconcile_terminal_history(&current).unwrap());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || tx.send(run(host, current)).unwrap());
+        let result = rx.recv_timeout(Duration::from_secs(20));
+        std::fs::remove_file(hold).unwrap();
+        worker.join().unwrap();
+        result.expect("Host must finish before storage recovers")
+    }
+
+    fn assert_full_history(completed: &CompletedProviderEpoch) {
+        assert_eq!(completed.tombstone.exit.final_output_seq, 1);
+        assert_eq!(completed.final_snapshot.sequence_through, 1);
+        assert_eq!(completed.final_snapshot.actual_profile, None);
+        assert_eq!(
+            String::from_utf8_lossy(&completed.final_snapshot.repaint_bytes)
+                .matches("line")
+                .count(),
+            5_000
+        );
+    }
+
+    #[test]
+    fn provider_exit_does_not_wait_for_a_stalled_history_commit() {
+        let completed = during_stalled_history_sync(|mut host, current| {
+            let mut view = host.attach_view_projection(&current).unwrap();
+            assert!(
+                host.capture_latest_viewport_frame(&current, &mut view)
+                    .unwrap()
+                    .is_some()
+            );
+            host.complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap()
+        });
+        assert_full_history(&completed);
+    }
+
+    #[test]
+    fn an_exit_publishes_agent_state_only_where_it_changes_it() {
+        for left_before in [false, true] {
+            let mut host = host();
+            let current = fence("runner-1", 1, "terminal-1");
+            host.observe_agent_runtime_state(
+                &current,
+                AgentRuntimeObservation::waiting(
+                    crate::local_protocol::AgentRuntimeStateSource::ProcessLifecycle,
+                ),
+            )
+            .unwrap()
+            .unwrap();
+            if left_before {
+                // An agent's CLI that a shell or an installer ran, and that is gone.
+                host.observe_agent_runtime_state(&current, AgentRuntimeObservation::exited())
+                    .unwrap()
+                    .unwrap();
+            }
+            let completed = host
+                .complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap();
+            let last = completed.final_snapshot.agent_runtime_state;
+            assert_eq!(last.as_ref().unwrap().revision, 2);
+            assert_eq!(
+                completed.changed_agent_runtime_state,
+                if left_before { None } else { last }
+            );
+        }
+    }
+
+    #[test]
+    fn failed_completion_does_not_join_a_stalled_history_worker_on_drop() {
+        during_stalled_history_sync(|mut host, mut current| {
+            current.channel_epoch += 1;
+            assert!(matches!(
+                host.complete_provider(&current, exit_status(ProviderExitKind::Normal)),
+                Err(SessionHostError::FenceMismatch)
+            ));
+            drop(host);
+        });
+    }
+
+    #[test]
+    fn normal_exit_keeps_history_with_or_without_a_completion_poll() {
+        for drain in [false, true] {
+            let mut host = host();
+            let current = fence("runner-1", 1, "terminal-1");
+            host.ingest_output(&current, &b"line\r\n".repeat(5_000))
+                .unwrap();
+            // Windows goes straight to completion after the last output batch.
+            if drain {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !host.reconcile_terminal_history(&current).unwrap() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+            }
+            let completed = host
+                .complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap();
+            assert_full_history(&completed);
+        }
     }
 
     #[test]
@@ -1596,5 +1717,19 @@ mod tests {
         );
         assert!(host.inspect(&predecessor).unwrap().1.is_some());
         assert!(host.inspect(&successor).unwrap().1.is_none());
+    }
+
+    #[test]
+    fn provider_completion_retains_the_nonzero_terminal_state_revision() {
+        let mut host = host();
+        let current = fence("runner-1", 1, "terminal-1");
+        host.ingest_output(&current, b"before exit").unwrap();
+        let before_exit = host.current_terminal_state_revision();
+        assert!(before_exit > 0);
+
+        host.complete_provider(&current, exit_status(ProviderExitKind::Normal))
+            .unwrap();
+
+        assert_eq!(host.current_terminal_state_revision(), before_exit);
     }
 }

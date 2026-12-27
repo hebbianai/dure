@@ -50,7 +50,6 @@ function fixtureFor(scene) {
   const reviewPaths = [...review.diff.matchAll(/^\+\+\+ b\/(.+)$/gm)].map(match => match[1]);
   assert.equal(reviewPaths.length, 2);
   review.files = [{ path: reviewPaths[0], oldPath: null, added: 3, deleted: 1, status: "M" }, { path: reviewPaths[1], oldPath: null, added: 4, deleted: 0, status: "A" }];
-  scenario.fixture.diffBadges["agent-session-recovery"] = { added: 7, deleted: 1, binary: 0, files: 2 };
   return scenario;
 }
 

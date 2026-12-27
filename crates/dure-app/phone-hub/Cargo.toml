@@ -64,9 +64,10 @@ test-support = []
 tokio = { version = "1", features = ["macros", "test-util"] }
 # Picture headers the tests send (`prompt_image::test_pictures`).
 dure-hub-protocol = { path = "../../dure-hub-protocol", features = ["test-pictures"] }
-# The relay dialer's pass-through tests start a *real* relay: against a
-# stand-in, the tests pass our own assumptions, and a wrong registration proof
-# or pairing order would not show. A dev-dependency, so no host ships it.
+# The relay dialer's pass-through tests, and the test hub every request test
+# reaches the hub through, start a *real* relay: against a stand-in, the tests
+# pass our own assumptions, and a wrong registration proof or pairing order
+# would not show. A dev-dependency, so no host ships it.
 dure-relay = { path = "../../dure-relay" }
 # The team gate's tests reach it with the client a member's app uses.
 dure-hub-client = { path = "../../dure-hub-client" }

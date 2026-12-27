@@ -7,8 +7,9 @@ const repository = "hebbianai/dure";
 const head = "a".repeat(40);
 const script = new URL("./fork-pr.mjs", import.meta.url).pathname;
 
-// A GitHub with one run per workflow (or none), each cancelled at once.
-function fakeGitHub(runs, { pushedOnCancel = null } = {}) {
+// A GitHub with one run per workflow (or none), each cancelled at once unless
+// it never stops.
+function fakeGitHub(runs, { pushedOnCancel = null, stops = true } = {}) {
   const calls = [];
   const state = { head, runs: structuredClone(runs) };
   const byId = (id) => Object.values(state.runs).find((run) => run?.id === id);
@@ -26,7 +27,7 @@ function fakeGitHub(runs, { pushedOnCancel = null } = {}) {
   const gh = (args) => {
     calls.push(args.join(" "));
     if (args[1] === "cancel") {
-      byId(Number(args[2])).status = "completed";
+      if (stops) byId(Number(args[2])).status = "completed";
       if (pushedOnCancel) state.head = pushedOnCancel;
     }
   };
@@ -62,6 +63,12 @@ describe("asking for the macOS checks of a pull request", () => {
     ]);
     expect(lines[1]).toBe("public-repository.yml: a newer push has started its own checks, which read the label.");
     expect(lines[2]).toBe(`windows-desktop.yml: no run of the head ${head}, so nothing to start again.`);
+  });
+
+  it("says so when a run does not stop, and starts nothing then", async () => {
+    const github = fakeGitHub({ "public-repository.yml": run(1, "in_progress") }, { stops: false });
+    await expect(askForMacosChecks(github.context)).rejects.toThrow("run 1 did not stop in time; start it again by hand");
+    expect(github.calls.at(-1)).toBe(`run cancel 1 --repo ${repository}`);
   });
 });
 

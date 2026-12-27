@@ -70,7 +70,6 @@ export function useStructuredTerminalClipboard(
 			if (!attachmentId || !event.clipboardData) return;
 			terminalInputLatency.noteInput(options.surfaceId);
 			createTerminalClipboardPasteHandler({
-				hostId: undefined,
 				prepareFiles: options.prepareFiles,
 				canForwardText: () => options.currentAttachmentId() === attachmentId,
 				refreshControlState: () => {},

@@ -33,6 +33,7 @@ import {
   parseProfileId,
   projectBackendProfile,
   resolveBackendProfilesPath,
+  sshProfileReferences,
 } from "./backend-profiles.mjs";
 import {
   pinBackendSshMaterial,
@@ -52,10 +53,12 @@ import {
   buildSshCommandArgv,
   exchangeSshBackendRequest,
   performBackendProfileRequest,
+  BACKEND_WORKFLOW_DEADLINE_MS,
 } from "./backend-transport.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
+import { shortId } from "./short-id.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
@@ -67,7 +70,6 @@ const KEY_BLOB = /^[A-Za-z0-9+/]{16,16384}={0,2}$/;
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
-const PROFILE_DEADLINE_MS = 185_000;
 const SSH_CONNECT_TIMEOUT_MS = 5_000;
 const SUPPORTED_PROTOCOL = Object.freeze({
   minimum: Object.freeze({ major: 1, minor: 0 }),
@@ -236,7 +238,7 @@ function sshProfile(profileId, host, auth, endpoint, expected) {
     auth,
     trust: { kind: "known_hosts", reference: `known-hosts-profile:${profileId}` },
     expected,
-    deadlineMs: PROFILE_DEADLINE_MS,
+    deadlineMs: BACKEND_WORKFLOW_DEADLINE_MS,
   };
 }
 
@@ -524,7 +526,7 @@ export async function withPinnedProfileHost(
     fail("backend_profiles_update_not_ssh");
   }
   const material = resolveBackendSshReferencesFromEnvironment(
-    { auth: profile.auth, profileId, trust: profile.trust },
+    sshProfileReferences(profile),
     environment,
   );
   const dials = hostDials(profile, material, sshExchange);
@@ -537,7 +539,7 @@ export async function withPinnedProfileHost(
     pinned: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
-      instance: pinnedInstance(root, profileId, profile.expected.generation),
+      instance: pinnedInstance(root, profile),
     },
     pin: async ({ backendId, admit = () => null } = {}) => {
       const verified = await probeBackendIdentity(profile, dials);
@@ -656,7 +658,7 @@ export function formatBackendProfileRepinReport(report) {
     report.previousGeneration === expected.generation
       ? `Backend profile ${id} already pins the backend running on ${report.destination}`
       : `Pinned backend profile ${id} to the backend now running on ${report.destination}${updateNote(report.update)}`,
-    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");
@@ -675,7 +677,7 @@ export function formatBackendProfileAddReport(report) {
   return [
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id} for SSH host ${report.hostId}`,
     ...hostLinkLines(report),
-    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");

@@ -34,6 +34,39 @@ fn no_capability_file_names_a_page_outside_the_app() {
     }
 }
 
+/// The quick message box runs the app's page on the parts of Tauri's core a
+/// page with events needs, without the menus and the tray, and may take the
+/// focus back for its own window after its file picker. No page holds a
+/// system-wide shortcut: only the app's own commands do.
+#[test]
+fn the_quick_message_box_has_tauris_core_without_menus_and_no_page_holds_a_shortcut() {
+    let capabilities: serde_json::Map<String, Value> =
+        serde_json::from_str(BUILT_CAPABILITIES).unwrap();
+    let quick = &capabilities["quick-message"];
+    assert_eq!(
+        quick["windows"],
+        json!([crate::quick_message::QUICK_MESSAGE_LABEL])
+    );
+    assert_eq!(
+        quick["permissions"],
+        json!([
+            "core:app:default",
+            "core:event:default",
+            "core:path:default",
+            "core:webview:default",
+            "core:window:default",
+            "core:window:allow-set-focus"
+        ])
+    );
+    for (name, capability) in &capabilities {
+        let permissions = capability["permissions"].to_string();
+        assert!(
+            !permissions.contains("global-shortcut"),
+            "the capability {name:?} lets a page hold a system-wide shortcut: {permissions}"
+        );
+    }
+}
+
 #[test]
 fn no_configuration_opens_the_app_to_another_page() {
     let mut configurations = 0;
@@ -102,6 +135,7 @@ fn a_page_outside_the_app_calls_nothing_from_any_window() {
         "win-diff-agent-a",
         "win-presentation",
         "desktop-hmux-qa-run-a",
+        crate::quick_message::QUICK_MESSAGE_LABEL,
     ] {
         pages.push(window(&app, label));
     }
@@ -174,6 +208,58 @@ fn only_the_main_windows_own_page_answers_a_key_card() {
     let invalid = json!({ "question": question, "fingerprint": "MD5:00", "accept": true });
     let reached = invoke(&main, "ssh_host_key_answer", invalid).unwrap_err();
     assert!(reached.contains("ssh_host_key_answer_invalid"), "{reached}");
+}
+
+/// A folder is trusted, and that taken back, from the main window's own page
+/// only: no page from elsewhere reaches either command in any window, and the
+/// app's own page in another window is refused by the command itself (#3460).
+/// So are the names a phone's question is shown with.
+#[test]
+fn only_the_main_windows_own_page_answers_for_the_person() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(tauri::generate_handler![
+        crate::folder_trust::folder_trust_give,
+        crate::folder_trust::folder_trust_take_back,
+        crate::hub::phone_answers::hub_phone_answers,
+        crate::hub::phone_answers::hub_host_phone_answers,
+        crate::hub::server_ids::hub_server_id_confirm,
+        crate::folder_trust::phone::folder_question_names,
+        crate::folder_trust::server::server_folder_trust_give,
+        crate::folder_trust::server::server_folder_trust_take_back,
+    ]));
+    let main = app.get_webview_window("main").unwrap();
+    let pages = [
+        main.clone(),
+        window(&app, crate::design_mode::DESIGN_MODE_WINDOW_LABEL),
+        window(&app, "win-popout-desk-a"),
+    ];
+    // No agent waits for the one, and the other names a provider whose record
+    // Dure doesn't write, so nothing is written even where a call gets through.
+    let question = json!({ "folder": "/nowhere", "provider": "none", "account": null });
+    let grant = json!({ "folder": "/nowhere", "provider": "none", "account": null, "answeredOn": "window", "atMs": 1 });
+    let calls = [
+        ("folder_trust_give", json!({ "question": question }), "this app has no backend"),
+        ("folder_trust_take_back", json!({ "grant": grant }), "keeps no folder trust"),
+        ("hub_phone_answers", json!({ "deviceId": "device_none", "allow": true }), "no longer paired"),
+        ("hub_host_phone_answers", json!({ "profileId": "none", "deviceId": "device_none", "allow": true, "replace": false }), "this app has no backend"),
+        ("server_folder_trust_give", json!({ "profileId": "none", "operationId": "start", "question": question, "replace": false }), "this app has no backend"),
+        ("server_folder_trust_take_back", json!({ "profileId": "none", "grant": grant, "replace": false }), "this app has no backend"),
+        ("hub_server_id_confirm", json!({ "profileId": "none", "said": { "account": "none", "ids": {} } }), "reports another ID by now"),
+        ("folder_question_names", json!({ "names": vec![json!({ "operationId": "start" }); 65] }), "at most 64"),
+    ];
+    for (command, body, reaches) in &calls {
+        for page in &pages {
+            let label = page.label();
+            for url in ["https://example.com/", "http://localhost:3000/", "file:///tmp/page.html", "about:srcdoc"] {
+                let refused = invoke_from(page, url, command, body.clone())
+                    .expect_err(&format!("{command} from {url} in {label}"));
+                assert!(refused.contains("not allowed"), "{command} from {url} in {label}: {refused}");
+            }
+        }
+        let refused = invoke(&pages[2], command, body.clone()).unwrap_err();
+        assert!(refused.contains(&format!("{command}_refused: only the main window")), "{refused}");
+        let reached = invoke(&main, command, body.clone()).unwrap_err();
+        assert!(reached.contains(reaches), "{reached}");
+    }
 }
 
 /// Only the main window's own page says how the Hosts whose keys wait on the

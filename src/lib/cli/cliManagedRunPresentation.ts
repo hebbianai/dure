@@ -11,6 +11,7 @@ import {
 	ensureRunProject,
 	resolveRunPresentationProject,
 } from "@/lib/agents/runPresentationProject";
+import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	presentationSshHostId,
 	resolveBackendPresentationSshHost,
@@ -28,9 +29,12 @@ import {
 	projectManagedRunPresentationAgent,
 	requireManagedRunPresentationGeneration,
 } from "@/lib/cli/managedRunPresentationModel";
-import { refreshManagedRunProjection } from "@/lib/cli/refreshManagedRunProjection";
 import { waitForExactHmuxPaneAttachment } from "@/lib/hmux/hmuxPaneAttachment";
-import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
+import { wakeRestingSpace } from "@/lib/workspace/desktop/spacesRest";
+import {
+	inspectHmuxSessionsExact,
+	sessionFromExactHmuxInspection,
+} from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { hmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import { type HmuxSessionSummary, hmux } from "@/lib/ipc";
@@ -93,7 +97,8 @@ export class ManagedRunPaneCommittedError extends CliManagedRunPresentationError
 
 export interface CliManagedRunPresentationDependencies {
 	claim(reqId: string): Promise<boolean>;
-	refreshRuntime?(request: ManagedRunProjectionInput): Promise<void>;
+	/** Reads the Agent from its backend once when its record refuses the Run. */
+	refreshRuntime?: typeof rereadRunOnConflict;
 	windowLabel(): string;
 	readState(): CliManagedRunPresentationState;
 	setState(
@@ -127,33 +132,52 @@ export interface CliManagedRunPresentationDependencies {
 	}): Promise<unknown>;
 }
 
-function requireLocalManagedSession(
-	session: HmuxSessionSummary | undefined,
-	request: ManagedRunProjectionInput,
-) {
+/** A Host that missed the bounded probe, as on a busy machine. That says
+ * nothing about its session, so the pane opens and its own bounded reconnect
+ * waits for the Host (#4036). */
+function hostOnlyMissedProbe(session: HmuxSessionSummary): boolean {
+	return (
+		session.health === "unprobed" ||
+		(session.health === "stale_transport" && session.hostProcessAlive !== false)
+	);
+}
+
+/** Refuse a local session that is known not to be the Run's, or known not to
+ * be showable. The Run's receipt names the exact generation to bind. */
+async function requireLocalManagedSession(request: ManagedRunProjectionInput) {
+	const [result] = await inspectHmuxSessionsExact([
+		{ sessionId: request.sessionId, workspaceId: request.workspaceId },
+	]);
+	if (result.outcome === "unprobed") return;
+	const session = sessionFromExactHmuxInspection(result);
 	if (!session) {
 		failCliManagedRunPresentation(
 			"managed_session_not_found",
 			"managed Run session was not found",
 		);
 	}
-	if (
-		session.sessionId !== request.sessionId ||
-		session.workspaceId !== request.workspaceId ||
-		session.sessionClass !== "managed" ||
-		session.lifecycle !== "ready" ||
-		!session.stopFence
-	) {
+	if (session.sessionClass !== "managed") {
 		failCliManagedRunPresentation(
 			"managed_session_identity_mismatch",
-			"managed Run session is not one exact ready Host generation",
+			"managed Run session is not a managed session",
 		);
 	}
 	requireManagedRunPresentationGeneration(
 		session.stopFence,
 		request.generation,
 	);
-	return session;
+	if (session.lifecycle === "exited") {
+		failCliManagedRunPresentation(
+			"managed_session_exited",
+			"managed Run session has already exited",
+		);
+	}
+	if (session.lifecycle !== "ready" && !hostOnlyMissedProbe(session)) {
+		failCliManagedRunPresentation(
+			"managed_session_not_ready",
+			`managed Run session is not ready (${session.health ?? session.lifecycle})`,
+		);
+	}
 }
 
 export async function inspectManagedRunPresentationBinding(
@@ -162,13 +186,7 @@ export async function inspectManagedRunPresentationBinding(
 	resolveLaunchKey: typeof resolveManagedRunLaunchKey = resolveManagedRunLaunchKey,
 ): Promise<ManagedRunPresentationBinding> {
 	if (request.source === "local") {
-		const session = requireLocalManagedSession(
-			await inspectHmuxSessionExact({
-				sessionId: request.sessionId,
-				workspaceId: request.workspaceId,
-			}),
-			request,
-		);
+		await requireLocalManagedSession(request);
 		const createIdempotencyKey = await resolveLaunchKey(request);
 		return {
 			...hmuxManagedBinding(
@@ -176,7 +194,7 @@ export async function inspectManagedRunPresentationBinding(
 				request.workspaceId,
 				undefined,
 				undefined,
-				session.stopFence,
+				request.generation,
 				request.backendProfileId,
 			),
 			createIdempotencyKey,
@@ -240,7 +258,7 @@ async function resolveProject(
 
 export const cliManagedRunPresentationDependencies: CliManagedRunPresentationDependencies = {
 	claim: claimCliRequest,
-	refreshRuntime: refreshManagedRunProjection,
+	refreshRuntime: rereadRunOnConflict,
 	windowLabel: () => getCurrentWebviewWindow().label,
 	readState: () => useStore.getState(),
 	setState: (project) => useStore.setState((state) => project(state)),
@@ -250,15 +268,18 @@ export const cliManagedRunPresentationDependencies: CliManagedRunPresentationDep
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	openAgent: openRunAgentPanel,
-	waitForAttachment: (identity) =>
-		waitForExactHmuxPaneAttachment(
+	waitForAttachment: (identity) => {
+		// An agent's pane attaches nothing while its Space rests.
+		wakeRestingSpace(identity.desktopId);
+		return waitForExactHmuxPaneAttachment(
 			{
 				...identity,
 				windowLabel: getCurrentWebviewWindow().label,
 			},
 			({ ownerId, sessionId, workspaceId }) =>
 				hmux.paneAttachmentStatus(ownerId, sessionId, workspaceId),
-		),
+		);
+	},
 };
 
 function errorPayload(error: unknown) {
@@ -314,7 +335,6 @@ async function commitManagedRunPane(
 	initial: CliManagedRunPresentationState,
 	turn: RunPresentationTurn,
 ): Promise<ManagedRunPaneCommit | ManagedRunUnplaced> {
-	await dependencies.refreshRuntime?.(request);
 	const binding = await dependencies.inspectBinding(
 		request,
 		dependencies.readState(),
@@ -356,17 +376,20 @@ async function commitManagedRunPane(
 		preferredPanelId = reference.panelId;
 	}
 	await turn.wait();
+	const projectRun = () =>
+		projectManagedRunPresentationAgent(
+			dependencies.readState(),
+			{ ...request, presentationWorktree },
+			project,
+			binding,
+		);
+	await dependencies.refreshRuntime?.(request, projectRun);
 	requireTargetSpaceWindow(
 		request,
 		dependencies.readState(),
 		dependencies.windowLabel(),
 	);
-	const projected = projectManagedRunPresentationAgent(
-		dependencies.readState(),
-		{ ...request, presentationWorktree },
-		project,
-		binding,
-	);
+	const projected = projectRun();
 	dependencies.setState(() => projected.patch);
 	const opened = dependencies.openAgent(
 		request.spaceId,

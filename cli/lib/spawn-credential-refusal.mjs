@@ -1,8 +1,28 @@
-// What `dure run` says when the backend refused to start an agent because of
-// its account, and what to do: the login of a provider that keeps it in the
-// account's folder, settings files that can't be written, or a mistake in the
-// provider's own. The backend names no folder.
+// What `dure run` says when an agent didn't start because of its account, and
+// what to do.
+import { hostSignInCommand } from "./accounts-by-hand.mjs";
+import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+
+/** Codex's answer that it has no login it can use for a chat: none is stored,
+ * or Codex can no longer renew the stored one. */
+export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
+
+// The backend refused the request: the login of a provider that keeps it in
+// the account's folder, settings files that can't be written, or a mistake in
+// the provider's own. A backend that names no entries of the folder's own
+// gets this advice.
+const BLOCKED_LINK = "The account folder has its own files, folders or links where Dure shares provider state. " +
+  "Registering the same folder again won't clear the conflict. Leave it intact if a session uses it. " +
+  "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend. " +
+  "Start a new Run with --account NEW_ID and omit --idempotency-key or use a new key.";
+
 const ACCOUNT_REFUSALS = {
+  credential_overlay_wrong_type: BLOCKED_LINK,
+  credential_overlay_wrong_target: BLOCKED_LINK,
+  credential_overlay_io: "Dure couldn't inspect the account's shared folders. Check that the backend user can " +
+    "read and enter both the provider's and the account's folders, then try again.",
+  credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files. Check that the backend " +
+    "user owns them and that each shared folder in the provider's home is a real directory.",
   credential_overlay_home_unreadable: "The provider's own settings file has a mistake in it, ~/.codex/config.toml or " +
     "~/.claude/settings.json for example, and the account's limits come from there. Codex names the line when you " +
     "run it in your regular terminal; for Claude, run claude doctor. Correct it and run the command again.",
@@ -14,11 +34,50 @@ const ACCOUNT_REFUSALS = {
     "dure accounts remove.",
   provider_account_login_untrusted: "The account's sign-in is not a private file of this user, so Dure won't " +
     "start the provider with it. Remove the account with dure accounts remove and add it again.",
+  // Codex was asked before the Run was recorded (#3532).
+  [CODEX_LOGIN_UNAVAILABLE]: "No one is signed in to Codex on the account this Run would use, so nothing was " +
+    "started. Sign in to it (see dure accounts help) or choose another one with --account ACCOUNT, then run the " +
+    "command again. dure accounts list codex shows the accounts; give it the same --backend as the Run.",
+  codex_app_server_credential_stale: "Codex on that computer is using a different sign-in than the account's, so " +
+    "nothing was started. Choose another account with --account ACCOUNT, or sign in to this one again (see dure accounts help), then run " +
+    "the command again.",
 };
+
+/** Only reviewed codes select advice. The remote `message` stays private,
+ * but for the entries of the account folder that block its shared links,
+ * which a start names as a switch does (#1319, #2733). */
+export function accountRefusal(code, message) {
+  if (!Object.hasOwn(ACCOUNT_REFUSALS, code)) return undefined;
+  return { message: accountFolderSentence({ code, message }) ?? ACCOUNT_REFUSALS[code] };
+}
 
 /** The text for a spawn request the backend refused with `error`. */
 export function spawnUnavailableText(error) {
   const code = error.remoteCode ?? error.code;
-  const said = Object.hasOwn(ACCOUNT_REFUSALS, code) ? ACCOUNT_REFUSALS[code] : error.message;
+  const said = accountRefusal(code, error.message)?.message ?? error.message;
   return `Dure agent spawn unavailable: ${code}${said ? `\n${said}` : ""}`;
+}
+
+/** The text for a `dure run` whose launch stopped at a Codex login that can't
+ * be used after the Run was recorded, from its report: which login, how to start on another and how to
+ * keep the Run. Null for any other Run. A key keeps the account it was used
+ * with, and the Run's branch stays, so another account takes new ones. */
+export function runLoginGuidance({ receipt, source }) {
+  if (receipt?.recovery?.error_code !== CODEX_LOGIN_UNAVAILABLE) return null;
+  const { providerId, executionProfile, idempotencyKey, worktree } = receipt.plan.request;
+  const registered = executionProfile?.kind === "credential_reference";
+  const [login, signIn] = registered
+    ? [`${providerId} account ${executionProfile.reference_id}`, "sign that account in again (see dure accounts help)"]
+    : [`${providerId}'s default login`, `sign in on that host with ${hostSignInCommand(providerId)}`];
+  return [
+    `${login} isn't signed in on backend ${source.profileId}, or its sign-in expired.` +
+      (registered ? "" : " A Run uses that login unless --account or the app selects another one."),
+    "To start on another account, run the command again with --account ACCOUNT" +
+      (worktree.kind === "dedicated"
+        ? `, a new --idempotency-key and, because this Run made the branch ${worktree.branch}, another --worktree name ` +
+          "(or --branch, if you named the branch). "
+        : " and a new --idempotency-key. ") +
+      `dure accounts list ${providerId} --backend ${source.profileId} shows the accounts.`,
+    `To keep this Run, ${signIn}, then run the same command with --idempotency-key ${idempotencyKey}.`,
+  ].join("\n");
 }

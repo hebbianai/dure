@@ -43,7 +43,6 @@ function screen(
 		submit: vi.fn(),
 		togglePanel: vi.fn(),
 		runCommand: vi.fn(),
-		openSession: vi.fn(),
 		openSourceControl: vi.fn(),
 	};
 	const model = {
@@ -53,8 +52,6 @@ function screen(
 		panel: "none",
 		tray: [],
 		history: [],
-		siblings: [],
-		nowMs: 0,
 		haptics: false,
 	} satisfies SessionModel;
 	const node = renderSessionScreen(model, actions as SessionActions);

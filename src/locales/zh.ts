@@ -29,7 +29,6 @@ import { feedback } from "./zh/feedback";
 import { platform } from "./zh/platform";
 import { updates } from "./zh/updates";
 import { persistence } from "./zh/persistence";
-import { cli } from "./zh/cli";
 
 // zh 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const zh: Record<string, string> = {
@@ -64,5 +63,4 @@ export const zh: Record<string, string> = {
 	...platform,
 	...updates,
 	...persistence,
-	...cli,
 };

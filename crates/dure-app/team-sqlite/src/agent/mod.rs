@@ -65,11 +65,10 @@ pub(crate) fn write(connection: &Connection, change: &Change) -> Result<(), Stor
 
 pub(crate) fn agent_principal(
     connection: &Connection,
-    owner: &PrincipalId,
     home: &HomeId,
     agent: &AgentRef,
 ) -> Found<Option<PrincipalId>> {
-    let values = [home.as_str(), agent.as_str(), owner.as_str()];
+    let values = [home.as_str(), agent.as_str()];
     sql::AGENT_PRINCIPAL.one(connection, values, id)
 }
 
@@ -106,12 +105,33 @@ pub(crate) fn delivery(connection: &Connection, id: &DeliveryId) -> Found<Option
     sql::DELIVERY.one(connection, [id.as_str()], read_delivery)
 }
 
+pub(crate) fn message_deliveries(
+    connection: &Connection,
+    conversation: &ResourceId,
+    seqs: &[u64],
+) -> Found<Vec<Delivery>> {
+    let mut deliveries = Vec::new();
+    for seq in seqs
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        deliveries.extend(sql::MESSAGE_DELIVERIES.many(
+            connection,
+            params![conversation.as_str(), bound(seq)],
+            read_delivery,
+        )?);
+    }
+    Ok(deliveries)
+}
+
 pub(crate) fn pending_deliveries(
     connection: &Connection,
     home: &HomeId,
+    after: Option<&DeliveryId>,
     limit: usize,
 ) -> Found<Vec<Delivery>> {
-    let values = params![home.as_str(), bound(limit)];
+    let values = params![home.as_str(), after.map(DeliveryId::as_str), bound(limit)];
     sql::PENDING_DELIVERIES.many(connection, values, read_delivery)
 }
 

@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 	recoverProjection: vi.fn(),
 }));
 
+import { requireLegacyAgentWriterTarget } from "@/lib/agents/agentWriterPartition";
 import { emitCallsFor } from "@/test/emitCalls";
 
 const stopCalls = () => emitCallsFor(mocks.emit, MANAGED_AGENT_STOPPED_EVENT);
@@ -86,6 +87,7 @@ import {
 	type ManagedAgentStopTarget,
 	ManagedSessionAbsentError,
 	prepareManagedAgentStopOperation,
+	recordRemoteSessionEnd,
 	prepareManagedAgentStopTarget,
 	reconcileManagedAgentStop,
 	resolveManagedAgentStopTarget,
@@ -244,6 +246,57 @@ describe("managed Agent provider stop", () => {
 			sshHosts: [],
 			sessionCwd: { "session-managed": "/repo/worktree" },
 		});
+	});
+
+	it("gives a stop that names the conversation an ID no other stop shares", async () => {
+		const remoteTarget = {
+			schemaVersion: 1 as const,
+			hostId: "host-remote",
+			host: "remote.test",
+			port: 22,
+			user: "agent",
+			auth: "auto" as const,
+			hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
+		};
+		const binding = {
+			schemaVersion: 1 as const,
+			runtime: "hmux_managed_v1" as const,
+			source: "ssh" as const,
+			hostId: remoteTarget.hostId,
+			sessionId: "session-managed",
+			workspaceId: "workspace-managed",
+			commandBridgeNonce: "bridge",
+			// Without its create, the ordinary stop names the generation too.
+			createIdempotencyKey: undefined as never,
+			stopFence,
+		};
+		mocks.remoteManagedStop.mockImplementation(async ({ stopId }) =>
+			stopReceipt({ stopId }),
+		);
+		const operation = await prepareManagedAgentStopOperation({
+			agent: requireLegacyAgentWriterTarget(managedAgent({ sessionKind: "ssh" })),
+			binding,
+			remoteTarget,
+		});
+		if (operation.kind !== "exact") throw new Error("expected an exact stop");
+		for (const expected of [
+			{ providerId: "codex", conversationId: "conversation-1" },
+			{ providerId: "codex", conversationId: "none" },
+			{ providerId: "codex", conversationId: null },
+			{ providerId: "claude", conversationId: null },
+		]) {
+			await recordRemoteSessionEnd(binding, remoteTarget, stopFence, expected);
+			expect(mocks.remoteManagedStop).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					sessionId: "session-managed",
+					expectedFence: stopFence,
+					expectedConversation: expected,
+				}),
+			);
+		}
+		const ids = mocks.remoteManagedStop.mock.calls.map(([input]) => input.stopId);
+		expect(new Set([operation.stopId, ...ids]).size).toBe(5);
+		expect(mocks.remoteManagedCreateChainStop).not.toHaveBeenCalled();
 	});
 
 	it("reads an accepted chain stop without inspecting a Host or submitting another stop", async () => {

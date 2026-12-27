@@ -61,7 +61,7 @@ struct DispatchStopSeed {
     current_session: Option<WorkflowSessionGenerationV1>,
 }
 
-fn run_git(repository: &Path, arguments: &[&str]) -> String {
+pub(super) fn run_git(repository: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(repository)
@@ -624,27 +624,6 @@ async fn seed_dispatch_stop_with_runtime(
     }
 }
 
-fn install_runtime(
-    state: &mut ServiceState,
-    provider_id: ProviderIdV1,
-    stop_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
-) -> Arc<AtomicUsize> {
-    let stop_count = Arc::new(AtomicUsize::new(0));
-    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(
-            provider_id,
-            Arc::new(BusyStructuredRuntime {
-                stop_count: Arc::clone(&stop_count),
-                attach_count: Arc::new(AtomicUsize::new(0)),
-                stop_error,
-            }),
-        )
-        .unwrap();
-    state.structured_runtimes = Arc::new(runtimes);
-    stop_count
-}
-
 fn retain_native_runtime(state: &mut ServiceState) {
     let runtime = &state.hmux_identity.runtime_executable_path;
     for (suffix, response) in [
@@ -974,6 +953,8 @@ async fn dispatch_stop_cancels_an_admitted_replacement_before_stopping_the_sourc
             workspace_move: None,
             requested_at_ms: 120,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1064,6 +1045,8 @@ async fn dispatch_stop_terminalizes_a_source_stopped_transition_without_starting
             workspace_move: None,
             requested_at_ms: 120,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1219,6 +1202,8 @@ async fn dispatch_stop_closes_an_exact_repair_required_transition() {
             workspace_move: None,
             requested_at_ms: 120,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1779,6 +1764,7 @@ async fn fresh_exact_preview_supersedes_a_stale_plan_without_effects() {
             target_execution_profile: source.execution_profile.clone(),
             provider_conversation_ref: Some("dispatch-conversation-successor".into()),
             replaced_at_ms: source.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2152,6 +2138,78 @@ async fn preserve_stops_a_dure_owned_agent_without_observing_or_removing_git() {
     assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 1);
     assert!(seed.checkout.is_dir());
     assert!(unavailable_git_metadata.is_dir());
+}
+
+/// The seeded Run's agent asks the person a question, and the Run is
+/// stopped, its provider failing so if `failure` says so: the stop's status
+/// and the question's state then.
+async fn stop_with_a_question(
+    failure: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
+) -> (Value, Value) {
+    use crate::phone_hub::notices::{self, Notices};
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let seed = seed_dispatch_stop(&state, &root, SpawnWorkspaceOwnership::DureOwned).await;
+    install_runtime(&mut state, seed.provider_id.clone(), failure);
+    state.phone_hub.notices = Notices::new(root.path(), true);
+    state.request_slots = Arc::new(tokio::sync::Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let ask = json!({
+        "schemaVersion": 1, "text": "Which day?",
+        "sender": { "agentId": seed.agent_id.as_str() },
+        "ask": { "response": { "kind": "fields", "fields": [{ "id": "1", "label": "Day" }] } },
+    });
+    let answer = notices::dispatch(&state, notices::NOTIFY, &ask)
+        .await
+        .unwrap();
+    let question = answer["kept"].clone();
+    assert!(question["seq"].is_u64(), "{answer}");
+    let ask_state = || async {
+        let messages = super::kept_notice_tests::timeline(&state, &question["conversation"]).await;
+        let message = messages.iter().find(|it| it["seq"] == question["seq"]);
+        message.unwrap()["ask"]["state"].clone()
+    };
+    assert_eq!(ask_state().await, "open");
+
+    let preview = preview_stop_with_workspace_disposition(
+        &state,
+        "dispatch-withdraw",
+        &seed.spawn_operation_id,
+        "preserve",
+    )
+    .await
+    .unwrap();
+    let applied = call_dispatch_stop(
+        &state,
+        "dispatch-withdraw-apply",
+        "dispatch.stop.apply",
+        apply_body(&preview),
+    )
+    .await
+    .unwrap();
+    (
+        applied["receipt"]["state"]["status"].clone(),
+        ask_state().await,
+    )
+}
+
+/// A Run its dispatch stop removes has its open questions to the person
+/// withdrawn at once, as an agent removed from the app does (#2843): the
+/// stop owns its runtime close without a removal plan of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispatch_stop_withdraws_the_runs_open_questions() {
+    let (status, question) = stop_with_a_question(None).await;
+    assert_eq!(status, "workspace_preserved");
+    assert_eq!(question, "withdrawn");
+}
+
+/// A stop whose provider kept its source leaves the agent running: what it
+/// asks the person stays open (#2843).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_keeps_its_source_keeps_the_runs_questions() {
+    use structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy;
+    let (status, question) = stop_with_a_question(Some(SourceBusy)).await;
+    assert_eq!(status, "source_retained");
+    assert_eq!(question, "open");
 }
 
 #[tokio::test]

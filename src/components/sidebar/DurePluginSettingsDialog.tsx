@@ -5,7 +5,6 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { LoadingRow} from "@/components/common/StatusBlocks";
 import { PluginPermissionControls } from "@/components/plugins/PluginPermissionControls";
-import { SlackTeamConnections } from "@/components/plugins/SlackTeamConnections";
 import {
   invalidatePluginSettingsSnapshot,
   publishPluginSettingsSnapshot,
@@ -448,7 +447,6 @@ export function DurePluginSettingsDialog({
         </DialogHeader>
 
         <div className="min-h-0 overflow-y-auto rounded-[11px] border border-glass-hairline">
-          {open && entry.manifest.id === "dure.slack" && <SlackTeamConnections />}
           {error && (
             <Alert
               icon={false}
@@ -457,7 +455,7 @@ export function DurePluginSettingsDialog({
               {error}
             </Alert>
           )}
-          {entry.manifest.id === "dure.slack" ? null : entry.distribution === "bundled" && workspaceRoot ? (
+          {entry.distribution === "bundled" && workspaceRoot ? (
             <PluginPermissionControls
               pluginName={entry.manifest.display_name}
               pluginId={entry.manifest.id}
@@ -498,7 +496,7 @@ export function DurePluginSettingsDialog({
                   </div>
                 )
               )}
-              {!settingsSchema && entry.manifest.id !== "dure.slack" && (
+              {!settingsSchema && (
                 <div className="border-t border-glass-hairline px-4 py-4 text-xs text-muted-foreground">
                   {t("sidebar.pluginSettings.noSettings")}
                 </div>

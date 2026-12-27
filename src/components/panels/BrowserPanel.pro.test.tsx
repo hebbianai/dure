@@ -112,8 +112,8 @@ it.each([
 			if (kind === "create") {
 				await waitFor(() =>
 					expect(
-						screen.getByRole("button", { name: "panels.browser.newBrowser" }),
-					).toHaveProperty("disabled", false),
+						screen.getByRole("button", { name: "panels.browser.newBrowser" }).getAttribute("aria-disabled"),
+					).toBeNull(),
 				);
 				fireEvent.click(
 					screen.getByRole("button", { name: "panels.browser.newBrowser" }),
@@ -137,8 +137,8 @@ it.each([
 				);
 				await waitFor(() =>
 					expect(
-						screen.getByRole("button", { name: "panels.browser.newBrowser" }),
-					).toHaveProperty("disabled", false),
+						screen.getByRole("button", { name: "panels.browser.newBrowser" }).getAttribute("aria-disabled"),
+					).toBeNull(),
 				);
 				expect(screen.queryByRole("alert")).toBeNull();
 				expect(requests).toEqual([
@@ -673,8 +673,8 @@ it("attaches a shared Browser, navigates, and persists the newly selected page",
 			)
 			.toBe("common.loading");
 		expect
-			.soft(screen.getByRole("button", { name: "panels.browser.newPage" }))
-			.toHaveProperty("disabled", true);
+			.soft(screen.getByRole("button", { name: "panels.browser.newPage" }).getAttribute("aria-disabled"))
+			.toBe("true");
 		releaseObservation();
 		await waitFor(() =>
 			expect(

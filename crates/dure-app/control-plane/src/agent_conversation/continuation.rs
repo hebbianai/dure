@@ -14,9 +14,15 @@ use tokio::task::{Id, JoinSet};
 use crate::agent_conversation::AgentConversationNotificationKindV1;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_recovery::AgentRecoveryHoldV1;
+use crate::backend_log::{
+    self,
+    event::{AgentId, ChatStep, Reason, chat_step_failed, chat_work_stopped},
+};
 use crate::{
     ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms, phone_hub,
 };
+
+pub(crate) mod cut_turn;
 
 /// The wait before the first retry of owed work; each further failure in a
 /// row doubles it, up to `RETRY_MAX_MS`.
@@ -57,15 +63,36 @@ enum Owed {
 /// would otherwise leave the input `queued` until some unrelated event.
 #[derive(Default)]
 struct Wakes {
-    at_ms: BTreeMap<Owed, i64>,
+    at_ms: BTreeMap<Owed, Wake>,
     /// The current run of failures of each retried step, and its reason.
     failures: BTreeMap<Owed, (u32, &'static str)>,
 }
 
+/// A recovery has a wall-clock target. A provider delay must also expire
+/// after the requested interval on the same monotonic clock as its timer.
+struct Wake {
+    at_ms: i64,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl Wake {
+    fn remaining(&self, now_ms: i64) -> Duration {
+        let wall = Duration::from_millis(self.at_ms.saturating_sub(now_ms).max(0) as u64);
+        self.deadline.map_or(wall, |t| {
+            let remaining = t.saturating_duration_since(tokio::time::Instant::now());
+            wall.min(Duration::from_millis(
+                remaining.as_nanos().div_ceil(1_000_000) as u64,
+            ))
+        })
+    }
+}
+
 impl Wakes {
-    fn hold(&mut self, owed: Owed, at_ms: i64) {
+    fn hold(&mut self, owed: Owed, at_ms: i64, now_ms: i64) {
         self.failures.remove(&owed);
-        self.at_ms.insert(owed, at_ms);
+        let delay = Duration::from_millis(at_ms.saturating_sub(now_ms).max(0) as u64);
+        let deadline = tokio::time::Instant::now().checked_add(delay);
+        self.at_ms.insert(owed, Wake { at_ms, deadline });
     }
 
     fn settle(&mut self, owed: &Owed) {
@@ -78,19 +105,19 @@ impl Wakes {
     fn failed(&mut self, owed: Owed, code: &'static str, now_ms: i64) {
         let (failures, reported) = self.failures.get(&owed).copied().unwrap_or((0, ""));
         if reported != code {
-            match &owed {
-                Owed::Scan => eprintln!(
-                    "Dure conversation continuation could not read its work: {code}; retrying"
-                ),
-                Owed::Agent(agent_id) => {
-                    eprintln!("Dure conversation {agent_id} continuation failed: {code}; retrying")
-                }
-            }
+            let (agent, step) = match &owed {
+                Owed::Scan => (None, ChatStep::ReadWork),
+                Owed::Agent(agent_id) => (AgentId::of(agent_id), ChatStep::Continue),
+            };
+            backend_log::record(chat_step_failed(agent, step, Reason::of(code), true));
         }
         let failures = failures.saturating_add(1);
         self.at_ms.insert(
             owed.clone(),
-            now_ms.saturating_add(retry_delay_ms(failures)),
+            Wake {
+                at_ms: now_ms.saturating_add(retry_delay_ms(failures)),
+                deadline: None,
+            },
         );
         self.failures.insert(owed, (failures, code));
     }
@@ -106,10 +133,12 @@ impl Wakes {
     /// How long until the earliest wake, capped so a far reset re-reads the
     /// clock: a computer that slept past it continues soon after waking.
     fn until_next(&self, now_ms: i64) -> Option<Duration> {
-        const MAX_SLEEP_MS: i64 = 60 * 1000;
-        let earliest = *self.at_ms.values().min()?;
-        let delay = earliest.saturating_sub(now_ms).clamp(0, MAX_SLEEP_MS);
-        Some(Duration::from_millis(delay.unsigned_abs()))
+        let earliest = self
+            .at_ms
+            .values()
+            .map(|wake| wake.remaining(now_ms))
+            .min()?;
+        Some(earliest.min(Duration::from_secs(60)))
     }
 
     /// Removes and returns the steps due now. A failure run is kept until the
@@ -118,7 +147,7 @@ impl Wakes {
         let due: Vec<_> = self
             .at_ms
             .iter()
-            .filter(|(_, at)| **at <= now_ms)
+            .filter(|(_, wake)| wake.remaining(now_ms).is_zero())
             .map(|(owed, _)| owed.clone())
             .collect();
         for owed in &due {
@@ -173,11 +202,46 @@ async fn scan(
     pending: &mut BTreeSet<AgentIdV1>,
     wakes: &mut Wakes,
 ) -> Result<(), &'static str> {
-    match enqueue_active(state, pending).await {
+    let registered = pend_registered(state, pending).await;
+    match enqueue_active(state, pending).await.and(registered) {
         Ok(()) => wakes.settle(&Owed::Scan),
         Err(code) => wakes.failed(Owed::Scan, code, clock()?),
     }
     Ok(())
+}
+
+/// Pends the Agents of the conversations registered since this last ran: a
+/// conversation a relaunch took over after a cut turn may have nothing else
+/// that pends it (#3099). Those whose binding could not be read are kept for
+/// the scan's retry.
+async fn pend_registered(
+    state: &ServiceState,
+    pending: &mut BTreeSet<AgentIdV1>,
+) -> Result<(), &'static str> {
+    // A registration cleared the login failure or park recovery kept of
+    // them (#2662): their readers read them again, also when nothing else
+    // they read changes.
+    for agent_id in state.agent_conversation_runtimes.take_cleared_waits() {
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(&agent_id)
+            .await;
+    }
+    let mut unread = Vec::new();
+    for interaction_session_id in state.agent_conversation_runtimes.take_registered() {
+        match state.store.agent_interaction(&interaction_session_id).await {
+            Ok(Some(binding)) => {
+                pending.insert(binding.agent_id);
+            }
+            Ok(None) => {}
+            Err(_) => unread.push(interaction_session_id),
+        }
+    }
+    if unread.is_empty() {
+        return Ok(());
+    }
+    state.agent_conversation_runtimes.keep_registered(unread);
+    Err("agent_conversation_store_failed")
 }
 
 /// One step for an Agent; `Some` is when its recovery next needs a step.
@@ -208,7 +272,33 @@ pub(crate) async fn advance(
         .map_err(|_| Stalled::owed("agent_queue_store_failed"))?
     {
         return match state.agent_conversations.start_queued_turn(&binding).await {
+            Ok(None) => {
+                let delay = state
+                    .agent_conversation_runtimes
+                    .resolve(&binding)
+                    .ok()
+                    .and_then(|p| p.admission(None).and_then(super::Admission::delay));
+                match delay {
+                    Some(delay) => {
+                        let at = clock()
+                            .map_err(Stalled::owed)?
+                            .saturating_add(delay.as_millis() as i64 + 1);
+                        Ok(Some(wake_at_ms.map_or(at, |wake| wake.min(at))))
+                    }
+                    None => Ok(wake_at_ms),
+                }
+            }
             Ok(_) => Ok(wake_at_ms),
+            // A close fences this exact runtime before it stops its client.
+            // Unlike a missing store record this cannot be fixed by retrying.
+            Err(AgentConversationApiErrorV1::NotFound)
+                if matches!(
+                    state.agent_conversation_runtimes.resolve(&binding),
+                    Err(AgentConversationApiErrorV1::NotFound)
+                ) =>
+            {
+                Ok(wake_at_ms)
+            }
             // No provider takes the input and no effect was claimed. Runtime
             // recovery relaunches the conversation, or wakes it from
             // hibernation. Its completion, or the
@@ -233,6 +323,25 @@ pub(crate) async fn advance(
     // and the next message finds a provider (#2583).
     if turn_left_without_provider(state, &binding).await? {
         agent_runtime_recovery::request_stable(state, agent_id).await;
+    } else {
+        match cut_turn::tell(state, &binding).await {
+            // The relaunched conversation is told that its turn was cut off
+            // (#3099). That input is queued now: the step it wakes starts
+            // it, and a goal goes on after its turn.
+            Ok(true) => return Ok(wake_at_ms),
+            Ok(false) => {}
+            // A notice that could not be given never ends a goal: the
+            // goal's step goes on without it.
+            Err(stalled) if goal.is_some() => {
+                backend_log::record(chat_step_failed(
+                    AgentId::of(agent_id),
+                    ChatStep::TellCutTurn,
+                    Reason::of(stalled.code),
+                    false,
+                ));
+            }
+            Err(stalled) => return Err(stalled),
+        }
     }
     match goal {
         Some(goal) => agent_goal::advance(state, goal)
@@ -260,10 +369,12 @@ async fn fail_goal(state: &ServiceState, agent_id: &AgentIdV1, revision: u64, co
                 .publish_goal_change(agent_id)
                 .await
             {
-                eprintln!(
-                    "Dure conversation {agent_id} goal change was not published: {}",
-                    error.code()
-                );
+                backend_log::record(chat_step_failed(
+                    AgentId::of(agent_id),
+                    ChatStep::PublishGoal,
+                    Reason::of(error.code()),
+                    false,
+                ));
             }
             true
         }
@@ -274,7 +385,7 @@ async fn fail_goal(state: &ServiceState, agent_id: &AgentIdV1, revision: u64, co
 
 async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     state.wait_for_mutation_authority().await;
-    let mut notifications = state.agent_conversations.notifications();
+    let mut notifications = state.agent_conversations.state_notifications();
     // Native terminal failures live in their Hosts, not in conversation
     // notifications; recovery's reader of the Host pass wakes the same owner
     // for them. The phone hub's watch reads the same pass for its alerts,
@@ -288,10 +399,14 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(agent_recovery::NativeFailures::new(
                 native_wake,
                 state.native_limits.clone(),
+                Arc::clone(&state.native_recovery_watches),
             )),
             Box::new(phone_hub::AlertWatch::new(&state)),
             Box::new(phone_hub::LiveStates::new()),
             Box::new(state.child_hosts.reader()),
+            Box::new(state.wake_watch.reader()),
+            Box::new(state.at_rest.reader()),
+            Box::new(host_pass::ProviderConversations),
         ],
         state.phone_hub.nudges(),
     ));
@@ -334,7 +449,8 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             }
             _ = state.goal_wakeup.notified() => scan(&state, &mut pending, &mut wakes).await?,
             // A provider that takes input now, possibly launched outside
-            // runtime recovery: input that waited for it starts.
+            // runtime recovery: input that waited for it starts, and a
+            // conversation it took over after a cut turn is told (#3099).
             () = state.agent_conversation_runtimes.registered() => scan(&state, &mut pending, &mut wakes).await?,
             Some(agent_id) = native_failures.recv() => {
                 pending.insert(agent_id);
@@ -360,7 +476,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 let Some((agent_id, revision)) = running.remove(&id) else { continue; };
                 let owed = Owed::Agent(agent_id.clone());
                 match outcome {
-                    Ok(Some(at)) => wakes.hold(owed, at),
+                    Ok(Some(at)) => wakes.hold(owed, at, clock()?),
                     Ok(None) => wakes.settle(&owed),
                     Err(stalled) => {
                         let goal_recorded = match revision {
@@ -370,7 +486,12 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                         if stalled.owed || !goal_recorded {
                             wakes.failed(owed, stalled.code, clock()?);
                         } else {
-                            eprintln!("Dure conversation {agent_id} continuation failed: {}", stalled.code);
+                            backend_log::record(chat_step_failed(
+                                AgentId::of(&agent_id),
+                                ChatStep::Continue,
+                                Reason::of(stalled.code),
+                                false,
+                            ));
                             wakes.settle(&owed);
                         }
                     }
@@ -383,7 +504,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
 /// Whether a turn is running in the conversation while no provider takes it:
 /// the conversation's runtime left the registry, as a provider whose
 /// connection ended does.
-async fn turn_left_without_provider(
+pub(crate) async fn turn_left_without_provider(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {
@@ -393,6 +514,17 @@ async fn turn_left_without_provider(
     ) {
         return Ok(false);
     }
+    shows_a_running_turn(state, binding)
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))
+}
+
+/// Whether the conversation shows a turn that has not ended: one its
+/// provider runs, and one that is being handed to it.
+pub(crate) async fn shows_a_running_turn(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<bool, dure_app::DomainStoreErrorV1> {
     let read = state
         .store
         .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
@@ -402,8 +534,7 @@ async fn turn_left_without_provider(
             cursor: None,
             limit: 1,
         })
-        .await
-        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+        .await?;
     Ok(matches!(
         read,
         dure_app::AgentTimelineReadV1::Page { page } if page.active_turn.is_some()
@@ -425,7 +556,7 @@ fn pass_guard(task: tokio::task::JoinHandle<()>) -> impl Drop {
 /// failure leaves its work owed instead.
 pub(crate) async fn run(state: Arc<ServiceState>) {
     if let Err(code) = run_inner(state).await {
-        eprintln!("Dure conversation continuation stopped: {code}");
+        backend_log::record(chat_work_stopped(Reason::of(code)));
     }
 }
 
@@ -461,10 +592,52 @@ mod tests {
         wakes.failed(agent.clone(), "agent_queue_store_failed", 1_000);
         assert_eq!(wakes.until_next(1_000), Some(Duration::from_secs(2)));
         // A recovery hold replaces the retry and ends the run.
-        wakes.hold(agent.clone(), 10_000);
+        wakes.hold(agent.clone(), 10_000, 1_000);
         assert_eq!(wakes.until_next(1_000), Some(Duration::from_secs(9)));
         wakes.settle(&agent);
         wakes.failed(agent.clone(), "agent_queue_store_failed", 1_000);
         assert_eq!(wakes.until_next(1_000), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn failed_steps_record_chat_step_failed_once_per_reason() {
+        let _ = backend_log::take_recorded();
+        let agent_id = AgentIdV1::new("agent-0123456789abcdef0123456789abcdef").unwrap();
+        let mut wakes = Wakes::default();
+        wakes.failed(Owed::Scan, "agent_conversation_store_failed", 0);
+        wakes.failed(Owed::Scan, "agent_conversation_store_failed", 1_000);
+        wakes.failed(Owed::Agent(agent_id.clone()), "agent_queue_store_failed", 0);
+        wakes.failed(
+            Owed::Agent(agent_id.clone()),
+            "agent_queue_store_failed",
+            1_000,
+        );
+        let events = backend_log::take_recorded();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name(), "chat_step_failed");
+        assert_eq!(events[0].field("agent"), Some(&serde_json::Value::Null));
+        assert_eq!(
+            events[0].field("step"),
+            Some(&serde_json::json!("read_work"))
+        );
+        assert_eq!(
+            events[0].field("reason"),
+            Some(&serde_json::json!("agent_conversation_store_failed"))
+        );
+        assert_eq!(events[0].field("retries"), Some(&serde_json::json!(true)));
+        assert_eq!(events[1].name(), "chat_step_failed");
+        assert_eq!(
+            events[1].field("agent"),
+            Some(&serde_json::json!(agent_id.as_str()))
+        );
+        assert_eq!(
+            events[1].field("step"),
+            Some(&serde_json::json!("continue"))
+        );
+        assert_eq!(
+            events[1].field("reason"),
+            Some(&serde_json::json!("agent_queue_store_failed"))
+        );
+        assert_eq!(events[1].field("retries"), Some(&serde_json::json!(true)));
     }
 }

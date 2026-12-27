@@ -393,16 +393,39 @@ describe("Dure Agent Run transport", () => {
 			},
 		});
 
-		// The evidence rides in the details AND in the message: the OS dialog
-		// that reports a failed start shows the message alone.
+		// The step, the code and the evidence ride in the details; the message
+		// is for a person (#2635).
 		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
 			code: "agent_run_stage_failed",
-			message: expect.stringContaining("capability_boundary_mismatch"),
+			message: t("agents.startFailure.general"),
 			details: {
+				providerId: request.providerId,
 				stage: "structured_launch",
 				errorCode: "claude_conversation_host_attach_failed",
 				detail: "host_exited_before_ready: capability_boundary_mismatch",
 			},
+		});
+	});
+
+	it("doesn't call a start failed that the backend is still working on", async () => {
+		const fixture = createAgentRunBackendFixture();
+		const transport = createDureAgentRunTransport({
+			// Every apply answers with the previewed receipt: still going on.
+			invokeCommand: async (command, arguments_) => {
+				const response = await fixture.invokeCommand(command, arguments_);
+				const receipt = (response as { result?: { receipt?: Record<string, unknown> } })?.result?.receipt;
+				if ((arguments_ as { operation: string }).operation === "agent_spawn.apply" && receipt) {
+					receipt.state = "applying";
+					receipt.completed = [];
+					receipt.recovery = { kind: "continue", stage: "worktree", next_attempt: 1 };
+				}
+				return response;
+			},
+		});
+
+		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
+			message: t("work.new.startPending"),
+			details: { retry: "same_intent" },
 		});
 	});
 
@@ -1011,5 +1034,32 @@ describe("Dure Agent Run transport", () => {
 				routeAuthority,
 			),
 		).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
+	});
+
+	it("tells the backend when the Run's name is one to show", async () => {
+		const previewed = async (run: typeof request & { agentNameSupplied?: true }) => {
+			const fixture = createAgentRunBackendFixture();
+			let body: Record<string, unknown> | undefined;
+			const transport = createDureAgentRunTransport({
+				invokeCommand: (command, arguments_) => {
+					const call = arguments_ as {
+						operation: string;
+						body: Record<string, unknown>;
+					};
+					if (call.operation === "agent_spawn.preview") body = call.body;
+					return fixture.invokeCommand(command, arguments_);
+				},
+			});
+			// The plan echoes the request, as the backend's does.
+			await expect(transport.run(run, routeAuthority)).resolves.toMatchObject({
+				agentName: run.agentName,
+			});
+			return body;
+		};
+
+		expect(
+			await previewed({ ...request, agentName: "docs-new", agentNameSupplied: true }),
+		).toMatchObject({ agentName: "docs-new", agentNameSupplied: true });
+		expect(await previewed(request)).not.toHaveProperty("agentNameSupplied");
 	});
 });

@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use dure_team::conversation::{Delivery, DeliveryState, Sender};
 use dure_team::home::{
-    AgentSettings, HomeAgent, HomeFacts, HomeRefusal, InboxRef, MAX_HELD, MentionPolicy, Moved,
-    Observed, Origin, Produced, Receipt, Released, Turn, TurnCause, act, acting_for, clear_origin,
-    observe, receive, receive_produced, spawned, start_child,
+    AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, HomeRefusal, InboxRef, MAX_HELD,
+    MentionPolicy, Moved, Observed, Origin, Produced, Receipt, Released, Turn, TurnCause, act,
+    acting_for, clear_origin, observe, receive, receive_produced, spawned, start_child,
 };
 use dure_team::host::Deliver;
 use dure_team::id::{DeliveryId, InputId, PrincipalId, PrincipalKind, TurnId};
@@ -467,6 +467,117 @@ fn only_so_much_waits_for_one_agent() {
     );
     let stranger = receive_produced(&backend, &agent("nobody"), &input, &Origin::Direct);
     assert_eq!(stranger, Produced::Refused(HomeRefusal::UnknownAgent));
+}
+
+/// A backend before this rule held what the owner wrote as it holds anyone's
+/// (#2973): that goes at the next look at the agent, whatever it is doing,
+/// oldest first and once. A teammate's beside it waits on.
+#[test]
+fn what_the_owner_wrote_and_an_older_backend_held_goes_in_the_middle_of_a_turn() {
+    let from = |id: &str, from: &str, thread: u64| DeliverEntry {
+        from: from.to_string(),
+        thread,
+        ..waiting(id.to_string())
+    };
+    let running = |turn: &str| Observed::Running {
+        turn: TurnId::new(turn).expect("valid"),
+        cause: TurnCause::Unattributed,
+    };
+    let held_before = |backend: &mut MemoryHome| {
+        for entry in [
+            from("d-1", "mina", 10),
+            from("d-2", "theo", 10),
+            from("d-3", "mina", 11),
+        ] {
+            let held = Held::Team(deliver(&entry));
+            backend.apply(vec![
+                HomeChange::Seen(held.id()),
+                HomeChange::Hold {
+                    agent: agent("lead"),
+                    held,
+                },
+            ]);
+        }
+    };
+    let lead_alone = || backend(&BTreeMap::from([("lead".to_string(), lead())]));
+
+    // The turn it waited for still runs.
+    let mut backend = lead_alone();
+    owner_turn(&mut backend);
+    held_before(&mut backend);
+    let before = backend.turn(&agent("lead"));
+    let moved = observe(&backend, &agent("lead"), &running("turn-1"));
+    assert_eq!(released(&moved.inbox), ["d-1", "d-3"]);
+    assert_eq!(moved.settled.len(), 2);
+    assert!(moved.dropped.is_empty());
+    backend.apply(moved.changes);
+    assert_eq!(backend.turn(&agent("lead")), before, "the turn goes on");
+    let again = observe(&backend, &agent("lead"), &running("turn-1"));
+    assert_eq!(again, Moved::default(), "each goes once");
+    let ended = observe(&backend, &agent("lead"), &Observed::Waiting);
+    assert_eq!(released(&ended.inbox), ["d-2"]);
+
+    // Something else claims the agent's next turn, and none runs.
+    let mut backend = lead_alone();
+    backend.apply(vec![HomeChange::SetTurn {
+        agent: agent("lead"),
+        turn: Turn::Claimed {
+            origin: Origin::Direct,
+            gone: false,
+        },
+    }]);
+    held_before(&mut backend);
+    let moved = observe(&backend, &agent("lead"), &Observed::Waiting);
+    assert_eq!(released(&moved.inbox), ["d-1", "d-3"]);
+    backend.apply(moved.changes);
+    assert_eq!(backend.held(&agent("lead")).len(), 1);
+
+    // The turn ends, and a teammate's was first: the owner's go with it, and
+    // the next turn is that teammate's.
+    let mut backend = lead_alone();
+    owner_turn(&mut backend);
+    let first = Held::Team(deliver(&from("d-0", "theo", 10)));
+    backend.apply(vec![HomeChange::Hold {
+        agent: agent("lead"),
+        held: first,
+    }]);
+    held_before(&mut backend);
+    let moved = observe(&backend, &agent("lead"), &Observed::Waiting);
+    assert_eq!(released(&moved.inbox), ["d-0", "d-1", "d-2", "d-3"]);
+    backend.apply(moved.changes);
+    let acting = acting_for(&backend, &agent("lead")).map(|origin| origin.requester);
+    assert_eq!(acting, Some(person("theo")));
+}
+
+/// In the middle of a turn nothing that waits is let go unread: what may not
+/// go now is looked at again when the turn ends.
+#[test]
+fn nothing_that_waits_is_dropped_in_the_middle_of_a_turn() {
+    let mut backend = backend(&BTreeMap::from([("lead".to_string(), lead())]));
+    owner_turn(&mut backend);
+    let entry = DeliverEntry {
+        from: "mina".to_string(),
+        ..waiting("d-1".to_string())
+    };
+    let held = Held::Team(deliver(&entry));
+    backend.apply(vec![HomeChange::Hold {
+        agent: agent("lead"),
+        held: held.clone(),
+    }]);
+    let InboxRef::Delivery(id) = held.id() else {
+        panic!("a delivery");
+    };
+    backend.withdraw(id);
+    let running = Observed::Running {
+        turn: TurnId::new("turn-1").expect("valid"),
+        cause: TurnCause::Owner,
+    };
+    assert_eq!(
+        observe(&backend, &agent("lead"), &running),
+        Moved::default()
+    );
+    let ended = observe(&backend, &agent("lead"), &Observed::Waiting);
+    assert_eq!(ids(&ended.dropped), ["d-1"]);
 }
 
 #[test]

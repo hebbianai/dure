@@ -2,10 +2,14 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { get, listProfiles, appHome } = vi.hoisted(() => ({
+const { get, listProfiles, appHome, rename } = vi.hoisted(() => ({
 	get: vi.fn(),
 	listProfiles: vi.fn(),
 	appHome: vi.fn(),
+	rename: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureAccountNames", () => ({
+	renameDureProviderCredentialProfile: rename,
 }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	listDureBackendProfiles: listProfiles,
@@ -72,6 +76,66 @@ it("lists the logins this computer's backend registered from the CLI", async () 
 		{ id: "acc-app", provider: "claude", name: "app", dir: "/Users/me/.dure/accounts/claude-app" },
 		{ id: "claude-cli", provider: "claude", name: "cli", dir: "/Users/me/.dure/accounts/claude-cli" },
 	]);
+});
+
+it("takes the names the backend keeps, and hands an unnamed login its account's name once (#2659)", async () => {
+	rename.mockResolvedValue("Home");
+	useStore.setState({
+		accounts: [
+			{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/me/.dure/accounts/claude-work" },
+			{ id: "acc-home", provider: "claude", name: "Home", dir: "/Users/me/.dure/accounts/claude-home" },
+		],
+	});
+	get.mockImplementation(async (_backend: string, provider: string) =>
+		provider === "claude"
+			? {
+					...snapshot("claude", [profile("acc-work"), profile("acc-home")]),
+					names: new Map([["generation-acc-work", "Office"]]),
+				}
+			: snapshot(provider, []),
+	);
+	await syncRegisteredAccounts();
+	expect(useStore.getState().accounts.map(({ name }) => name)).toEqual([
+		"Office",
+		"Home",
+	]);
+	expect(rename).toHaveBeenCalledTimes(1);
+	expect(rename).toHaveBeenCalledWith({
+		providerId: "claude",
+		referenceId: "acc-home",
+		name: "Home",
+	});
+});
+
+it("keeps a rename made while the registry was read", async () => {
+	const work = { id: "acc-work", provider: "claude" as const, name: "Work", dir: "/Users/me/.dure/accounts/claude-work" };
+	useStore.setState({ accounts: [work] });
+	get.mockImplementation(async (_backend: string, provider: string) => {
+		if (provider !== "claude") return snapshot(provider, []);
+		// The person renames it on the Accounts page as the old name is read.
+		useStore.getState().renameAccount("acc-work", "Office");
+		return {
+			...snapshot("claude", [profile("acc-work")]),
+			names: new Map([["generation-acc-work", "Work"]]),
+		};
+	});
+	await syncRegisteredAccounts();
+	expect(useStore.getState().accounts.map(({ name }) => name)).toEqual(["Office"]);
+	expect(rename).not.toHaveBeenCalled();
+});
+
+it("renames nothing on a backend that keeps no names", async () => {
+	useStore.setState({
+		accounts: [
+			{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/me/.dure/accounts/claude-work" },
+		],
+	});
+	get.mockImplementation(async (_backend: string, provider: string) =>
+		snapshot(provider, provider === "claude" ? [profile("acc-work")] : []),
+	);
+	await syncRegisteredAccounts();
+	expect(useStore.getState().accounts.map(({ name }) => name)).toEqual(["Work"]);
+	expect(rename).not.toHaveBeenCalled();
 });
 
 it("adds nothing without a backend on this computer", async () => {

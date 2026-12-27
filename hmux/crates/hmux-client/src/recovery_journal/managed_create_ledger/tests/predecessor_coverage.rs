@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use std::io::{Seek, SeekFrom};
 
 fn write_precoverage_v3_root_generation(
@@ -23,6 +24,9 @@ fn write_precoverage_v3_root_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -65,6 +69,9 @@ fn write_precoverage_v3_predecessor_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -89,6 +96,9 @@ fn write_precoverage_v3_predecessor_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -638,7 +648,7 @@ fn coverage_fences_an_indexed_v2_writer_that_crashes_before_reverse_publish() {
         drop(source_reservation);
     });
     writer_locked_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(STATE_WAIT)
         .expect("the indexed v2 writer must own source and target locks");
 
     let (root_result_tx, root_result_rx) = mpsc::channel();
@@ -665,9 +675,7 @@ fn coverage_fences_an_indexed_v2_writer_that_crashes_before_reverse_publish() {
     publish_tx.send(()).unwrap();
     writer.join().unwrap();
     assert!(matches!(
-        root_result_rx
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap(),
+        root_result_rx.recv_timeout(STATE_WAIT).unwrap(),
         Err(ManagedCreateAdmissionError::SuccessorLineageConflict),
     ));
     contender.join().unwrap();

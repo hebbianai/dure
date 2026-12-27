@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import {
 	assertCredentialOverlayVersion,
@@ -83,12 +84,12 @@ export function managedCredentialAccount(
 	const binding = managedBinding(agent);
 	const credentialId = binding.credentialId ?? agent.credentialId;
 	if (!credentialId) return undefined;
-	const account = useStore
-		.getState()
-		.accounts.find(
-			(candidate) =>
-				candidate.id === credentialId && candidate.provider === agent.provider,
-		);
+	const account = loginAccount(
+		agent.provider,
+		credentialId,
+		useStore.getState().accounts,
+		binding.source !== "local",
+	);
 	if (!account) throw new ManagedCredentialReferenceError(credentialId);
 	return account;
 }

@@ -8,10 +8,7 @@ import {
 	assertChatDraftTakesFiles,
 	revalidateAgentChatDraftTarget,
 } from "@/lib/agents/chat/agentChatDraftInput";
-import {
-	type DroppedFilePayload,
-	preparedFilePaths,
-} from "@/lib/files/externalFileDrop";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { revalidateHmuxExactInputTarget } from "@/lib/hmux/identity/hmuxExactInputTarget";
 import { readFile } from "@/lib/ipc";
@@ -89,12 +86,9 @@ export async function deliverCaptureToAgent(
 		}
 		const { binding } = prepared.target;
 		revalidateHmuxExactInputTarget(prepared.target);
-		const paths = preparedFilePaths(
-			await saveSessionFiles(
-				binding.source === "ssh" ? binding.hostId : undefined,
-				files,
-			),
-			files.length,
+		const paths = await saveSessionFiles(
+			binding.source === "ssh" ? binding.hostId : undefined,
+			files,
 		);
 		// Validate the final text without replacing the original recipient.
 		await executeExactHmuxInput(

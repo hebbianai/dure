@@ -495,3 +495,45 @@ async fn a_stop_blocks_commands_for_the_runtime_it_closes_only() {
         Err(crate::agent_conversation_api::AgentConversationApiErrorV1::NotFound)
     ));
 }
+
+/// A stop ends what the conversation waited on a person for: nothing of a
+/// stopped conversation waits any more (#2662).
+#[tokio::test]
+async fn a_stop_ends_a_wait_on_a_person() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (source, binding) = initialize_structured_source(&state).await;
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            source.provider_id.clone(),
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::new(AtomicUsize::new(0)),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    assert!(state.agent_conversation_runtimes.keep_park(
+        &binding,
+        "managed_provider_stop_failed",
+        crate::runtime_login_failures::WaitsFor::Resume,
+    ));
+
+    let receipt = agent_runtime_close_apply::apply(
+        &state,
+        "stop-and-keep",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: source.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(receipt, json!({ "schemaVersion": 1, "stopped": true }));
+    assert_eq!(
+        state.agent_conversation_runtimes.reattach_failure(&binding),
+        None
+    );
+}

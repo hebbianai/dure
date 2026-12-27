@@ -1,5 +1,7 @@
+import { useMountedCount } from "@/components/common/usePageWork";
 import {
 	type ComponentProps,
+	memo,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -13,6 +15,7 @@ import {
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
+import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
@@ -21,9 +24,10 @@ import {
 	type ProviderHistoryPagesState,
 	useProviderHistoryPages,
 } from "@/components/agents/chat/useOlderProviderHistory";
-import { PanelStatus } from "@/components/common/PanelStatus";
+import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type {
 	AgentChatLiveText,
 	AgentChatSessionView,
@@ -38,7 +42,10 @@ import {
 	type ProviderHistoryPages,
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
+import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { backendWaitWords } from "@/lib/work/conversationWait";
 
 /** A Chat Agent's committed conversation, with the provider history older
  * than the seeded window and the gaps between its rows loading on request.
@@ -54,6 +61,7 @@ export function AgentChatTranscript({
 	shimmer = true,
 	recovery,
 	offersModelPicker = false,
+	composerClosed = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	children,
 }: {
@@ -72,11 +80,16 @@ export function AgentChatTranscript({
 	/** Whether the composer below can open a model picker, so a failure that
 	 * asks for another model may offer it. */
 	offersModelPicker?: boolean;
+	/** Whether the surface closes the composer below, so a failed turn does
+	 * not offer to send its message again either. */
+	composerClosed?: boolean;
 	/** Where the conversation's attached files went, so a message sent to a
 	 * Host says so instead of reading them here. */
 	attachmentTarget?: ChatAttachmentTarget;
 	children?: ReactNode;
 }) {
+	useMountedCount("chats");
+	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
 	const storePage = session.page;
 	const anchors = useMemo(
@@ -131,6 +144,26 @@ export function AgentChatTranscript({
 		}
 		return chatPageWithProviderHistory(storePage, loaded);
 	}, [storePage, history.states]);
+	const { resendFailedTurn } = session;
+	const resendRef = useRef(resendFailedTurn);
+	resendRef.current = resendFailedTurn;
+	// The session says why a send did not go, above the composer.
+	const resend = useCallback(
+		() => void resendRef.current().catch(() => {}),
+		[],
+	);
+	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
+	const updatingData = usePreviousBackendStore(
+		({ shown }) => isLocalBackend && shown.updatingData,
+	);
+	const wasUpdatingData = useRef(updatingData);
+	useEffect(() => {
+		const finishedUpgrade = wasUpdatingData.current && !updatingData;
+		wasUpdatingData.current = updatingData;
+		if (finishedUpgrade && !page && session.phase === "error") {
+			session.retryConnection();
+		}
+	}, [page, session, updatingData]);
 	useEffect(() => {
 		if (session.phase !== "ready" || !page || readyReported.current) return;
 		readyReported.current = true;
@@ -139,17 +172,26 @@ export function AgentChatTranscript({
 
 	if (
 		!page &&
-		(session.phase === "detached" || session.phase === "connecting")
+		updatingData &&
+		(session.phase === "detached" ||
+			session.phase === "connecting" ||
+			session.phase === "error")
 	) {
+		return <LoadingStatus size="sm" label={t("common.backend.updatingData")} />;
+	}
+	const wait = session.backendWait;
+	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
+	if (!page && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && (wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
 		return (
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
 	}
-	if (!page && session.phase === "error") {
+	if (!page && (session.phase === "error" || wait === "unreachable")) {
 		return (
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
-					<span>{session.error ?? t("agents.chat.loadFailed")}</span>
+					<span>{words ?? session.error ?? t("agents.chat.loadFailed")}</span>
 					<div className="flex flex-wrap items-center justify-center gap-2">
 						<Button
 							size="sm"
@@ -190,7 +232,8 @@ export function AgentChatTranscript({
 				}
 			}
 		>
-			{session.reconnecting && (
+			{words && <div role="status" className="px-3 py-1.5 text-meta text-muted-foreground">{words}</div>}
+			{!wait && session.reconnecting && (
 				<LoadingRow className="border-b border-glass-hairline px-3 py-1.5">
 					{t("agents.chat.reconnecting")}
 				</LoadingRow>
@@ -198,10 +241,19 @@ export function AgentChatTranscript({
 			<ChatTurnFailureSurfaceProvider
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
+				resend={
+					canResendFailedTurn(
+						session,
+						composerClosed || session.liveText.read().length > 0,
+					)
+						? resend
+						: undefined
+				}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
 						<LiveTranscript
+							visible={visible}
 							page={page}
 							liveText={session.liveText}
 							active={Boolean(session.activeTurn)}
@@ -220,23 +272,35 @@ export function AgentChatTranscript({
 						/>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
-				{children}
+				<KeptClear className="flex flex-col">{children}</KeptClear>
 			</ChatTurnFailureSurfaceProvider>
 		</div>
 	);
 }
 
-/** The rows with the text the running turn is still writing. Only this draws
- * again for a streamed word. */
-function LiveTranscript({
-	page,
-	liveText,
-	...props
-}: Omit<ComponentProps<typeof TranscriptContents>, "page"> & {
-	page: NonNullable<AgentChatSessionView["page"]>;
-	liveText: AgentChatLiveText;
-}) {
-	const text = useSyncExternalStore(liveText.subscribe, liveText.read);
-	const live = useMemo(() => ({ ...page, liveText: [...text] }), [page, text]);
-	return <TranscriptContents {...props} page={live} />;
-}
+const subscribeWhileHidden = () => () => {};
+
+/** Keep the mounted list and its scroll position while covered. The session
+ * keeps advancing both committed rows and live text. On reveal, read both
+ * together before the list measures its new tail. */
+const LiveTranscript = memo(
+	function LiveTranscript({
+		visible,
+		page,
+		liveText,
+		...props
+	}: Omit<ComponentProps<typeof TranscriptContents>, "page"> & {
+		visible: boolean;
+		page: NonNullable<AgentChatSessionView["page"]>;
+		liveText: AgentChatLiveText;
+	}) {
+		const text = useSyncExternalStore(
+			visible ? liveText.subscribe : subscribeWhileHidden,
+			liveText.read,
+		);
+		const live = useMemo(() => ({ ...page, liveText: [...text] }), [page, text]);
+		return <TranscriptContents {...props} page={live} />;
+	},
+	(previous, next) =>
+		!previous.visible && !next.visible && previous.liveText === next.liveText,
+);

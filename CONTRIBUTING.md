@@ -32,19 +32,21 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
 | Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
+| Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
 | Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
 | Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
-| Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
+| Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop crate, compiled for Windows | `pnpm app:windows:check` | No | No | No | CI |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
 | iOS app | [Mobile setup](#ios-and-android) | Yes | Untested | No | No |
 | Android app | [Mobile setup](#ios-and-android) | Untested | Untested | Untested | Untested |
 
-Hmux and the desktop app link a pinned terminal core that only an Apple Silicon
-Mac can prepare. On a pull request their macOS checks run in the merge queue, and
+Hmux and the desktop app link a pinned terminal core. An Apple Silicon Mac
+prepares it for every target, and a Linux x86_64 computer prepares the one its
+Hmux tests link. On a pull request their macOS checks run in the merge queue, and
 [Checks and review](#checks-and-review) says what to write when you have no Mac.
 
 What to install depends on what you change:
@@ -203,11 +205,14 @@ Each Rust workspace has its own `Cargo.toml`: [hmux/](hmux/),
 other directory in [crates/](crates/). Name the workspace and the package:
 
 ```sh
-cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane <test name>
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib <test name>
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --profile dev --test default_checkpoint <test name>
 ```
 
-`pnpm verify:push:desktop` and the Hmux tests that link the terminal core need
-an Apple Silicon Mac.
+The second starts real backends, so it [builds them optimized](#checks-and-review).
+
+`pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
+the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).
 
 ## Find work
 
@@ -227,9 +232,11 @@ that maintainers would like a contributor to take. Other labels:
 | `source:feedback`, `feedback:bug`, `feedback:idea`, `feedback:crash` | Sent from inside the app. |
 
 To take an issue, comment that you are working on it and, for a larger change,
-how you plan to do it. A claim lasts two weeks: when an issue has had no pull
-request, draft or update from its claimant for that long, someone else may take
-it. If you stop, say so in the issue.
+how you plan to do it. An open pull request that names the issue is a claim too,
+and maintainers don't start on an issue that someone else has claimed. A claim
+lasts two weeks: when an issue has had no pull request, draft or update from its
+claimant for that long, someone else may take it. If you stop, say so in the
+issue.
 
 ## Issues and proposals
 
@@ -338,10 +345,10 @@ client. Shared runtime and protocol changes can affect several platforms.
 | Platform | Development entrypoints | Current verification and distribution |
 | --- | --- | --- |
 | macOS, Apple Silicon | `pnpm app:dev`, `pnpm build:app` | Anonymous source app build and isolated background native smoke verified. Official desktop download available. |
-| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, and cold-launches the app on a Windows runner. Its installer artifact is a preview, not an official public release. |
+| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, cold-launches the app, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
 | Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
-| iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for iOS run in CI; device builds, signing and distribution require their own verification. |
-| Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks and the native crate's tests on Linux run in CI; Android compile checks, emulator/device builds and distribution require their own verification. |
+| iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and the link of its library for iOS run in CI; device builds, signing and distribution require their own verification. |
+| Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for Android run in CI; emulator/device builds and distribution require their own verification. |
 
 ### macOS desktop
 
@@ -520,22 +527,26 @@ pnpm app:linux:doctor
 
 The Linux doctor prints the missing commands/packages and its Ubuntu install
 command. A successful doctor verifies host prerequisites, not the complete
-native artifact supply. A Windows or Linux desktop build also needs native
-inputs that only a Mac with Apple silicon builds; see
+native artifact supply. A Windows desktop build also needs native inputs that
+only a Mac with Apple silicon builds, and a Linux desktop build needs a Linux
+supply, which a Mac with Apple silicon or Linux x86_64 builds; see
 [without a Mac with Apple silicon](#without-a-mac-with-apple-silicon) for the
 prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
 creates the NSIS installer; it does not install it. The
 [Windows desktop workflow](.github/workflows/windows-desktop.yml) prepares the
 reviewed native inputs, builds the installer, verifies an installed cold launch,
-and uploads the x64 installer as a workflow artifact. The unsigned installer
+uploads the x64 installer as a workflow artifact, and runs the app's own Rust
+tests and lint. The unsigned installer
 uses the configured WebView2 download bootstrapper and is not an official
 distribution.
 
 A Linux package needs its Hmux sidecars, Linux SSH host runtimes and remote
-checkout helper from a macOS ARM64 host. There, in a clean checkout, run
+checkout helper from a Mac with Apple silicon or a Linux x86_64 computer. There,
+in a clean checkout, run
 `node scripts/linux-desktop-supply.mjs supply <new-directory>`. Copy that
-directory to the Linux host, check out the same commit cleanly and run
+directory to the Linux host if it is another one, check out the same commit
+cleanly and run
 `DURE_LINUX_SUPPLY_DIR=<directory> pnpm app:linux:build`. It checks the
 supply's receipt and digests, stages the static sidecars, stages the Dure CLI
 payload (a release build of the control-plane backend plus the Node binary that
@@ -543,7 +554,7 @@ runs the build), builds the AppImage and Debian packages, adds the CLI payload
 to both and restores the static executables that the AppImage tooling rewrites.
 It does not install them. The packaged desktop executable is `dure-desktop`;
 `dure` is the CLI the app installs into `~/.local/share/hebbian-ide-cli` on its first start, and `dure install --global` from there adds it to `~/.local/bin`. `pnpm app:linux:verify` still
-needs a Ghostty proof that a Linux host cannot prepare. The
+needs a Ghostty proof for the GNU target, which no host prepares. The
 [Linux package workflow](.github/workflows/linux-desktop.yml) builds the same
 unsigned packages, and the supply, for any commit.
 
@@ -555,24 +566,30 @@ that do not require a native desktop build.
 
 ### Without a Mac with Apple silicon
 
-Hmux links the Ghostty VT core, and only a Mac with Apple silicon builds its
-proof: [ensure-ghostty-vt-proof.mjs](scripts/ensure-ghostty-vt-proof.mjs)
-hash-checks a pinned Zig toolchain and, for Windows, a reviewed `rust-objcopy`,
-and both are macOS ARM64 executables. The Linux remote checkout helpers and the
-Linux desktop supply are built with that toolchain too:
+Hmux links the Ghostty VT core from a proof, which
+[ensure-ghostty-vt-proof.mjs](scripts/ensure-ghostty-vt-proof.mjs) builds with a
+hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
+target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
+and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
+same bytes; the proof script pins those bytes, so either host refuses a proof
+with others. That is enough to test Hmux and to build the Linux desktop supply.
+The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
+executable:
 
 | Command | Without a Mac with Apple silicon |
 | --- | --- |
+| Hmux tests that link the core | [On Linux x86_64](#hmux-tests-on-linux) |
 | `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows x86_64, with a Windows supply |
 | `pnpm app:linux:build` | On Linux, with a Linux supply of the same commit |
 | `pnpm app:linux:verify` | Not on Linux yet |
-| `pnpm app:dev`, `pnpm build:app`, `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
+| `node scripts/linux-desktop-supply.mjs supply` | On Linux x86_64 |
+| `pnpm app:dev`, `pnpm build:app` | Only on a Mac with Apple silicon |
 
-On another host, the step that prepares the proof stops and says which prepared
-input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
+Where a host cannot build a proof, the step that prepares it stops and says which
+prepared input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
 and the [Linux package workflow](.github/workflows/linux-desktop.yml) build
-these inputs on a hosted Mac and upload them as workflow artifacts, kept for 7
-days. The Windows workflow runs every night on `main`. Download an artifact with
+these inputs on a hosted Mac and a hosted Linux runner, and upload them as
+workflow artifacts, kept for 7 and 14 days. The Windows workflow runs every night on `main`. Download an artifact with
 the [GitHub CLI](https://cli.github.com/), signed in to any GitHub account, into
 a folder outside your checkout:
 
@@ -614,9 +631,28 @@ fetch, so use a run started by hand for the commit you want.
 
 To build your own branch, enable Actions on your fork and start a workflow there,
 for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
-or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. Both take a
-hosted macOS runner for their inputs. Frontend and shared-code checks need none
-of this. In your pull request, say which native checks you could not run.
+or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. The
+Windows one takes a hosted macOS runner for its inputs. Frontend and
+shared-code checks need none of this. In your pull request, say which native
+checks you could not run.
+
+#### Hmux tests on Linux
+
+On Linux x86_64 with Node, `curl`, `xz`, `python3` and `shasum`, install the
+Rust version that builds the proof once. Then run the tests of the crates that
+link the terminal core as CI's `Hmux tests on Linux` does: as static programs of
+the musl target, through the wrapper that prepares the core. `pnpm
+hmux:test:workspace` runs the other crates' tests:
+
+```sh
+rustup toolchain install 1.85.0 --profile minimal
+CARGO_BUILD_TARGET=x86_64-unknown-linux-musl \
+  sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
+  pnpm hmux:test:ghostty
+```
+
+The first run downloads about 115 MB and builds the core; later runs take it from
+`~/.cache/Dure/ghostty-vt`.
 
 ### iOS and Android
 
@@ -690,11 +726,19 @@ project and signing changes before committing them.
 
 For mobile Rust changes, use `pnpm verify:push:mobile-rust` on a suitably
 provisioned host and run the relevant device/simulator smoke. CI runs the same
-checks on Linux, and the merge queue also compiles the crate for iOS; on a Mac
-with Xcode, `pnpm mobile-rust:ios` does the same. Include the device,
+checks and compiles the crate for Android (`pnpm mobile-rust:android`) on Linux,
+and the merge queue also builds and links its library for iOS; on a Mac with
+Xcode, `pnpm mobile-rust:ios` does the same. The library links without the
+app's Objective-C, so Rust can't name a function that only the app defines: the
+app hands it over instead, as `SecretSheet.m` does. Include the device,
 OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.
+
+Before the change that sets an iOS release's version, run `pnpm mobile-rust:ios`
+on the commit you release, on a Mac with the release's Xcode. If it fails, fix
+that first: the App Store build (`pnpm --dir mobile ios:build:app-store`) would
+stop at the same error. Upload only what that build finished.
 
 When a phone release shows something new that a computer's hub serves, such as
 a request, a catalog field or a session flag, the change that sets that
@@ -761,6 +805,16 @@ principles apply to both human contributors and coding agents.
 - When changing shared code, inspect its real consumers and verify their behavior
   at the affected contracts, including failure cases and supported platforms.
   Keep improvements focused and preserve existing behavior outside the change.
+- Uncertainty alone is no reason to block a request.
+  Block only a request that would lose or mix up data, allow unauthorized
+  access or execution, cause unwanted charges or repeated irreversible
+  actions, or exhaust resources other work needs. Recheck the facts before
+  refusing and recover automatically when the risk clears. If a reply is
+  missing, check the receipt first and repeat the action only if it had no
+  effect or the same request cannot take effect twice. Record the reason and
+  retry outcome locally and give the person one clear next step if needed.
+  For each new check, name the harm and test a harmless case such as an
+  unchanged file with a new timestamp.
 - Use English for new code comments, test names and everything scripts, gates
   and the CLI print, error and assertion messages included. Existing Korean
   comments can stay until you edit them. Korean text that a test or QA client
@@ -837,6 +891,66 @@ refuses a list longer than its own limit.
   the oldest public `hmux` (v0.2.29) against this build's Hosts; it is ignored
   by default and its header says how to build that `hmux`.
 
+### Store changes
+
+The app's store (`crates/dure-app/sqlite`) and a team's store
+(`crates/dure-app/team-sqlite`) change one numbered step at a time. Each lists
+its steps in `store-steps.sql` beside its crate: the SQL every step runs, oldest
+first.
+
+- A new step goes at the end and takes the number after main's newest. In the
+  app's store it is one more arm of `initialize_or_migrate` in
+  `sqlite/src/schema.rs`, whose statements `CURRENT_SCHEMA_STATEMENTS` also
+  gets, and the `CURRENT_STORE_*_VERSION` constants in
+  `crates/dure-app/src/domain_store.rs` take its number. In a team's store it is
+  one more entry of `MIGRATIONS` in `team-sqlite/src/file.rs`.
+- A new app store is what the steps make of the oldest: the same versions, the
+  same SQL for every table, index, view and trigger, columns in the same order,
+  and the same rows. A test in `sqlite/src/schema/migration/shape.rs` makes
+  both, names each that differs and shows where. A team's store makes a new
+  file by running every step, so its two can't differ.
+- A step that is on main never changes, moves or goes away. A change to what it
+  made is another step.
+- Each store's `store_steps` test fails while its list and its code differ, and
+  prints the sections the list lacks. `pnpm store:write` runs both tests and
+  writes the lists.
+- `pnpm store:check` compares the lists with the fetched upstream main and names
+  the next free number. It says whether each new step is `additive` (a new
+  table, an index that can't refuse rows already stored, a new column that
+  SQLite adds whatever rows the table holds) or `needs the lead`, and why. CI
+  runs it on every pull request and in the merge queue, against what the change
+  merges into. `DURE_STORE_STEPS_BASE` names another commit to compare with.
+- Every older store opens with this build, each row as it was. Each store
+  keeps sample rows in `store-rows.sql` beside its crate, in the sections of
+  its list: under a step, a row for each table the step makes and a value
+  other than its default for each column it adds. A step that rewrites rows
+  from before it says under it what they hold after it
+  (`-- sets table.column = value`, maybe `where table.column = value`, or on
+  another table `where other.column = value and other.key = table.key`), and
+  one that takes a table or a column away says so (`-- drops table`,
+  `-- drops table.column`). The `old_stores` tests build the store at every
+  older version from the steps and these rows, open it and name each value
+  that doesn't read back as it was or as a later step says, each table or
+  column without a sample at the last version the store has it, what a step
+  says it does and doesn't, and a step the rows can't pass, such as a column
+  they can't fill or a CHECK they fail. A step that checks whether a table
+  has a column (`table_column_exists`) also opens a store where the check
+  finds otherwise: one without the column, or with it as the step adds it.
+- A sample of a column holding JSON, or a name such as a state or a key, is
+  what the app writes there, and every older store's value, once this build
+  opened the store, is read with the type this build reads that column with.
+  Each store lists those types in `old_stores/stored_json.rs` beside its test;
+  a column it doesn't list is refused if it holds a JSON object or array, or,
+  in the app store, if its name ends in `_json`. A type that can no longer
+  read what was stored, such as one with a new field it requires without a
+  default, fails from the first version that stored it.
+- The sample rows of a step on main never change either: the stores main made
+  hold them. `pnpm store:check` refuses a change to them. New rows, and what a
+  new step does to older ones, go under the new step.
+- Two changes that take one number both add to the end of the list, so the
+  merge queue can't merge the second. Once its author merges main, the check
+  names the number its step takes instead.
+
 ## Branches and releases
 
 Dure follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
@@ -885,25 +999,39 @@ fitness](#architecture-fitness), design token coverage, types, lint, dependency
 graph and unused code, runs frontend tests and builds the web UI; CI splits the
 frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
-suites with the repository's existing project boundaries; CI runs them in one
-job, and the files whose project requires an invocation of their own in a few
-more: there each file runs by itself, one after the other, in an empty home, and
-the job's summary names the files and tests that failed. `verify:push:hmux-core`
+suites with the repository's existing project boundaries; CI runs the slowest files
+(`SLOW_SCRIPT_TEST_PATHS`) in a job beside the others, and the files whose project
+requires an invocation of their own in a few more jobs: there each file runs by
+itself, one after the other, in an empty home, and the job's summary names the
+files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
-`x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
-Windows SDK. `app:verify` checks the generated extension contracts and formats,
-tests and lints the `crates/dure-app` workspace and its provider driver.
+`x86_64-pc-windows-msvc`, with the Ghostty core but not its C shim, which needs
+the Windows SDK. CI runs every Hmux crate's tests on Linux, those that link the
+terminal core as `x86_64-unknown-linux-musl` programs; a Mac runs the tests of
+the code that differs on macOS, the test guardian's fault matrix and the lints;
+`Rust lints on Linux` formats and lints for Linux and Windows, the desktop
+app for macOS too, and `hmux-client` as the phone builds it for iOS
+(`pnpm hmux:mobile`). `app:verify`
+checks the generated extension contracts and formats, lints and tests the
+`crates/dure-app` workspace and its provider driver; CI runs the lints and the
+tests, in six parts, side by side. A test that starts a real backend, or measures
+its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
+does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
+desktop crate in `src-tauri`; CI tests it on a Mac with stand-ins for the Hmux
+programs and lints it on Linux. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
 `verify:push:rust-linux` runs the part of them that needs no Mac on Linux,
 with the same script as the job `Rust lints on Linux`: it formats and lints the
-Hmux workspace without the Ghostty core, lints the desktop crate, and lints the
-Windows Hmux runtime and file writer when the `x86_64-pc-windows-msvc` target is
-installed. It needs the libraries that `pnpm app:linux:doctor` checks. None of
-these commands proves a native app or live
+Hmux workspace, with the Ghostty core's Rust code but without building the core,
+lints the desktop crate, also for macOS when the `aarch64-apple-darwin` target is
+installed, lints the Windows Hmux runtime and file writer when the
+`x86_64-pc-windows-msvc` target is installed, and lints `hmux-client` as the
+phone builds it when the `aarch64-apple-ios` target is installed. It needs the
+libraries that
+`pnpm app:linux:doctor` checks. None of these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
@@ -933,20 +1061,23 @@ hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 
 `pnpm gate:scope` names the suites your change selects. This table says which
 job of the public checks runs each suite, where that job runs for your pull
-request, and what to write in it. A pull request from a fork runs the same jobs;
+request, and what to write in it. A pull request from a fork runs these jobs;
 when your account is new to GitHub and nothing of yours is merged here yet, they
-first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
+first wait for a maintainer's approval ([step 6](#your-first-pull-request)). A
+maintainer's, from a branch of this repository, runs only the first two rows:
+its Rust jobs run in the merge queue and on `main`, unless it has the label
+`ci: macos`.
 
 | Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
 | --- | --- | --- | --- |
 | None | Documentation checks | Runs | That you previewed the Markdown |
-| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
-| `verify:push:app-core` | App core checks | Runs | The commands you ran |
+| `verify:push:frontend`, `verify:push:all-js:checks`, `verify:push:design-coverage`, `verify:push:tooling`, `verify:push:qa-tooling`, `verify:push:script-tests`, `verify:push:mobile-web` | Store steps, Frontend checks, Script checks, Mobile web checks, Dependency advisories | Runs | The commands you ran |
+| `verify:push:app-core` | App core checks | Runs when you change the app core or the CLI; for another change the lints run, and the tests [after the merge](#what-runs-after-the-merge) | The commands you ran |
 | `verify:push:relay` | Relay checks | Runs | The commands you ran |
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
-| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Rust lints on Linux | The lints run; the Hmux checks run in the merge queue | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
-| `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Hmux tests on Linux, Rust lints on Linux | The lints run; the Hmux checks and the Hmux tests on Linux run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
 | `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
 
@@ -957,17 +1088,27 @@ checks of the media capture tools and of the QA shell and Python scripts. The
 Hmux checks test the terminal state protocol crates with the repository's
 toolchain, but not with the Rust 1.85.0 of
 `verify:push:terminal-state-protocol`, whose checks of the generated code and
-the schema they also leave out. They don't build Hmux for iOS, as
-`verify:push:hmux-mobile-compat` does. When `pnpm gate:scope` lists one of these
+the schema they also leave out. When `pnpm gate:scope` lists one of these
 suites, run it yourself and say so.
 
+<a id="what-runs-after-the-merge"></a>
+**What runs after the merge.** The tests of app core, Hmux and the desktop app
+take longer than every change should wait. A change waits for those that cover its
+files: a change to `crates/dure-app/` or the `dure` CLI waits for the tests of app
+core, one to `hmux/` for those of Hmux, one to `src-tauri/` for those of the desktop
+app. When it only reaches a part through a dependency or a shared file, such as
+`package.json`, that part's lints run before the merge and its tests on `main` after
+it. When a test fails there, an issue opens, and the author of the change that broke
+it fixes or reverts it before anything else.
+
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
-jobs, the desktop job's tests of the process sampler and the macOS parts of the
-shared-protocol and phone Rust jobs run on its queue entry, on
+jobs it waits for, the desktop job's tests of the process sampler and the macOS
+parts of the shared-protocol and phone Rust jobs run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
-formatting check and lints without a Mac, except for code that only macOS builds
-and what links the Ghostty core; `pnpm verify:push:rust-linux` runs the same
+formatting check and lints without a Mac, the desktop app's for macOS too. Only
+Hmux's code that just macOS builds, or that links the Ghostty core, is left to
+the Hmux checks; `pnpm verify:push:rust-linux` runs the same
 script in a checkout. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
@@ -1010,10 +1151,12 @@ older run, and that cancelled run fails this result.
 [Pending or red checks](#pending-or-red-checks) says what to do when it waits
 or fails.
 
-The label `ci: urgent` is for a fix that a release waits for. **Only a
-maintainer sets it.** Write access is enough to set a label, so this is a
+The label `ci: urgent` marks a fix that a release or the team waits for. **Only
+a maintainer sets it.** Write access is enough to set a label, so this is a
 rule, not a permission: contributors and agents who work on a pull request ask
-for it and don't set it themselves.
+for it and don't set it themselves. The label changes nothing in CI by itself.
+A maintainer puts the pull request next in the merge queue with
+`node scripts/enqueue-pull-request.mjs <number> --next`.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
@@ -1031,8 +1174,19 @@ request is merged or comes back with the reason. The queue runs the required
 checks again on the pull request combined with the latest `main` and the entries
 ahead of it, then puts exactly that commit on `main`. So a branch that is only
 behind `main` needs no update; merge `main` into it when it conflicts, or when
-the queue gives it back because the combination failed. Every entry must pass by
-itself, because each run checks only what its own pull request changed.
+the queue gives it back because the combination failed. If the entry still
+conflicts with `main` a minute after the script first sees it, the script takes it
+out instead of leaving it until the queue reaches it, so the entries behind it are
+checked again sooner. Every entry must pass by itself, because each run checks
+only what its own pull request changed.
+
+**Nothing merges around the queue, a maintainer's own fixes included.** A merge
+around it starts the checks of every entry being checked again: on 2026-12-21,
+12 such merges cost the entries behind them 444 minutes (#2866). An urgent fix
+goes in with `node scripts/enqueue-pull-request.mjs <number> --next`, in front of
+the entries that wait and behind those being checked, also while `main` is red:
+it stands at the head and passes there. The one exception is GitHub's queue itself
+being down. Then a maintainer merges directly and says why on #2866.
 
 Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing
@@ -1083,7 +1237,7 @@ an empty value skips the comparison.
 | Host | A computer that runs Dure sessions, and the Hmux process there that owns their processes and terminal state. The app, the CLI and the phone attach to it; closing a view does not stop those processes. |
 | Control plane | The Dure backend in [crates/dure-app/control-plane/](crates/dure-app/control-plane/). The app and the CLI ask it to start agents, and it keeps their conversations, messages and runs. |
 | App channel | The identity a copy of the desktop app runs under: the installed app, or one development channel per checkout. A channel has its own app identity but shares Dure data unless `DURE_HOME` points elsewhere. |
-| Ghostty proof | The pinned terminal core that Hmux and the desktop app link, built from hash-checked inputs and recorded in a receipt. Only an Apple Silicon Mac can prepare it. |
+| Ghostty proof | The pinned terminal core that Hmux and the desktop app link, built from hash-checked inputs and recorded in a receipt. An Apple Silicon Mac prepares it for every target, and a Linux x86_64 computer the one its Hmux tests link. |
 | Supply | The native pieces an Apple Silicon Mac prepares for a Windows or Linux desktop build, such as the Hmux sidecars and the Ghostty proof, with a receipt and digests that the build checks. |
 | Admission | The disk-space check a build passes before it starts. It reserves space for the build and refuses when too little is free; `pnpm disk:status` shows the reservations. |
 | Merge queue | GitHub's queue that checks a pull request on top of the latest `main` and the entries ahead of it before merging it. |

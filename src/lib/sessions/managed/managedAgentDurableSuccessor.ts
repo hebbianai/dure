@@ -370,13 +370,21 @@ export async function resolveManagedAgentDurableSuccessor(
 	} else if (launchReference === undefined) {
 		targetCredentialId = null;
 	} else {
-		const mappedCredentialId = canonicalManagedAgentCredentialId(
-			source.providerId,
-			launchReference,
-			source.accounts,
-		);
+		const canonical = (reference: string) =>
+			canonicalManagedAgentCredentialId(
+				source.providerId,
+				reference,
+				source.accounts,
+			);
+		const mappedCredentialId = canonical(launchReference);
 		if (mappedCredentialId !== undefined) {
-			targetCredentialId = mappedCredentialId;
+			// A successor on the Agent's own login keeps the Agent's reference to
+			// it: the backend reads another ID of the login as an account move.
+			targetCredentialId =
+				source.credentialId !== undefined &&
+				canonical(source.credentialId) === mappedCredentialId
+					? source.credentialId
+					: mappedCredentialId;
 		} else {
 			const committedCredential = await (
 				runtime.inspectCommittedCredential ??

@@ -12,11 +12,13 @@ use dure_app::{
 
 use crate::claude_structured_runtime::{
     ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeErrorV1, ClaudeStructuredRuntimeManager,
+    RecordedFailure,
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_extension::StructuredSessionSource;
+use crate::provider_turn_settings::ProviderTurnSettings;
 use dure_app_sqlite::SqliteDomainStore;
-use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
+use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescriptor};
 
 /// Names the Dure Agent a Chat agent's own tool processes run for, so a
 /// `dure run` started from one of its tool shells can record that Agent as
@@ -24,6 +26,32 @@ use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
 /// agent has to follow. Each structured provider sets it the one way its
 /// process tree passes environment to tool shells.
 pub(crate) const AGENT_ID_ENVIRONMENT_KEY: &str = "DURE_AGENT_ID";
+/// How long a reader waits on what a provider reports about its background
+/// work ([`StructuredProviderRuntimeRegistry::source_work`]).
+pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(1)
+};
+
+/// What a provider that reports its background work says it runs now
+/// ([`StructuredProviderRuntimeRegistry::source_work`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProviderWork {
+    /// A turn. One it began by itself runs before the conversation records
+    /// it, a moment later (#2836).
+    Turn,
+    /// Work it started, such as a shell or a subagent, that still runs after
+    /// its turn ended.
+    Background,
+    /// Neither.
+    Idle,
+}
+
+/// A provider read that hadn't finished by its deadline. It goes on by
+/// itself, so the provider may still answer a later read.
+#[derive(Debug)]
+pub(crate) struct Unanswered;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StructuredProviderOpenRequestV1 {
@@ -57,6 +85,14 @@ pub(crate) enum StructuredProviderRuntimeErrorKindV1 {
     StopFailed,
 }
 
+impl StructuredProviderRuntimeErrorKindV1 {
+    /// The login the provider would run on can't be used: it is signed out,
+    /// gone, or not the one the binding names any more.
+    pub(crate) fn is_login_failure(self) -> bool {
+        matches!(self, Self::CredentialUnavailable | Self::CredentialStale)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StructuredProviderTargetQuiescenceV1 {
     /// The adapter cannot prove whether a target effect escaped. The
@@ -67,7 +103,7 @@ pub(crate) enum StructuredProviderTargetQuiescenceV1 {
     /// authority already owned by the transition remains authoritative.
     NoTarget,
     /// The adapter durably cleaned this exact published binding. It is dormant
-    /// lineage for one explicit repair/supersede, not a live process handle.
+    /// lineage for one explicit replacement, not a live process handle.
     ExactFailedBinding(Box<AgentInteractionBindingV1>),
 }
 
@@ -80,6 +116,17 @@ pub(crate) struct StructuredProviderRuntimeErrorV1 {
     /// Evidence behind `code`, carried from the provider runtime so a failed
     /// spawn can say why rather than only which code. Never matched on.
     pub detail: Option<String>,
+    /// The failure left the source as it was whatever its kind: a stop whose
+    /// idle check could not run touched nothing. Its kind and code still say
+    /// why, so a stop that failed to launch isn't reported as busy (#2662).
+    pub source_retained: bool,
+    /// The login the failure is about when it isn't the Agent's own: a
+    /// switch's check of the login it goes to (#2662). The codes are the
+    /// same either way, so only this tells the clients which to name.
+    pub login: Option<dure_app::AgentRuntimeRetainedLoginV1>,
+    /// The exact runtime left after trying to start a replacement for a
+    /// missing provider. An uncertain attach or a refused stop has none.
+    pub failed_relaunch: Option<Box<dure_app::AgentProviderRuntimeFenceV1>>,
 }
 
 impl StructuredProviderRuntimeErrorV1 {
@@ -90,6 +137,9 @@ impl StructuredProviderRuntimeErrorV1 {
             target_quiescence: StructuredProviderTargetQuiescenceV1::Unknown,
             target_workspace: None,
             detail: None,
+            source_retained: false,
+            login: None,
+            failed_relaunch: None,
         }
     }
 
@@ -99,6 +149,13 @@ impl StructuredProviderRuntimeErrorV1 {
             StructuredProviderTargetQuiescenceV1::ExactFailedBinding(_)
         ) {
             self.target_workspace = Some(Box::new(workspace.clone()));
+        }
+        self
+    }
+
+    pub(crate) fn after_relaunch(mut self, binding: &AgentInteractionBindingV1) -> Self {
+        if self.kind == StructuredProviderRuntimeErrorKindV1::LaunchFailed {
+            self.failed_relaunch = Some(Box::new(binding.runtime.clone()));
         }
         self
     }
@@ -127,19 +184,71 @@ impl StructuredProviderRuntimeErrorV1 {
         self
     }
 
+    /// See [`Self::source_retained`].
+    pub(crate) fn retaining_source(mut self) -> Self {
+        self.source_retained = true;
+        self
+    }
+
+    /// A failure of the login an account switch goes to, found before
+    /// anything stopped (#2662).
+    pub(crate) fn of_target_login(mut self) -> Self {
+        self.login = Some(dure_app::AgentRuntimeRetainedLoginV1::Target);
+        self
+    }
+
     pub(crate) fn retains_source(&self) -> bool {
-        matches!(
-            self.kind,
-            StructuredProviderRuntimeErrorKindV1::RequestInvalid
-                | StructuredProviderRuntimeErrorKindV1::CredentialStale
-                | StructuredProviderRuntimeErrorKindV1::SourceBusy
-                | StructuredProviderRuntimeErrorKindV1::RuntimeConflict
-        )
+        self.source_retained
+            || matches!(
+                self.kind,
+                StructuredProviderRuntimeErrorKindV1::RequestInvalid
+                    | StructuredProviderRuntimeErrorKindV1::CredentialStale
+                    | StructuredProviderRuntimeErrorKindV1::SourceBusy
+                    | StructuredProviderRuntimeErrorKindV1::RuntimeConflict
+            )
     }
 }
 
 pub(crate) type StructuredProviderRuntimeFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, StructuredProviderRuntimeErrorV1>> + Send + 'a>>;
+
+/// Identifies the Host on the exact generation that the adapter stopped.
+/// An absent generation has no Host to attest to the stop.
+#[derive(Debug)]
+pub(crate) struct StructuredStop {
+    pub outcome: ManagedStopOutcome,
+    pub host_build_version: Option<String>,
+}
+
+impl StructuredStop {
+    pub(crate) fn new(outcome: ManagedStopOutcome, session: Option<&SessionDescriptor>) -> Self {
+        Self {
+            outcome,
+            host_build_version: session.map(|session| session.host_build_version.clone()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            outcome: ManagedStopOutcome::Stopped,
+            host_build_version: Some("fixture-host".into()),
+        }
+    }
+}
+
+/// What is known of the process behind a structured binding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SourceDriver {
+    Running,
+    /// Proven gone: only a relaunch would run the conversation again.
+    Ended,
+    /// Neither is proven, as while a launch or a stop is unfinished, or for
+    /// a run in the provider's cloud.
+    Unknown,
+}
+
+pub(crate) type StructuredStopFuture<'a> = StructuredProviderRuntimeFuture<'a, StructuredStop>;
 
 pub(crate) fn transition_owns_structured_source(
     transition: &AgentRuntimeTransitionRecordV1,
@@ -188,10 +297,46 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    /// Refuses a login that the provider itself says a new conversation
+    /// can't use, without starting one. A provider that can't be asked, or
+    /// doesn't answer `within` the time given, refuses nothing: the launch
+    /// checks again. Only a positive answer returns true.
+    fn confirm_login<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _within: std::time::Duration,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async {
+            Err(StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                "cloud_runtime_unsupported",
+            ))
+        })
+    }
+
     /// Marks the backend as ending: from then on a provider whose
     /// connection ends is left to the next backend rather than stopped
     /// (#2467).
     fn begin_ending(&self) {}
+
+    /// The conversations whose provider still runs where an earlier build of
+    /// the backend started it, with that build's code, and that this build
+    /// can move to its own (#2553). `None` once no place an earlier build
+    /// started is left, as for a runtime that has none: only Claude's does.
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Marks `binding`'s provider as moving to this build, or no longer: its
+    /// end then writes no row that the session ended (#2553).
+    fn mark_moving(&self, _binding: &AgentInteractionBindingV1, _moving: bool) {}
 
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
@@ -268,6 +413,16 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>;
 
+    /// `attach_existing` for an explicit Resume, which also starts a runtime
+    /// automatic recovery leaves alone because its last start failed.
+    fn resume_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        self.attach_existing(selection, binding)
+    }
+
     fn open_replacement<'a>(
         &'a self,
         request: StructuredProviderOpenRequestV1,
@@ -288,6 +443,64 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, Option<AgentActivityEvidence>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// What the provider can confirm of the original driver, even across a
+    /// backend restart. Never start or reattach a driver here.
+    fn source_driver<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        Box::pin(async { Ok(SourceDriver::Unknown) })
+    }
+
+    /// Whether `binding`'s exact live runtime, attached by this backend,
+    /// takes a pick of its model and effort without a restart (#2718), from
+    /// its next turn at the latest. `false` when it can't say: a pick
+    /// replaces it.
+    fn takes_turn_settings<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Has `binding`'s exact live runtime run `settings`' model and effort
+    /// from its next turn at the latest, after their selection is committed
+    /// in place. `false` when that runtime no longer runs here: its next launch
+    /// reads the committed selection.
+    fn take_turn_settings<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Whether this runtime starts the target of a move from another
+    /// provider's Chat, as a new conversation of its own (#2857). A move to
+    /// this provider admits only then.
+    fn starts_moved_conversations(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Self::source_activity`] says if work the provider started
+    /// still runs after its turn ended. A reader that wants only that fact
+    /// asks no provider that never gives it.
+    fn reports_background_work(&self) -> bool {
+        false
+    }
+
+    /// The exact Hmux generation of the active slot. Never consult a
+    /// launch record when deciding which process can receive a value.
+    fn live_generation<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
         Box::pin(async { Ok(None) })
     }
 
@@ -321,10 +534,22 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentRuntimeReplacementAuthorityV1>;
 
+    /// Retire this exact binding. Only a confirmed stop can attest to the
+    /// conversation's state at close. An absent runtime has already exited.
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()>;
+    ) -> StructuredStopFuture<'a>;
+
+    /// Stops what a failed start may have left running for `binding`, which
+    /// no record names as its agent's runtime. Having started nothing is as
+    /// good as stopped.
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move { self.stop_current(binding).await.map(drop) })
+    }
 }
 
 /// Bindings read per page, and in all, for Sessions no live Chat runtime
@@ -360,6 +585,25 @@ impl StructuredProviderRuntimeRegistry {
         .await;
     }
 
+    /// The conversations of every runtime whose provider an earlier build's
+    /// host still runs (#2553). A runtime that can't say lists none, and the
+    /// next scan asks it again. `None` once no runtime has such a host left.
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Option<Vec<AgentInteractionBindingV1>> {
+        let mut found: Option<Vec<AgentInteractionBindingV1>> = None;
+        for runtime in self.runtimes.values() {
+            match runtime.conversations_on_older_hosts().await {
+                Ok(None) => {}
+                Ok(Some(conversations)) => found.get_or_insert_default().extend(conversations),
+                Err(_) => {
+                    found.get_or_insert_default();
+                }
+            }
+        }
+        found
+    }
+
     pub(crate) fn register(
         &mut self,
         provider_id: ProviderIdV1,
@@ -392,6 +636,56 @@ impl StructuredProviderRuntimeRegistry {
                 )
             })?
             .new_session_availability()
+    }
+
+    /// What the provider of `binding`'s exact live runtime reports doing:
+    /// the one reading an idle-only transition refuses on and a Session
+    /// listing shows. `None` when no runtime of its provider is registered
+    /// here, or it can't say now.
+    pub(crate) async fn source_activity(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<AgentActivityEvidence> {
+        self.resolve(&binding.provider_id)?
+            .source_activity(binding)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// What the provider of `binding`'s exact live runtime runs now, as that
+    /// provider reports it: a turn, work it started that still runs after its
+    /// turn ended, or neither. `None` when its provider doesn't report its
+    /// background work or can't say, and [`Unanswered`] when it hasn't
+    /// answered by `deadline`. The read goes on past the deadline rather
+    /// than being cut short, so a host it was asking keeps its bookkeeping
+    /// whole.
+    pub(crate) async fn source_work(
+        self: &Arc<Self>,
+        binding: &AgentInteractionBindingV1,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<ProviderWork>, Unanswered> {
+        if !self
+            .resolve(&binding.provider_id)
+            .is_some_and(|runtime| runtime.reports_background_work())
+        {
+            return Ok(None);
+        }
+        let (runtimes, binding) = (Arc::clone(self), binding.clone());
+        let read = tokio::spawn(async move { runtimes.source_activity(&binding).await });
+        match tokio::time::timeout_at(deadline, read).await {
+            Ok(read) => Ok(read.ok().flatten().and_then(|activity| {
+                let background = activity.background_work?;
+                Some(if activity.working {
+                    ProviderWork::Turn
+                } else if background {
+                    ProviderWork::Background
+                } else {
+                    ProviderWork::Idle
+                })
+            })),
+            Err(_) => Err(Unanswered),
+        }
     }
 
     /// The pinned program version of this provider's Chat runtime.
@@ -437,6 +731,16 @@ impl StructuredProviderRuntimeRegistry {
             }
         }
         hosted
+    }
+
+    /// The Session the launch record of `binding`'s exact runtime gives its
+    /// relay. Codex removes that record when the runtime stops, and this is
+    /// then the Session ID the runtime started with: the wrong one if its relay
+    /// was created again under another ID.
+    pub(crate) fn recorded_relay(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
+        self.runtimes
+            .get(&binding.provider_id)?
+            .recorded_relay_session(binding)
     }
 
     /// The current bindings whose launch record names one of these Sessions
@@ -555,8 +859,31 @@ pub(crate) async fn retire_transition_replacement_source(
 }
 
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(crate::claude_structured_runtime::cloud::preflight())
+    }
+
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
+    }
+
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async {
+            ClaudeStructuredRuntimeManager::conversations_on_older_hosts(self)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
+    }
+
+    /// The SDK host counts each Query's background tasks.
+    fn reports_background_work(&self) -> bool {
+        true
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
@@ -571,6 +898,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, StructuredProviderWorkspaceOpenReceiptV1> {
         Box::pin(async move {
+            self.require_local(&request.agent_id).await?;
             let receipt = ClaudeStructuredRuntimeManager::open_workspace_replacement(
                 self,
                 claude_request(request),
@@ -608,6 +936,9 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         request: StructuredProviderOpenRequestV1,
     ) -> StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1> {
         Box::pin(async move {
+            if let Some(run) = self.cloud_run(&request.agent_id).await? {
+                return self.open_cloud(claude_request(request), run).await;
+            }
             ClaudeStructuredRuntimeManager::open_with_detail(self, claude_request(request))
                 .await
                 .map(|receipt| receipt.binding)
@@ -622,6 +953,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         provider_state_environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
         Box::pin(async move {
+            self.require_local(&request.agent_id).await?;
             ClaudeStructuredRuntimeManager::open_replacement(
                 self,
                 claude_request(request),
@@ -643,11 +975,25 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         selection: &'a AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(async move {
-            ClaudeStructuredRuntimeManager::attach_existing(self, selection, binding)
-                .await
-                .map_err(claude_error)
-        })
+        Box::pin(reattach_claude(
+            self,
+            selection,
+            binding,
+            RecordedFailure::Park,
+        ))
+    }
+
+    fn resume_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
+        Box::pin(reattach_claude(
+            self,
+            selection,
+            binding,
+            RecordedFailure::Relaunch,
+        ))
     }
 
     fn stop_replacement_source<'a>(
@@ -656,6 +1002,20 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         Box::pin(async move {
             ClaudeStructuredRuntimeManager::stop_replacement_source(self, transition)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn source_driver<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        Box::pin(async move {
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return Ok(SourceDriver::Unknown);
+            }
+            ClaudeStructuredRuntimeManager::source_driver(self, binding)
                 .await
                 .map_err(claude_error)
         })
@@ -670,6 +1030,46 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
                 .await
                 .map_err(claude_error)
         })
+    }
+
+    fn takes_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            ClaudeStructuredRuntimeManager::takes_turn_settings(self, binding)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn take_turn_settings<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        settings: &'a ProviderTurnSettings,
+    ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        Box::pin(async move {
+            ClaudeStructuredRuntimeManager::take_turn_settings(
+                self,
+                binding,
+                &settings.model,
+                &settings.effort,
+            )
+            .await
+            .map_err(claude_error)
+        })
+    }
+
+    fn live_generation<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<
+        'a,
+        Option<crate::workflow_launch::started_hosts::Generation>,
+    > {
+        Box::pin(
+            async move { Ok(ClaudeStructuredRuntimeManager::live_generation(self, binding).await) },
+        )
     }
 
     fn hosted_binding<'a>(
@@ -699,13 +1099,56 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> StructuredStopFuture<'a> {
         Box::pin(async move {
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await;
+            }
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
                 .await
                 .map_err(claude_error)
         })
     }
+
+    fn stop_unrecorded<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await.map(drop);
+            }
+            ClaudeStructuredRuntimeManager::stop_unrecorded(self, binding)
+                .await
+                .map_err(claude_error)
+        })
+    }
+}
+
+async fn reattach_claude(
+    manager: &ClaudeStructuredRuntimeManager<SqliteDomainStore>,
+    selection: &AgentRuntimeSelectionV1,
+    binding: &AgentInteractionBindingV1,
+    recorded_failure: RecordedFailure,
+) -> Result<AgentInteractionBindingV1, StructuredProviderRuntimeErrorV1> {
+    if let Some(run) = manager.cloud_run(&selection.agent_id).await? {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: binding.clone(),
+        }
+        .validate_for_selection(selection)
+        .map_err(|_| claude_error(ClaudeStructuredRuntimeErrorV1::RuntimeConflict))?;
+        return manager.attach_cloud(binding.clone(), run).await;
+    }
+    if recorded_failure == RecordedFailure::Relaunch {
+        manager
+            .resume_existing_with_detail(selection, binding)
+            .await
+    } else {
+        manager
+            .attach_existing_with_detail(selection, binding)
+            .await
+    }
+    .map_err(|failure| claude_error(failure.error).with_detail(failure.detail))
 }
 
 fn claude_request(request: StructuredProviderOpenRequestV1) -> ClaudeStructuredOpenRequestV1 {
@@ -719,7 +1162,9 @@ fn claude_request(request: StructuredProviderOpenRequestV1) -> ClaudeStructuredO
     }
 }
 
-fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRuntimeErrorV1 {
+pub(crate) fn claude_error(
+    error: ClaudeStructuredRuntimeErrorV1,
+) -> StructuredProviderRuntimeErrorV1 {
     use ClaudeStructuredRuntimeErrorV1 as Claude;
     use StructuredProviderRuntimeErrorKindV1 as Kind;
 
@@ -733,9 +1178,11 @@ fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRunt
         Claude::RuntimeLaunchRequired
         | Claude::HostAttachFailed
         | Claude::RuntimeNoRoom
+        | Claude::RuntimeChanged
         | Claude::RelayReadinessFailed
         | Claude::HostAttachRecoveryRequired
         | Claude::RelayReadinessRecoveryRequired
+        | Claude::StartsFailed
         | Claude::ManagedCreateRecoveryRequired => Kind::ExplicitRecoveryRequired,
         Claude::RuntimeUnavailable
         | Claude::RelayLaunchFailed
@@ -801,8 +1248,8 @@ mod tests {
         fn stop_current<'a>(
             &'a self,
             _binding: &'a AgentInteractionBindingV1,
-        ) -> StructuredProviderRuntimeFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
+        ) -> StructuredStopFuture<'a> {
+            Box::pin(async { Ok(StructuredStop::fixture()) })
         }
     }
 
@@ -915,6 +1362,10 @@ mod tests {
             (
                 ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom,
                 "claude_conversation_runtime_no_room",
+            ),
+            (
+                ClaudeStructuredRuntimeErrorV1::RuntimeChanged,
+                "claude_conversation_runtime_changed",
             ),
             (
                 ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired,

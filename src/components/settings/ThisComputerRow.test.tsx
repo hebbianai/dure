@@ -225,4 +225,18 @@ describe("this computer's row", () => {
 			screen.queryByText("An older Dure backend is still running"),
 		).toBeNull();
 	});
+
+	it("shows Updating your data while a slow store upgrade runs", () => {
+		render(<ThisComputerRow />);
+		show(null, null, false, true);
+		expect(screen.getByText("Updating your data…")).toBeTruthy();
+		expect(
+			screen.queryByText("An older Dure backend is still running"),
+		).toBeNull();
+		expect(screen.queryAllByRole("button")).toHaveLength(0);
+
+		show({}, "starting", false, true);
+		expect(screen.getByText("Updating your data…")).toBeTruthy();
+		expect(screen.queryByText("Starting the new one…")).toBeNull();
+	});
 });

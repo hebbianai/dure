@@ -1,5 +1,5 @@
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { RecentSessionRemoteResumeDialog } from "@/components/sessions/RecentSessionRemoteResumeDialog";
 import { RecentWorkSection } from "@/components/sessions/RecentWorkSection";
 import { SessionsViewOptionsMenu } from "@/components/sessions/SessionsViewOptionsMenu";
@@ -16,6 +16,7 @@ import {
 	recentSessionsFoldAvailability,
 } from "@/lib/sessions/recentSessionsViewProjection";
 import type { RecentSessionRegistrationDecision } from "@/lib/sessions/recentWork";
+import { useSessionsPaneTargetStore } from "@/lib/sessions/sessionsPaneTarget";
 
 export function SessionsPane() {
 	const { sessionsViewOptions, setSessionsViewOptions } =
@@ -26,10 +27,25 @@ export function SessionsPane() {
 	>({});
 	const [remoteResumeDecision, setRemoteResumeDecision] =
 		useState<RecentSessionRegistrationDecision>();
+	const revealTarget = useSessionsPaneTargetStore((state) => state.target);
 	const list = useRecentSessionsList({
 		query: search,
 		viewOptions: sessionsViewOptions,
 	});
+	useEffect(() => {
+		if (!revealTarget) return;
+		setSearch(revealTarget.conversationId);
+		if (sessionsViewOptions.paneFilter !== "all") {
+			setSessionsViewOptions({ ...sessionsViewOptions, paneFilter: "all" });
+		}
+		void refreshRecentSessionHistory(list.sshHosts);
+		useSessionsPaneTargetStore.getState().clearTarget(revealTarget.nonce);
+	}, [
+		list.sshHosts,
+		revealTarget,
+		sessionsViewOptions,
+		setSessionsViewOptions,
+	]);
 	const groups = list.projection.groups;
 	// A search holds every matching group open, and an ungrouped list has no
 	// groups to fold, so the bulk fold commands stand down in both.

@@ -10,6 +10,7 @@ const WAKE_WAITS = {
     "The same Agent sent a newer message with the same --replaces key before the target read this one. The newer message carries the wake; this one stays in the inbox and is read with it.",
   provider_wake_signed_out:
     "The target is signed out: its provider account's sign-in expired, so no wake prompt was written yet. Dure retries the wake for up to 24 hours once it signs in again or account recovery moves it to another account; the message stays in the inbox.",
+  // Only from a backend of 0.3.68 or older.
   provider_wake_awaits_first_turn:
     "The target is an Antigravity agent that hasn't run a turn since it started, as after a restart: agy doesn't tell Dure when its prompt is ready, and a startup question such as whether to trust the folder can be on screen, so no wake prompt is written and nothing is typed. The message stays in the inbox and waits for the agent's next turn: once it has run one, Dure writes the wake prompt, for up to 24 hours after the message was sent.",
   earlier_wake_unread:
@@ -19,7 +20,7 @@ const WAKE_WAITS = {
 // whose inbox read returns the message too. Nothing at the prompt holds them.
 const CARRIED_BY_ANOTHER_WAKE = new Set(["superseded_by_repeat", "superseded_by_replacement", "earlier_wake_unread"]);
 const NOT_READY =
-  "The target's prompt was not taking input, so no wake prompt was written yet: a turn was running, a question, an approval or a dialog was open, or what a person's Enter opened there (such as a /model list) may still have been on screen. Dure retries the wake for up to 24 hours. A provider that takes input during a turn, such as Claude Code, gets it at its next step once nothing is open; any other once it is idle or a person interrupts its turn with Esc. The message stays in the inbox.";
+  "The target's prompt was not taking input, so no wake prompt was written yet: a turn was running, a question, an approval or a dialog was open, or what a person's Enter opened there (such as a /model list) may still have been on screen, or the agent has not shown since it started that its prompt is ready. Dure retries the wake for up to 24 hours. A provider that takes input during a turn, such as Claude Code, gets it at its next step once nothing is open; any other once it is idle or a person interrupts its turn with Esc. The message stays in the inbox.";
 
 function queuedWakes(deliveries) {
   return Array.isArray(deliveries)

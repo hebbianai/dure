@@ -246,6 +246,11 @@ impl dure_hub_protocol::watch::Changes for PhoneFollow {
             Err(RecvTimeoutError::Timeout) => Change::Silent,
         }
     }
+
+    fn ender(&self) -> dure_hub_protocol::watch::Ender {
+        let id = self.id;
+        Box::new(move || unfollow(PHONE_PAGE, id))
+    }
 }
 
 /// Starts following the file at `path` (canonical, see [`transcript_path`])

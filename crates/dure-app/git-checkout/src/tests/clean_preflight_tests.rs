@@ -27,18 +27,16 @@ fn clean_preflight_rejects_a_non_repository_without_removing_files() {
 #[cfg(unix)]
 #[test]
 fn clean_preflight_deadline_stops_git_and_its_fsmonitor_child() {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::fixture_executable::write_fixture_executable;
 
     let fixture = fixture();
     let hook = fixture._temporary.path().join("stall-fsmonitor.sh");
     // The fixture eventually exits even under the old blocking implementation.
     // All recorded PIDs belong to this Git invocation in a disposable repository.
-    std::fs::write(
+    write_fixture_executable(
         &hook,
         "#!/bin/sh\nsleep 6 &\nchild=$!\nprintf '%s\\n' \"$PPID\" \"$$\" \"$child\" > ../status-pids\nwait \"$child\"\nprintf 'fixture-token\\0/\\0'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     git(
         &fixture.repository,
         &["config", "core.fsmonitor", hook.to_str().unwrap()],

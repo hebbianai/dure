@@ -60,7 +60,7 @@ pub(crate) fn stand_in() -> PublicKey {
 /// A [`PublicKey`] is never of small order nor spelled other than the one
 /// canonical way, under which plain Ed25519 takes signatures anybody can
 /// make: that is refused before a key gets here.
-fn holds(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
+pub(crate) fn holds(key: &PublicKey, message: &[u8], signature: &Signature) -> bool {
     UnparsedPublicKey::new(&ED25519, key.as_bytes())
         .verify(message, signature.as_bytes())
         .is_ok()

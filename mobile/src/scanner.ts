@@ -72,7 +72,7 @@ const QR_ONLY = ["QR_CODE"];
  * opening the camera and clearing the background have to happen in the same
  * screen transition.
  */
-export async function scanPairingCode(bridge: ScannerBridge): Promise<ScanOutcome> {
+export async function scanPairingCode(bridge: ScannerBridge, current = () => true): Promise<ScanOutcome> {
   let permission: string;
   try {
     permission = await bridge.checkPermissions();
@@ -81,6 +81,7 @@ export async function scanPairingCode(bridge: ScannerBridge): Promise<ScanOutcom
     return { kind: "unavailable", detail: describe(error) };
   }
 
+  if (!current()) return { kind: "cancelled" };
   if (permission === "prompt" || permission === "prompt-with-rationale") {
     try {
       permission = await bridge.requestPermissions();
@@ -88,6 +89,7 @@ export async function scanPairingCode(bridge: ScannerBridge): Promise<ScanOutcom
       return { kind: "failed", detail: describe(error) };
     }
   }
+  if (!current()) return { kind: "cancelled" };
   if (permission === "denied") return { kind: "permission_blocked" };
   if (permission !== "granted") return { kind: "permission_denied" };
 

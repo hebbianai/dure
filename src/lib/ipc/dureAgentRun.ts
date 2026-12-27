@@ -6,16 +6,19 @@ import {
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
+import { START_STEP_FAILED } from "@/lib/agents/startStepFailure";
+import type { StartStepFailure } from "@/lib/agents/startStepWords";
 import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
-	type DureBackendIdentity,
-	type DureBackendInvoke,
+	type DureBackendIdentity, type DureBackendInvoke,
 	DureBackendRequestError,
 	type DureBackendResponse,
+	projectRootRefusalMessage,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import {
 	isDureDomainIdV1,
 	isDureProviderConversationRefV1,
@@ -56,6 +59,10 @@ interface DureAgentRunRequestV1 {
 	providerId: Provider;
 	executionProfile?: AgentExecutionProfileV1;
 	agentName: string;
+	/** `agentName` is one to show: the backend records it as it does a name a
+	 * Run was given (`dure run --name`), and every client titles the Agent
+	 * with it. Absent for a name made up only to start the Run. */
+	agentNameSupplied?: true;
 	worktree: DureAgentRunWorktreeV1;
 	providerConversationRef?: string | null;
 	permissionOverride?: DureAgentRunPermissionOverrideV1;
@@ -82,7 +89,8 @@ interface DureAgentRunResultBaseV1 {
 	workspaceId: string;
 	providerConversationRef: string | null;
 	worktree: AgentRunReceiptWorktree;
-	permissionMode: DureAgentRunPermissionModeV1;
+	/** The mode it has now; Plan is a runtime selection a Run can't start in. */
+	permissionMode: DureProviderPermissionModeV1;
 }
 
 export type DureAgentRunResultV1 = DureAgentRunResultBaseV1 &
@@ -124,7 +132,7 @@ const PROVIDER_SETUP_MESSAGES = new Map([
 	["provider_executable_path_missing", "ipc.dureRun.providerPathMissing"],
 ]);
 
-class DureAgentRunError extends Error {
+export class DureAgentRunError extends Error {
 	constructor(
 		readonly code: string,
 		message: string,
@@ -133,10 +141,12 @@ class DureAgentRunError extends Error {
 	) {
 		const reason = details?.reasonCode;
 		const key =
-			code === "agent_spawn_provider_unavailable" && typeof reason === "string"
-				? PROVIDER_SETUP_MESSAGES.get(reason)
-				: undefined;
-		super(key ? t(key) : message);
+			code === "agent_spawn_provider_preflight_failed" && reason === "provider_executable_unavailable"
+				? "ipc.dureRun.providerNotFound"
+				: code === "agent_spawn_provider_unavailable" && typeof reason === "string"
+					? PROVIDER_SETUP_MESSAGES.get(reason)
+					: undefined;
+		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
 		this.name = "DureAgentRunError";
 	}
 }
@@ -236,7 +246,7 @@ type ParsedReceiptLifecycle =
 
 type ParsedReceipt = ParsedReceiptBase & ParsedReceiptLifecycle;
 
-function parseReceiptLifecycle(
+export function parseReceiptLifecycle(
 	state: unknown,
 	recovery: Record<string, unknown>,
 	terminalCode: unknown,
@@ -345,19 +355,16 @@ function normalizedExecutionProfile(
 	return value ?? { kind: "provider_default" };
 }
 
-function stageFailed(
-	stage: string,
-	errorCode: string,
-	detail: string | null,
+/** A failed step, as facts. Its message is true of every start; the surface
+ *  that shows it knows the computer, and words it with `startStepSentence`. */
+export function stageFailed(
+	step: StartStepFailure,
 	details: Record<string, unknown>,
 ): DureAgentRunError {
-	const message = t("ipc.dureRun.stageFailed", { stage, code: errorCode });
 	return new DureAgentRunError(
-		"agent_run_stage_failed",
-		// The evidence goes in the message, not just the details: the OS
-		// dialogs that report a failed start show the message alone.
-		detail ? `${message} ${detail}` : message,
-		{ ...details, stage, errorCode, ...(detail ? { detail } : {}) },
+		START_STEP_FAILED,
+		step.sentence ?? t("agents.startFailure.general"),
+		{ ...details, ...step },
 	);
 }
 
@@ -828,6 +835,37 @@ function stageEvidence(
 	return evidence;
 }
 
+/** The same completed stages attest to a launch in an apply or a later status read. */
+export function runWorktreeEvidence(
+	completed: unknown[], plan: Pick<ParsedPlan, "workspaceId" | "worktree">, registration: unknown,
+) {
+	const workspace = stageEvidence(completed, 0, "worktree");
+	if (workspace.workspace_id !== plan.workspaceId) throw invalidReceipt();
+	const worktree = completedWorktree(plan.worktree, plan.workspaceId, workspace, registration);
+	if (!worktree) throw invalidReceipt();
+	return worktree;
+}
+
+export function nativeRunEvidence(
+	completed: unknown[], plan: Pick<ParsedPlan, "operationId" | "workspaceId"> & { providerId: string },
+	preparedSessionId: string,
+) {
+	const evidence = stageEvidence(completed, 1, "runtime_launch");
+	const session = record(evidence.session);
+	const generation = parseHmuxManagedGenerationV1(session);
+	const preparedKey = `spawn-runtime:${plan.operationId}`;
+	const explicitKey = evidence.launch_idempotency_key;
+	if (explicitKey !== undefined && !token(explicitKey)) throw invalidReceipt();
+	const launchIdempotencyKey = explicitKey ?? preparedKey;
+	if (
+		!session || !token(session.sessionId) || !generation ||
+		session.workspaceId !== plan.workspaceId ||
+		session.providerId !== plan.providerId ||
+		(session.sessionId === preparedSessionId) !== (launchIdempotencyKey === preparedKey)
+	) throw invalidReceipt();
+	return { preparedSessionId, sessionId: session.sessionId, launchIdempotencyKey, generation };
+}
+
 function parseLaunchedRun(
 	result: Record<string, unknown>,
 	receipt: ParsedReceipt,
@@ -848,17 +886,7 @@ function parseLaunchedRun(
 	) {
 		throw invalidReceipt();
 	}
-	const workspaceEvidence = stageEvidence(completed, 0, "worktree");
-	if (workspaceEvidence.workspace_id !== receipt.plan.workspaceId) {
-		throw invalidReceipt();
-	}
-	const worktree = completedWorktree(
-		receipt.plan.worktree,
-		receipt.plan.workspaceId,
-		workspaceEvidence,
-		raw.checkoutRegistration,
-	);
-	if (!worktree) throw invalidReceipt();
+	const worktree = runWorktreeEvidence(completed, receipt.plan, raw.checkoutRegistration);
 	const base = {
 		schemaVersion: 1,
 		backend,
@@ -874,55 +902,17 @@ function parseLaunchedRun(
 		permissionMode: receipt.plan.permissionMode,
 	} satisfies DureAgentRunResultBaseV1;
 	if (receipt.plan.launch.interactionProfile === "native_cli") {
-		const runtimeEvidence = stageEvidence(completed, 1, "runtime_launch");
-		const session = record(runtimeEvidence.session);
-		const generation = session
-			? parseHmuxManagedGenerationV1({
-					runnerPrincipal: session.runnerPrincipal,
-					runnerInstance: session.runnerInstance,
-					channelEpoch: session.channelEpoch,
-					hostInstanceId: session.hostInstanceId,
-					terminalEpoch: session.terminalEpoch,
-				})
-			: undefined;
-		const preparedLaunchIdempotencyKey = `spawn-runtime:${receipt.operationId}`;
-		const launchIdempotencyKey =
-			runtimeEvidence.launch_idempotency_key === undefined
-				? session?.sessionId === receipt.plan.launch.sessionId
-					? preparedLaunchIdempotencyKey
-					: undefined
-				: token(runtimeEvidence.launch_idempotency_key)
-					? runtimeEvidence.launch_idempotency_key
-					: undefined;
-		if (
-			!session ||
-			!token(session.sessionId) ||
-			!generation ||
-			!launchIdempotencyKey ||
-			session.workspaceId !== receipt.plan.workspaceId ||
-			session.providerId !== receipt.plan.providerId ||
-			(session.sessionId === receipt.plan.launch.sessionId) !==
-				(launchIdempotencyKey === preparedLaunchIdempotencyKey)
-		) {
-			throw invalidReceipt();
-		}
+		const native = nativeRunEvidence(completed, receipt.plan, receipt.plan.launch.sessionId);
 		if (options.requirePromptDelivery && receipt.plan.promptDigest !== null) {
 			const promptEvidence = stageEvidence(completed, 2, "prompt_delivery");
 			if (
-				promptEvidence.session_id !== session.sessionId ||
+				promptEvidence.session_id !== native.sessionId ||
 				!token(promptEvidence.delivery_id)
 			) {
 				throw invalidReceipt();
 			}
 		}
-		return {
-			...base,
-			interactionProfile: "native_cli",
-			preparedSessionId: receipt.plan.launch.sessionId,
-			sessionId: session.sessionId,
-			launchIdempotencyKey,
-			generation,
-		};
+		return { ...base, interactionProfile: "native_cli", ...native };
 	}
 
 	const launchEvidence = stageEvidence(completed, 1, "structured_launch");
@@ -1046,9 +1036,15 @@ function runReceiptError(
 	};
 	if (receipt.state === "retry_required") {
 		return stageFailed(
-			receipt.recovery.stage,
-			receipt.recovery.errorCode,
-			receipt.recovery.detail,
+			{
+				stage: receipt.recovery.stage,
+				errorCode: receipt.recovery.errorCode,
+				...(receipt.recovery.detail ? { detail: receipt.recovery.detail } : {}),
+				providerId: receipt.plan.providerId,
+				...(receipt.plan.worktree.kind === "dedicated"
+					? { branch: receipt.plan.worktree.branch }
+					: {}),
+			},
 			sameIntentRetryDetails(request, preview, state),
 		);
 	}
@@ -1058,7 +1054,7 @@ function runReceiptError(
 		// terminal (2026-09-01: this state used to be reported as success).
 		// Do not mark retry: "same_intent" because recovery is do_not_replay_prompt.
 		const code = receipt.recovery.errorCode ?? "agent_spawn_prompt_uncertain";
-		const message = t("ipc.dureRun.promptUncertain", { code });
+		const message = t("ipc.dureRun.promptUncertain");
 		const detail = receipt.recovery.detail;
 		let launchedRun: DureAgentRunResultV1 | undefined;
 		try {
@@ -1089,10 +1085,12 @@ function runReceiptError(
 		receipt.recovery.errorCode ??
 		receipt.terminalCode ??
 		`agent_spawn_${receipt.state}`;
+	const unresolved = canContinueRun(receipt);
 	return new DureAgentRunError(
 		code,
-		code,
-		canContinueRun(receipt)
+		// The backend has not said that it failed: it may still be starting.
+		t(unresolved ? "work.new.startPending" : "agents.startFailure.general"),
+		unresolved
 			? sameIntentRetryDetails(request, preview, state)
 			: { operationId: preview.operationId, ...state },
 	);
@@ -1102,11 +1100,13 @@ export function canonicalAddAgentRunIdempotencyKey(actionId: string): string {
 	return `add-agent:${actionId}`;
 }
 
-export function createDureAgentRunTransport(options?: {
-	invokeCommand?: DureBackendInvoke;
-}): DureAgentRunTransport {
-	const backendRequest = createDureBackendRequester({
-		invokeCommand: options?.invokeCommand,
+export { invalidReceipt as invalidRunReceipt, transportError as agentRunTransportError };
+
+/** `profileId` is the backend of a request that names no exact route. */
+export function createRunRequester(invokeCommand?: DureBackendInvoke, profileId?: string) {
+	return createDureBackendRequester({
+		...(profileId === undefined ? {} : { profileId }),
+		invokeCommand,
 		invalidResponseCode: "agent_run_response_invalid",
 		invalidResponseMessage: t("ipc.dureRun.invalidResponse"),
 		backendChangedCode: "agent_run_backend_changed",
@@ -1114,6 +1114,12 @@ export function createDureAgentRunTransport(options?: {
 		requestFailedCode: "agent_run_transport_failed",
 		requestFailedMessage: t("ipc.dureRun.requestFailed"),
 	});
+}
+
+export function createDureAgentRunTransport(options?: {
+	invokeCommand?: DureBackendInvoke;
+}): DureAgentRunTransport {
+	const backendRequest = createRunRequester(options?.invokeCommand);
 
 	return {
 		async run(request, routeAuthority) {
@@ -1140,6 +1146,7 @@ export function createDureAgentRunTransport(options?: {
 							providerId: request.providerId,
 							executionProfile: expected.executionProfile,
 							agentName: request.agentName,
+							...(request.agentNameSupplied ? { agentNameSupplied: true } : {}),
 							worktree: expected.worktree,
 							providerConversationRef: request.providerConversationRef ?? null,
 							...(request.permissionOverride === undefined

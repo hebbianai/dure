@@ -42,6 +42,12 @@ Check the installed version in **Settings → General**. Retry **Check for updat
 
 For a macOS warning, confirm the official download and follow [Apple's guidance](https://support.apple.com/en-us/102445). Do not disable security protections or force open a file reported as malware.
 
+## An agent can't reach other computers on the local network after an update
+
+On a Mac, macOS may stop tools that an agent runs, such as Node.js or Python, from reaching other computers on the local network. They fail with "No route to host" (`EHOSTUNREACH`), while the internet still works. macOS ties this permission to the app process that started the agent, and an update replaces that process. macOS may block a tool this way without asking.
+
+Choose **Update agents** in the notice after the update, or **Restart** in the agent's menu. The agent keeps its conversation. If a restarted agent still can't connect, check that Dure is on under **System Settings → Privacy & Security → Local Network**.
+
 ## Collect a useful report
 
 Include the app version, provider and CLI version, local/SSH context, exact action and error. **Settings → Privacy and telemetry** explains diagnostic reports you can review, then copy, save or send to the Dure team; the [privacy page](/en/privacy-and-telemetry) lists the anonymous usage data the app can send and how to turn it off. Remove credentials, private paths and unrelated conversations before sharing a report.
@@ -53,8 +59,12 @@ Dure's backend keeps a small log of what it could otherwise tell nobody:
 - an internal error (a crash in its code), with the place in Dure's code and sometimes a fixed message from the program itself
 - an earlier backend that ended without a word, for example because it was killed or the power went, with how long it had run
 - the program that runs Claude Chats being gone or not getting ready, with its exit code or signal if a backend saw it end
-- an account whose settings files could not be written, with the step and the system's error number
+- an account whose settings files could not be written, with the step and the system's error number, and one whose shared settings or conversations could not be brought up to date
+- Chat and Agent background work that failed or stopped, unstored messages when a Chat ended, answers kept as shown when a provider's record differed, skipped Host passes, and unfinished session moves that recovered or were retired
+- provider integrations or worktree folder trust that could not be written, backend files (such as run records or logs) that failed, browsers that may still run, and pull request reads that failed
+- each answer a paired phone gave to the approval or question of an Agent in a terminal, by the ID of the phone, the session and the request, and whether it was typed into the terminal
+- phones that could not be served or alerted, a phone's terminal that did not open, an open-file limit too low for the phones, team stores that failed, and messages between you and your Agents in Work that could not be handed on, with the step that failed and, where there is one, a fixed code or the system's error number
 
-`dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
+`dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there. It also says when the backend can't write that file, and when the computer's open-file limit is too low for your phones, each with what to do.
 
-Each line has the time, the Dure version, an ID of that backend run (none while it is still starting) and the event's name, with numbers, fixed codes, a place in Dure's code or a fixed message from the program. It never holds text from a conversation, an error message with anything filled in, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.
+Each line has the time, the Dure version, an ID of that backend run (none while it is still starting) and the event's name, with Dure's own IDs, numbers, fixed codes, a place in Dure's code or a fixed message from the program. It never holds text from a conversation, an error message with anything filled in, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type HubSessions, type UnifiedRow, flattenRows } from "./allSessions";
+import { recoveryText } from "./agentRowText";
 import type { CensusRow } from "./census";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
@@ -159,12 +160,20 @@ describe("sessionInfoFacts", () => {
   });
 
   it("keeps the lifecycle word only where the state label folds several", () => {
-    const status = (lifecycle: string) => {
-      const hubs = [laptop([hubSession("s", { lifecycle, ready: lifecycle === "ready" })])];
+    const status = (lifecycle: string, patch: Partial<HubProbeSession> = {}, reachable = true) => {
+      const hubs = [laptop([hubSession("s", { lifecycle, ready: lifecycle === "ready", ...patch })], reachable)];
       return byId(sessionInfoFacts({ row: rowOf({ hubs }, "s"), hubs, now: NOW })).status;
     };
     expect(status("running")).toBe(t("session.status.running"));
     expect(status("exited")).toBe(t("common.exited"));
+    // One that its computer put to rest (#3928).
+    const restingSinceMs = NOW - 50 * 3_600_000;
+    expect(status("exited", { presentation: { restingSinceMs } })).toBe(recoveryText({ restingSinceMs }, NOW));
+    // A chat-owned agent's lifecycle stays ready; its display state says it.
+    const chat: Partial<HubProbeSession> = { agent_chat: true, presentation: { displayState: "exited", restingSinceMs } };
+    expect(status("ready", chat)).toBe(recoveryText({ restingSinceMs }, NOW));
+    // Nobody can say so of one whose computer stopped answering.
+    expect(status("exited", { presentation: { restingSinceMs } }, false)).not.toBe(recoveryText({ restingSinceMs }, NOW));
     expect(status("restoring")).toBe(`${t("session.status.attention")} · restoring`);
     expect(status("terminating")).toBe(`${t("session.status.unknown")} · terminating`);
   });

@@ -32,6 +32,8 @@ fn post(thread: Option<u64>, mentions: Vec<PrincipalId>) -> Command {
         mentions,
         attachments: Vec::new(),
         client_id: client_id(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -245,6 +247,20 @@ fn a_refusal_reaches_a_window_as_its_typed_reason_alone() {
     assert_eq!(
         serde_json::to_value(&limited).unwrap()["refusal"]["why"]["limit"],
         json!("agent.posts")
+    );
+
+    // A window finds its sentence by the limit's name, so a limit this app
+    // doesn't know is a plain limit. When it ends is still told.
+    let unnamed = failed(ClientError::Refused(json!({
+        "refused": "limited",
+        "why": { "limit": "already_taken_down", "digest": false, "untilMs": 600000 },
+    })));
+    assert_eq!(
+        serde_json::to_value(&unnamed).unwrap(),
+        json!({
+            "code": "team_refused",
+            "refusal": { "refused": "limited", "why": { "digest": false, "untilMs": 600000 } },
+        })
     );
 
     // A reason this build does not know is only that.
@@ -1685,6 +1701,8 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
         json!({ "frame": "answer", "document": serde_json::to_value(
             dure_team::host::Answer::Messages(dure_team::host::MessagePage {
                 messages: vec![root],
+                receipts: Vec::new(),
+                progress: None,
                 more: false,
                 following: None,
             })

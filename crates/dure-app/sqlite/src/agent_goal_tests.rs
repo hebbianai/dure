@@ -1051,6 +1051,68 @@ async fn failed_or_canceled_segments_require_an_explicit_resume_even_after_reope
     }
 }
 
+/// A goal whose conversation has no provider to start its next turn settles
+/// on the stop the conversation recorded since it was set, as that turn's
+/// preparation would, and only as the active goal at the revision asked
+/// (#3306).
+#[tokio::test]
+async fn a_goal_settles_on_its_conversations_stop_without_preparing_a_turn() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("store.sqlite")).await;
+    let original = goal_request();
+    let agent_id = original.agent_id.clone();
+    store
+        .put_agent_goal(&original, AgentGoalWriter::Person, 110)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .settle_stopped_agent_goal(&agent_id, 1, 120)
+            .await
+            .unwrap(),
+        None,
+        "nothing has stopped the goal yet"
+    );
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![session_lifecycle(
+                "provider-exited",
+                AgentTimelineLifecycleStateV1::SessionExited,
+                121,
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .settle_stopped_agent_goal(&agent_id, 2, 130)
+            .await
+            .unwrap(),
+        None,
+        "a revision the goal does not have settles nothing"
+    );
+
+    let stopped = store
+        .settle_stopped_agent_goal(&agent_id, 1, 130)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped.status, AgentGoalStatusV1::Failed);
+    assert_eq!(stopped.detail.as_deref(), Some("session_exited"));
+    assert_eq!(stopped.revision, 2);
+    assert_eq!(store.agent_goal(&agent_id).await.unwrap(), Some(stopped));
+    assert!(store.active_agent_goals().await.unwrap().is_empty());
+    assert_eq!(
+        store
+            .settle_stopped_agent_goal(&agent_id, 2, 140)
+            .await
+            .unwrap(),
+        None,
+        "a settled goal is not settled again"
+    );
+}
+
 #[tokio::test]
 async fn waiting_questions_and_explicit_goal_states_do_not_start_another_turn() {
     let root = TempDir::new().unwrap();

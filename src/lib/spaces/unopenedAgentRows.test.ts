@@ -36,9 +36,12 @@ function input(
 	return {
 		candidates: [alpha, beta],
 		projects: [project],
+		sshHosts: [],
 		conversationIndex: new Map(),
 		activity: {},
 		displayStates: {},
+		waitsForLead: {},
+		restingAfterFailure: {},
 		episodes: {},
 		turns: {},
 		readMarks: {},
@@ -50,6 +53,35 @@ function input(
 }
 
 describe("unopenedAgentRows", () => {
+	it("names the server only where the repository is on several computers", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const here = { ...project, repositoryKey };
+		const there = {
+			...project,
+			id: "project-there",
+			kind: "ssh" as const,
+			sshHostId: "host-one",
+			repositoryKey,
+		};
+		const remote = { ...alpha, id: "agent-remote", projectId: there.id };
+		const computers = (projects: UnopenedAgentRowsInput["projects"]) =>
+			unopenedAgentRows(
+				input({
+					candidates: [alpha, remote],
+					projects,
+					sshHosts: [{ id: "host-one", name: "build-box" }],
+				}),
+			).visible.map((row) => [row.agent.id, row.computer]);
+		expect(computers([here, there])).toEqual([
+			["agent-alpha", undefined],
+			["agent-remote", "build-box"],
+		]);
+		expect(computers([there])).toEqual([
+			["agent-alpha", undefined],
+			["agent-remote", undefined],
+		]);
+	});
+
 	it("presents each candidate from its project, presentation and attention", () => {
 		const { visible, hiddenCount } = unopenedAgentRows(
 			input({
@@ -86,6 +118,21 @@ describe("unopenedAgentRows", () => {
 	it("presents a candidate nobody has observed as exited", () => {
 		const { visible } = unopenedAgentRows(input({ candidates: [alpha] }));
 		expect(visible[0]?.state).toBe("exited");
+	});
+
+	it("keeps an agent whose request is still its lead's to answer where it was at work, marked as waiting (#4149)", () => {
+		const order = (waitsForLead: Record<string, true>, state: "working" | "blocked") =>
+			unopenedAgentRows(
+				input({
+					displayStates: { "agent-alpha": "working", "agent-beta": state },
+					waitsForLead,
+				}),
+			).visible.map((row) => [row.agent.id, row.state]);
+		const atWork = order({}, "working");
+		const asksLead = order({ "agent-beta": true }, "blocked");
+		expect(asksLead.map(([id]) => id)).toEqual(atWork.map(([id]) => id));
+		expect(asksLead).toContainEqual(["agent-beta", "waiting"]);
+		expect(order({}, "blocked")[0]).toEqual(["agent-beta", "blocked"]);
 	});
 
 	it("filters by the shared search parts and counts hidden rows only among matches", () => {

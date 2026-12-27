@@ -8,12 +8,14 @@
 //! [`ChatsByProfile`] decides which. [`ScreenChats`] is the hub's half of the
 //! link, and [`answer_request`] and [`answer_watch`] are the screen's.
 
-use super::hub::{HubLink, Unanswered};
+use super::UntilStream;
+use super::hub::{HubLink, RequestStream, Unanswered};
 use super::screen::read_question;
 use super::wire::{self, ChatAnswer, ChatChanged, ChatRequest, ChatWatchRequest};
 use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+use crate::permission::Asks;
 use dure_app::AgentInputOriginV1;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
@@ -83,9 +85,10 @@ impl<L: ChatBackend> ChatBackend for ChatsByProfile<L> {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.backend(profile_id)
-            .request(profile_id, operation, body, within, origin)
+            .request(profile_id, operation, body, within, origin, asks)
     }
 
     fn subscribe(
@@ -103,14 +106,14 @@ struct ScreenChats {
     link: Arc<HubLink>,
 }
 
-fn unanswered(why: Unanswered) -> BackendFailure {
+pub(super) fn unanswered(why: Unanswered) -> BackendFailure {
     match why {
         Unanswered::NotAsked => BackendFailure::screen_unreachable(),
         Unanswered::Lost => BackendFailure::deadline_exceeded(),
     }
 }
 
-fn result(answer: ChatAnswer) -> Result<Value, BackendFailure> {
+pub(super) fn result(answer: ChatAnswer) -> Result<Value, BackendFailure> {
     match answer {
         ChatAnswer::Result { result } => Ok(result),
         ChatAnswer::Failed { code, message } => Err(BackendFailure { code, message }),
@@ -125,6 +128,7 @@ impl ChatBackend for ScreenChats {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let question = |within_ms| {
             let request = ChatRequest {
@@ -142,6 +146,7 @@ impl ChatBackend for ScreenChats {
             .ask(
                 wire::CHAT_REQUEST,
                 until,
+                asks,
                 question,
                 wire::MAX_CHAT_ANSWER_BYTES,
             )
@@ -169,26 +174,32 @@ impl ChatBackend for ScreenChats {
             .ask(
                 wire::CHAT_WATCH,
                 until,
+                Asks::Reads,
                 question,
                 wire::MAX_CHAT_ANSWER_BYTES,
             )
             .map_err(unanswered)?;
         result(answer)?;
-        let (mut changes, open) = stream
-            .stay_open()
-            .map_err(|_| BackendFailure::deadline_exceeded())?;
-        Ok(ChatChanges::told(|tell| {
-            // Ends with the watch: dropping `open` closes the stream. Without a
-            // thread the watch ends at once. Every frame is a change; a later
-            // screen's costs the phone one read.
-            let _ = std::thread::Builder::new().spawn(move || {
-                while frame::read_bytes(&mut changes, wire::MAX_REQUEST_BYTES).is_ok()
-                    && tell.changed()
-                {}
-            });
-            open
-        }))
+        followed(stream)
     }
+}
+
+/// The changes the screen tells on `stream`, once it said that it will.
+pub(super) fn followed(stream: RequestStream) -> Result<ChatChanges, BackendFailure> {
+    let (mut changes, open) = stream
+        .stay_open()
+        .map_err(|_| BackendFailure::deadline_exceeded())?;
+    Ok(ChatChanges::told(|tell| {
+        // Ends with the watch: dropping `open` closes the stream. Without a
+        // thread the watch ends at once. Every frame is a change; a later
+        // screen's costs the phone one read.
+        let _ = std::thread::Builder::new().spawn(move || {
+            while frame::read_bytes(&mut changes, wire::MAX_REQUEST_BYTES).is_ok() && tell.changed()
+            {
+            }
+        });
+        open
+    }))
 }
 
 /// Answer one request to a backend the screen reaches.
@@ -196,12 +207,15 @@ pub fn answer_request(stream: UnixStream, backend: &dyn ChatBackend) {
     let Some((request, mut stream)) = read_question::<ChatRequest>(stream) else {
         return;
     };
+    // What it asks may be a write: the hub keeps the question open while it may.
+    let permission = stream.permission();
     let answered = backend.request(
         &request.profile_id,
         &request.operation,
         request.body,
         Duration::from_millis(request.within_ms),
         request.input_origin,
+        Asks::Writes(&permission),
     );
     let _ = tell(&mut stream, answered);
 }
@@ -209,7 +223,7 @@ pub fn answer_request(stream: UnixStream, backend: &dyn ChatBackend) {
 /// Subscribe to one conversation for the hub, and tell it of each change until
 /// either side ends.
 pub fn answer_watch(stream: UnixStream, backend: &dyn ChatBackend) {
-    let Some((request, mut stream)) = read_question::<ChatWatchRequest>(stream) else {
+    let Some((request, stream)) = read_question::<ChatWatchRequest>(stream) else {
         return;
     };
     let subscribed = backend.subscribe(
@@ -217,6 +231,15 @@ pub fn answer_watch(stream: UnixStream, backend: &dyn ChatBackend) {
         request.body,
         Duration::from_millis(request.within_ms),
     );
+    tell_changes(stream, subscribed);
+}
+
+/// Say whether the hub is told of changes, and tell it of each until either
+/// side ends.
+pub(super) fn tell_changes(
+    mut stream: UntilStream,
+    subscribed: Result<ChatChanges, BackendFailure>,
+) {
     let changes = match subscribed {
         Ok(changes) => changes,
         Err(failure) => {
@@ -258,7 +281,10 @@ pub(super) fn follow(
     }
 }
 
-fn tell(stream: &mut impl io::Write, answered: Result<Value, BackendFailure>) -> io::Result<()> {
+pub(super) fn tell(
+    stream: &mut impl io::Write,
+    answered: Result<Value, BackendFailure>,
+) -> io::Result<()> {
     let answer = match answered {
         Ok(result) => ChatAnswer::Result { result },
         Err(BackendFailure { code, message }) => ChatAnswer::Failed { code, message },

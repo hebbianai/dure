@@ -1,7 +1,9 @@
 //! A prompt Claude Code drops while its login is at a limit (`dropped_prompt`).
 //! Events and program states come in the order Claude Code 2.1.351 gives them.
 use super::*;
-use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, AgentTurnFailure};
+use crate::local_protocol::{
+    AgentInputReason, AgentStartupGate, AgentStateReportCausality, AgentTurnFailure,
+};
 
 /// The reporter gives up before this, so no report of the turn follows.
 const REPORTED: Duration = Duration::from_secs(3);
@@ -247,6 +249,18 @@ fn keys_pressed_over_a_dropped_prompt_outlive_a_wait_the_host_raised() {
     );
     signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
     session.report("cron", signed_in);
+    // The limit stands again behind the confirmation, which nobody answered.
+    session.waits(REPORTED + TICK);
+    assert_eq!(
+        session.state().input_reason,
+        Some(AgentInputReason::TerminalDialog)
+    );
+    assert!(!session.replay.is_stop_boundary());
+
+    session
+        .replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
     session.waits(REPORTED + TICK).assert_back_at(&stop);
     assert!(!session.replay.is_stop_boundary());
 }

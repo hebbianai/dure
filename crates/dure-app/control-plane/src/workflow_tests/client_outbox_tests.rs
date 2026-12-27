@@ -3,13 +3,16 @@
 //! agent of that computer started here leaves its results the same way.
 use tokio::time::{Duration, Instant};
 
-use super::child_result_delivery_tests::{report_child, spawn_child_linked_to};
+use super::child_limit_stop_tests::limited_turn;
+use super::child_result_delivery_tests::{
+    ChatConversation, move_child_to_chat, report_child, spawn_child_linked_to,
+};
 use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 
-const COMPUTER: &str = "computer-0123456789abcdef";
+pub(super) const COMPUTER: &str = "computer-0123456789abcdef";
 
-async fn outbox_request(
+pub(super) async fn outbox_request(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -32,7 +35,7 @@ fn read_body(wait_ms: u64) -> Value {
     read_body_accepting(wait_ms, &["message"])
 }
 
-fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
+pub(super) fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
     json!({
         "schemaVersion": 1,
         "client": { "clientId": COMPUTER, "label": "a computer" },
@@ -84,6 +87,46 @@ async fn a_message_is_left_read_and_settled() {
     assert_eq!(sent["state"], "queued");
     assert_eq!(sent["clientId"], COMPUTER);
     let entry_id = sent["entryId"].as_str().unwrap().to_owned();
+    // What waits for that agent is counted here, this one included.
+    assert_eq!(
+        sent["waiting"],
+        json!({ "count": 1, "oldestCreatedAtMs": sent["createdAtMs"] })
+    );
+    let next = outbox_request(
+        &state,
+        "client_outbox.send",
+        send_body(json!({ "agentId": "agent-work" }), "and merged"),
+    )
+    .await
+    .unwrap();
+    let both = json!({ "count": 2, "oldestCreatedAtMs": sent["createdAtMs"] });
+    assert_eq!(next["waiting"], both);
+    let status = outbox_request(
+        &state,
+        "client_outbox.status",
+        json!({ "schemaVersion": 1, "entryId": entry_id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (&status["state"], &status["waiting"]),
+        (&json!("queued"), &both)
+    );
+    // Its beginning, as text shows it, names it for the agent that sent it.
+    known_agent(&state, "agent-other", "project-one").await;
+    let by_beginning = async |agent: &str| {
+        let body = json!({
+            "schemaVersion": 1,
+            "entryId": &entry_id[..31],
+            "sender": { "agentId": agent }
+        });
+        outbox_request(&state, "client_outbox.status", body).await
+    };
+    assert_eq!(by_beginning("agent-work").await.unwrap(), status);
+    assert_eq!(
+        refused(by_beginning("agent-other").await),
+        "client_outbox_entry_not_found"
+    );
 
     let page = outbox_request(&state, "client_outbox.read", read_body(0))
         .await
@@ -121,6 +164,7 @@ async fn a_message_is_left_read_and_settled() {
     .await
     .unwrap();
     assert_eq!(status["state"], "delivered");
+    assert_eq!(status.get("waiting"), None);
     let clients = outbox_request(
         &state,
         "client_outbox.clients",
@@ -129,6 +173,45 @@ async fn a_message_is_left_read_and_settled() {
     .await
     .unwrap();
     assert_eq!(clients["clients"][0]["clientId"], COMPUTER);
+}
+
+/// A send past a bound says which one, how many wait there and since when, and
+/// when that computer last read this backend.
+#[tokio::test]
+async fn a_full_outbox_says_what_fills_it() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "agent-work", "project-one").await;
+    outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    let send = async || {
+        let body = send_body(json!({ "agentId": "agent-work" }), "hi");
+        outbox_request(&state, "client_outbox.send", body).await
+    };
+    let first = send().await.unwrap();
+    for _ in 1..dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1 {
+        send().await.unwrap();
+    }
+    let error = backend_error_body(send().await.unwrap_err());
+    assert_eq!(error["code"], "client_outbox_full");
+    let full = &error["details"]["outboxFull"];
+    assert_eq!(full["limit"], "recipient");
+    assert_eq!(
+        full["count"],
+        dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
+    );
+    assert_eq!(full["oldestCreatedAtMs"], first["createdAtMs"]);
+    let clients = outbox_request(
+        &state,
+        "client_outbox.clients",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        full["computerLastReadAtMs"],
+        clients["clients"][0]["lastSeenAtMs"]
+    );
 }
 
 /// Only an agent this backend has can leave a message, and the request
@@ -339,30 +422,34 @@ async fn a_newer_read_takes_over_from_the_waiting_one() {
     outbox_request(&state, "client_outbox.read", read_body(0))
         .await
         .unwrap();
-    let started = Instant::now();
-    let ((older, older_elapsed), newer, sent) = tokio::join!(
-        async {
-            let page = outbox_request(&state, "client_outbox.read", read_body(20_000)).await;
-            (page, started.elapsed())
-        },
-        async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            outbox_request(&state, "client_outbox.read", read_body(20_000)).await
-        },
-        async {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            outbox_request(
-                &state,
-                "client_outbox.send",
-                send_body(json!({ "agentId": "agent-work" }), "now"),
-            )
-            .await
+    let older = outbox_request(&state, "client_outbox.read", read_body(20_000));
+    let newer = outbox_request(&state, "client_outbox.read", read_body(20_000));
+    tokio::pin!(older, newer);
+    // The older read waits before the newer one starts.
+    while !state.client_outbox.has_waiting_read() {
+        tokio::select! {
+            page = &mut older => panic!("the older read answered alone: {page:?}"),
+            () = tokio::time::sleep(Duration::from_millis(5)) => {}
         }
-    );
-    assert_eq!(older.unwrap()["entries"], json!([]));
-    assert!(
-        older_elapsed < Duration::from_millis(350),
-        "{older_elapsed:?}"
+    }
+    // Nothing is sent yet, so only the newer read can end the older one
+    // before its own 20 seconds are over.
+    let page = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            page = &mut older => page,
+            page = &mut newer => panic!("the newer read answered first: {page:?}"),
+        }
+    })
+    .await
+    .expect("the older read gives up its place");
+    assert_eq!(page.unwrap()["entries"], json!([]));
+    let (newer, sent) = tokio::join!(
+        newer,
+        outbox_request(
+            &state,
+            "client_outbox.send",
+            send_body(json!({ "agentId": "agent-work" }), "now"),
+        )
     );
     assert_eq!(
         newer.unwrap()["entries"][0]["entryId"],
@@ -542,6 +629,109 @@ async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
         .await
         .unwrap();
     assert_eq!(later["entries"], json!([]), "{later}");
+}
+
+/// A child stopped at its provider's limit leaves what this backend knows of
+/// the limit for the computer to quote: an outcome alone says only `error`
+/// (#2672).
+#[tokio::test]
+async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result"]),
+        )
+    };
+    // The read links the computer.
+    read().await.unwrap();
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(&state, &child.plan.agent_id).await,
+        sequence: 0,
+    };
+    let resets_at_ms = chat.at_ms() + 48 * 60 * 60 * 1_000;
+    let rows = limited_turn(&chat, "1", "rate_limit", Some(resets_at_ms));
+    chat.commit(&state, rows).await;
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap()["entries"][0]["content"],
+        json!({
+            "kind": "child_result",
+            "operationId": child.operation_id.as_str(),
+            "outcome": "error",
+            "response": format!(
+                "It stopped at its provider's limit. The limit resets at {}. Account recovery \
+                 does not continue it, and the reset alone does not start it again.",
+                utc_minute(resets_at_ms)
+            )
+        })
+    );
+}
+
+/// A child at Claude's one-time question leaves what it asks for the computer
+/// to quote: the outcome alone says only `input_required` (#3392).
+#[tokio::test]
+async fn a_result_left_for_a_computer_says_that_the_child_asks_about_code_mode() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result"]),
+        )
+    };
+    // The read links the computer.
+    read().await.unwrap();
+    report_child(
+        &state,
+        &authority,
+        "ready",
+        "waiting",
+        ("input_required", Some("first-run-1")),
+        "0",
+    );
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", authority.binding.session_id));
+    let mut report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    report["agentRuntimeState"]["input_reason"] = json!("first_run_prompt");
+    std::fs::write(&path, report.to_string()).unwrap();
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap()["entries"][0]["content"],
+        json!({
+            "kind": "child_result",
+            "operationId": child.operation_id.as_str(),
+            "outcome": "input_required",
+            "response":
+                "It is asking once whether to turn on Code Mode, and only a person decides that."
+        })
+    );
 }
 
 /// A Run started by an agent on a computer records that agent as its

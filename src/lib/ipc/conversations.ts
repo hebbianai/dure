@@ -4,6 +4,7 @@
 // 옮겨졌고, 소비자는 barrel(src/lib/ipc.ts)을 통해 기존 경로를 유지한다.
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
+import { invokePageRead } from "./invokePageRead";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { withReadableTitles } from "@/lib/agents/conversationTitle";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
@@ -87,7 +88,7 @@ export const listConversations = (
 export const providerConversationMetadata = (
 	targets: readonly ProviderConversationMetadataTarget[],
 ) =>
-	invoke<Array<ProviderConversationMetadata | null>>(
+	invokePageRead<Array<ProviderConversationMetadata | null>>(
 		"provider_conversation_metadata",
 		{
 			targets,
@@ -100,7 +101,7 @@ export const sshProviderConversationMetadata = (
 	opts: SshConnectOpts,
 	targets: readonly ProviderConversationMetadataTarget[],
 ) =>
-	invoke<Array<ProviderConversationMetadata | null>>(
+	invokePageRead<Array<ProviderConversationMetadata | null>>(
 		"ssh_provider_conversation_metadata",
 		{ opts, targets },
 	);
@@ -123,7 +124,7 @@ export function readProviderConversationTranscript(
 	conversationId: string,
 	options?: ProviderTranscriptToolRead,
 ) {
-	return invoke<ProviderConversationActivity>(
+	return invokePageRead<ProviderConversationActivity>(
 		"read_provider_conversation_transcript",
 		options?.includeTools
 			? {

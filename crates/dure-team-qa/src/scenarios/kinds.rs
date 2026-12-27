@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 39;
+pub const EXISTING_KINDS: usize = 49;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -154,9 +154,22 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             choice: id(),
             shown: None,
         },
+        HubRequest::AgentQuestionAnswerV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+            expected_terminal_epoch: id(),
+            attention_id: id(),
+            question: id(),
+            option: id(),
+        },
         HubRequest::SetAgentSettingV1 {
             agent_id: id(),
             setting: AgentSetting::NotificationsMuted { muted: true },
+        },
+        HubRequest::RemoveAgentV1 {
+            agent_id: id(),
+            action_id: id(),
         },
         HubRequest::RedeemOfferV1 {
             redemption_id: id().into(),
@@ -192,6 +205,15 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 accept: true,
             },
         },
+        HubRequest::FolderAnswerV1 {
+            answer: dure_hub_protocol::folder_question::FolderAnswer {
+                operation_id: id(),
+                folder: id(),
+                provider_id: id(),
+                account: None,
+                trust: true,
+            },
+        },
         // An empty picture: the hub refuses it without reading a frame.
         HubRequest::StageSessionFileV2 {
             box_id: id(),
@@ -217,6 +239,14 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             }],
             not_held: vec![id()],
         },
+        // What the agents said to the person is their own phones' alone.
+        HubRequest::PersonalQueryV1 { box_id: id() },
+        HubRequest::PersonalCommandV1 { box_id: id() },
+        HubRequest::PersonalWatchV1 { box_id: id() },
+        HubRequest::SecretV1,
+        HubRequest::AgentSpawnOfferV1,
+        HubRequest::AgentSpawnStartV1,
+        HubRequest::AgentSpawnStatusV1,
     ]
 }
 
@@ -271,6 +301,16 @@ mod tests {
             HubRequest::StageSessionFileV2 { .. } => 36,
             HubRequest::MarkAgentReadV1 { .. } => 37,
             HubRequest::HeldHostsV1 { .. } => 38,
+            HubRequest::PersonalQueryV1 { .. } => 39,
+            HubRequest::PersonalCommandV1 { .. } => 40,
+            HubRequest::PersonalWatchV1 { .. } => 41,
+            HubRequest::AgentSpawnOfferV1 => 42,
+            HubRequest::AgentSpawnStartV1 => 43,
+            HubRequest::AgentSpawnStatusV1 => 44,
+            HubRequest::RemoveAgentV1 { .. } => 45,
+            HubRequest::AgentQuestionAnswerV1 { .. } => 46,
+            HubRequest::FolderAnswerV1 { .. } => 47,
+            HubRequest::SecretV1 => 48,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

@@ -1,0 +1,68 @@
+.first-start-scene {
+  position: relative;
+  height: 144px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--muted);
+  pointer-events: none;
+  user-select: none;
+}
+.first-start-composer {
+  position: absolute;
+  top: 12px;
+  left: 8px;
+  width: calc((100% - 16px) / 0.72);
+  padding: 10px 0 0;
+  transform: scale(0.72);
+  transform-origin: top left;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  font-size: 13px;
+}
+.first-start-composer textarea, .first-start-words { animation: first-start-words 5s infinite; }
+.first-start-pointer {
+  position: absolute;
+  right: 26px;
+  bottom: 16px;
+  width: 20px;
+  height: 20px;
+  fill: var(--background);
+  animation: first-start-point 5s infinite;
+}
+.first-start-phone {
+  position: absolute;
+  left: calc(50% - 48px);
+  top: 16px;
+  width: 96px;
+  height: 150px;
+  padding: 22px 9px 9px;
+  border: 2px solid var(--foreground);
+  border-radius: 14px;
+  background: var(--background);
+  transform: rotate(-5deg);
+  font-size: 10px;
+  line-height: 14px;
+}
+.first-start-phone::before { content: ""; position: absolute; top: 7px; left: 34px; width: 24px; height: 3px; border-radius: 3px; background: var(--foreground); }
+.first-start-connected {
+  position: absolute;
+  right: 12px;
+  top: 80px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  font-size: 10px;
+  animation: first-start-words 5s infinite;
+}
+@keyframes first-start-words { 0%, 16% { opacity: 0; } 32%, 86% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes first-start-point { 0%, 35% { opacity: 0; transform: translate(12px, 9px); } 50%, 68% { opacity: 1; transform: none; } 75% { opacity: 1; transform: scale(.86); } 85%, 100% { opacity: 0; } }
+.first-start-scene[data-paused="true"] * { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .first-start-scene * { animation: none !important; }
+  .first-start-pointer { display: none; }
+}

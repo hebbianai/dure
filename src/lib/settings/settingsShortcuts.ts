@@ -49,7 +49,7 @@ export function switchDesktopKeys(position: number): readonly string[] | undefin
 
 const SHORTCUT_DEFINITIONS = Object.freeze({
 	"native-search": appShortcut("common.unifiedSearch", ["⌘", "P"]),
-	"quick-dispatch": appShortcut("agents.quickDispatch.command", ["⌘", "N"]),
+	"quick-dispatch": appShortcut("work.new.title", ["⌘", "N"]),
 	"toggle-sidebar": appShortcut("settings.shortcuts.cmd.toggleSidebar", [
 		"⌘",
 		"S",
@@ -64,10 +64,10 @@ const SHORTCUT_DEFINITIONS = Object.freeze({
 		[...SWITCH_DESKTOP_MODIFIERS, String(SWITCH_DESKTOP_POSITIONS)],
 	),
 	"focus-pane-previous": appShortcut(
-		"settings.shortcuts.cmd.focusPanePrevious",
+		"workspace.titleBar.historyBack",
 		["⌘", "["],
 	),
-	"focus-pane-next": appShortcut("settings.shortcuts.cmd.focusPaneNext", [
+	"focus-pane-next": appShortcut("workspace.titleBar.historyForward", [
 		"⌘",
 		"]",
 	]),

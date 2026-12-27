@@ -49,17 +49,32 @@ pub async fn remove_git_checkout_instance<R: tauri::Runtime>(
         },
     })?;
     tauri::async_runtime::spawn_blocking(move || {
-        dure_git_checkout::remove_git_checkout_instance(&GitCheckoutRemovalRequestV1 {
-            repository_path: repo,
-            instance,
-            policy,
-        })
+        let removed =
+            dure_git_checkout::remove_git_checkout_instance(&GitCheckoutRemovalRequestV1 {
+                repository_path: repo,
+                instance,
+                policy,
+            });
+        prune_worktree_trust();
+        removed
     })
     .await
     .map_err(|error| GitCheckoutInstanceError {
         code: "worktree_remove_failed",
         message: error.to_string(),
     })?
+}
+
+/// Takes back the folder trust Dure carried to worktrees that are gone now. What
+/// can't be taken back here, the backend tries again.
+fn prune_worktree_trust() {
+    #[cfg(unix)]
+    if let Err(error) = crate::app_home::app_root_resolution().and_then(|(dure_home, _)| {
+        let home = dirs::home_dir().ok_or("home directory is unavailable")?;
+        dure_provider_profile::prune_worktree_trust(&dure_home, &home)
+    }) {
+        eprintln!("worktree trust not removed: {error}");
+    }
 }
 
 /// The linked worktrees the product created for one local project, each with
@@ -101,10 +116,12 @@ pub fn reclaim_worktrees(
         });
     }
     let repository = std::path::Path::new(&repo);
-    Ok(instances
+    let outcomes = instances
         .iter()
         .map(|instance| dure_git_checkout::reclaim_checkout(repository, instance, &protected_roots))
-        .collect())
+        .collect();
+    prune_worktree_trust();
+    Ok(outcomes)
 }
 
 #[cfg(test)]

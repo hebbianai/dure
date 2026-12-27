@@ -10,19 +10,16 @@ mod managed_create_chain_stop;
 mod managed_create_intent;
 mod managed_create_reconcile;
 mod managed_starting_generation;
-mod managed_conversation_continuation;
+mod managed_conversation_writer;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod windows_conpty;
 mod windows_managed_stop;
 mod windows_provider_environment;
-#[cfg(feature = "terminal-state-stream")]
 mod windows_terminal;
-#[cfg(feature = "terminal-state-stream")]
 #[path = "terminal_surface/encoding.rs"]
 mod windows_terminal_encoding;
 
-#[cfg(feature = "terminal-state-stream")]
 use crate::terminal_geometry::{TerminalSurfaceGeometry, select_terminal_surface_geometry};
 
 use client_transport::{ClientTransport, SharedFrameWriter};
@@ -32,8 +29,8 @@ use hmux_client::recovery_journal::managed_create_ledger::{
 };
 use hmux_client::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, LocalSession, LocalSessionCatalog, ProcessDescriptor,
-    SessionSelector, prepare_managed_attach_receipt, serve_catalog_census,
-    serve_exact_discovery_lookup,
+    SessionSelector, managed_attach_refusal_code, prepare_managed_attach_receipt,
+    serve_catalog_census, serve_exact_discovery_lookup,
 };
 use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryKey, DiscoveryManifest, DiscoveryRoot, ExitedManifest,
@@ -58,7 +55,6 @@ use hmux_host::local_protocol::{
     STANDALONE_TERMINATION_CAPABILITY, ScreenSnapshotProfile, SessionFence,
     StandaloneTerminateReceipt, StandaloneTerminateReceiptState, VersionRange, WireFrame,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::{
     AGENT_PROMPT_CAPABILITY, AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AgentRuntimeStateSource,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
@@ -73,7 +69,6 @@ use hmux_host::terminal_replay::{
     ExecutionLocationObservation, ProviderConversationIdentityObservation, ReplayResult,
     TerminalReplayLimits, WorkingDirectoryObservation,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::{AgentIdentityObservation, AgentRuntimeObservation};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
@@ -83,24 +78,23 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedAttachBrokerResponse, ManagedAttachReceipt, ManagedAttachRequest,
-    ManagedCreateBrokerResponse, ManagedCreateGenerationFence, ManagedCreateOutcome,
-    ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest,
-    ManagedStopBrokerResponse, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
-    ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+    ManagedAttachBrokerResponse, ManagedAttachRequest, ManagedCreateBrokerResponse,
+    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
+    ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedStopBrokerResponse,
+    ManagedStopFailure, ManagedStopOutcome, ManagedStopReceipt, ManagedStopReconcileRequest,
+    ManagedStopRefusalReason, ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
     PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, ProviderConversationIdentitySeed,
     ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND, StandaloneCreateBrokerResponse,
     StandaloneCreateReceipt, StandaloneCreateRequest, StandaloneRecipeRequirement,
-    TerminalDefaultColors, TerminalEnvironment,
-    read_json_frame, read_managed_attach_finalization, read_managed_attach_request,
-    read_managed_create_request, read_managed_stop_reconcile_request, read_managed_stop_request,
-    read_standalone_create_request, write_json_frame, write_managed_attach_response,
-    write_managed_create_response, write_managed_stop_response, write_standalone_create_response,
+    TerminalDefaultColors, TerminalEnvironment, read_json_frame, read_managed_attach_finalization,
+    read_managed_attach_request, read_managed_create_request, read_managed_stop_reconcile_request,
+    read_managed_stop_request, read_standalone_create_request, write_json_frame,
+    write_managed_attach_response, write_managed_create_response, write_managed_stop_response,
+    write_standalone_create_response,
 };
 use hmux_runtime_contract::{
     TERMINAL_INPUT_INTENT_CAPABILITY, terminal_capability_permitted_for_agent_prompt,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::{
     TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
@@ -121,9 +115,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use windows_conpty::ConPtyProcess;
 use windows_provider_environment::provider_environment;
-#[cfg(feature = "terminal-state-stream")]
 use crate::structured_upstream::StructuredUpstream;
-#[cfg(feature = "terminal-state-stream")]
 use windows_terminal::WindowsTerminalSurface;
 use crate::controller_input_effect::ControllerInputEffect;
 use windows_sys::Win32::Foundation::{
@@ -140,12 +132,9 @@ use windows_sys::Win32::System::Threading::{
 const BUILD_INFO_SUBCOMMAND: &str = "hmux-build-info";
 const INTERNAL_HOST_SUBCOMMAND: &str = "internal-hmux-windows-host";
 const HOST_BUILD_ID: &str = env!("HMUX_BUILD_ID");
-#[cfg(feature = "terminal-state-stream")]
 const RUNTIME_PRODUCT_PROFILE: &str = "structured-terminal-v1";
-#[cfg(not(feature = "terminal-state-stream"))]
-const RUNTIME_PRODUCT_PROFILE: &str = "runtime-core-v1";
-const HOST_READY_TIMEOUT: Duration = Duration::from_secs(20);
-const HOST_READY_POLL: Duration = Duration::from_millis(25);
+const READY_TIMEOUT: Duration = hmux_client::HOST_START_TIMEOUT;
+const READY_POLL: Duration = Duration::from_millis(25);
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 const CLIENT_ADMISSION_TIMEOUT: Duration = Duration::from_secs(3);
 const FRAME_COMPLETION_TIMEOUT: Duration = Duration::from_secs(64);
@@ -157,10 +146,10 @@ const PROVIDER_JOB_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const TEST_GUARDIAN_CUT_PHASE_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_PHASE";
 #[cfg(debug_assertions)]
 const TEST_GUARDIAN_CUT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_GUARDIAN_CUT_MARKER";
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 const TEST_AGENT_PROMPT_POST_WAIT_MARKER_ENV: &str =
     "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_MARKER";
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 const TEST_AGENT_PROMPT_POST_WAIT_RELEASE_ENV: &str =
     "HMUX_RUNTIME_TEST_AGENT_PROMPT_POST_WAIT_RELEASE";
 const HOST_CAPABILITIES: &[&str] = &[
@@ -174,17 +163,10 @@ const HOST_CAPABILITIES: &[&str] = &[
 ];
 
 fn advertised_capabilities() -> Vec<String> {
-    #[cfg(feature = "terminal-state-stream")]
     let mut capabilities = HOST_CAPABILITIES
         .iter()
         .map(|value| (*value).to_string())
         .collect::<Vec<_>>();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let capabilities = HOST_CAPABILITIES
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect::<Vec<_>>();
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
         [
             TERMINAL_STATE_BINARY_CAPABILITY,
@@ -215,8 +197,6 @@ fn advertised_capabilities() -> Vec<String> {
 }
 
 fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String> {
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = process_observed_agent_prompt;
     let capabilities = [
         hmux_host::local_protocol::PROVIDER_RELEASE_BARRIER_CAPABILITY,
         hmux_host::local_protocol::AGENT_PROGRESS_CAPABILITY,
@@ -250,9 +230,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
     ]
     .map(str::to_string)
     .to_vec();
-    #[cfg(feature = "terminal-state-stream")]
     let mut capabilities = capabilities;
-    #[cfg(feature = "terminal-state-stream")]
     capabilities.extend(
         [
             AGENT_PROMPT_CAPABILITY,
@@ -260,7 +238,6 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         ]
         .map(str::to_string),
     );
-    #[cfg(feature = "terminal-state-stream")]
     if process_observed_agent_prompt {
         capabilities.push(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY.to_string());
     }
@@ -404,6 +381,7 @@ fn write_build_info() -> Result<()> {
                 MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
                 MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
                 hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
+                hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY,
             ],
         }),
     )?;
@@ -472,13 +450,10 @@ fn launch_managed_with_lineage(
     lineage: managed_create_intent::ManagedCreateIntentLineage,
 ) -> Result<ManagedCreateReceipt> {
     request.validate()?;
-    #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = {
         let (provider_program, _) = resolve_command(request.command());
         direct_launch::direct_launch_agent(request.provider_id(), &provider_program).is_some()
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let process_observed_agent_prompt = false;
     managed_create_failure::ensure_required_capabilities(
         &request,
         &effective_managed_host_capabilities(process_observed_agent_prompt),
@@ -634,10 +609,8 @@ fn managed_ready(
         {
             Ok(Some(ready))
         }
-        DiscoveryManifest::Starting(_) => Ok(None),
-        DiscoveryManifest::Exited(_) => {
-            Err("managed provider already exited; explicit recovery is required".into())
-        }
+        // Reconciliation settles an exited generation itself.
+        DiscoveryManifest::Starting(_) | DiscoveryManifest::Exited(_) => Ok(None),
         DiscoveryManifest::Ready(_) => Err("managed endpoint is not a Windows named pipe".into()),
     }
 }
@@ -707,14 +680,12 @@ fn managed_attach_broker() -> Result<()> {
 }
 
 fn prepare_managed_attach(request: &ManagedAttachRequest) -> ManagedAttachBrokerResponse {
-    let prepared = (|| -> Result<ManagedAttachReceipt> {
-        let catalog = LocalSessionCatalog::from_environment()?;
-        Ok(prepare_managed_attach_receipt(&catalog, request)?)
-    })();
+    let prepared = LocalSessionCatalog::from_environment()
+        .and_then(|catalog| prepare_managed_attach_receipt(&catalog, request));
     match prepared {
         Ok(receipt) => ManagedAttachBrokerResponse::prepared(receipt),
         Err(error) => ManagedAttachBrokerResponse::refused(
-            "hmux_managed_attach_unavailable",
+            managed_attach_refusal_code(&error),
             error.to_string(),
         ),
     }
@@ -724,7 +695,7 @@ fn managed_stop_broker() -> Result<()> {
     let response = match read_managed_stop_request(&mut io::stdin()) {
         Ok(request) => match stop_managed_provider(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_request_invalid",
@@ -739,7 +710,7 @@ fn managed_stop_reconcile_broker() -> Result<()> {
     let response = match read_managed_stop_reconcile_request(&mut io::stdin()) {
         Ok(request) => match reconcile_managed_stop(&request) {
             Ok(receipt) => ManagedStopBrokerResponse::Completed(Box::new(receipt)),
-            Err(error) => ManagedStopBrokerResponse::refused(error.code(), error.to_string()),
+            Err(error) => error.response(),
         },
         Err(error) => ManagedStopBrokerResponse::refused(
             "hmux_managed_stop_reconcile_request_invalid",
@@ -753,6 +724,8 @@ fn managed_stop_reconcile_broker() -> Result<()> {
 #[derive(Debug)]
 enum WindowsManagedStopError {
     Refused(String),
+    /// Refused for a reason the broker's caller is told.
+    RefusedFor(ManagedStopRefusalReason, String),
     OutcomeUnknown(String),
     IntentNotFound(String),
     Capacity(String),
@@ -761,12 +734,23 @@ enum WindowsManagedStopError {
 impl WindowsManagedStopError {
     /// Refused before the provider was asked to terminate.
     fn changed_nothing(&self) -> bool {
-        matches!(self, Self::Refused(_))
+        matches!(self, Self::Refused(_) | Self::RefusedFor(..))
+    }
+
+    fn response(&self) -> ManagedStopBrokerResponse {
+        ManagedStopBrokerResponse::Refused(ManagedStopFailure {
+            code: self.code().to_string(),
+            message: self.to_string(),
+            reason: match self {
+                Self::RefusedFor(reason, _) => Some(*reason),
+                _ => None,
+            },
+        })
     }
 
     fn code(&self) -> &'static str {
         match self {
-            Self::Refused(_) => "hmux_managed_stop_unavailable",
+            Self::Refused(_) | Self::RefusedFor(..) => "hmux_managed_stop_unavailable",
             Self::OutcomeUnknown(_) => "hmux_managed_stop_outcome_unknown",
             Self::IntentNotFound(_) => "hmux_managed_stop_intent_not_found",
             Self::Capacity(_) => "hmux_managed_stop_capacity_exceeded",
@@ -778,6 +762,7 @@ impl std::fmt::Display for WindowsManagedStopError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(message)
+            | Self::RefusedFor(_, message)
             | Self::OutcomeUnknown(message)
             | Self::IntentNotFound(message)
             | Self::Capacity(message) => formatter.write_str(message),
@@ -852,10 +837,12 @@ fn stop_managed_provider(
     let found = discovery
         .find_manifest_by_session(request.workspace_id(), request.session_id())
         .map_err(|error| WindowsManagedStopError::Refused(error.to_string()))?;
-    validate_managed_stop_fence(request, &found.manifest)
-        .map_err(WindowsManagedStopError::Refused)?;
+    validate_managed_stop_fence(request, &found.manifest).map_err(|error| {
+        WindowsManagedStopError::RefusedFor(ManagedStopRefusalReason::GenerationChanged, error)
+    })?;
     if matches!(found.manifest, DiscoveryManifest::Starting(_)) {
-        return Err(WindowsManagedStopError::Refused(
+        return Err(WindowsManagedStopError::RefusedFor(
+            ManagedStopRefusalReason::StillStarting,
             "managed session is still starting".to_string(),
         ));
     }
@@ -920,7 +907,10 @@ fn execute_managed_stop_request(
             intent
                 .refuse(request)
                 .map_err(managed_stop_intent_error)?;
-            return Err(WindowsManagedStopError::Refused(error));
+            return Err(WindowsManagedStopError::RefusedFor(
+                ManagedStopRefusalReason::GenerationChanged,
+                error,
+            ));
         }
         return Err(WindowsManagedStopError::OutcomeUnknown(error));
     }
@@ -928,30 +918,13 @@ fn execute_managed_stop_request(
         DiscoveryManifest::Ready(ready) => {
             let session = LocalSession::from_manifest(found.manifest.clone())
                 .map_err(|error| WindowsManagedStopError::OutcomeUnknown(error.to_string()))?;
-            let stop = match request.expected_conversation() {
-                Some(expected_conversation) => session.stop_managed_fenced_with_proof(
-                    &catalog,
-                    ready.capability_token.clone(),
-                    Duration::from_secs(5),
-                    expected_conversation,
-                    request.expected_quiescence(),
-                ),
-                None => match request.expected_quiescence() {
-                    Some(expected) => session.stop_managed_quiescent_with_proof(
-                        &catalog,
-                        ready.capability_token.clone(),
-                        Duration::from_secs(5),
-                        expected,
-                    ),
-                    None => session.stop_managed_with_proof(
-                        &catalog,
-                        ready.capability_token.clone(),
-                        Duration::from_secs(5),
-                    ),
-                },
-            };
-            match stop {
-                Ok(_) => ManagedStopOutcome::Stopped,
+            match session.stop_managed_request_with_proof(
+                &catalog,
+                ready.capability_token.clone(),
+                Duration::from_secs(5),
+                request,
+            ) {
+                Ok(outcome) => outcome,
                 Err(error) => {
                     let current = catalog
                         .find(&SessionSelector::new(
@@ -961,10 +934,14 @@ fn execute_managed_stop_request(
                         .map_err(|_| WindowsManagedStopError::OutcomeUnknown(error.to_string()))?;
                     if current.lifecycle != hmux_client::SessionLifecycle::Exited {
                         if error.is_definitive_managed_stop_refusal() {
-                            intent
-                                .refuse(request)
-                                .map_err(managed_stop_intent_error)?;
-                            return Err(WindowsManagedStopError::Refused(error.to_string()));
+                            intent.refuse(request).map_err(managed_stop_intent_error)?;
+                            let message = error.to_string();
+                            return Err(match error.managed_stop_refusal_reason() {
+                                Some(reason) => {
+                                    WindowsManagedStopError::RefusedFor(reason, message)
+                                }
+                                None => WindowsManagedStopError::Refused(message),
+                            });
                         }
                         return Err(WindowsManagedStopError::OutcomeUnknown(error.to_string()));
                     }
@@ -975,10 +952,9 @@ fn execute_managed_stop_request(
         DiscoveryManifest::Exited(_) => ManagedStopOutcome::AlreadyExited,
         DiscoveryManifest::Starting(_) => {
             if fresh {
-                intent
-                    .refuse(request)
-                    .map_err(managed_stop_intent_error)?;
-                return Err(WindowsManagedStopError::Refused(
+                intent.refuse(request).map_err(managed_stop_intent_error)?;
+                return Err(WindowsManagedStopError::RefusedFor(
+                    ManagedStopRefusalReason::StillStarting,
                     "managed session is still starting".to_string(),
                 ));
             }
@@ -1208,7 +1184,7 @@ fn spawn_host_after_preflight(
         let _ = child.wait();
         return Err(error);
     }
-    let deadline = Instant::now() + HOST_READY_TIMEOUT;
+    let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         let ready = match host_is_ready(packet) {
             Ok(ready) => ready,
@@ -1250,7 +1226,7 @@ fn spawn_host_after_preflight(
             let _ = child.wait();
             return Err("Windows Hmux Host did not become ready before the deadline".into());
         }
-        thread::sleep(HOST_READY_POLL);
+        thread::sleep(READY_POLL);
     }
 }
 
@@ -1339,7 +1315,7 @@ fn cut_host_at_guardian_boundary_for_test(_phase: TestGuardianCutPhase) -> Resul
     Ok(())
 }
 
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
 fn pause_after_agent_prompt_wait_for_test(
     wait: Option<crate::agent_prompt_admission::AgentPromptWaitOutcome>,
 ) -> Result<()> {
@@ -1377,7 +1353,7 @@ fn pause_after_agent_prompt_wait_for_test(
     Ok(())
 }
 
-#[cfg(all(feature = "terminal-state-stream", not(debug_assertions)))]
+#[cfg(not(debug_assertions))]
 fn pause_after_agent_prompt_wait_for_test(
     _wait: Option<crate::agent_prompt_admission::AgentPromptWaitOutcome>,
 ) -> Result<()> {
@@ -1401,10 +1377,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     };
     let launched_agent =
         direct_launch::direct_launch_agent(&packet.provider_id, &packet.provider_program);
-    #[cfg(feature = "terminal-state-stream")]
     let process_observed_agent_prompt = launched_agent.is_some();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let process_observed_agent_prompt = false;
     let mut capabilities = advertised_capabilities();
     match packet.session_class {
         SessionClass::Standalone => {
@@ -1473,7 +1446,19 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         address: pipe_address.to_string_lossy().into_owned(),
     };
     let capability_token = Uuid::new_v4().to_string();
-    let environment = provider_environment(&packet, &fence);
+    // This launch does not carry the session it replaces, so only a
+    // conversation says that it goes on with an agent.
+    let declined_prompts = provider_start::declined(
+        &packet.provider_id,
+        packet.conversation_identity.is_some(),
+        &packet.provider_state_environment,
+    );
+    let mut environment = provider_environment(&packet, &fence);
+    environment.extend(
+        declined_prompts
+            .iter()
+            .map(|&(key, value)| (key.into(), Some(value.into()))),
+    );
     cut_host_at_guardian_boundary_for_test(TestGuardianCutPhase::BeforeProviderSpawn)?;
     let suspended = ConPtyProcess::spawn_suspended(
         &packet.provider_program,
@@ -1536,21 +1521,30 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     if launched_agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
     }
-    session_host
-        .recognize_open_reviews(&fence, dure_provider_hooks::program_status::is_open_review)?;
-    if first_run_prompt::unanswered(
-        &packet.provider_id,
-        &packet.first_run_prompts,
-        &packet.provider_state_environment,
+    session_host.read_program_status_with(
+        &fence,
+        hmux_host::terminal_replay::ProgramStatusAdapter {
+            is_open_review: dure_provider_hooks::program_status::is_open_review,
+            ends_turn: dure_provider_hooks::program_status::ends_turn,
+        },
+    )?;
+    // ConPTY may drop the program's own status (OSC 7501).
+    if let Some(start) = provider_start::expected(
+        &provider_start::Launch {
+            provider_id: &packet.provider_id,
+            program: &packet.provider_program,
+            arguments: &packet.provider_args,
+            provider_state: &packet.provider_state_environment,
+            first_run_prompts: if declined_prompts.is_empty() {
+                &packet.first_run_prompts
+            } else {
+                &[]
+            },
+        },
+        false,
     ) {
-        // ConPTY may drop the program's own status (OSC 7501), so the
-        // provider's first report ends the question here too.
-        session_host.expect_first_run_prompt(
-            &fence,
-            hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatusOrReport,
-        )?;
+        session_host.expect_start(&fence, start)?;
     }
-    #[cfg(feature = "terminal-state-stream")]
     if let Some(agent) = launched_agent {
         session_host.observe_agent_identity(
             &fence,
@@ -1586,7 +1580,6 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         fence: fence.clone(),
         host_process,
         host: Mutex::new(session_host),
-        #[cfg(feature = "terminal-state-stream")]
         agent_prompt_admission:
             agent_prompt_admission::AgentPromptAdmissionSignal::default(),
         provider: Arc::clone(&provider),
@@ -1595,18 +1588,15 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         controller: Mutex::new(None),
         launch_owner_proof: Mutex::new(packet.launch_owner_proof.clone()),
         next_client: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         next_terminal_state_record: AtomicU64::new(1),
-        #[cfg(feature = "terminal-state-stream")]
         structured_publication: Mutex::new(()),
-        #[cfg(feature = "terminal-state-stream")]
         terminal_surfaces: Mutex::new(HashMap::new()),
         stopping: AtomicBool::new(false),
         termination_tx,
     });
     let ready = ReadyManifest {
         common: common.clone(),
-        provider_process,
+        provider_process: provider_process.clone(),
         terminal_epoch,
         ready_output_seq: 0,
         endpoint: endpoint.clone(),
@@ -1629,24 +1619,25 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         }
         if let Some(code) = provider.wait_timeout(PROVIDER_WAIT_POLL)? {
             state.stopping.store(true, Ordering::Release);
-            #[cfg(feature = "terminal-state-stream")]
             state.agent_prompt_admission.notify();
             break code;
         }
         let now = Instant::now();
         if now >= next_agent_runtime_expiry {
-            state.expire_agent_runtime_state(now)?;
+            // A failed expiry must not end the wait: the exit still has to be recorded.
+            let _ = state.expire_agent_runtime_state(now);
             next_agent_runtime_expiry = now + AGENT_RUNTIME_EXPIRY_POLL;
         }
     };
-    provider.terminate_job()?;
-    provider.wait_for_job_exit(PROVIDER_JOB_EXIT_TIMEOUT)?;
-    provider.close_console()?;
-    output_thread
-        .join()
-        .map_err(|_| "Windows Hmux output worker panicked")??;
-
-    let status = ProviderExitStatus {
+    let exited_unix_ms = unix_time_ms();
+    let exit = provider_exit::Finalization(|code: &'static str| {
+        use std::io::Write as _;
+        // Without HMUX_RUNTIME_LOG nobody reads this pipe once the Host is
+        // ready, and `eprintln!` panics on it before the exit is recorded.
+        let _ = writeln!(io::stderr(), "hmux-runtime: {code}");
+    });
+    exit.best_effort("terminate_job", provider.terminate_job());
+    let mut status = ProviderExitStatus {
         exit_code: Some(exit_code as i32),
         platform_status: Some(format!("windows_exit_code_{exit_code}")),
         kind: if terminated {
@@ -1661,42 +1652,106 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         } else {
             format!("provider exited with Windows status {exit_code}")
         },
-        created_unix_ms: unix_time_ms(),
+        created_unix_ms: exited_unix_ms,
         failure: None,
     };
-    let completed = lock(&state.host)?.complete_provider(&fence, status)?;
-    #[cfg(feature = "terminal-state-stream")]
-    state
-        .agent_prompt_admission
-        .seal_and_wait_for_publications()?;
-    state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
-    listener_interrupt.interrupt();
-    let _ = accept_thread.join();
-    discovery.publish_exited(
+    let mut job_empty = false;
+    let mut drained = false;
+    let finish = || {
+        // A surviving descendant may keep ConPTY open indefinitely.
+        provider_exit::step(
+            "job_exit",
+            provider.wait_for_job_exit(PROVIDER_JOB_EXIT_TIMEOUT),
+        )?;
+        job_empty = true;
+        drain_console(provider, output_thread)?;
+        drained = true;
+        let completed = {
+            let mut host = provider_exit::step("host_lock", state.host.lock())?;
+            provider_exit::step(
+                "complete_provider",
+                host.complete_provider(&fence, status.clone()),
+            )?
+        };
+        provider_exit::step(
+            "publication_seal",
+            state
+                .agent_prompt_admission
+                .seal_and_wait_for_publications(),
+        )?;
+        state.broadcast_control(FrameBody::Exit(completed.tombstone.exit.clone()));
+        Ok(completed.tombstone)
+    };
+    let tombstone = finish().unwrap_or_else(|code| {
+        exit.degraded(code);
+        if !job_empty {
+            status.reason.push_str("; ");
+            status
+                .reason
+                .push_str(hmux_host::provider_epoch::PROCESS_SESSION_CLEANUP_INCOMPLETE_REASON);
+        }
+        if !drained {
+            status.reason.push_str("; terminal output incomplete");
+            if matches!(status.kind, ProviderExitKind::Normal) {
+                status.kind = ProviderExitKind::ProviderError;
+            }
+        }
+        // Never wait on a stalled output worker to publish the exit.
+        let sequence = state
+            .host
+            .try_lock()
+            .map_or(0, |host| host.current_output_seq());
+        provider_exit::fallback(fence, provider_process, status, sequence)
+    });
+    let published = exit.publish(
+        &discovery,
         &lifetime_lock,
         ExitedManifest {
             common,
-            tombstone: Box::new(completed.tombstone),
+            tombstone: Box::new(tombstone),
             endpoint,
             capability_token,
-            exited_unix_ms: unix_time_ms(),
+            exited_unix_ms,
         },
-    )?;
-    if terminated && packet.session_class == SessionClass::Standalone {
+    );
+    listener_interrupt.interrupt();
+    exit.best_effort("accept_worker", accept_thread.join());
+    published?;
+    if job_empty && terminated && packet.session_class == SessionClass::Standalone {
         // `terminate_standalone` observes this exact Exited generation before
         // treating retirement as complete. Keep it authoritative for the same
         // grace period as the Unix Host instead of exposing a session
         // directory whose current manifest has already disappeared.
         thread::sleep(EXIT_GRACE);
-        let exited_generation = discovery.read_manifest()?.generation();
-        discovery.retire_exited_current(&lifetime_lock, &exited_generation)?;
+        exit.retire(&discovery, &lifetime_lock);
     }
     Ok(())
 }
 
+// ClosePseudoConsole can block as well as the output read. Bound both with
+// one deadline while keeping normal publication after the last output.
+fn drain_console(
+    provider: Arc<ConPtyProcess>,
+    output: thread::JoinHandle<Result<()>>,
+) -> std::result::Result<(), &'static str> {
+    let (done, drained) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .spawn(move || {
+            let result = provider
+                .close_console()
+                .map_err(|_| "close_console")
+                .and_then(|()| output.join().map_err(|_| "output_worker"))
+                .and_then(|result| result.map_err(|_| "output_drain"));
+            let _ = done.send(result);
+        })
+        .map_err(|_| "output_worker")?;
+    drained
+        .recv_timeout(PROVIDER_JOB_EXIT_TIMEOUT)
+        .map_err(|_| "output_drain")?
+}
+
 enum WindowsOutboundRecord {
     Control(Box<FrameBody>),
-    #[cfg(feature = "terminal-state-stream")]
     TerminalStateBatch(Vec<Vec<u8>>),
 }
 
@@ -1704,11 +1759,9 @@ enum WindowsOutboundRecord {
 struct WindowsSubscriber {
     sender: mpsc::SyncSender<WindowsOutboundRecord>,
     interrupt: Arc<dyn TransportInterrupt>,
-    #[cfg(feature = "terminal-state-stream")]
     surface: Option<Arc<Mutex<WindowsTerminalSurface>>>,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[derive(Clone, Copy)]
 struct WindowsTerminalSurfaceState {
     geometry: Option<TerminalSurfaceGeometry>,
@@ -1716,14 +1769,12 @@ struct WindowsTerminalSurfaceState {
     geometry_generation: u64,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 enum PreparedStructuredInput {
     StaleTerminalEpoch,
     StaleGeometryGeneration,
     Valid(crate::input_transaction::InputAdmission),
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl PreparedStructuredInput {
     fn admission(&self) -> Option<&crate::input_transaction::InputAdmission> {
         match self {
@@ -1739,7 +1790,6 @@ struct WindowsServerState {
     fence: SessionFence,
     host_process: ProcessProof,
     host: Mutex<SessionHost>,
-    #[cfg(feature = "terminal-state-stream")]
     agent_prompt_admission: agent_prompt_admission::AgentPromptAdmissionSignal,
     provider: Arc<ConPtyProcess>,
     controller_submit: Mutex<crate::controller_input::SubmitScanner>,
@@ -1747,11 +1797,8 @@ struct WindowsServerState {
     controller: Mutex<Option<u64>>,
     launch_owner_proof: Mutex<Option<String>>,
     next_client: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     next_terminal_state_record: AtomicU64,
-    #[cfg(feature = "terminal-state-stream")]
     structured_publication: Mutex<()>,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_surfaces: Mutex<HashMap<u64, WindowsTerminalSurfaceState>>,
     stopping: AtomicBool,
     termination_tx: mpsc::SyncSender<()>,
@@ -1794,7 +1841,6 @@ impl WindowsServerState {
                 )
             },
         );
-        #[cfg(feature = "terminal-state-stream")]
         self.agent_prompt_admission.notify();
         Ok(transaction)
     }
@@ -1806,7 +1852,6 @@ impl WindowsServerState {
         };
         if let Some(runtime_state) = runtime_state {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
-            #[cfg(feature = "terminal-state-stream")]
             self.agent_prompt_admission.notify();
         }
         Ok(())
@@ -1829,7 +1874,6 @@ impl WindowsServerState {
     fn broadcast_classic_output(&self, body: FrameBody) {
         if let Ok(subscribers) = self.subscribers.lock() {
             for subscriber in subscribers.values() {
-                #[cfg(feature = "terminal-state-stream")]
                 if subscriber.surface.is_some() {
                     continue;
                 }
@@ -1859,7 +1903,6 @@ impl WindowsServerState {
         }
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn apply_structured_upstream(&self, client_id: u64, payload: &[u8]) -> Result<()> {
         let surface = lock(&self.subscribers)?
             .get(&client_id)
@@ -1951,7 +1994,6 @@ impl WindowsServerState {
         Ok(())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn validated_input_admission(
         &self,
         record_id: u64,
@@ -1984,7 +2026,6 @@ impl WindowsServerState {
         Ok(PreparedStructuredInput::Valid(admission))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn wait_for_agent_prompt(
         &self,
         admission: &crate::input_transaction::InputAdmission,
@@ -1995,7 +2036,7 @@ impl WindowsServerState {
             return Ok(None);
         };
         self.agent_prompt_admission
-            .wait(wait, || {
+            .wait(wait, None, || {
                 if self.stopping.load(Ordering::Acquire) {
                     return Ok(AgentPromptAdmission::Refused);
                 }
@@ -2007,7 +2048,6 @@ impl WindowsServerState {
             .map(Some)
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn apply_structured_input(
         &self,
         client_id: u64,
@@ -2264,7 +2304,6 @@ impl WindowsServerState {
         Ok((receipt, false))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn apply_structured_viewport(
         &self,
         surface: &Arc<Mutex<WindowsTerminalSurface>>,
@@ -2321,7 +2360,6 @@ impl WindowsServerState {
         )))
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn enqueue_terminal_record(
         &self,
         client_id: u64,
@@ -2343,7 +2381,6 @@ impl WindowsServerState {
         )
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn publish_structured_viewports_locked(&self) -> Result<()> {
         let subscribers = lock(&self.subscribers)?
             .iter()
@@ -2398,7 +2435,6 @@ impl WindowsServerState {
         Ok(())
     }
 
-    #[cfg(feature = "terminal-state-stream")]
     fn detach_terminal_surface(
         &self,
         client_id: u64,
@@ -2543,7 +2579,6 @@ fn serve_client(
         )?;
         return Ok(());
     }
-    #[cfg(feature = "terminal-state-stream")]
     if !terminal_capability_request_is_consistent(&hello.requested_capabilities) {
         send_body(
             &codec,
@@ -2569,15 +2604,12 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .any(|capability| capability == AGENT_STATE_REPORT_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let managed_agent_prompt_selection = select_managed_agent_prompt_capability(
         hello.requested_mode,
         managed,
         &state.common.capabilities,
         &hello.requested_capabilities,
     );
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let managed_agent_prompt_selection = None;
     let managed_agent_prompt = managed_agent_prompt_selection.is_some();
     let generation = if hello.requested_mode == AttachMode::Controller {
         if managed {
@@ -2765,12 +2797,9 @@ fn serve_client(
     let reconnect = selected_capabilities
         .iter()
         .any(|capability| capability == RECONNECT_RESUME_CAPABILITY);
-    #[cfg(feature = "terminal-state-stream")]
     let structured = selected_capabilities
         .iter()
         .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let structured = false;
     let profile = if profiles {
         hello
             .initial_snapshot_profile
@@ -2781,13 +2810,8 @@ fn serve_client(
     let (sender, receiver) = mpsc::sync_channel(CLIENT_QUEUE_CAPACITY);
     let writer_interrupt = transport.interrupt_handle();
     {
-        #[cfg(feature = "terminal-state-stream")]
         let _publication = lock(&state.structured_publication)?;
-        #[cfg(feature = "terminal-state-stream")]
         let mut host = lock(&state.host)?;
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let host = lock(&state.host)?;
-        #[cfg(feature = "terminal-state-stream")]
         let (surface, mut terminal_seed) = if structured {
             let (surface, records) = WindowsTerminalSurface::attach(
                 &mut host,
@@ -2823,7 +2847,6 @@ fn serve_client(
         sender.send(WindowsOutboundRecord::Control(Box::new(
             FrameBody::HelloAck(ack),
         )))?;
-        #[cfg(feature = "terminal-state-stream")]
         if let Some(mut records) = terminal_seed.take() {
             windows_terminal_encoding::sequence_prepared_structured_record(
                 &state.next_terminal_state_record,
@@ -2841,7 +2864,6 @@ fn serve_client(
                 sender.send(WindowsOutboundRecord::Control(Box::new(body)))?;
             }
         }
-        #[cfg(feature = "terminal-state-stream")]
         if structured {
             lock(&state.terminal_surfaces)?.insert(
                 client_id,
@@ -2857,7 +2879,6 @@ fn serve_client(
             WindowsSubscriber {
                 sender: sender.clone(),
                 interrupt: Arc::clone(&writer_interrupt),
-                #[cfg(feature = "terminal-state-stream")]
                 surface,
             },
         );
@@ -2870,7 +2891,6 @@ fn serve_client(
                 WindowsOutboundRecord::Control(body) => {
                     (send_body(&codec, &writer, frame_id, *body), 1)
                 }
-                #[cfg(feature = "terminal-state-stream")]
                 WindowsOutboundRecord::TerminalStateBatch(records) => (
                     send_terminal_state_batch(&writer, &records),
                     u64::try_from(records.len()).unwrap_or(u64::MAX),
@@ -2893,7 +2913,6 @@ fn serve_client(
                 Ok(None) | Err(TransportError::Interrupted) => break,
                 Err(error) => return Err(error.into()),
             };
-            #[cfg(feature = "terminal-state-stream")]
             if payload.starts_with(&terminal_state_protocol::ENVELOPE_MAGIC) {
                 state.apply_structured_upstream(client_id, &payload)?;
                 continue;
@@ -2951,7 +2970,6 @@ fn serve_client(
                     )?;
                     if termination {
                         state.stopping.store(true, Ordering::Release);
-                        #[cfg(feature = "terminal-state-stream")]
                         state.agent_prompt_admission.notify();
                         let _ = state.termination_tx.try_send(());
                         break;
@@ -2997,7 +3015,6 @@ fn serve_client(
                     }
                 }
                 FrameBody::AgentStateReport(report) => {
-                    #[cfg(feature = "terminal-state-stream")]
                     let _publication = lock(&state.structured_publication)?;
                     let mut host = lock(&state.host)?;
                     let application = agent_state_report::apply(
@@ -3030,17 +3047,16 @@ fn serve_client(
                         state.broadcast_control(body);
                     }
                     if let Some(degraded) =
-                        application.continued_conversation.as_ref().and_then(|continued| {
-                            managed_conversation_continuation::record(
+                        application.observed_conversation.as_ref().and_then(|observed| {
+                            managed_conversation_writer::record(
                                 &state.discovery_root,
                                 &state.common,
-                                continued,
+                                observed,
                             )
                         })
                     {
                         eprintln!("hmux-runtime: {degraded}");
                     }
-                    #[cfg(feature = "terminal-state-stream")]
                     state.agent_prompt_admission.notify();
                     state.enqueue(
                         client_id,
@@ -3063,12 +3079,9 @@ fn serve_client(
         Ok(())
     })();
     let subscriber = lock(&state.subscribers)?.remove(&client_id);
-    #[cfg(feature = "terminal-state-stream")]
     if let Some(surface) = subscriber.and_then(|subscriber| subscriber.surface) {
         state.detach_terminal_surface(client_id, surface);
     }
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = subscriber;
     if owns_control {
         let mut controller = lock(&state.controller)?;
         if *controller == Some(client_id) {
@@ -3267,7 +3280,6 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        #[cfg(feature = "terminal-state-stream")]
         let _publication = lock(&state.structured_publication)?;
         let ingested = lock(&state.host)?.ingest_output(&state.fence, &buffer[..read])?;
         state.broadcast_classic_output(FrameBody::OutputDelta(ingested.delta));
@@ -3275,7 +3287,6 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
-        #[cfg(feature = "terminal-state-stream")]
         state.publish_structured_viewports_locked()?;
         if !ingested.pty_replies.is_empty() {
             state.provider.write_all(&ingested.pty_replies)?;
@@ -3298,7 +3309,6 @@ fn send_body(
     Ok(())
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn send_terminal_state_batch(
     writer: &SharedFrameWriter,
     records: &[Vec<u8>],

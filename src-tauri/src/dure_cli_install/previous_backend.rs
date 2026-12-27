@@ -115,6 +115,8 @@ pub(crate) struct ShownPreviousBackend {
     /// A person asked for this app's own backend in place of an older one that
     /// serves, and it is being started.
     pub(crate) starting_current: bool,
+    /// This computer's backend is still starting while its store schema upgrades.
+    pub(crate) updating_data: bool,
 }
 
 impl Default for ShownPreviousBackend {
@@ -124,6 +126,7 @@ impl Default for ShownPreviousBackend {
             backend: None,
             end: None,
             starting_current: false,
+            updating_data: false,
         }
     }
 }
@@ -157,6 +160,12 @@ impl ShownPreviousBackend {
             .is_some_and(|backend| backend.being_ended)
     }
 
+    /// Whether an older backend is currently known to block startup, so a slow
+    /// start is explained by that older backend rather than a store upgrade.
+    pub(crate) fn older_backend_blocks_startup(&self) -> bool {
+        self.backend.is_some() && !matches!(self.end, Some(End::Starting | End::NotStarted))
+    }
+
     /// An older backend was looked for. `later` says that an activation failed
     /// that started once the one a person ended was gone. Whether one that a
     /// terminal ended is gone since, so that an activation goes on now.
@@ -184,6 +193,9 @@ impl ShownPreviousBackend {
             _ => {}
         }
         self.backend = found;
+        if self.older_backend_blocks_startup() {
+            self.updating_data = false;
+        }
     }
 
     /// That activation failed, and nothing could be read of an older backend.
@@ -203,6 +215,7 @@ impl ShownPreviousBackend {
             && !self.end.is_some_and(End::runs);
         if begins {
             self.end = Some(End::Asking);
+            self.updating_data = false;
         }
         begins
     }
@@ -217,6 +230,9 @@ impl ShownPreviousBackend {
         self.end = next;
         if found.is_some() {
             self.backend = found;
+        }
+        if self.older_backend_blocks_startup() {
+            self.updating_data = false;
         }
         next.is_some_and(End::runs)
     }

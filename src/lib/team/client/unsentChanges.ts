@@ -1,6 +1,6 @@
 // The person's changes that are not out, as the store holds them: those this
-// device keeps until the host answers, and those the host refused since,
-// which nothing else keeps.
+// device keeps until the host answers, and those that did not go out, which
+// only some clients keep.
 import { keptChange, type TeamCommand, type TeamRefused, type TeamReply, type TeamUnsentChange } from "@/lib/team/client/contract";
 import { closedPlaces } from "@/lib/team/client/placeConflicts";
 import { UNREACHABLE } from "@/lib/team/client/reads";
@@ -11,14 +11,18 @@ import type { ConversationId, OrganizationId, TeamNotice, TeamOutcome } from "@/
 const NOT_SENT = "not_sent";
 
 export function createUnsentChanges(
-	client: Pick<TeamClient, "unsent" | "tryAgain" | "tryAllAgain">,
+	client: Pick<TeamClient, "unsent" | "tryAgain" | "tryAllAgain" | "letGo">,
 	heldOf: (organization: OrganizationId) => WorkspaceState | undefined,
 	update: (organization: OrganizationId, change: (held: WorkspaceState) => WorkspaceState) => void,
 ) {
 	/** Counts the refusals, to name each. */
 	let refusals = 0;
-	/** What the device keeps now. Says whether it could be read. */
-	const read = async (organization: OrganizationId) => {
+	/** What the device keeps now, or of it only what `told` takes. Says
+	 * whether it could be read. */
+	const read = async (
+		organization: OrganizationId,
+		told: (change: TeamUnsentChange, held: WorkspaceState) => boolean = () => true,
+	) => {
 		let unsent: Awaited<ReturnType<TeamClient["unsent"]>>;
 		try {
 			unsent = await client.unsent(organization);
@@ -27,13 +31,25 @@ export function createUnsentChanges(
 		}
 		if ("refused" in unsent) return false;
 		const all = unsent;
-		update(organization, (held) => ({ ...held, unsent: all }));
+		update(organization, (held) => {
+			const shown = all.filter((change) => told(change, held));
+			// Named by its message, so that it stays the same one when read again.
+			const kept = shown.flatMap((change) =>
+				change.notSent ? [{ ...change, id: `kept-${change.message}`, notice: change.notSent }] : [],
+			);
+			return {
+				...held,
+				unsent: shown.filter((change) => !change.notSent),
+				refused: [...held.refused.filter((change) => !change.notSent), ...kept],
+			};
+		});
 		return true;
 	};
-	/** The host refused what was kept for these messages: the device keeps it
-	 * no longer, so its words stay here, with the reason. One it still keeps
-	 * was not judged. Where its list can't be read (`listed`), it is the
-	 * reason that tells: no answer leaves the change kept. */
+	/** The host refused what was kept for these messages: where the device
+	 * keeps it no longer, its words stay here, with the reason. One it still
+	 * keeps was not judged, or stands here with its reason already. Where its
+	 * list can't be read (`listed`), it is the reason that tells: no answer
+	 * leaves the change kept. */
 	const refusedAfter = (
 		organization: OrganizationId,
 		before: readonly TeamUnsentChange[],
@@ -44,7 +60,7 @@ export function createUnsentChanges(
 			const gone = refused.flatMap(({ message, notice }) => {
 				const change = before.find((kept) => kept.message === message);
 				const kept = listed
-					? held.unsent.some((each) => each.message === message)
+					? [...held.unsent, ...held.refused.filter((each) => each.notSent)].some((each) => each.message === message)
 					: [NOT_SENT, "unavailable", "busy"].includes(notice.reason);
 				return change && !kept ? [{ ...change, id: `refusal-${++refusals}`, notice }] : [];
 			});
@@ -68,6 +84,14 @@ export function createUnsentChanges(
 	};
 	return {
 		read,
+		/** What the device keeps changed, here or in another window. A post that
+		 * just goes out is kept too, and is no change without an answer yet. */
+		heard: (organization: OrganizationId) =>
+			read(
+				organization,
+				({ notSent, message }, { unsent, refused }) =>
+					notSent !== undefined || [...unsent, ...refused].some((each) => each.message === message),
+			),
 		/** After `command` got `reply`. One the host did not answer is kept, and
 		 * leaves the field it was written in for the list of those: it is there
 		 * before that lets go of it, also when the device's list can't be read. */
@@ -141,6 +165,8 @@ export function createUnsentChanges(
 		/** The person took the words of the refusal `id` back, or needs them no
 		 * more. */
 		close(organization: OrganizationId, id: string) {
+			const closed = heldOf(organization)?.refused.find((each) => each.id === id);
+			if (closed?.notSent) void client.letGo?.(organization, closed.message);
 			update(organization, (held) => ({ ...held, refused: held.refused.filter((each) => each.id !== id) }));
 		},
 	};

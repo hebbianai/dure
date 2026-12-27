@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use crate::fixture_executable::write_fixture_executable;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -63,7 +63,7 @@ fn parent_loss_cannot_resume_creation_ahead_of_its_pending_abort_commit() {
         .to_owned();
     assert!(Path::new(&real_git).is_absolute());
     let wrapper = tools.join("git");
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         br##"#!/bin/sh
 root="$DURE_CHECKOUT_STATE_FIXTURE_ROOT"
@@ -80,9 +80,7 @@ for argument do
 done
 exec "$DURE_CHECKOUT_STATE_REAL_GIT" "$@"
 "##,
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     )))

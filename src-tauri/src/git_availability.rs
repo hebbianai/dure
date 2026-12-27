@@ -76,7 +76,7 @@ pub fn git_availability(opts: Option<crate::ssh::SshOptions>) -> GitAvailability
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::fixture_executable::write_fixture_executable;
 
     fn fixture() -> (tempfile::TempDir, CommandSpec) {
         let root = tempfile::tempdir().unwrap();
@@ -85,19 +85,8 @@ mod tests {
         (root, command)
     }
 
-    /// Another process writes the file: a child that another test starts would
-    /// inherit it open from this one, and Linux does not run a file that is open
-    /// for writing (`ETXTBSY`).
     fn install(root: &std::path::Path, body: &str) {
-        let git = root.join("git");
-        let written = std::process::Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s\n' '#!/bin/sh' "$2" > "$1""#, "sh"])
-            .arg(&git)
-            .arg(body)
-            .status()
-            .unwrap();
-        assert!(written.success());
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(root.join("git"), format!("#!/bin/sh\n{body}\n"));
     }
 
     #[test]
@@ -134,10 +123,11 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.write_all(b"not an SSH server\r\n");
         });
+        let key = tempfile::NamedTempFile::new().unwrap();
         let result = git_availability(Some(crate::ssh::SshOptions {
             host: "127.0.0.1".into(), port: Some(port), user: "fixture".into(),
-            auth: Some("key".into()), key_path: Some("/no-fixture-key".into()),
-            secret_id: None, password: None, passphrase: None,
+            auth: Some("key".into()), key_path: Some(key.path().display().to_string()),
+            secret_id: None, password: None, for_phone: false,
             // A pinned key, so the connection is dialled and meets the
             // fixture rather than stopping at the known_hosts lookup.
             host_key_fingerprints: vec!["SHA256:fixture-pin-that-no-server-offers".into()],

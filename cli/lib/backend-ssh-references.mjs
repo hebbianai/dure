@@ -92,11 +92,11 @@ function catalogPath(environment) {
   );
 }
 
-function referenceEntry(references, reference, kind, select = selectBackendSshMaterial) {
+function referencePath(references, reference, kind) {
   const parsedReference = parseReference(reference, kind);
   const entry = references.get(parsedReference);
   if (!entry || entry.kind !== kind) unavailable();
-  return select(entry.path);
+  return entry.path;
 }
 
 /** Profile `profileId`'s pinned host keys at `path`, refused with its own
@@ -120,43 +120,25 @@ function resolveCatalogReferences({ auth, profileId, trust }, environment) {
   );
   if (source === null) return null;
   const references = parseBackendSshReferenceCatalog(source);
-  const resolved = {
-    knownHostsFile: referenceEntry(
-      references,
-      trust.reference,
-      "known_hosts_file",
-      (path) => pinnedKnownHosts(profileId, path),
-    ),
+  // Check the pins before the identity and route, so a withdrawal keeps
+  // its specific diagnosis even if a second file is unreadable.
+  return {
+    knownHostsFile: referencePath(references, trust.reference, "known_hosts_file"),
+    get identityFile() {
+      return referencePath(references, auth.reference, "identity_file");
+    },
+    get sshConfigAlias() {
+      return readBackendSshRoute(profileId, environment)?.sshConfigAlias;
+    },
   };
-  if (auth.kind === "identity_file") {
-    resolved.identityFile = referenceEntry(
-      references,
-      auth.reference,
-      "identity_file",
-    );
-  }
-  return resolved;
 }
 
-function resolveCompatibilityReferences({ auth, profileId }, environment) {
-  if (
-    !isDureBackendProfileIdV1(profileId) ||
-    environment.DURE_BACKEND_SSH_REFERENCE_PROFILE !== profileId
-  ) {
-    unavailable();
-  }
-  const resolved = {
-    knownHostsFile: pinnedKnownHosts(
-      profileId,
-      environment.DURE_BACKEND_KNOWN_HOSTS_FILE,
-    ),
+function resolveCompatibilityReferences(profileId, environment) {
+  if (environment.DURE_BACKEND_SSH_REFERENCE_PROFILE !== profileId) unavailable();
+  return {
+    knownHostsFile: environment.DURE_BACKEND_KNOWN_HOSTS_FILE,
+    identityFile: environment.DURE_BACKEND_IDENTITY_FILE,
   };
-  if (auth.kind === "identity_file") {
-    resolved.identityFile = selectBackendSshMaterial(
-      environment.DURE_BACKEND_IDENTITY_FILE,
-    );
-  }
-  return resolved;
 }
 
 /** What this computer connects an SSH profile with: `pin()` snapshots its
@@ -164,7 +146,7 @@ function resolveCompatibilityReferences({ auth, profileId }, environment) {
  * known_hosts pins (`pinnedHostKeys`), and `route` is the SSH config alias the
  * profile follows, which only the profile catalog's own Dure home holds. */
 export function resolveBackendSshReferencesFromEnvironment(
-  { auth, profileId, trust },
+  { auth, profileId, trust, ssh },
   environment = process.env,
 ) {
   if (
@@ -180,17 +162,15 @@ export function resolveBackendSshReferencesFromEnvironment(
   if (auth.kind === "identity_file") {
     parseReference(auth.reference, "identity_file");
   }
-  const catalogResolved = resolveCatalogReferences(
-    { auth, profileId, trust },
-    environment,
-  );
-  const selected =
-    catalogResolved ??
-    resolveCompatibilityReferences({ auth, profileId, trust }, environment);
-  const route = catalogResolved && readBackendSshRoute(profileId, environment);
+  const paths = ssh ?? resolveCatalogReferences({ auth, profileId, trust }, environment)
+    ?? resolveCompatibilityReferences(profileId, environment);
+  const material = { knownHostsFile: pinnedKnownHosts(profileId, paths.knownHostsFile) };
+  if (auth.kind === "identity_file") material.identityFile = selectBackendSshMaterial(paths.identityFile);
+  const { sshConfigAlias } = paths;
+  const route = sshConfigAlias && Object.freeze({ sshConfigAlias });
   return Object.freeze({
-    pin: () => pinBackendSshMaterial(selected),
-    hostKeys: () => selected.knownHostsFile.hostKeys,
+    pin: () => pinBackendSshMaterial(material),
+    hostKeys: () => material.knownHostsFile.hostKeys,
     ...(route ? { route } : {}),
   });
 }

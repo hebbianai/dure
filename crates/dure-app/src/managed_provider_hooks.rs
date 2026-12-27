@@ -1,5 +1,5 @@
 //! The managed terminal integrations of the providers whose hooks are
-//! scripts: Pi, Gemini, Qwen Code, Antigravity, OpenClaude, OpenCode and Kilo
+//! scripts: Pi, Gemini, Qwen Code, Antigravity, Cursor, OpenClaude, OpenCode and Kilo
 //! Code. Each
 //! is a set of owner-only files in one directory, whose launcher the
 //! integration document lists as the provider's `CommandWrapper`. The Dure
@@ -19,11 +19,12 @@ use crate::{
 
 /// The providers whose managed integration `managed_hook_integration_v1`
 /// renders, in the order a publisher writes them.
-pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 7] = [
+pub const MANAGED_HOOK_PROVIDERS_V1: [&str; 8] = [
     "pi",
     "gemini",
     "qwen-code",
     "antigravity",
+    "cursor",
     "openclaude",
     "opencode",
     "kilocode",
@@ -58,6 +59,10 @@ const REPORT: (&str, &str) = (
 const HOOK_EXTENSION: (&str, &str) = (
     "managed-hook-extension.mjs",
     include_str!("../resources/managed-hook-extension.mjs"),
+);
+const ORCHESTRATION_LAUNCH: (&str, &str) = (
+    "managed-orchestration-launch.mjs",
+    include_str!("../resources/managed-orchestration-launch.mjs"),
 );
 
 const PI_EXTENSION_FILE: &str = "managed-pi-extension.mjs";
@@ -97,7 +102,7 @@ pub struct ManagedHookIntegrationV1 {
 
 /// A provider that reads the launch's hook path from an environment variable
 /// a launcher sets after installing the provider's lifecycle extension, as
-/// Gemini and Qwen Code do, or its lifecycle plugin, as Antigravity does.
+/// Gemini and Qwen Code do, or its lifecycle plugin, as Antigravity and Cursor do.
 struct ExtensionLaunch {
     provider: &'static str,
     hook: (&'static str, &'static str),
@@ -110,6 +115,9 @@ struct ExtensionLaunch {
     /// them with its own, so a launch selects exactly one version: an earlier
     /// version an older channel still installs beside this one stays inert.
     retired_variables: &'static [&'static str],
+    /// A plugin passed to this launch only. Its installer takes the selected
+    /// executable and returns the plugin directory instead of the hook path.
+    plugin_argument: Option<&'static str>,
     /// What the hook does beside the provider as it starts, for a provider
     /// with such a step.
     beside: Option<LaunchStep>,
@@ -124,7 +132,7 @@ struct LaunchStep {
     /// prints it. A launch without it still starts, with no inbox.
     orchestration: &'static str,
     /// The argument before the conversation a launch resumes.
-    resume_flag: &'static str,
+    resume_flag: Option<&'static str>,
 }
 
 const GEMINI: ExtensionLaunch = ExtensionLaunch {
@@ -141,6 +149,7 @@ const GEMINI: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-gemini-launch.sh",
     variable: "DURE_GEMINI_HOOK_PATH",
     retired_variables: &[],
+    plugin_argument: None,
     beside: None,
 };
 
@@ -158,6 +167,7 @@ const QWEN: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-qwen-launch.sh",
     variable: "DURE_QWEN_HOOK_PATH",
     retired_variables: &[],
+    plugin_argument: None,
     beside: None,
 };
 
@@ -179,13 +189,35 @@ const ANTIGRAVITY: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-antigravity-launch.sh",
     variable: "DURE_ANTIGRAVITY_HOOK_V2_PATH",
     retired_variables: &["DURE_ANTIGRAVITY_HOOK_PATH"],
+    plugin_argument: None,
     beside: Some(LaunchStep {
         orchestration: "DURE_ANTIGRAVITY_ORCHESTRATION",
-        resume_flag: "--conversation",
+        resume_flag: Some("--conversation"),
     }),
 };
 
-const EXTENSION_LAUNCHES: [&ExtensionLaunch; 3] = [&GEMINI, &QWEN, &ANTIGRAVITY];
+const CURSOR: ExtensionLaunch = ExtensionLaunch {
+    provider: "cursor",
+    hook: (
+        "managed-cursor-hook.mjs",
+        include_str!("../resources/managed-cursor-hook.mjs"),
+    ),
+    extension: (
+        "managed-cursor-plugin.mjs",
+        include_str!("../resources/managed-cursor-plugin.mjs"),
+    ),
+    extension_files: &[],
+    launcher: "managed-cursor-launch.sh",
+    variable: "DURE_CURSOR_HOOK_V2_PATH",
+    retired_variables: &["DURE_CURSOR_HOOK_PATH"],
+    plugin_argument: Some("--plugin-dir"),
+    beside: Some(LaunchStep {
+        orchestration: "DURE_CURSOR_ORCHESTRATION",
+        resume_flag: None,
+    }),
+};
+
+const EXTENSION_LAUNCHES: [&ExtensionLaunch; 4] = [&GEMINI, &QWEN, &ANTIGRAVITY, &CURSOR];
 
 /// The exit status of an installer (`managed-antigravity-plugin.mjs`) that put
 /// the hooks in but left the inbox's server out: the launch reports activity
@@ -257,11 +289,26 @@ pub fn managed_hook_integration_v1(
                 ),
                 None => (String::new(), install),
             };
+            let (install, activate) = match launch.plugin_argument {
+                Some(argument) => (
+                    format!("{install} \"$1\""),
+                    format!(
+                        "plugin=$hook\nhook={}\nprovider=$1\nshift\nset -- \"$provider\" {} \"$plugin\" \"$@\"\n",
+                        quote(&path(launch.hook.0)),
+                        quote(argument),
+                    ),
+                ),
+                None => (install, String::new()),
+            };
             // A launch selects only the reporter and the integration it sets
             // itself, never ones it inherited.
             let unset = std::iter::once(launch.variable)
                 .chain(launch.retired_variables.iter().copied())
-                .chain(launch.beside.as_ref().map(|step| step.orchestration))
+                .chain(
+                    EXTENSION_LAUNCHES
+                        .iter()
+                        .filter_map(|other| other.beside.as_ref().map(|step| step.orchestration)),
+                )
                 .collect::<Vec<_>>()
                 .join(" ");
             // A provider that needs its integration stops when the extension
@@ -280,7 +327,7 @@ pub fn managed_hook_integration_v1(
                     variable = launch.variable,
                 ),
                 // The inbox goes in only when the installer put its server
-                // in, so a Session never opens an inbox whose tools agy lacks.
+                // in, so a Session never opens an inbox without its tools.
                 // An older channel's CLI that lacks `integration launch`
                 // fails quietly: its usage text never reaches the terminal.
                 // The hook runs once as the provider starts (`LaunchStep`),
@@ -292,38 +339,56 @@ pub fn managed_hook_integration_v1(
                 // only after this launch has begun. It reads nothing typed
                 // for the provider, and the lifecycle's output, which carries
                 // the Session's capabilities, never reaches the terminal.
-                (false, Some(step)) => format!(
-                    "#!/bin/sh\n\
-                     set -u\n\
-                     {account}unset {unset}\n\
-                     status=0\n\
-                     hook=$(node {install}) || status=$?\n\
-                     if [ \"$status\" -eq 0 ] || [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then\n\
-                     export {variable}=\"$hook\"\n\
-                     if [ \"$status\" -eq 0 ] && command -v dure >/dev/null 2>&1 && orchestration=$(dure integration launch --provider {provider} 2>/dev/null); then\n\
-                     export {orchestration}=\"$orchestration\"\n\
-                     fi\n\
-                     conversation=\n\
-                     previous=\n\
-                     for argument do\n\
-                     if [ \"$previous\" = {resume_flag} ]; then conversation=$argument; fi\n\
-                     previous=$argument\n\
-                     done\n\
-                     ( node \"$hook\" --launched \"$conversation\" \"${{provider_folder-}}\" </dev/null >/dev/null 2>&1 & )\n\
-                     fi\n\
-                     exec \"$@\"\n",
-                    variable = launch.variable,
-                    orchestration = step.orchestration,
-                    resume_flag = step.resume_flag,
-                ),
+                (false, Some(step)) => {
+                    let orchestration = step.orchestration;
+                    let select = format!(
+                        "if command -v dure >/dev/null 2>&1 && orchestration=$(dure integration launch --provider {provider} 2>/dev/null); then\nexport {orchestration}=\"$orchestration\"\nfi\n",
+                    );
+                    // A launch-local plugin embeds the canonical MCP command;
+                    // an installed plugin reads the selected environment.
+                    let (before, after) = if launch.plugin_argument.is_some() {
+                        (select, String::new())
+                    } else {
+                        (
+                            String::new(),
+                            format!("if [ \"$status\" -eq 0 ]; then\n{select}fi\n"),
+                        )
+                    };
+                    let resume = step.resume_flag.map_or_else(
+                        || "conversation=\n".to_owned(),
+                        |flag| format!(
+                            "conversation=\nprevious=\nfor argument do\nif [ \"$previous\" = {} ]; then conversation=$argument; fi\nprevious=$argument\ndone\n",
+                            quote(flag),
+                        ),
+                    );
+                    format!(
+                        "#!/bin/sh\n\
+                         set -u\n\
+                         {account}unset {unset}\n\
+                         {before}status=0\n\
+                         hook=$(node {install}) || status=$?\n\
+                         if [ \"$status\" -eq 0 ] || [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then\n\
+                         {activate}export {variable}=\"$hook\"\n\
+                         if [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then unset {orchestration}; fi\n\
+                         {after}{resume}( node \"$hook\" --launched \"$conversation\" \"${{provider_folder-}}\" </dev/null >/dev/null 2>&1 & )\n\
+                         else\n\
+                         unset {orchestration}\n\
+                         fi\n\
+                         exec \"$@\"\n",
+                        variable = launch.variable,
+                    )
+                }
             };
             let mut files = vec![
                 hook(launch.hook),
+                file(launch.extension),
                 file(HOOK_EXTENSION),
                 file(REPORT),
-                file(launch.extension),
             ];
             files.extend(launch.extension_files.iter().copied().map(file));
+            if launch.beside.is_some() {
+                files.push(file(ORCHESTRATION_LAUNCH));
+            }
             (files, launch.launcher, script)
         }
         ("pi", None) => {
@@ -335,7 +400,11 @@ pub fn managed_hook_integration_v1(
                 "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
                 quote(&path(extension.name)),
             );
-            (vec![extension], "managed-pi-launch.sh", script)
+            (
+                vec![extension, file(REPORT)],
+                "managed-pi-launch.sh",
+                script,
+            )
         }
         ("openclaude", None) => {
             let settings = path(OPENCLAUDE_SETTINGS_FILE);
@@ -387,6 +456,10 @@ pub fn managed_hook_integration_v1(
         }
         _ => unreachable!("every provider in MANAGED_HOOK_PROVIDERS_V1 has an arm"),
     };
+    // Each arm lists a script before the siblings it imports. They are written
+    // the other way round: a script that starts while an update is written
+    // finds siblings at least as new as itself.
+    files.reverse();
     files.push(ManagedHookFileV1 {
         name: launcher,
         contents: script.into_bytes(),
@@ -445,6 +518,7 @@ fn file_url(path: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
 
     fn rendered(provider: &str) -> ManagedHookIntegrationV1 {
         managed_hook_integration_v1(
@@ -463,6 +537,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         for (provider, starts) in [
             ("antigravity", true),
+            ("cursor", true),
             ("gemini", false),
             ("qwen-code", false),
         ] {
@@ -489,24 +564,19 @@ mod tests {
 
     #[test]
     fn an_antigravity_account_launch_runs_on_its_folder_and_installs_the_plugin_there() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let launcher = rendered("antigravity").files.pop().unwrap();
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let provider = directory.path().join("agy");
-        std::fs::write(
+        write_fixture_executable(
             &provider,
             "#!/bin/sh\nprintf '%s|' \"$@\" \"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-unset}\" \"${DURE_ANTIGRAVITY_HOOK_V2_PATH:-none}\"\n",
-        )
-        .unwrap();
+        );
         // The installer answers with the folder it was given.
         let node = directory.path().join("bin");
         std::fs::create_dir(&node).unwrap();
-        std::fs::write(node.join("node"), "#!/bin/sh\nprintf '%s' \"${2:-home}\"\n").unwrap();
-        for file in [&provider, &node.join("node")] {
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        write_fixture_executable(node.join("node"), "#!/bin/sh\nprintf '%s' \"${2:-home}\"\n");
         let run = |path: &Path, account: Option<&str>| {
             let mut command = std::process::Command::new("/bin/sh");
             command
@@ -534,7 +604,6 @@ mod tests {
 
     #[test]
     fn an_antigravity_launch_selects_only_its_own_plugin_version_and_inbox() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let integration = rendered("antigravity");
         let names = integration
@@ -548,11 +617,10 @@ mod tests {
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let provider = directory.path().join("agy");
-        std::fs::write(
+        write_fixture_executable(
             &provider,
             "#!/bin/sh\nprintf '%s|' \"${DURE_ANTIGRAVITY_HOOK_V2_PATH:-none}\" \"${DURE_ANTIGRAVITY_HOOK_PATH:-none}\" \"${DURE_ANTIGRAVITY_ORCHESTRATION:-none}\"\n",
-        )
-        .unwrap();
+        );
         let bin = directory.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let node = bin.join("node");
@@ -567,17 +635,13 @@ mod tests {
                 log = quote(&beside.to_string_lossy()),
             )
         };
-        std::fs::write(&node, installer(0)).unwrap();
+        write_fixture_executable(&node, installer(0));
         // The channel's CLI prints the launch's integration, once asked for it.
         let dure = bin.join("dure");
-        std::fs::write(
+        write_fixture_executable(
             &dure,
             "#!/bin/sh\n[ \"$*\" = 'integration launch --provider antigravity' ] || exit 2\nprintf '{\"schemaVersion\":1}'\n",
-        )
-        .unwrap();
-        for file in [&provider, &node, &dure] {
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        );
         // The launch's input is a terminal the person types into: a line
         // waits there for the provider.
         let launch = |path: &Path| {
@@ -636,7 +700,7 @@ mod tests {
         );
         // A CLI that cannot say leaves the launch without an inbox, and
         // without its usage text on the agent's terminal.
-        std::fs::write(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n").unwrap();
+        write_fixture_executable(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n");
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         assert_eq!(given(2), no_inbox.repeat(2));
@@ -648,14 +712,13 @@ mod tests {
         assert!(nothing_ran());
         // Hooks without the inbox's server: the reporter, and no inbox. The
         // CLI is not even asked.
-        std::fs::write(&dure, "#!/bin/sh\nprintf asked >&2\nprintf '{}'\n").unwrap();
-        std::fs::set_permissions(&dure, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(&node, installer(80)).unwrap();
+        write_fixture_executable(&dure, "#!/bin/sh\nprintf asked >&2\nprintf '{}'\n");
+        write_fixture_executable(&node, installer(80));
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         assert_eq!(given(2), no_inbox.repeat(2));
         // Any other failure leaves the hooks out too.
-        std::fs::write(&node, installer(1)).unwrap();
+        write_fixture_executable(&node, installer(1));
         assert_eq!(run(&bin), "none|none|none|");
         assert!(nothing_ran());
     }
@@ -665,22 +728,19 @@ mod tests {
     /// command line, which may hold a whole brief.
     #[test]
     fn an_antigravity_launch_tells_its_hook_the_conversation_it_resumes() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = crate::provider_account_invocation::ScratchDir::new();
         let launcher = rendered("antigravity").files.pop().unwrap();
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();
         let told = directory.path().join("told");
         let node = directory.path().join("node");
-        std::fs::write(
+        write_fixture_executable(
             &node,
             format!(
                 "#!/bin/sh\nif [ \"${{2:-}}\" = --launched ]; then\n  shift 2\n  printf '%s|' \"$#\" \"$@\" > {told}.part\n  mv {told}.part {told}\nelse\n  printf /channel/hook.mjs\nfi\n",
                 told = quote(&told.to_string_lossy()),
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         for (arguments, account, expected) in [
             (vec!["--model", "m"], None, "2|||"),
             (
@@ -727,6 +787,58 @@ mod tests {
     }
 
     #[test]
+    fn cursor_selects_its_launch_local_plugin_and_inbox_and_preserves_arguments() {
+        let directory = crate::provider_account_invocation::ScratchDir::new();
+        let integration = rendered("cursor");
+        let launcher = integration.files.last().unwrap();
+        let script = directory.path().join(launcher.name);
+        std::fs::write(&script, &launcher.contents).unwrap();
+        let node = directory.path().join("node");
+        write_fixture_executable(
+            &node,
+            "#!/bin/sh\n[ \"${2:-}\" = --launched ] && exit 0\n[ \"$#\" -eq 2 ] && [ -x \"$2\" ] || exit 2\n[ \"${DURE_CURSOR_ORCHESTRATION:-none}\" = \"$EXPECTED_INBOX\" ] || exit 3\n[ -z \"${DURE_ANTIGRAVITY_ORCHESTRATION:-}\" ] || exit 4\n[ -z \"${DURE_CURSOR_HOOK_PATH:-}\" ] || exit 5\nprintf '%s' '/fixture/plugin with spaces'\n",
+        );
+        let dure = directory.path().join("dure");
+        write_fixture_executable(
+            &dure,
+            "#!/bin/sh\n[ \"$*\" = 'integration launch --provider cursor' ] || exit 2\nprintf selected-inbox\n",
+        );
+        let provider = directory.path().join("provider with spaces");
+        write_fixture_executable(
+            &provider,
+            "#!/bin/sh\nprintf '%s\\n' \"${DURE_CURSOR_HOOK_V2_PATH:-none}\" \"${DURE_CURSOR_ORCHESTRATION:-none}\" \"${DURE_ANTIGRAVITY_ORCHESTRATION:-none}\" \"$@\"\n",
+        );
+        let run = |expected: &str| {
+            let output = std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .arg(&provider)
+                .args(["agent", "--mode", "plan", "a 'quoted' prompt"])
+                .env_clear()
+                .env("PATH", directory.path())
+                .env("DURE_CURSOR_HOOK_V2_PATH", "/inherited/reporter")
+                .env("DURE_CURSOR_HOOK_PATH", "/older/channel/reporter")
+                .env("DURE_CURSOR_ORCHESTRATION", "inherited-cursor")
+                .env("DURE_ANTIGRAVITY_ORCHESTRATION", "inherited-antigravity")
+                .env("EXPECTED_INBOX", expected)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert!(output.stderr.is_empty(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(
+            run("selected-inbox"),
+            "/home/a b/.dure/channel/managed-cursor-hook.mjs\nselected-inbox\nnone\n--plugin-dir\n/fixture/plugin with spaces\nagent\n--mode\nplan\na 'quoted' prompt\n"
+        );
+        // A plugin refusal removes the receipt before the provider starts.
+        write_fixture_executable(&node, "#!/bin/sh\nexit 1\n");
+        assert_eq!(
+            run("selected-inbox"),
+            "none\nnone\nnone\nagent\n--mode\nplan\na 'quoted' prompt\n"
+        );
+    }
+
+    #[test]
     fn every_provider_names_its_launcher_last_and_the_runtime_in_its_hook() {
         for provider in MANAGED_HOOK_PROVIDERS_V1 {
             let integration = rendered(provider);
@@ -743,12 +855,35 @@ mod tests {
                     path: format!("/home/a b/.dure/channel/{}", launcher.name),
                 }
             );
-            let hook = std::str::from_utf8(&integration.files[0].contents).unwrap();
-            assert!(hook.contains("\"/opt/dure/hmux-runtime\""), "{provider}");
+            let scripts: Vec<_> = integration
+                .files
+                .iter()
+                .map(|file| std::str::from_utf8(&file.contents).unwrap())
+                .collect();
+            let hook = scripts
+                .iter()
+                .find(|script| script.contains("\"/opt/dure/hmux-runtime\""));
+            assert!(hook.is_some(), "{provider}");
             assert!(
-                !hook.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"),
+                scripts
+                    .iter()
+                    .all(|script| !script.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__")),
                 "{provider}"
             );
+            // A script does not load without its siblings, so each is written
+            // before the script that imports it.
+            for (index, script) in scripts.iter().enumerate() {
+                for import in script.split("from \"./").skip(1) {
+                    let sibling = import.split('"').next().unwrap();
+                    assert!(
+                        integration.files[..index]
+                            .iter()
+                            .any(|file| file.name == sibling),
+                        "{provider}: {} imports {sibling}",
+                        integration.files[index].name
+                    );
+                }
+            }
         }
     }
 

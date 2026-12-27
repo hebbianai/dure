@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
 	ensureRuntime: vi.fn(),
 	ensureDefaults: vi.fn(),
 	openAgentPanel: vi.fn(),
+	openTerminalOnDesktop: vi.fn(),
+	withDesktopDockview: vi.fn(),
+	readSshHosts: vi.fn(),
 	readAgentPanePreferences: vi.fn(),
 }));
 
@@ -38,7 +41,7 @@ vi.mock("@/components/spaces/useSpacesPaneState", () => ({
 	readActiveAccountId: () => undefined,
 	readAgents: () => [],
 	readSpaceById: () => ({ id: "space-1", name: "Main" }),
-	readSshHosts: () => [],
+	readSshHosts: mocks.readSshHosts,
 	readAgentPanePreferences: mocks.readAgentPanePreferences,
 }));
 vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
@@ -53,10 +56,10 @@ vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
 		policy.project.kind === "local",
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
-	openTerminal: vi.fn(),
+	openTerminalOnDesktop: mocks.openTerminalOnDesktop,
 }));
 vi.mock("@/lib/workspace/dock", () => ({
-	withDesktopDockview: (_id: string, action: () => void) => action(),
+	withDesktopDockview: mocks.withDesktopDockview,
 	openAgentPanel: mocks.openAgentPanel,
 }));
 vi.mock("@/lib/workspace/window/windowLabel", () => ({
@@ -68,6 +71,8 @@ vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
 }));
 
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
+import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 
 const project = {
 	id: "project-1",
@@ -93,6 +98,11 @@ describe("repository quick Add Agent action", () => {
 	});
 	beforeEach(() => {
 		for (const mock of Object.values(mocks)) mock.mockReset();
+		mocks.readSshHosts.mockReturnValue([]);
+		// This window shows the Space: what is asked for opens here.
+		mocks.withDesktopDockview.mockImplementation((_id: string, action: () => void) =>
+			action(),
+		);
 		mocks.ensureProjectForPath.mockResolvedValue(project);
 		mocks.addAgent.mockResolvedValue({
 			id: "remote-1",
@@ -148,6 +158,12 @@ describe("repository quick Add Agent action", () => {
 			"space-1",
 			expect.objectContaining({ id: "remote-1" }),
 			position,
+		);
+		// A Space that is in its own window opens the same agent's pane there.
+		expect(mocks.withDesktopDockview).toHaveBeenCalledExactlyOnceWith(
+			"space-1",
+			expect.any(Function),
+			{ kind: "open-agent", agentId: "remote-1" },
 		);
 		expect(mocks.ensureRuntime).toHaveBeenCalledOnce();
 		expect(openDialog).not.toHaveBeenCalled();
@@ -319,6 +335,33 @@ describe("repository quick Add Agent action", () => {
 		expect(openDialog).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		[
+			"a failed step",
+			new DureAgentRunError("agent_run_stage_failed", "general", {
+				stage: "structured_launch",
+				errorCode: "a_code",
+				providerId: "claude",
+			}),
+			() => t("agents.startFailure.chatHere", { provider: "Claude Code" }),
+		],
+		[
+			"a start still going on",
+			new DureAgentRunError("agent_spawn_applying", t("work.new.startPending"), {}),
+			() => t("work.new.startPending"),
+		],
+	])("says only the sentence for %s", async (_name, cause, sentence) => {
+		mocks.runPrepared.mockRejectedValueOnce(cause);
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
+
+		await act(() => result.current.onAddRepositoryAgent("space-1", target, "claude"));
+
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			sentence(),
+			undefined,
+		);
+	});
+
 	it("retires a terminal failure so the next click is a new action", async () => {
 		mocks.runPrepared.mockRejectedValueOnce(new Error("terminal failure"));
 		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
@@ -409,5 +452,34 @@ describe("repository quick Add Agent action", () => {
 			acknowledge?.();
 			await action;
 		}
+	});
+});
+
+describe("repository quick Add Terminal action", () => {
+	beforeEach(() => {
+		mocks.openTerminalOnDesktop.mockReset();
+		mocks.readSshHosts.mockReset().mockReturnValue([{ id: "host-1", name: "build" }]);
+	});
+
+	it("opens a terminal in the repository, on the Space it is listed under", () => {
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
+		act(() => result.current.onAddRepositoryTerminal("space-1", target));
+		expect(mocks.openTerminalOnDesktop).toHaveBeenCalledExactlyOnceWith("space-1", {
+			kind: "local",
+			cwd: "/repo",
+		});
+	});
+
+	it("opens a remote repository on its own host", () => {
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
+		act(() =>
+			result.current.onAddRepositoryTerminal("space-1", { ...target, hostId: "host-1" }),
+		);
+		expect(mocks.openTerminalOnDesktop).toHaveBeenCalledExactlyOnceWith("space-1", {
+			kind: "ssh",
+			hostId: "host-1",
+			hostName: "build",
+			cwd: "/repo",
+		});
 	});
 });

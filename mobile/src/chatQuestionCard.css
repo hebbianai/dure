@@ -1,0 +1,141 @@
+/* The question the agent waits on, on the approval card's surface. One too long
+ * for the card scrolls over the way to the terminal, which stays in reach. */
+.chat-question {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 60%;
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-surface);
+  color: var(--warn-ink);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+/* Every option that is picked here stays whole: the card takes the room it
+ * needs from the conversation, which scrolls. Only one taller than the whole
+ * chat scrolls itself. */
+.chat-question--picked-here {
+  flex: 0 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+
+.chat-question[hidden] {
+  display: none;
+}
+
+.chat-question__scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-question__header {
+  display: block;
+  margin-bottom: 2px;
+  font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
+}
+
+.chat-question__text {
+  margin: 0;
+  color: var(--foreground);
+  font: 600 calc(15 * var(--type))/1.3334 var(--font-ui);
+  white-space: pre-wrap;
+}
+
+.chat-question__hint {
+  margin: 4px 0 0;
+}
+
+.chat-question__options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0 0 0 calc(20 * var(--type));
+  list-style: decimal;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-question__options ::marker {
+  color: var(--muted-foreground);
+}
+
+.chat-question__label,
+.chat-question__description {
+  display: block;
+}
+
+.chat-question__label {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.chat-question__description {
+  color: var(--muted-foreground);
+  font-size: calc(12 * var(--type));
+  white-space: pre-wrap;
+}
+
+/* An option picked here is a button, as on home's card (`workWaits.css`). */
+.chat-question__option {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 12px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat-question__option--described {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.chat-question__option-description {
+  color: color-mix(in srgb, var(--foreground) 80%, transparent);
+  font: 400 calc(12 * var(--type))/1.38 var(--font-ui);
+  white-space: pre-wrap;
+}
+
+.chat-question__option:disabled {
+  opacity: 0.5;
+}
+
+.chat-question__other {
+  color: var(--muted-foreground);
+}
+
+.chat-question__more {
+  flex: none;
+  margin: 10px 0 0;
+  color: var(--muted-foreground);
+}
+
+.chat-question__foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.chat-question__where {
+  flex: 1 1 120px;
+  margin: 0;
+}

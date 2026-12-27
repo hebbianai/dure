@@ -1,0 +1,53 @@
+// The `dure projects` commands, in the command-help.mjs shape (#2100).
+
+/** The `dure projects` subcommands. */
+export const PROJECTS_COMMANDS = Object.freeze({
+  command: "dure projects",
+  title: "dure projects — inspect and register directories in a backend's project catalog",
+  rows: [
+    {
+      name: "list",
+      usage: ["dure projects list [--backend ID] [--json] [--verbose] [--deadline-ms N]"],
+      summary: ["List backend project identities without the app daemon"],
+    },
+    {
+      name: "show",
+      usage: ["dure projects show <id> [--backend ID] [--json] [--verbose] [--deadline-ms N]"],
+      summary: ["Read the exact project authority used by daemonless spawn"],
+    },
+    {
+      name: "register",
+      usage: [
+        "dure projects register <id> [--path PATH] [--name NAME]",
+        "                       [--backend ID] [--json] [--verbose] [--deadline-ms N]",
+      ],
+      summary: ["Register cwd or the specified path on the selected backend"],
+    },
+  ],
+  notes: [
+    {
+      about: ["register"],
+      text: `Register a directory explicitly in the selected backend's project catalog.
+Registration creates no Run, pane or worktree. It is separate from client project add.
+<project-id> is a stable ID: 1-64 lowercase letters, digits, dots, underscores or
+hyphens, starting and ending with a letter or digit.
+
+  --path PATH       Directory to register; defaults to the current directory.
+                    Local paths are resolved from the current directory.
+                    For SSH, use an absolute path on the selected backend.
+  --name NAME       Display name; defaults to <project-id>.`,
+    },
+    {
+      text: `  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).
+  --json            Print a structured result. source.backend carries the backend
+                    identity, protocol and capabilityCount.
+  --verbose         Also include the backend's full capabilities list in source.backend.
+  --deadline-ms N   Request deadline, 1-10000 ms (default 2500).
+  --help, -h        Print this help without contacting a backend.
+
+dure run --path PATH selects the registered project containing that directory.
+Without --project or --path, Run uses the current directory as its selector.
+Keep the same backend selection when registering and running a project.`,
+    },
+  ],
+});

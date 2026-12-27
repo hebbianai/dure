@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const said = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+vi.mock("@/lib/team/chatViews", () => ({ chatViewTeller: () => said }));
 const focus = vi.hoisted(() => ({
 	focused: true,
 	listener: undefined as ((focused: boolean) => void) | undefined,
@@ -79,5 +79,21 @@ describe("useTellChatView", () => {
 		said.mockClear();
 		unmount();
 		expect(said).toHaveBeenLastCalledWith(null);
+	});
+
+	it("gives back what it told: what the person sees now, as alerts take it", () => {
+		const { result, rerender } = renderHook(({ shown }) => useTellChatView(shown), {
+			initialProps: { shown: view },
+		});
+		expect(result.current).toEqual(view);
+		act(() => focus.listener?.(false));
+		expect(result.current).toBeNull();
+		act(() => focus.listener?.(true));
+		act(() => setVisibility("hidden"));
+		expect(result.current).toBeNull();
+		act(() => setVisibility("visible"));
+		const scrolledUp = { ...view, latest: false };
+		rerender({ shown: scrolledUp });
+		expect(result.current).toEqual(scrolledUp);
 	});
 });

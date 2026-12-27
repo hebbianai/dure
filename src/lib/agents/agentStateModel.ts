@@ -44,12 +44,25 @@ export const PERSON_WAIT_EPISODES: ReadonlySet<AgentDisplayState> = new Set([
   "signedOut",
 ]);
 
+/** Whether the provider's turn runs: the one rule for whether an agent reads
+ * as working wherever a person sees it, as `dure ls` reads it
+ * (`cli/lib/session-activity.mjs`). Work a turn left keeps the Host's
+ * `activity` working, which checks that protect that work read instead. */
+export function hostTurnRuns(
+  runtime: Pick<HmuxStateInput, "activity" | "backgroundWork">,
+): boolean {
+  return runtime.activity === "working" && runtime.backgroundWork !== true;
+}
+
 /** What a Host projection's activity and attention stand for, apart from its
  * lifecycle. The state model and every session surface read it, so they never
  * disagree on what a wait is. A wait for a person outranks activity; the Host
- * raises one only beside `waiting`. */
+ * raises one only beside `waiting`; otherwise it works while `hostTurnRuns`. */
 export function hostActivityDisplayState(
-  runtime: Pick<HmuxStateInput, "activity" | "attention" | "startupGate">,
+  runtime: Pick<
+    HmuxStateInput,
+    "activity" | "attention" | "startupGate" | "backgroundWork"
+  >,
 ): Extract<
   AgentDisplayState,
   "working" | "waiting" | "error" | "input" | "signedOut" | "blocked"
@@ -62,7 +75,7 @@ export function hostActivityDisplayState(
     case "approval_required":
       return "blocked";
     case "none":
-      return runtime.activity;
+      return hostTurnRuns(runtime) ? "working" : "waiting";
   }
 }
 
@@ -74,6 +87,9 @@ export interface HmuxStateInput {
   attention: "none" | "input_required" | "approval_required" | "error";
   /** host가 부여한 attention 식별자 — blocked 에피소드 dedupe 서명에만 쓴다 */
   attentionId?: string;
+  /** When that attention began, on the Host's clock (Unix ms). Older Hosts
+   * and backends omit it. */
+  attentionSinceUnixMs?: number;
   /** Host-owned observation authority. */
   source?:
     | "provider_event"
@@ -83,6 +99,9 @@ export interface HmuxStateInput {
   /** host 완료 카운터(u64 → 10진 문자열) — 증가가 곧 턴 완료 에피소드다.
    *  triple(활동/attention/lifecycle)이 그대로여도 완료를 잃지 않는다. */
   turnCompletedCount?: string;
+  /** Beside `working`: the turn ended, and only work it left (a shell, a
+   *  subagent, a scheduled prompt) runs or waits. Older Hosts omit it. */
+  backgroundWork?: boolean;
   /** The gate the provider is stopped at, beside `input_required`. */
   startupGate?: AgentStartupGate;
   /** Why the Host itself waits on the person, which no provider report
@@ -114,6 +133,39 @@ export interface AgentTierInputs {
   /** How long this window has watched the Host's current sign-out episode;
    * absent when it has only just seen it. */
   signOutAgeMs?: number;
+  /** When the agent's backend recovery continues it by itself after its usage
+   * limit resets, while it waits for that. */
+  continuesAtMs?: number;
+}
+
+/** While automatic account recovery waits for a usage limit's reset, an
+ * error reads as waiting rather than as a failure needing the person. */
+export function recoveryAdjustedDisplayState(
+  state: AgentDisplayState,
+  continuesAtMs: number | undefined,
+): AgentDisplayState {
+  return state === "error" && continuesAtMs !== undefined ? "waiting" : state;
+}
+
+/** The mark of an agent that its backend put to rest (#3928): that of any idle
+ * agent, since a message wakes it. An ended or unknown session's own mark
+ * would say that something is wrong; its row's words say that it rests. */
+export function restingMarkState(
+  state: AgentDisplayState,
+  restingSinceMs: number | undefined,
+): AgentDisplayState {
+  return restingSinceMs !== undefined && (state === "exited" || state === "unknown") ? "waiting" : state;
+}
+
+/** The state that a mark, a list or a count shows for an ended session whose
+ * agent rests after a failed turn (#3928): that failure, as before the rest.
+ * What reads whether a session runs, or tells of a change, reads the session's
+ * own state. */
+export function shownAgentState(
+  state: AgentDisplayState,
+  restsAfterFailure: boolean | undefined,
+): AgentDisplayState {
+  return restsAfterFailure && (state === "exited" || state === "unknown") ? "error" : state;
 }
 
 /** How long a sign-out recovery lists, but has not taken, still reads as
@@ -172,7 +224,12 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
     // Recovery is about to start the conversation again on another account:
     // it reads as starting, and nobody is called for it. Once recovery cannot
     // move it, the sign-out is a wait for a person.
-    return signOutRecovery(input) ? "connecting" : hostActivityDisplayState(hmux);
+    return signOutRecovery(input)
+      ? "connecting"
+      : recoveryAdjustedDisplayState(
+          hostActivityDisplayState(hmux),
+          input.continuesAtMs,
+        );
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =

@@ -3,6 +3,7 @@ import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
 import { parseAgentRunParentV1 } from "@/lib/agents/agentRunParent";
 import { parseAgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { initialAgentRuntimeBinding } from "@/lib/agents/agentLaunchCredential";
+import { normalizeAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeAtRest";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { normalizeAgentInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import {
@@ -67,10 +68,14 @@ export function normalizePersistedAgents(
 			canonicalSpawn: rawCanonicalSpawn,
 			runParent: rawRunParent,
 			managerChoice: rawManagerChoice,
+			leadNotTold: rawLeadNotTold,
 			notificationsMuted: rawNotificationsMuted,
 			muteHeld: rawMuteHeld,
 			nameSupplied: rawNameSupplied,
+			scheduleName: rawScheduleName,
 			suggestedName: rawSuggestedName,
+			nameHeld: rawNameHeld,
+			startedAtMs: rawStartedAtMs,
 			...persistedAgent
 		} = agent;
 		const canonicalSpawn = parseAgentCanonicalSpawnV1(rawCanonicalSpawn);
@@ -127,6 +132,9 @@ export function normalizePersistedAgents(
 			agent.pendingChatHandover,
 		);
 		const nativeView = normalizeNativeAgentView(agent.nativeView);
+		// The backend's waiting change as last read. Its backend is read
+		// again when its change feed opens.
+		const atRest = normalizeAgentRuntimeAtRest(agent.atRest);
 		const bindinglessLegacyNative =
 			rawBinding === undefined &&
 			rawInteractionProfile == null &&
@@ -148,13 +156,26 @@ export function normalizePersistedAgents(
 			...(canonicalSpawn ? { canonicalSpawn } : {}),
 			...(runParent ? { runParent } : {}),
 			...(managerChoice ? { managerChoice } : {}),
+			...(rawLeadNotTold === true ? { leadNotTold: true as const } : {}),
 			displayName: normalizeAgentDisplayName(agent.name, agent.displayName),
 			...(typeof rawSuggestedName === "string"
 				? { suggestedName: rawSuggestedName }
 				: {}),
+			...(rawNameHeld === null || typeof rawNameHeld === "string"
+				? { nameHeld: rawNameHeld }
+				: {}),
 			// Anything but a boolean is a fact not read yet.
 			...(typeof rawNameSupplied === "boolean"
 				? { nameSupplied: rawNameSupplied }
+				: {}),
+			...(canonicalSpawn && rawNameSupplied === false && typeof rawScheduleName === "string" && rawScheduleName.trim()
+				? { scheduleName: rawScheduleName.trim() }
+				: {}),
+			// Anything but a time only leaves the Agent in the order it had.
+			...(typeof rawStartedAtMs === "number" &&
+			Number.isFinite(rawStartedAtMs) &&
+			rawStartedAtMs >= 0
+				? { startedAtMs: rawStartedAtMs }
 				: {}),
 			// Only an explicit true mutes; anything else reads as never muted.
 			...(rawNotificationsMuted === true
@@ -170,6 +191,7 @@ export function normalizePersistedAgents(
 				hasPersistedProvenance && !coherentProvenance
 					? undefined
 					: conversationId,
+			atRest,
 			pendingCredentialSwitch,
 			pendingChatHandover,
 			nativeView,

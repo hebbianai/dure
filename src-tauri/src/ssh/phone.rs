@@ -19,6 +19,7 @@ use crate::hub::commands::HubState;
 use dure_hub_protocol::ssh_key_ask::{
     HubSshKeyAnswerResult, HubSshKeyAsk, SshKeyAnswer, SshKeyAnswerOutcome,
 };
+use dure_phone_hub::permission::PhonePermission;
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -116,7 +117,13 @@ impl Described {
 
     /// A phone's answer, checked against the current ask by the card's own
     /// answer. A Host not described here goes to the computer.
-    pub(super) fn answer(&self, local: &Local, answer: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+    /// Nothing is written once `permission` ended.
+    pub(super) fn answer(
+        &self,
+        local: &Local,
+        answer: &SshKeyAnswer,
+        permission: &PhonePermission,
+    ) -> HubSshKeyAnswerResult {
         let Some(question) = self.held().get(&answer.host_id).map(|host| host.question.clone()) else {
             return HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::CheckOnComputer);
         };
@@ -126,6 +133,7 @@ impl Described {
         let answerer = Answerer::Phone {
             name: &answer.name,
             since: &answer.since,
+            may_write: &|| permission.holds(),
         };
         phone_result(local.answer_key_ask_by(&question, &answer.fingerprint, answer.accept, answerer))
     }
@@ -173,8 +181,8 @@ pub(crate) fn publish_later<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// A phone's answer, from this app's own hub or one its backend hosts.
-pub(crate) fn answer_from_phone(answer: &SshKeyAnswer) -> HubSshKeyAnswerResult {
-    DESCRIBED.answer(&Local::of_user(), answer)
+pub(crate) fn answer_from_phone(answer: &SshKeyAnswer, permission: &PhonePermission) -> HubSshKeyAnswerResult {
+    DESCRIBED.answer(&Local::of_user(), answer, permission)
 }
 
 fn phone_result(answered: AskAnswer) -> HubSshKeyAnswerResult {
@@ -197,8 +205,12 @@ pub(crate) struct AppKeyAnswers<R: Runtime> {
 }
 
 impl<R: Runtime> KeyAnswers for AppKeyAnswers<R> {
-    fn answer(&self, answer: &SshKeyAnswer) -> HubSshKeyAnswerResult {
-        let result = answer_from_phone(answer);
+    fn answer(
+        &self,
+        answer: &SshKeyAnswer,
+        permission: &PhonePermission,
+    ) -> HubSshKeyAnswerResult {
+        let result = answer_from_phone(answer, permission);
         publish(&self.app);
         result
     }

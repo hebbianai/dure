@@ -9,9 +9,9 @@
 use dure_app::provider_credential_state_roots_v1;
 use hmux_client::MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV;
 use hmux_runtime_contract::{
-    is_launching_client_session_env_key, HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV,
-    HMUX_HOST_INSTANCE_ID_ENV, HMUX_RUNNER_INSTANCE_ENV, HMUX_RUNNER_PRINCIPAL_ENV,
-    HMUX_SESSION_ID_ENV, HMUX_SESSION_NAME_ENV, HMUX_TERMINAL_EPOCH_ENV, HMUX_WORKSPACE_ID_ENV,
+    launching_client_session_env_keys, HMUX_CHANNEL_EPOCH_ENV, HMUX_ENV, HMUX_HOST_INSTANCE_ID_ENV,
+    HMUX_RUNNER_INSTANCE_ENV, HMUX_RUNNER_PRINCIPAL_ENV, HMUX_SESSION_ID_ENV,
+    HMUX_SESSION_NAME_ENV, HMUX_TERMINAL_EPOCH_ENV, HMUX_WORKSPACE_ID_ENV,
 };
 
 /// What a Host gives each terminal it spawns. The app is never a terminal, so
@@ -48,11 +48,11 @@ where
         .into_iter()
         .map(|key| key.as_ref().to_owned())
         .collect::<Vec<_>>();
-    let marker = |key: &str| {
-        is_one_of(key, TERMINAL_IDENTITY_KEYS.iter().copied())
-            || is_launching_client_session_env_key(key)
+    let client_session = launching_client_session_env_keys(&keys);
+    let marker = |key: &String| {
+        is_one_of(key, TERMINAL_IDENTITY_KEYS.iter().copied()) || client_session.contains(key)
     };
-    let launched_from_terminal = keys.iter().any(|key| marker(key));
+    let launched_from_terminal = keys.iter().any(marker);
     keys.into_iter()
         .filter(|key| {
             marker(key)
@@ -112,6 +112,7 @@ mod tests {
         "CLAUDECODE",
         "CLAUDE_CODE_ENTRYPOINT",
         "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
         "CLAUDE_CODE_MESSAGING_SOCKET",
         "CODEX_THREAD_ID",
     ];
@@ -181,6 +182,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     const PROBE_OUTPUT: &str = "DURE_TEST_LAUNCH_ENVIRONMENT_PROBE_OUTPUT";
 
     /// Runs as the stand-in app process: clean, then record what a process it

@@ -6,11 +6,13 @@ use crate::supervisor::{
 use crate::{
     CommandFailure, CommandOutput, CommandSpec, UnixBoundCommandFailure, UnixDirectoryAnchor,
 };
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -19,21 +21,83 @@ type OptionalUnixPreExecBarrier = Option<UnixPreExecBarrier>;
 #[cfg(not(feature = "provider-conformance-test-support"))]
 type OptionalUnixPreExecBarrier = Option<()>;
 
+/// The command as it is started, but for the hooks of a bound one.
+fn prepared(specification: &CommandSpec, program: &Path) -> Result<Command, CommandFailure> {
+    let mut command = Command::new(program);
+    let input = crate::input::prepare(specification)?;
+    command
+        .args(specification.arguments())
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
+        .stdout(Stdio::piped())
+        .stderr(if specification.captures_stderr() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .process_group(0);
+    crate::person_launch::restore(&mut command);
+    if specification.clears_environment() {
+        command.env_clear();
+    }
+    command.envs(specification.environment().iter().cloned());
+    if let Some(directory) = specification.current_directory() {
+        command.current_dir(directory);
+    }
+    Ok(command)
+}
+
+/// Starts a program given by name from where the command's own `PATH` has it.
+/// The standard library leaves that lookup to a forked copy of this process,
+/// and in a process with much memory and many threads each copy is slow. It
+/// needs none for a program with its path, unless the command has a hook to
+/// run first, as every command has in a process that keeps its files private
+/// ([`crate::launch_umask`]).
+///
+/// `None` where this did not start it: the lookup by name goes on to the next
+/// folder when a file there cannot run after all, and names the failure.
+fn spawn_from_own_path(specification: &CommandSpec) -> Option<Child> {
+    let name = specification.program();
+    if name.as_os_str().as_bytes().contains(&b'/') {
+        return None;
+    }
+    let (_, path) = specification
+        .environment()
+        .iter()
+        .rfind(|(key, _)| key == OsStr::new("PATH"))?;
+    let program = std::env::split_paths(path)
+        // The child looks in a relative folder from its own working folder.
+        .take_while(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|candidate| {
+            candidate.is_file()
+                && CString::new(candidate.as_os_str().as_bytes())
+                    // SAFETY: the path is a NUL-terminated string that outlives the call.
+                    .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
+        })?;
+    prepared(specification, &program)
+        .ok()?
+        .arg0(name)
+        .spawn()
+        .ok()
+}
+
 pub(crate) fn spawn(
     specification: &CommandSpec,
 ) -> Result<impl SupervisedProcess + Send, CommandFailure> {
-    match spawn_unix_bound_command(specification, &[], None, None) {
-        Ok(output) => Ok(output),
-        Err(UnixBoundCommandFailure::Command(failure)) => Err(failure),
-        Err(
-            UnixBoundCommandFailure::DirectoryAnchorUnavailable
-            | UnixBoundCommandFailure::DirectoryAnchorChanged,
-        ) => Err(CommandFailure::Spawn),
-        Err(
-            UnixBoundCommandFailure::PreExecBarrierUnavailable
-            | UnixBoundCommandFailure::PreExecBarrierCancelled,
-        ) => Err(CommandFailure::Spawn),
-    }
+    spawn_detailed(specification).map_err(|(failure, _)| failure)
+}
+
+pub(crate) fn spawn_detailed(
+    specification: &CommandSpec,
+) -> Result<impl SupervisedProcess + Send, (CommandFailure, Option<i32>)> {
+    let mut errno = None;
+    spawn_unix_bound_command(specification, &[], None, None, &mut errno).map_err(|error| {
+        let failure = match error {
+            UnixBoundCommandFailure::Command(failure) => failure,
+            _ => CommandFailure::Spawn,
+        };
+        (failure, errno)
+    })
 }
 
 pub(crate) fn spawn_bound(
@@ -46,6 +110,7 @@ pub(crate) fn spawn_bound(
         directory_anchors,
         current_directory_anchor,
         None,
+        &mut None,
     )
 }
 
@@ -98,6 +163,7 @@ fn run_unix_bound_command_inner(
         directory_anchors,
         current_directory_anchor,
         barrier,
+        &mut None,
     )?;
     supervise(
         process,
@@ -113,11 +179,8 @@ fn spawn_unix_bound_command(
     specification: &CommandSpec,
     directory_anchors: &[UnixDirectoryAnchor<'_>],
     current_directory_anchor: Option<usize>,
-    #[cfg_attr(
-        not(feature = "provider-conformance-test-support"),
-        allow(unused_variables)
-    )]
     barrier: OptionalUnixPreExecBarrier,
+    spawn_errno: &mut Option<i32>,
 ) -> Result<OwnedUnixProcess, UnixBoundCommandFailure> {
     if current_directory_anchor.is_some() && specification.current_directory().is_some() {
         return Err(UnixBoundCommandFailure::DirectoryAnchorUnavailable);
@@ -125,26 +188,14 @@ fn spawn_unix_bound_command(
     if current_directory_anchor.is_some_and(|index| index >= directory_anchors.len()) {
         return Err(UnixBoundCommandFailure::DirectoryAnchorUnavailable);
     }
-    let mut command = Command::new(specification.program());
-    let input = crate::input::prepare(specification).map_err(UnixBoundCommandFailure::Command)?;
-    command
-        .args(specification.arguments())
-        .stdin(input.map_or_else(Stdio::null, Stdio::from))
-        .stdout(Stdio::piped())
-        .stderr(if specification.captures_stderr() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .process_group(0);
-    crate::person_launch::restore(&mut command);
-    if specification.clears_environment() {
-        command.env_clear();
+    let background = specification.runs_in_background();
+    if directory_anchors.is_empty() && barrier.is_none() && !background {
+        if let Some(child) = spawn_from_own_path(specification) {
+            return owned(child, specification);
+        }
     }
-    command.envs(specification.environment().iter().cloned());
-    if let Some(directory) = specification.current_directory() {
-        command.current_dir(directory);
-    }
+    let mut command = prepared(specification, specification.program())
+        .map_err(UnixBoundCommandFailure::Command)?;
     let directory_anchors = directory_anchors
         .iter()
         .map(PreparedUnixDirectoryAnchor::from)
@@ -157,7 +208,6 @@ fn spawn_unix_bound_command(
     #[cfg(not(feature = "provider-conformance-test-support"))]
     let prepared_barrier: Option<()> = None;
     let has_pre_exec_barrier = prepared_barrier.is_some();
-    let background = specification.runs_in_background();
     if !directory_anchors.is_empty() || prepared_barrier.is_some() || background {
         // SAFETY: the hook calls only async-signal-safe fcntl, open, fstat,
         // close, fchdir, read, write, getpid, setpriority and syscall
@@ -195,6 +245,7 @@ fn spawn_unix_bound_command(
         }
     }
     let child = command.spawn().map_err(|error| {
+        *spawn_errno = error.raw_os_error();
         if error.raw_os_error() == Some(libc::ESTALE) {
             UnixBoundCommandFailure::DirectoryAnchorChanged
         } else if has_pre_exec_barrier
@@ -219,6 +270,14 @@ fn spawn_unix_bound_command(
             UnixBoundCommandFailure::Command(CommandFailure::Spawn)
         }
     })?;
+    owned(child, specification)
+}
+
+/// The started command with its output streams.
+fn owned(
+    child: Child,
+    specification: &CommandSpec,
+) -> Result<OwnedUnixProcess, UnixBoundCommandFailure> {
     let mut process = OwnedUnixProcess::new(child);
     let stdout = process
         .child

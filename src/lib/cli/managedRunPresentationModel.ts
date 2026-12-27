@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import {
 	type AgentCanonicalSpawnV1,
 	sameAgentCanonicalSpawn,
@@ -36,6 +37,8 @@ import {
 	isDureDomainIdV1,
 	isDureProviderConversationRefV1,
 } from "@/lib/ipc/dureProtocolIdentity";
+import { isProviderPermissionMode } from "@/lib/ipc/dureAgentRuntime";
+import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import { isRecord } from "@/lib/payloadGuards";
 import {
 	type HmuxManagedPaneBindingV1,
@@ -164,7 +167,7 @@ interface CliManagedRunPresentationRequestFields {
 	providerConversationRef?: string | null;
 	worktree: AgentRunReceiptWorktree;
 	generation: HmuxManagedStopFenceV1;
-	permissionMode: "default" | "auto_edit" | "skip_permissions";
+	permissionMode: DureProviderPermissionModeV1;
 	spaceId: string;
 	windowLabel: string;
 	referencePanelId?: string;
@@ -270,9 +273,7 @@ function parseManagedRunProjectionCommon(
 		value.schemaVersion !== 1 ||
 		value.runtime !== "hmux_managed_v1" ||
 		(value.source !== "local" && value.source !== "ssh") ||
-		(value.permissionMode !== "default" &&
-			value.permissionMode !== "auto_edit" &&
-			value.permissionMode !== "skip_permissions") ||
+		!isProviderPermissionMode(value.permissionMode) ||
 		!isHmuxManagedGenerationV1(value.generation)
 	) {
 		failCliManagedRunPresentation(
@@ -652,7 +653,7 @@ export function projectManagedRunPresentationAgent(
 			existing.id !== request.agentId ||
 			existing.name !== request.agentName ||
 			existing.provider !== request.providerId ||
-			existing.projectId !== project.id ||
+			(existing.projectId !== project.id && !keptByPlace(existing)) ||
 			existing.worktreePath !== worktreePath ||
 			existing.branch !== branch ||
 			(!currentIdentity &&
@@ -669,6 +670,8 @@ export function projectManagedRunPresentationAgent(
 		}
 		const agent: Agent = {
 			...existing,
+			// Its project may have been added since.
+			projectId: project.id,
 			...(canonicalSpawn ? { canonicalSpawn } : {}),
 			...presentedAgentRunParent(existing, request.parent, state.agents),
 			started: true,
@@ -731,6 +734,9 @@ export function projectManagedRunPresentationAgent(
 			? { executionProfile: request.executionProfile }
 			: {}),
 		started: true,
+		...(request.startedAtMs === undefined
+			? {}
+			: { startedAtMs: request.startedAtMs }),
 		skipPermissions: request.permissionMode === "skip_permissions",
 		...(credential
 			? {

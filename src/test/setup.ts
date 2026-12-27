@@ -28,25 +28,28 @@ Object.defineProperty(globalThis, "localStorage", {
 
 // Production WebViews serialize durable writers with the origin-wide Web
 // Locks API. Vitest's node/jsdom environments do not implement it, so provide
-// the same per-name exclusive ordering at the browser boundary.
+// the same per-name exclusive ordering at the browser boundary. As there, a
+// lock that is held or waited for is not given to one asked `ifAvailable`.
 const lockTails = new Map<string, Promise<void>>();
+const lockAsks = new Map<string, number>();
 const locks = {
 	request: <T>(
 		name: string,
-		_options: LockOptions,
+		options: LockOptions,
 		callback: (lock: Lock | null) => Promise<T> | T,
 	): Promise<T> => {
+		if (options.ifAvailable && (lockAsks.get(name) ?? 0) > 0) {
+			return Promise.resolve().then(() => callback(null));
+		}
+		lockAsks.set(name, (lockAsks.get(name) ?? 0) + 1);
+		const release = () => {
+			lockAsks.set(name, (lockAsks.get(name) ?? 1) - 1);
+		};
 		const predecessor = lockTails.get(name) ?? Promise.resolve();
 		const pending = predecessor.then(() =>
 			callback({ name, mode: "exclusive" } as Lock),
 		);
-		lockTails.set(
-			name,
-			pending.then(
-				() => undefined,
-				() => undefined,
-			),
-		);
+		lockTails.set(name, pending.then(release, release));
 		return pending;
 	},
 };

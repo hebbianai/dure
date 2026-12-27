@@ -42,7 +42,8 @@ vi.mock("@/lib/ipc/git", () => ({
 		code: 0,
 	}),
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	createDureBackendRequester: () => backendRequest,
 	resolveSelectedDureBackendRouteAuthority: resolveRoute,
 }));
@@ -427,6 +428,36 @@ describe("prepared canonical Add Agent action", () => {
 		});
 	});
 
+	it("says that the Run's name is one to show only where its caller does", async () => {
+		const input = {
+			project: {
+				id: "p1",
+				name: "P",
+				path: "/tmp/p",
+				kind: "local" as const,
+				isRepo: true,
+			},
+			actionId: "managed-conversation:p1:docs-new",
+			agentName: "docs-new",
+			provider: "claude" as const,
+			accountId: null,
+			useWorktree: false,
+			setupCommand: null,
+		};
+
+		const named = await prepareCanonicalAddAgentRun({
+			...input,
+			agentNameSupplied: true,
+		});
+		const madeUp = await prepareCanonicalAddAgentRun(input);
+
+		expect(named.request).toMatchObject({
+			agentName: "docs-new",
+			agentNameSupplied: true,
+		});
+		expect(madeUp.request).not.toHaveProperty("agentNameSupplied");
+	});
+
 	it("replays the frozen request through the same backend successor", async () => {
 		run.mockClear();
 		const prepared = await prepareCanonicalAddAgentRun({
@@ -575,6 +606,7 @@ describe("canonical Run without a pane target", () => {
 			expect.objectContaining({ agentId: "agent-1" }),
 			{
 				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
 				route: routeAuthority,
 				presentationWorktree: {
 					kind: "dedicated",
@@ -629,6 +661,7 @@ describe("canonical Run without a pane target", () => {
 			expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
 			{
 				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
 				executionTarget: routeAuthority.target,
 				presentationWorktree: { kind: "project_root" },
 			},
@@ -721,6 +754,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 				expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
 				{
 					projectPath: "/tmp/p",
+					startedAtMs: expect.any(Number),
 					executionTarget: routeAuthority.target,
 					presentationWorktree: { kind: "project_root" },
 					spaceId: "space-1",
@@ -750,6 +784,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 			expect.objectContaining({ agentId: "agent-1" }),
 			{
 				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
 				route: routeAuthority,
 				presentationWorktree: {
 					kind: "dedicated",
@@ -850,7 +885,12 @@ describe("runCanonicalAddAgentPresenting", () => {
 		);
 		expect(presentManagedRunInBackground).toHaveBeenCalledWith(
 			expect.objectContaining({ agentId: "agent-history-1" }),
-			{ projectPath: "/tmp/p", route: routeAuthority, presentationWorktree },
+			{
+				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
+				route: routeAuthority,
+				presentationWorktree,
+			},
 		);
 	});
 

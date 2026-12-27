@@ -4,8 +4,9 @@
 //!
 //! - On B, `client_link.relay.deliver` ([`take`]) gives the message to the
 //!   named agent through B's own delivery, as a message from any remote:
-//!   a tracked Message with B's fixed wake for a terminal agent, queued
-//!   input for a Chat agent, never a steer. B takes it as untrusted: it
+//!   a tracked Message with B's fixed wake for a terminal agent, input at
+//!   its next step for a Chat agent, or in its next turn while the running
+//!   one carries the person's message. B takes it as untrusted: it
 //!   filters the text and writes the frame and who it is from itself, keys
 //!   it by the relaying computer and the entry's digest there so it is
 //!   given once, and keeps its own bounds on what waits for that agent. It
@@ -45,7 +46,7 @@ use super::deliver::{
 };
 use super::link::{Boxed, Gate, LinkFailure, ProfileLink, relay_gate_key, this_client};
 use super::message::{EntryKey, Kind, frame_relay, relay_source, relayed_sender, waiting_patterns};
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, Resting, remote_notice};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, ServiceState};
@@ -104,7 +105,15 @@ async fn deliver_here(
         agent_id: request.agent_id.clone(),
         session: None,
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
+    let inbox = match AgentInbox::waking(state, &recipient).await {
+        // A terminal without an inbox waits for one: the bounds below count
+        // what waits in an inbox, and typed text leaves nothing to count.
+        Ok(Some(
+            AgentInbox::Terminal(_)
+            | AgentInbox::Resting(Resting {
+                has_inbox: false, ..
+            }),
+        )) => return ClientLinkRelayOutcomeV1::Later,
         Ok(Some(inbox)) => inbox,
         // No such agent here, or one that can never receive again.
         Ok(None) => return ClientLinkRelayOutcomeV1::NotHere,
@@ -133,6 +142,7 @@ async fn deliver_here(
         client_id,
         &request.text,
     );
+    let from = relayed_sender(&request.from_profile_id);
     let given = inbox
         .deliver(
             state,
@@ -140,9 +150,9 @@ async fn deliver_here(
                 ids: key.ids_for(&request.agent_id, Kind::Relay),
                 title,
                 markdown,
-                from: Some(relayed_sender(&request.from_profile_id)),
+                chat_notice: remote_notice(&from),
+                from: Some(from),
                 hearing: Hearing::OwnTurn,
-                chat_notice: true,
             },
         )
         .await;
@@ -357,7 +367,10 @@ pub(crate) async fn decide(
         }
         Relayed::Outcome(ClientLinkRelayOutcomeV1::NotHere) => not_delivered().await,
         Relayed::Unsupported => Decision::Settle(ClientOutboxOutcomeV1::Unsupported),
-        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed => wait(now + RECHECK),
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Later) | Relayed::Failed => Decision::Untaken {
+            recipient: Some(lane.clone()),
+            until: now + RECHECK,
+        },
     };
     drop(open);
     decided

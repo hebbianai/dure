@@ -7,7 +7,9 @@ import {
 } from "@/lib/agents/providerConversationSources";
 import {
 	getProviderConversationDetails,
+	getProviderConversationRecord,
 	getRemoteProviderConversationDetails,
+	getRemoteProviderConversationRecord,
 	hostToOpts,
 	listProviderConversationRecords,
 	listRemoteProviderConversationRecords,
@@ -210,8 +212,23 @@ function remoteTargetHost(
 	return { hostId, host };
 }
 
-/** Read one exact source inventory only when a live Agent's Details opens. */
-export async function loadProviderConversationRecord(
+function isExactRecordCommandUnavailable(
+	command: string,
+	error: unknown,
+): boolean {
+	const message =
+		error instanceof Error
+			? error.message
+			: typeof error === "string"
+				? error
+				: "";
+	return (
+		message.includes(`Command ${command} not found`) ||
+		message.includes("provider_conversation_record_unsupported")
+	);
+}
+
+async function loadProviderConversationRecordFromListing(
 	target: ProviderConversationDetailsTarget,
 	hosts: readonly SshHostConfig[],
 ): Promise<ProviderConversationRecord | undefined> {
@@ -233,6 +250,53 @@ export async function loadProviderConversationRecord(
 			(target.executionLocation === "local" ||
 				record.hostId === target.hostId?.trim()),
 	);
+}
+
+/** Read one exact conversation record without walking the full inventory.
+ * Falls back to the single-source listing only when the exact command is
+ * unavailable or unsupported for that provider. */
+export async function loadProviderConversationRecord(
+	target: ProviderConversationDetailsTarget,
+	hosts: readonly SshHostConfig[],
+): Promise<ProviderConversationRecord | undefined> {
+	if (target.executionLocation === "local") {
+		try {
+			const record =
+				await getProviderConversationRecord<ProviderConversationRecord>(
+					target.provider,
+					target.conversationId,
+				);
+			return record ?? undefined;
+		} catch (error) {
+			if (
+				isExactRecordCommandUnavailable("provider_conversation_record", error)
+			) {
+				return loadProviderConversationRecordFromListing(target, hosts);
+			}
+			throw error;
+		}
+	}
+	const { hostId, host } = remoteTargetHost(target, hosts);
+	try {
+		const record =
+			await getRemoteProviderConversationRecord<ProviderConversationRecord>(
+				hostId,
+				hostToOpts(host),
+				target.provider,
+				target.conversationId,
+			);
+		return record ?? undefined;
+	} catch (error) {
+		if (
+			isExactRecordCommandUnavailable(
+				"remote_provider_conversation_record",
+				error,
+			)
+		) {
+			return loadProviderConversationRecordFromListing(target, hosts);
+		}
+		throw error;
+	}
 }
 
 /** Load bounded provider-native details for one exact conversation. The exact

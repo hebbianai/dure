@@ -19,6 +19,7 @@ import type { SshHostConfig } from "@/types";
  *  then each step with its command on a line of its own. */
 export function SshRefusalNotice({
 	refusal,
+	hostId,
 	titled = false,
 	onRetry,
 	busy = false,
@@ -26,6 +27,9 @@ export function SshRefusalNotice({
 	className,
 }: {
 	refusal: SshRefusalView;
+	/** The Host the screen is opening, when known, so two Hosts at one address
+	 *  still offer Check in Dure for the right Host. */
+	hostId?: string | null;
 	/** Whether the sentence stands above it already, as a dialog's title. */
 	titled?: boolean;
 	onRetry?: () => void;
@@ -37,7 +41,7 @@ export function SshRefusalNotice({
 	const reachable = !useInDialog() || leaveDialog;
 	// An unknown key of a Host the app lists can wait on the main window's
 	// card instead.
-	const filed = useSshHostFiledUnder(refusal.askName);
+	const filed = useSshHostFiledUnder(refusal.askName, hostId);
 	const cardHost = filed && reachable && isMainWindow() ? filed : undefined;
 	return (
 		<div
@@ -153,6 +157,7 @@ function KeyCardButton({
  *  while the screen is already trying. */
 export function SshFailure({
 	error,
+	hostId,
 	onRetry,
 	busy,
 	leaveDialog,
@@ -160,6 +165,8 @@ export function SshFailure({
 	children,
 }: {
 	error: string | null | undefined;
+	/** The Host the screen is opening, when known. */
+	hostId?: string | null;
 	onRetry?: () => void;
 	busy?: boolean;
 	/** Closes what is in front of the Spaces, for a screen in a dialog. Without
@@ -174,6 +181,7 @@ export function SshFailure({
 	return (
 		<SshRefusalNotice
 			refusal={refusal}
+			hostId={hostId}
 			onRetry={
 				onRetry &&
 				(() => {

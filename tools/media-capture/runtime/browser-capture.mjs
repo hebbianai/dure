@@ -169,7 +169,6 @@ async function installCaptureInit(page, scenario, buildInfo) {
         providerConversations: scenario.fixture.providerConversations ?? [],
         providerConversationDetails:
           scenario.fixture.providerConversationDetails ?? [],
-        diffBadges: scenario.fixture.diffBadges,
         diffReviews: scenario.fixture.diffReviews,
         gitStatuses: scenario.fixture.gitStatuses,
         terminalScreensByCwd: scenario.fixture.terminalScreensByCwd,
@@ -199,8 +198,8 @@ async function installCaptureInit(page, scenario, buildInfo) {
       localStorage.clear();
       localStorage.setItem("agent-ide-main-window-sidebar", ${JSON.stringify(
         JSON.stringify({
-          state: { open: true, width: 340, tab: "spaces" },
-          version: 1,
+          state: { open: true, width: 340, tab: "spaces", spacesTab: "spaces", pluginSelection: null },
+          version: 2,
         }),
       )});
       sessionStorage.setItem("dure-media-capture-initialized-v1", ${JSON.stringify(
@@ -214,13 +213,12 @@ async function installCaptureInit(page, scenario, buildInfo) {
 
 async function applyFixture(page, scenario, pageErrors) {
   await page.addScriptTag({ type: "module", content: `
-    import { useDiffBadges } from "/src/lib/scm/status/diffBadgesStore.ts";
     import { useAgentAttention } from "/src/lib/agents/agentAttentionStore.ts";
-    window.__DURE_CAPTURE_STORES__ = { useDiffBadges, useAgentAttention };
+    window.__DURE_CAPTURE_STORES__ = { useAgentAttention };
   ` });
   await page.waitForFunction(() => Boolean(window.__DURE_CAPTURE_STORES__));
   await page.evaluate(({ captureScenario, interfacePreferences }) => {
-    const { useDiffBadges, useAgentAttention } = window.__DURE_CAPTURE_STORES__;
+    const { useAgentAttention } = window.__DURE_CAPTURE_STORES__;
     const store = window.__DURE_STORE__;
     const current = store.getState();
     const fixture = captureScenario.fixture;
@@ -235,7 +233,6 @@ async function applyFixture(page, scenario, pageErrors) {
       sshHosts: fixture.sshHosts,
       installedAgents: fixture.installedAgents,
       agentActivity: fixture.agentActivity,
-      gitStatuses: fixture.gitStatuses,
       language: fixture.language,
       terminalFontSize: captureScenario.terminalFontSize ?? 11.5,
       uiPrefs: {
@@ -243,8 +240,7 @@ async function applyFixture(page, scenario, pageErrors) {
         ...interfacePreferences,
         theme: "dark",
         onboardingDismissed: fixture.onboardingDismissed ?? true,
-        showClaudeUsage: false,
-        showCodexUsage: false,
+        hiddenUsageProviders: ["claude", "codex"],
         paneInactiveOpacity: 0.92,
       },
       terminalPrefs: {
@@ -258,7 +254,6 @@ async function applyFixture(page, scenario, pageErrors) {
         since: Date.parse(captureScenario.clock) - 86_400_000,
       },
     });
-    useDiffBadges.setState({ badges: fixture.diffBadges ?? {} });
     useAgentAttention.setState({
       displayStates: fixture.agentDisplayStates ?? {},
     });
@@ -944,14 +939,14 @@ export async function runAction(page, action, scenario, runtime = {}) {
         [fromSpaceKey, toSpaceKey].every((spaceKey) =>
           [...document.querySelectorAll("[data-space-key]")]
             .find((candidate) => candidate.dataset.spaceKey === spaceKey)
-            ?.classList.contains("bg-glass-pane/75"),
+            ?.hasAttribute("data-space-selected"),
         ),
       [action.fromSpaceKey, action.toSpaceKey],
     );
   } else if (action.action === "clickSpace") {
     await page.waitForFunction(() =>
       [...document.querySelectorAll("[data-space-key]")].every(
-        (row) => !row.classList.contains("bg-glass-pane/75"),
+        (row) => !row.hasAttribute("data-space-selected"),
       ),
     );
   }

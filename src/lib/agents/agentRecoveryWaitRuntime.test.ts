@@ -1,3 +1,4 @@
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,9 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
+	endedOnError,
 	type AgentRecoveryWaitRuntimeDependencies,
+	type BackendAgentLists,
 	type BackendRecoveryReport,
 	installAgentRecoveryWaitRuntime,
 	mergeRecoveryWaits,
@@ -74,7 +77,7 @@ function lists(
 }
 
 function report(
-	reported: RecoveryWaits,
+	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
 	return { lists: reported, covers: new Set(covers), failures: 0 };
@@ -125,15 +128,21 @@ describe("recovery waits", () => {
 					],
 					[
 						"team",
-						report(lists([wait("c", 30), wait("unknown", 40)], [move("b")]), [
-							"b",
-							"c",
-						]),
+						report(
+							{
+								...lists([wait("c", 30), wait("unknown", 40)], [move("b")]),
+								// Another backend's rest never speaks for its Agent.
+								resting: { since: { a: 5, b: 7 }, afterFailure: { a: true, b: true } },
+							},
+							["b", "c"],
+						),
 					],
 				]),
 			),
 		).toEqual({
 			waits: { a: 10, c: 30 },
+			restingSince: { b: 7 },
+			restingAfterFailure: { b: true },
 			signedOutSwitches: { a: move("a"), b: move("b") },
 			unknown: {},
 		});
@@ -227,6 +236,28 @@ describe("recovery waits", () => {
 				]),
 			),
 		).toMatchObject({ kept: { a: true, b: true } });
+	});
+
+	it("shows an Antigravity Agent its limit, and no account to keep it on", () => {
+		const agy = { ...terminal("agy"), provider: "antigravity" as const };
+		const limit = {
+			agentId: "agy",
+			terminalEpoch: "terminal-agy",
+			attentionId: "attention-1",
+			resetsAtMs: 70,
+		};
+		const facts = mergeRecoveryWaits(
+			{ agents: [agy, terminal("a")], projects: [project] },
+			new Map([
+				[
+					"local",
+					report({ ...lists([]), kept: [], limitsReached: [limit] }, ["agy", "a"]),
+				],
+			]),
+		);
+		expect(facts.limitsReached).toEqual({ agy: 70 });
+		// Recovery never moves it, so there is nothing to turn on or off.
+		expect(facts.kept).toEqual({ a: false });
 	});
 
 	it("says when a limit nothing continues resets, only from the Agent's own backend", () => {
@@ -533,5 +564,29 @@ describe("the App", () => {
 		expect(source("../workspace/mainWindowGlobalServices.ts")).not.toContain(
 			"installAgentRecoveryWaitRuntime",
 		);
+	});
+});
+
+it("offers server groups absent from this window only on a fresh read", () => {
+	const state = { agents: [], projects: [], workProfiles: ["server"] };
+	const lists = { waits: [], signedOutSwitches: [], limitMoves: [{
+		id: "a".repeat(32), profileId: "server", target: "Home",
+		authority: testDureBackendRouteAuthority("server", "process-1", "server"),
+		limit: { count: 3, account: "Work", window: "weekly" as const, resetsAtMs: Date.now() + 60000 },
+	}] };
+	const report = { lists, failures: 0, covers: new Set<string>() };
+	const facts = () => mergeRecoveryWaits(state, new Map([["server", report]]));
+	expect(recoveryWaitProfiles(state)).toEqual(["server"]);
+	expect(facts().limitMoves).toEqual(lists.limitMoves);
+	report.failures++;
+	expect(facts().limitMoves).toBeUndefined();
+});
+
+/** #3928: only its backend's list says that a session ended for a rest. */
+describe("endedOnError", () => {
+	it("asks for a read when a session that showed an error ends, and at no other change", () => {
+		expect(endedOnError({ a: "error" }, { a: "exited" })).toBe(true);
+		expect(endedOnError({ a: "waiting" }, { a: "exited" })).toBe(false);
+		expect(endedOnError({ a: "exited" }, { a: "exited", b: "error" })).toBe(false);
 	});
 });

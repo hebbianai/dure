@@ -19,7 +19,11 @@ import {
 	remoteWorktreeRootCommand,
 } from "@/lib/scm/diff/remoteDiffReview";
 import { unansweredFailure } from "@/lib/scm/desktopGit";
-import { GitHostUnreachable, sshHostRead } from "@/lib/scm/history/git";
+import {
+	GitHostDisconnected,
+	GitHostUnreachable,
+	sshHostRead,
+} from "@/lib/scm/history/git";
 import {
 	type DiffReviewCapability,
 	diffReviewCapabilityFromGitProbe,
@@ -154,7 +158,8 @@ export async function probeDiffReviewSource(
 /** A failed read as the Diff pane shows it: an SSH Host that couldn't be
  *  reached says so, anything else in the git reader's words. */
 export function diffReviewFailureView(error: unknown): GitReadFailureView {
-	return error instanceof GitHostUnreachable
+	return error instanceof GitHostUnreachable ||
+		error instanceof GitHostDisconnected
 		? unansweredFailure(error)
 		: gitReadFailureView(error);
 }

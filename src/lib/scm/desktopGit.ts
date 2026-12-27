@@ -14,7 +14,11 @@
 import { t } from "@/lib/i18n";
 import type { ExecResult } from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
-import { GitHostUnreachable, gitExec } from "@/lib/scm/history/git";
+import {
+	GitHostDisconnected,
+	GitHostUnreachable,
+	gitExec,
+} from "@/lib/scm/history/git";
 import type { Project } from "@/types";
 
 /** The verbs that are one fixed git command, by name. */
@@ -96,12 +100,19 @@ export function unansweredFailure(
 	error: unknown,
 	sentence = t("common.failed"),
 ): GitActionFailure {
-	return error instanceof GitHostUnreachable
-		? {
-				message: t("scm.hostUnreachable", { host: error.host }),
-				detail: error.reason,
-			}
-		: { message: sentence, detail: errorMessage(error) };
+	if (error instanceof GitHostUnreachable) {
+		return {
+			message: t("scm.hostUnreachable", { host: error.host }),
+			detail: error.reason,
+		};
+	}
+	if (error instanceof GitHostDisconnected) {
+		return {
+			message: t("scm.hostDisconnected", { host: error.host }),
+			detail: error.reason,
+		};
+	}
+	return { message: sentence, detail: errorMessage(error) };
 }
 
 /** An action that failed before git could answer, such as an SSH Host that

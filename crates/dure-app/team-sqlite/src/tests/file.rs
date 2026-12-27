@@ -11,8 +11,8 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use super::support::{
-    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, named, org, post, principal,
-    reading_roles, run,
+    HARBOR, NOW, Runner, UNDO_13, caller, channel, harbor, harbor_run_by, look, named, org, post,
+    principal, reading_roles, run,
 };
 use crate::apply::apply;
 use crate::error::StoreError;
@@ -61,6 +61,12 @@ fn files(directory: &TempDir) -> BTreeMap<OsString, Vec<u8>> {
 fn alter(directory: &TempDir, sql: &str) {
     let connection = Connection::open(path(directory)).expect("the file opens");
     connection.execute_batch(sql).expect("the file is changed");
+}
+
+/// Takes a closed file back to a version before step 13: what step 13 made
+/// goes, then `sql` takes it further back.
+fn before_13(directory: &TempDir, sql: &str) {
+    alter(directory, &format!("{UNDO_13}{sql}"));
 }
 
 #[tokio::test]
@@ -157,7 +163,7 @@ async fn a_file_this_build_does_not_know_is_left_as_it_is() {
             newer,
             Err(StoreError::TooNew {
                 found: 99,
-                known: 10
+                known: 18
             })
         ),
         "{newer:?}"
@@ -513,9 +519,12 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     let posted = run(&store, mina(), post(&id, None, "before")).await;
     posted.expect("served").expect("posted");
     store.close().await.expect("closed");
-    alter(
+    before_13(
         &directory,
-        "DROP TABLE delivery;
+        "DROP TABLE home_seen;
+         DROP TABLE home_held;
+         DROP TABLE home_turn;
+         DROP TABLE delivery;
          DROP TABLE agent_manager;
          DROP TABLE agent;
          ALTER TABLE organization DROP COLUMN freeze;
@@ -564,9 +573,12 @@ async fn channels_from_before_know_what_their_names_look_like() {
     }
     store.close().await.expect("closed");
     // The same as "plans", with a Cyrillic а, before anything said so.
-    alter(
+    before_13(
         &directory,
-        "DROP TABLE delivery;
+        "DROP TABLE home_seen;
+         DROP TABLE home_held;
+         DROP TABLE home_turn;
+         DROP TABLE delivery;
          DROP TABLE agent_manager;
          DROP TABLE agent;
          ALTER TABLE organization DROP COLUMN freeze;
@@ -595,6 +607,9 @@ async fn channels_from_before_know_what_their_names_look_like() {
 /// channel's in the whole organization.
 const VERSION_4: &str = "
     PRAGMA foreign_keys = OFF;
+    DROP TABLE home_seen;
+    DROP TABLE home_held;
+    DROP TABLE home_turn;
     DROP TABLE delivery;
     DROP TABLE agent_manager;
     DROP TABLE agent;
@@ -636,7 +651,7 @@ async fn a_name_from_before_becomes_one_among_what_someone_sees() {
     let posted = run(&store, caller("prn-mina", NOW), post(&id, None, "before")).await;
     posted.expect("served").expect("posted");
     store.close().await.expect("closed");
-    alter(&directory, VERSION_4);
+    before_13(&directory, VERSION_4);
 
     let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
         .await
@@ -677,7 +692,7 @@ async fn a_migration_keeps_no_reference_to_nothing() {
     let posted = run(&store, caller("prn-mina", NOW), post(&id, None, "lost")).await;
     posted.expect("served").expect("posted");
     store.close().await.expect("closed");
-    alter(&directory, VERSION_4);
+    before_13(&directory, VERSION_4);
     let lost = format!("PRAGMA foreign_keys = OFF; DELETE FROM conversation WHERE id = '{id}'");
     alter(&directory, &lost);
     let before = fs::read(path(&directory)).expect("the file");
@@ -741,9 +756,12 @@ async fn a_freeze_from_before_its_number_is_the_first() {
     let store = harbor_run_by(&directory, &runner).await;
     assert!(frozen_by_its_host(&store).await);
     store.close().await.expect("closed");
-    alter(
+    before_13(
         &directory,
-        "DROP TABLE delivery;
+        "DROP TABLE home_seen;
+         DROP TABLE home_held;
+         DROP TABLE home_turn;
+         DROP TABLE delivery;
          DROP TABLE agent_manager;
          DROP TABLE agent;
          ALTER TABLE organization DROP COLUMN freeze;
@@ -767,9 +785,12 @@ async fn a_freeze_of_a_file_of_version_8_is_the_first() {
     let store = harbor_run_by(&directory, &runner).await;
     assert!(frozen_by_its_host(&store).await);
     store.close().await.expect("closed");
-    alter(
+    before_13(
         &directory,
-        "DROP TABLE delivery;
+        "DROP TABLE home_seen;
+         DROP TABLE home_held;
+         DROP TABLE home_turn;
+         DROP TABLE delivery;
          DROP TABLE agent_manager;
          DROP TABLE agent;
          ALTER TABLE organization DROP COLUMN freeze;
@@ -794,9 +815,12 @@ async fn an_organization_from_before_was_never_frozen() {
         .close()
         .await
         .expect("closed");
-    alter(
+    before_13(
         &directory,
-        "DROP TABLE delivery;
+        "DROP TABLE home_seen;
+         DROP TABLE home_held;
+         DROP TABLE home_turn;
+         DROP TABLE delivery;
          DROP TABLE agent_manager;
          DROP TABLE agent;
          ALTER TABLE organization DROP COLUMN freeze;
@@ -816,4 +840,268 @@ async fn an_organization_from_before_was_never_frozen() {
         Ok(Reply::Conversation { .. })
     ));
     assert!(frozen_by_its_host(&store).await);
+}
+
+#[tokio::test]
+async fn a_card_records_use_once_before_a_crash_and_forgets_it_on_delete() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card", "later"]).await;
+    let key = conversation.clone();
+    let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
+        .await
+        .unwrap();
+    assert!(store.use_secret(id.clone(), NOW).await.is_err());
+    store.with(|org| {
+        let ask = r#"{"response":{"kind":"secret","label":"deploy","name":"KEY","command":"publish","folder":"/work"},"state":"answered","settledAtMs":1,"settledBy":2}"#;
+        org.connection.execute("UPDATE message SET ask = ?1", [ask]).unwrap();
+    }).await;
+    store.use_secret(id.clone(), NOW).await.unwrap();
+    let key = conversation.clone();
+    let later = look(&store, move |facts| facts.message(&key, 2).unwrap().id)
+        .await
+        .unwrap();
+    store.use_secret(later, NOW + 1).await.unwrap();
+    assert_eq!(
+        store
+            .used_secrets(conversation.clone(), None, 1)
+            .await
+            .unwrap()[0]
+            .seq,
+        2
+    );
+    let copy = crashed(&directory);
+    store.close().await.unwrap();
+    let reopened = open(&copy, HARBOR).await.unwrap();
+    assert!(reopened.use_secret(id.clone(), NOW + 1).await.is_err());
+    let used = reopened
+        .used_secrets(conversation.clone(), Some(1), 1)
+        .await
+        .unwrap();
+    assert_eq!(used.len(), 1);
+    assert_eq!(
+        (used[0].seq, used[0].given_at_ms, used[0].used_at_ms),
+        (1, 1, NOW)
+    );
+    run(&reopened, mina(), delete(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        reopened
+            .used_secrets(conversation, Some(1), 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(reopened.use_secret(id, NOW + 2).await.is_err());
+}
+
+#[tokio::test]
+async fn a_phone_offer_in_step_seventeen_keeps_the_name_on_the_private_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card"]).await;
+    let message = look(&store, move |facts| {
+        facts.message(&conversation, 1).unwrap()
+    })
+    .await
+    .unwrap();
+    store
+        .with(|org| {
+            let sample = r#"{"label":"Publishing","source":"phone","phoneName":"Pocket"}"#;
+            org.connection
+                .execute("UPDATE message SET secret_offer=?1 WHERE seq=1", [sample])
+                .unwrap();
+        })
+        .await;
+    store
+        .release_offer(message.id.clone(), NOW, "publish".into())
+        .await
+        .unwrap();
+    let copy = crashed(&directory);
+    store.close().await.unwrap();
+    let reopened = open(&copy, HARBOR).await.unwrap();
+    let record = reopened.secret_offer(message.id).await.unwrap().unwrap();
+    assert_eq!(record.source, "phone");
+    assert_eq!(record.phone_name.as_deref(), Some("Pocket"));
+    assert_eq!(record.command.as_deref(), Some("publish"));
+}
+
+#[tokio::test]
+async fn only_the_local_record_keeps_an_offer_and_its_single_release() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card", "ordinary"]).await;
+    let key = conversation.clone();
+    let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
+        .await
+        .unwrap();
+    assert!(store.secret_offer(id.clone()).await.unwrap().is_none());
+    assert!(
+        store
+            .release_offer(id.clone(), NOW, "publish".into())
+            .await
+            .is_err()
+    );
+    store.with(|org| {
+        org.connection.execute("UPDATE message SET secret_offer=json_object('source','computer','label','deploy') WHERE seq=1", []).unwrap();
+    }).await;
+    run(&store, mina(), edit(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    let key = conversation.clone();
+    let before = look(&store, move |facts| facts.message(&key, 1).unwrap())
+        .await
+        .unwrap();
+    store
+        .release_offer(id.clone(), NOW, "publish".into())
+        .await
+        .unwrap();
+    let copy = crashed(&directory);
+    store.close().await.unwrap();
+    let reopened = open(&copy, HARBOR).await.unwrap();
+    assert!(
+        reopened
+            .release_offer(id.clone(), NOW + 1, "again".into())
+            .await
+            .is_err()
+    );
+    let record = reopened.secret_offer(id.clone()).await.unwrap().unwrap();
+    assert_eq!(record.source, "computer");
+    assert_eq!(record.label, "deploy");
+    assert_eq!(record.command.as_deref(), Some("publish"));
+    assert_eq!(record.used_at_ms, Some(NOW));
+    let key = conversation.clone();
+    let after = look(&reopened, move |facts| facts.message(&key, 1).unwrap())
+        .await
+        .unwrap();
+    let wire = serde_json::to_string(&after).unwrap();
+    assert_eq!(wire, serde_json::to_string(&before).unwrap());
+    assert!(
+        !["secret", "deploy", "publish"]
+            .iter()
+            .any(|word| wire.contains(word))
+    );
+    run(&reopened, mina(), delete(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    reopened
+        .with(|org| {
+            let count: i64 = org
+                .connection
+                .query_row("SELECT count(secret_offer) FROM message", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_private_deadline_survives_reopening_and_goes_with_its_message() {
+    use crate::SecretEnd;
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card", "later"]).await;
+    let key = conversation.clone();
+    let id = look(&store, move |facts| facts.message(&key, 1).unwrap().id)
+        .await
+        .unwrap();
+    let message = id.clone();
+    store.with(move |org| {
+        let ask = r#"{"response":{"kind":"secret","label":"deploy","name":"KEY","command":"publish","folder":"/work"},"state":"answered","settledAtMs":1,"settledBy":2}"#;
+        org.connection.execute("UPDATE message SET ask = ?1 WHERE seq = 1", [ask]).unwrap();
+        crate::home::write(&org.connection, &dure_team::home::HomeChange::SecretDeadline {
+            message, deadline_ms: NOW+1,
+        }).unwrap();
+    }).await;
+    assert_eq!(
+        store.waiting_secrets().await.unwrap(),
+        [Some((id.clone(), NOW + 1))]
+    );
+    assert!(
+        store
+            .end_wait(id.clone(), SecretEnd::Stopped, NOW)
+            .await
+            .unwrap()
+    );
+    store.close().await.unwrap();
+    let store = open(&directory, HARBOR).await.unwrap();
+    assert!(store.waiting_secrets().await.unwrap().is_empty());
+    assert!(
+        !store
+            .end_wait(id.clone(), SecretEnd::TimeUp, NOW + 1)
+            .await
+            .unwrap()
+    );
+    assert!(store.use_secret(id, NOW).await.is_err());
+    let (wait, _) = store
+        .secret_wait(conversation.clone(), 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.end, Some(SecretEnd::Stopped));
+    assert_eq!(wait.ended_at_ms, Some(NOW));
+    run(&store, mina(), delete(&conversation, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.secret_wait(conversation, 1).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_timed_offer_keeps_the_latest_release_readable_by_the_first_step_18_build() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Before {
+        label: String,
+        source: String,
+        phone_name: Option<String>,
+        command: Option<String>,
+        used_at_ms: Option<i64>,
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let (store, conversation) = harbor_saying(&directory, &["card"]).await;
+    let id = look(&store, move |facts| {
+        facts.message(&conversation, 1).unwrap().id
+    })
+    .await
+    .unwrap();
+    store.with(|org| {
+        org.connection.execute("UPDATE message SET secret_offer=json_object('source','computer','label','deploy'), secret_wait=json_object('deadlineMs',?1) WHERE seq=1",[NOW+20]).unwrap();
+    }).await;
+    for i in 1..=2 {
+        store
+            .release_offer(id.clone(), NOW + i, format!("publish {i}"))
+            .await
+            .unwrap();
+    }
+    let old: Before = store
+        .with(|org| {
+            let text: String = org
+                .connection
+                .query_row("SELECT secret_offer FROM message WHERE seq=1", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            serde_json::from_str(&text).unwrap()
+        })
+        .await;
+    assert_eq!(old.label, "deploy");
+    assert_eq!(old.source, "computer");
+    assert!(old.phone_name.is_none());
+    assert_eq!(old.command.as_deref(), Some("publish 2"));
+    assert_eq!(old.used_at_ms, Some(NOW + 2));
+    assert!(
+        store
+            .end_wait(id.clone(), crate::SecretEnd::TakenBack, NOW + 3)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .release_offer(id, NOW + 4, "third".into())
+            .await
+            .is_err()
+    );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type {
 	AgentSessionPaneChannelMirror,
 	AgentSessionPaneChannelPublication,
@@ -35,7 +35,9 @@ export function useAgentSessionPanePublication<Surface>(
 }
 
 /** Large window side: the presentation the source pane publishes, followed
- * for as long as this mirror is current; null until one arrives. */
+ * for as long as this mirror is current; null until one arrives. Followed
+ * from a layout effect, so one this window already holds is in the first
+ * paint: a view that offers something else without it doesn't flash that. */
 export function useAgentSessionPaneMirror<Presentation, Command, Outcome>(
 	mirror: AgentSessionPaneChannelMirror<Presentation, Command, Outcome> | undefined,
 ): Presentation | null {
@@ -43,7 +45,7 @@ export function useAgentSessionPaneMirror<Presentation, Command, Outcome>(
 		mirror: typeof mirror;
 		presentation: Presentation | null;
 	}>();
-	useEffect(
+	useLayoutEffect(
 		() =>
 			mirror?.watch((presentation) => setFollowed({ mirror, presentation })),
 		[mirror],

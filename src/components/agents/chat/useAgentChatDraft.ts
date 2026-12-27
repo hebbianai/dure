@@ -13,6 +13,11 @@ import {
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { useStore } from "@/store";
 
+/** Whether a move between windows holds the Agent's draft. */
+export function useAgentChatDraftMoving(agentId: string): boolean {
+	return useStore((state) => Boolean(state.chatDraftMoves[agentId]));
+}
+
 export function useAgentChatDraft(identity: AgentChatDraftIdentity) {
 	const draftKey = agentChatDraftKey(identity);
 	const readDraft = () =>
@@ -22,9 +27,7 @@ export function useAgentChatDraft(identity: AgentChatDraftIdentity) {
 		(state) =>
 			state.chatDrafts[identity.agentId]?.[draftKey] ?? EMPTY_CHAT_DRAFT,
 	);
-	const moving = useStore((state) =>
-		Boolean(state.chatDraftMoves[identity.agentId]),
-	);
+	const moving = useAgentChatDraftMoving(identity.agentId);
 	const epoch = useStore(
 		(state) => state.chatDraftEpochs[identity.agentId] ?? 0,
 	);

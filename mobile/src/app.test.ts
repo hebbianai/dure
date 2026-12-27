@@ -1,16 +1,17 @@
 /** Mobile app wiring from a Tauri attach receipt to complete TerminalSurface records. */
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
-import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
+import type { HubProbeSession, SessionResolution } from "./ipc";
+import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
 import type { RemoteSession } from "./sessions";
-import { HELP_URL } from "./openExternal";
+import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
 import { sshKeyStorageNotice } from "./sshKeyNotice";
@@ -30,18 +31,19 @@ const offlineCalls: { scanned: string; code: string }[] = [];
 let createRefusal = false;
 let pairFromScanError: unknown;
 let pairOfflineError: unknown;
-let rejectNextHubStart = false;
 /** Loses the next account switch's answer, as a dropped relay would. */
 let rejectNextAccountSwitch = false;
 /** Why the computer refuses the next agent setting; undefined applies it. */
 let refuseNextAgentSetting: string | undefined;
+/** Why the computer refuses the next agent removal; undefined removes it. */
+let refuseNextAgentRemove: string | undefined;
 /** The computer answers an applied setting before its catalog carries it:
  * the change lands after the next catalog read. */
 let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
-let hubLaunchOffer: LaunchOffer | undefined;
-let hubStartedSessionId: string | null = null;
 let hubCatalogSessions: HubProbeSession[] | undefined;
+let hubNewOffered = false;
+let removedFailed = false;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
 let sshTranscriptError: unknown;
 /** The person's message the server's transcript starts with. */
@@ -133,6 +135,13 @@ let permissionRequests = 0;
 /** What the person answers on the system sheet, the one time it is shown. */
 let sheetAnswer: "granted" | "denied" = "granted";
 
+const camera = vi.hoisted(() => ({
+  checkPermissions: vi.fn(async (): Promise<string> => { throw new Error("no scanner"); }),
+  scan: vi.fn<() => Promise<{ content: string }>>(),
+  cancel: vi.fn(async () => {}),
+}));
+vi.mock("@tauri-apps/plugin-barcode-scanner", () => camera);
+
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: (url: string) => {
     openedUrls.push(url);
@@ -186,7 +195,8 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
 }));
 
 /** The channel the app listens for alert taps on (`push_activations`). */
-let pushActivationChannel: { onmessage?: (activation: { hub: string; sessionId: string }) => void } | undefined;
+let pushActivationChannel: { onmessage?: (activation: import("./pushActivation").PushActivation) => void } | undefined;
+let launchTap: import("./pushActivation").PushActivation | undefined;
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -197,6 +207,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (command) {
       case "push_activations":
         pushActivationChannel = args.channel as typeof pushActivationChannel;
+        if (launchTap) pushActivationChannel?.onmessage?.(launchTap);
         return Promise.resolve();
       case "list_servers":
         if (holdServerList) {
@@ -525,22 +536,6 @@ vi.mock("@tauri-apps/api/core", () => ({
                 detail: null,
               },
         );
-      case "hub_launch_offer":
-        // 노트북이 내려보낸 자리와 종류. 폼이 그려지려면 이 답이 있어야 한다.
-        return Promise.resolve(hubLaunchOffer ?? {
-          published: true,
-          targets: [
-            {
-              id: "t1",
-              space_label: "Main",
-              folder_label: "dure",
-              box_label: "",
-              path_hint: "~/dure",
-              startable: true,
-            },
-          ],
-          kinds: [{ id: "claude", label: "Claude Code", installed: true }],
-        });
       case "hub_git_status":
         return Promise.resolve(scmStatus());
       case "hub_scm_write":
@@ -567,18 +562,6 @@ vi.mock("@tauri-apps/api/core", () => ({
           ok: true,
           path: `${args.parent as string}/${args.name as string}`,
           entries: [],
-          detail: null,
-          code: null,
-        });
-      case "hub_start_agent":
-        if (rejectNextHubStart) {
-          rejectNextHubStart = false;
-          return Promise.reject(new Error("response lost"));
-        }
-        return Promise.resolve({
-          started: true,
-          agent_id: "a1",
-          session_id: hubStartedSessionId,
           detail: null,
           code: null,
         });
@@ -618,21 +601,37 @@ vi.mock("@tauri-apps/api/core", () => ({
         else publish();
         return Promise.resolve({ applied: true, detail: null, code: null });
       }
-      case "hub_switch_session_account":
+      case "hub_remove_agent": {
+        if (refuseNextAgentRemove !== undefined) {
+          const code = refuseNextAgentRemove;
+          refuseNextAgentRemove = undefined;
+          return Promise.resolve({ removed: false, detail: null, code });
+        }
+        const { agentId } = args.input as { agentId: string; actionId: string };
+        if (agentId === "agent-dead-1") removedFailed = true;
+        hubCatalogSessions = hubCatalogSessions?.filter(
+          (session) => session.presentation?.agentId !== agentId,
+        );
+        return Promise.resolve({ removed: true, detail: null, code: null });
+      }
+      case "hub_switch_session_account": {
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
           return Promise.reject(new Error("response lost"));
         }
+        // Naming the account in use takes the waiting switch back (#3902).
+        const stays = (args.input as { accountId: string | null }).accountId === "acct-work";
         return Promise.resolve({
-          outcome: "scheduled",
+          outcome: stays ? "switched" : "scheduled",
           accounts: [
             { current: false, pending: false },
             { account_id: "acct-work", label: "Work", current: true, pending: false },
-            { account_id: "acct-spare", label: "Spare", current: false, pending: true },
+            { account_id: "acct-spare", label: "Spare", current: false, pending: !stays },
           ],
           detail: null,
           code: null,
         });
+      }
       case "ssh_conversation_transcript":
         if (sshTranscriptError !== undefined) return Promise.reject(sshTranscriptError);
         return Promise.resolve({
@@ -824,6 +823,7 @@ function hubRow() {
 /** 허브에 붙어 받은 목록. 세션 하나는 살아 있고 하나는 끝나 있다. */
 function hubProbe() {
   return {
+    ...(hubNewOffered ? { agent_spawn: { version: 1, capabilities: ["agent_spawn.start.v1"] }, personal: true } : {}),
     id: HUB_ID,
     box_label: "맥북",
     device_label: "내 폰",
@@ -915,8 +915,8 @@ function scmStatus() {
  * 찾으면 시험이 로케일에 묶인다. 번역을 하나 고칠 때마다 시험이 깨지는 것은
  * 배선이 깨진 것과 구별되지 않는다.
  */
-function pick(root: HTMLElement, selector: string): HTMLButtonElement {
-  const found = root.querySelector<HTMLButtonElement>(selector);
+function pick<T extends HTMLElement = HTMLButtonElement>(root: HTMLElement, selector: string): T {
+  const found = root.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in: ${root.textContent}`);
   return found;
 }
@@ -972,9 +972,20 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function tapGroup(hub = HUB_ID): void {
+  if (!pushActivationChannel?.onmessage) throw new Error("The phone is not listening for taps");
+  pushActivationChannel.onmessage({ hub, sessionId: "gone", openWork: true });
+}
+
+function holdAnswer() {
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => { resume = resolve; });
+  return { pending, resume };
+}
+
 async function openTerminal(): Promise<HTMLElement> {
   const root = await launch();
-  pick(root, ".list__open").click();
+  pick(root, ".work-row__open").click();
   await settle();
   return root;
 }
@@ -1041,7 +1052,7 @@ function terminalInput(root: HTMLElement): HTMLTextAreaElement {
  */
 async function openPairing(): Promise<HTMLElement> {
   const root = await launch();
-  pick(root, ".home__settings").click();
+  pick(root, ".work-foot__settings").click();
   await settle();
   pick(root, '.settings__row[data-row="computers"]').click();
   await settle();
@@ -1062,14 +1073,14 @@ async function openAllSessions(): Promise<HTMLElement> {
 // 나타난다.
 beforeEach(() => {
   hubRows = [];
+  hubNewOffered = false;
+  removedFailed = false;
   pushActivationChannel = undefined;
-  rejectNextHubStart = false;
+  launchTap = undefined;
   rejectNextAccountSwitch = false;
   refuseNextAgentSetting = undefined;
   catalogLagsAgentSetting = false;
   lateCatalog = undefined;
-  hubLaunchOffer = undefined;
-  hubStartedSessionId = null;
   hubCatalogSessions = undefined;
   sshTranscriptError = undefined;
   sshFirstEntry = { role: "user", text: "Deploy the fix" };
@@ -1165,9 +1176,23 @@ describe("네이티브 플러그인 흉내", () => {
 
 let disposeApp: (() => void) | undefined;
 afterEach(() => {
+  // A terminal's field polls its caret while it is focused, and a poll left
+  // running past the last test fires after the file's document is gone. Leave
+  // the field, as a person would, and say the selection changed: a field the
+  // screen has already re-rendered away lets go of its poll on that.
+  (document.activeElement as HTMLElement | null)?.blur();
   disposeApp?.();
   disposeApp = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
 });
+
+// The first `import("./app")` loads the whole app. On a cold checkout that
+// takes seconds, and it used to come out of the time limit of whichever test
+// started the app first (#3641). Loading is collection work, as a static
+// import is, so it happens here, where no test's or hook's limit runs. Every
+// later `import("./app")`, also after `vi.resetModules()`, only evaluates
+// the loaded modules again.
+await import("./app");
 
 async function launch(): Promise<HTMLElement> {
   disposeApp?.();
@@ -1404,32 +1429,58 @@ describe("세션 출력 배선", () => {
     })).toBe(true));
   });
 
-  it("레이아웃 없는 직접 SSH 목록에서도 다른 세션으로 전환한다", async () => {
+  /** The Work list is the way to another session (#3089): what the terminal's Space-grouped switcher reached stands on it. */
+  it("lists a computer's plain shell and an SSH host's terminals, and goes from one terminal to another in two taps", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{ ...remoteSession(), session_id: "hub-shell", session_name: "zsh-box", provider_id: "local-shell", box_id: "this-laptop", box_label: "맥북" }];
     censusReports = [
       {
         server_id: "lab",
         server_label: "Loopback lab",
-        outcome: {
-          state: "listed",
-          sessions: [
-            remoteSession(),
-            {
-              ...remoteSession(),
-              session_id: "other-session",
-              session_name: "other",
-            },
-          ],
-        },
+        outcome: { state: "listed", sessions: [remoteSession(), { ...remoteSession(), session_id: "other-session", session_name: "other" }] },
       },
     ];
-    const root = await openTerminal();
-
-    pick(root, ".session__icon--sessions").click();
+    const root = await launch();
+    const row = (name: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((open) => open.querySelector(".work-row__name")?.textContent === name);
+    const title = () => root.querySelector(".session__header .session__title")?.textContent;
+    await vi.waitFor(() => expect(["zsh-box", "lab", "other"].map((name) => Boolean(row(name)))).toEqual([true, true, true]));
+    pick(root, ".work-row__open:not(:disabled)[data-session-id='hub-shell']").click();
     await settle();
+    expect(title()).toBe("zsh-box");
 
-    expect(
-      [...root.querySelectorAll(".tray__panel--sessions .session-row__title")].map((row) => row.textContent),
-    ).toEqual(["lab", "other"]);
+    for (const name of ["lab", "other"]) {
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      row(name)?.click();
+      await settle();
+      expect(title()).toBe(name);
+    }
+  });
+
+  it("goes back to the Work list from a session started in a host's settings, one tap from another terminal", async () => {
+    createRefusal = false;
+    censusReports = [
+      {
+        server_id: "lab",
+        server_label: "Loopback lab",
+        outcome: { state: "listed", sessions: [{ ...remoteSession(), session_id: "other-session", session_name: "other" }] },
+      },
+    ];
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+    pick(root, ".host-settings__start").click();
+    await settle();
+    expect(root.querySelector(".session__header .session__title")?.textContent).toBe("lab");
+
+    pick(root, ".session__header .list-back").click();
+    await settle();
+    pick(root, ".work-row__open[data-session-id='other-session']").click();
+    await settle();
+    expect(root.querySelector(".session__header .session__title")?.textContent).toBe("other");
   });
 
   it("늦은 attach 실패가 더 최근에 연 세션을 관찰 attach로 덮지 않는다", async () => {
@@ -1453,9 +1504,9 @@ describe("세션 출력 배선", () => {
     holdNextWritableAttach = true;
     const root = await launch();
 
-    root.querySelectorAll<HTMLButtonElement>(".list__open")[0]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".work-row__open")[0]?.click();
     await Promise.resolve();
-    root.querySelectorAll<HTMLButtonElement>(".list__open")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".work-row__open")[1]?.click();
     await settle();
     expect(root.textContent).toContain("newer");
 
@@ -1480,15 +1531,15 @@ describe("세션 출력 배선", () => {
 
     expect(root.querySelector(".dure-loader:not(.session__state)")).toBeNull();
 
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
 
-    const spinning = root.querySelector(".list__open .dure-loader");
+    const spinning = root.querySelector(".work-row__open .dure-loader");
     expect(spinning).not.toBeNull();
     // 시안 스펙: 점 여섯 개, 12시부터 60°씩.
     expect(spinning?.querySelectorAll("i")).toHaveLength(6);
     // 로더는 상태 점을 **대신한다** — 둘 다 서면 한 줄이 두 가지를 주장한다.
-    expect(root.querySelector(".list__open .agent-status-dot")).toBeNull();
+    expect(root.querySelector(".work-row__open .agent-status-dot")).toBeNull();
 
     releaseHeldWritableAttach?.("success");
     await settle();
@@ -1504,7 +1555,7 @@ describe("세션 출력 배선", () => {
     holdNextWritableAttach = true;
     const root = await launch();
 
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
     releaseHeldWritableAttach?.("success");
     await settle();
@@ -1516,9 +1567,9 @@ describe("세션 출력 배선", () => {
     holdNextWritableAttach = true;
     const root = await launch();
 
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await Promise.resolve();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     releaseHeldWritableAttach?.("success");
     await settle();
@@ -1549,9 +1600,9 @@ describe("세션 출력 배선", () => {
     ];
     holdNextWritableAttach = true;
     const root = await launch();
-    root.querySelectorAll<HTMLButtonElement>(".list__open")[0]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".work-row__open")[0]?.click();
     await Promise.resolve();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     holdNextDetach = true;
@@ -1561,7 +1612,7 @@ describe("세션 출력 배선", () => {
     // Back out of the 설정 screen the header button opened.
     pick(root, ".settings .icon-tap").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".list__open")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".work-row__open")[1]?.click();
     await settle();
     const newerAttachmentId = activeAttachmentId;
 
@@ -1595,7 +1646,7 @@ describe("세션 출력 배선", () => {
       },
     ];
     const root = await launch();
-    root.querySelectorAll<HTMLButtonElement>(".list__open")[0]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".work-row__open")[0]?.click();
     await settle();
 
     holdNextDetach = true;
@@ -1605,7 +1656,7 @@ describe("세션 출력 배선", () => {
     back.click();
     await settle();
 
-    root.querySelectorAll<HTMLButtonElement>(".list__open")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".work-row__open")[1]?.click();
     await settle();
     const newerAttachmentId = activeAttachmentId;
 
@@ -1725,11 +1776,11 @@ describe("전체 세션 화면", () => {
     const root = await launch();
 
     expect(invocations.map((entry) => entry.command)).toContain("take_session_census");
-    expect(root.querySelector(".session-row__title")?.textContent).toBe("lab");
+    expect(root.querySelector(".work-row__name")?.textContent).toBe("lab");
   });
 
   /** 다른 기계의 같은 이름 세션을 구분할 수 있어야 한다. */
-  it("shows each session machine when Machine is enabled", async () => {
+  it("names the server of each of two sessions that have one name", async () => {
     censusReports = [
       {
         server_id: "a",
@@ -1743,16 +1794,13 @@ describe("전체 세션 화면", () => {
       },
     ];
 
-    localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space", visibleFields: ["machine"] }));
     const root = await openAllSessions();
 
-    // 기계 이름은 줄 안의 글자 칸에 있다. 이 화면이 다른 두 목록 화면과 같은
-    // 줄 모양을 쓰게 되면서 자리가 바뀌었다 — 말하는 것은 그대로다.
-    const labels = [...root.querySelectorAll(".list__open .session-row__text")].map(
-      (node) => node.textContent,
-    );
-    expect(labels.some((text) => text?.startsWith("가 서버"))).toBe(true);
-    expect(labels.some((text) => text?.startsWith("나 서버"))).toBe(true);
+    // Two rows named "lab": each says which server it is on.
+    const rows = [...root.querySelectorAll(".work-row__open")].map((node) => node.textContent ?? "");
+    expect(rows).toHaveLength(2);
+    for (const location of ["가 서버", "나 서버"])
+      expect(rows.some((row) => row.includes(location))).toBe(true);
   });
 
   // QA606: Home no longer duplicates connection failures as server cards.
@@ -1786,7 +1834,7 @@ describe("전체 세션 화면", () => {
     expect(root.textContent).not.toContain("느린 서버");
     expect(root.textContent).not.toContain("command not found");
     // 그래도 살아 있는 세션은 목록에 남아 있어야 한다.
-    expect(root.querySelectorAll(".list__open").length).toBe(1);
+    expect(root.querySelectorAll(".work-row__open").length).toBe(1);
   });
 
   it("아무도 대답하지 않은 것을 세션이 없는 것으로 말하지 않는다", async () => {
@@ -1896,7 +1944,7 @@ describe("페어링", () => {
   it("떠난 스캔의 늦은 답이 화면을 빼앗지 않는다", async () => {
     const root = await launch();
 
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     pick(root, '.settings__row[data-row="computers"]').click();
     await settle();
@@ -2350,7 +2398,6 @@ describe("세션 화면의 키 트레이", () => {
 });
 
 describe("terminal unavailability", () => {
-  beforeAll(async () => { await import("./app"); });
   beforeEach(() => {
     invocations.length = 0;
     refuseWritableAttach = false;
@@ -2434,8 +2481,8 @@ describe("terminal unavailability", () => {
     else {
       pick(root, ".session__header .icon-tap").click();
       await settle();
-      expect(root.querySelector('.list__open [role="status"]')).toBeNull();
-      pick(root, ".list__open").click();
+      expect(root.querySelector('.work-row__open [role="status"]')).toBeNull();
+      pick(root, ".work-row__open").click();
       await settle();
     }
     const active = activeAttachmentId;
@@ -2516,7 +2563,7 @@ describe("terminal unavailability", () => {
     expect(root.querySelector<HTMLButtonElement>(".session .banner__action")?.disabled).toBe(true);
     pick(root, ".session__header .icon-tap").click();
     await settle();
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
     const current = activeAttachmentId;
     const before = attachCalls().length;
@@ -2566,18 +2613,18 @@ describe("terminal unavailability", () => {
     await settle();
     pick(root, ".session__header .icon-tap").click();
     await settle();
-    expect(root.querySelector('.list__open [role="status"]')).toBeNull();
+    expect(root.querySelector('.work-row__open [role="status"]')).toBeNull();
     releaseServerDiscovery?.(true);
     await settle();
     expect(attachCalls()).toHaveLength(1);
-    expect(root.querySelector('.list__open [role="status"]')).toBeNull();
+    expect(root.querySelector('.work-row__open [role="status"]')).toBeNull();
   });
 
   it("uses the same exact refresh for an unavailable row's Attach action", async () => {
     hubRows = [hubRow()];
     censusReports = [];
     const root = await launch();
-    await holdRow(pick(root, ".list__open"));
+    await holdRow(pick(root, ".work-row__open"));
     hubUnreachable = true;
     await pullDown(root);
     const attach = [...root.querySelectorAll<HTMLButtonElement>(".row-menu button")]
@@ -2743,6 +2790,24 @@ describe("terminal unavailability", () => {
       expectReconnected(root, previous);
     });
 
+    it("keeps unconfirmed input visible without replaying it across an automatic reconnect", async () => {
+      const root = await openTerminal();
+      const previous = activeAttachmentId!;
+      type(root, "once");
+      pressReturn(root.querySelector<HTMLTextAreaElement>(".tray__box")!);
+      await settle();
+      const inputs = () => sentInputIntents().filter(i => i.case === "text" || i.case === "key");
+      const before = inputs();
+      expect(before).toContainEqual({ case: "text", text: "once" });
+      loseConnection(previous);
+      await settle();
+      expectReconnected(root, previous);
+      expect(inputs()).toEqual(before);
+      expect(root.querySelector(".toast__title")?.textContent).toBe(t("terminal.inputUnconfirmed"));
+      pick(root, ".tray__toggle--history").click();
+      expect(root.querySelector(".history-item__text")?.textContent).toBe("once");
+    });
+
     it("reconnects at once when the loss lands with the app in front, but not in a loop", async () => {
       const root = await openTerminal();
       const previous = activeAttachmentId!;
@@ -2786,7 +2851,7 @@ describe("terminal unavailability", () => {
     const oldField = root.querySelector<HTMLTextAreaElement>(".tray__box")!;
     pick(root, ".session__header .icon-tap").click();
     await settle();
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
     expect(activeAttachmentId).not.toBe(previous);
     pendingTerminalReads.get(previous)?.reject({ code: "old_failure", message: "Old read failed" });
@@ -2804,8 +2869,6 @@ describe("terminal unavailability", () => {
 });
 
 describe("commit message input", () => {
-  // App module loading is setup, not part of the input interaction's deadline.
-  beforeAll(async () => { await import("./app"); });
   async function openCommit() {
     invocations.length = 0;
     hubRows = [hubRow()];
@@ -3033,21 +3096,6 @@ describe("방향키 패드", () => {
   });
 
   /**
-   * 트레이 아이콘 세 개가 무엇을 여는지. 두 번 틀렸으므로 시안을 그대로 박아
-   * 둔다.
-   *
-   * - list  → 다른 세션 (2863:75522 에서 이 첫 단추가 켜져 있다)
-   * - move  → 방향키 패드 (2835:77049 가 그 자리를 가리킨다)
-   * - grid  → 명령/키 서랍. 2829:75893(최근 명령)과 2823:75265(키 그리드)가
-   *   **같은 세 번째 단추**를 켠다 — 둘을 가르는 것은 아래 바의 명령/키 탭이지
-   *   토글이 아니다.
-   */
-  /**
-   * 알약의 세 자리는 History / Command / Keyboard 다(3017:81400, 81505, 81555).
-   * 다른 세션은 그 셋에 자리가 없어서 헤더의 두 번째 아이콘으로 올라갔다 —
-   * 시안이 그 자리를 채우는 곳이다. 문은 여전히 하나다.
-   */
-  /**
    * 헤더의 깃 버튼은 Source control 을 연다(3042:80841). 전에는 권한 패널을
    * 열었는데, 깃 모양 아이콘이 권한을 여는 것은 아이콘이 거짓말을 하는 것이다.
    */
@@ -3070,10 +3118,13 @@ describe("방향키 패드", () => {
   });
 
   /**
-   * 알약 안은 이력·⌘ 두 자리, 키보드는 알약 옆의 좌석(2026-09-15 B안): 보낼 게
-   * 생기면 그 좌석이 전송 원이 되므로 알약의 폭은 두 상태에서 같다.
+   * The pill holds History and Command (3017:81400, 81505, 81555) and the
+   * keyboard sits in the seat beside it (2026-09-15, option B): once there is
+   * something to send, that seat becomes the send button, so the pill is as
+   * wide in both states. Another session is on the Work list (#3089), so the
+   * header keeps the git button alone.
    */
-  it("시안대로: 알약은 두 자리, 키보드는 옆 좌석, 세션 스위처는 헤더", async () => {
+  it("holds two toggles in the pill, the keyboard in the seat beside it, and only the git button in the header", async () => {
     const root = await openTerminal();
 
     expect(root.querySelectorAll(".tray__pill .tray__toggle")).toHaveLength(2);
@@ -3081,13 +3132,8 @@ describe("방향키 패드", () => {
     expect(root.querySelector(".tray__seat .tray__toggle--keyboard")).not.toBeNull();
     expect(root.querySelector(".tray__seat .tray__send")).not.toBeNull();
     expect(root.querySelector(".tray__toggle--sessions")).toBeNull();
-    expect(root.querySelectorAll(".session__icons .icon-tap")).toHaveLength(2);
-
-    pick(root, ".session__icon--sessions").click();
-    await settle();
-    expect(pick(root, ".session__icon--sessions").getAttribute("aria-pressed")).toBe("true");
-    expect(pick(root, ".tray__toggle--history").getAttribute("aria-pressed")).toBe("false");
-    expect(pick(root, ".tray__toggle--keys").getAttribute("aria-pressed")).toBe("false");
+    expect(root.querySelectorAll(".session__icons .icon-tap")).toHaveLength(1);
+    expect(root.querySelector(".session__icons .session__icon--connection")).not.toBeNull();
   });
 
   /**
@@ -3536,7 +3582,7 @@ describe("승인 시 Face ID", () => {
    * cancelled something they did not.
    */
   it("시트를 쓸 수 없거나 확인에 실패하면 배너가 그렇게 말한다", async () => {
-    biometricAuth = () => Promise.reject("passcodeNotSet: Biometry unavailable");
+    biometricAuth = () => Promise.reject("Biometry unavailable");
     let root = await openWaitingForApproval();
     pick(root, '.dpad__key[aria-label="←"]').click();
     await settle();
@@ -3673,7 +3719,7 @@ describe("session header activity", () => {
     expect(workingMark(root)).toBeNull();
     pick(root, ".session__header .icon-tap").click();
     await settle();
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
     expect(workingMark(root)).toBeNull();
   });
@@ -3684,7 +3730,7 @@ describe("session header activity", () => {
     await observe({ activity: "working" });
     pick(root, ".session__header .icon-tap").click();
     await settle();
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
     await observe({ activity: "waiting" });
     await observe({ activity: "working" }, retired);
@@ -3770,15 +3816,15 @@ describe("알림", () => {
     pushSupported = true;
     const root = await launch();
     const lastCall = () => invocations.filter((call) => call.command === "sync_push_notifications").pop();
-    expect(lastCall()?.args.preference).toBe("approvals");
+    expect(lastCall()?.args.preference).toBe("all");
     expect(invocations.some((call) => call.command === "terminal_attach")).toBe(false);
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "notifications").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".settings-choice__row")[0]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".settings-choice__row")[1]?.click();
     await settle();
-    expect(lastCall()?.args.preference).toBe("all");
+    expect(lastCall()?.args.preference).toBe("approvals");
     notificationPermission = "denied";
     setHidden(false);
     document.dispatchEvent(new Event("visibilitychange"));
@@ -3787,6 +3833,97 @@ describe("알림", () => {
     root.querySelectorAll<HTMLButtonElement>(".settings-choice__row")[2]?.click();
     await settle();
     expect(lastCall()?.args.preference).toBeNull();
+  });
+
+  describe("asking for notifications by itself (#3462)", () => {
+    const lastPreference = () =>
+      invocations.filter((call) => call.command === "sync_push_notifications").pop()?.args.preference;
+    const comeBack = async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+    };
+
+    beforeEach(() => {
+      pushSupported = true;
+      notificationPermission = "default";
+      hubRows = [hubRow()];
+    });
+
+    it("asks a paired phone once, and then tells its computers to send everything", async () => {
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBe("all");
+      await comeBack();
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBe("all");
+    });
+
+    it("asks right after the first pairing, not before", async () => {
+      hubRows = [];
+      const root = await openPairing();
+      expect(permissionRequests).toBe(0);
+      const area = root.querySelector("textarea");
+      if (!area) throw new Error("no textarea");
+      area.value = "dure-hub:3.eyJib3hfbGFiZWwiOiLrp6Xrtoף";
+      pick(root, ".paste__submit").click();
+      await settle();
+      expect(permissionRequests).toBe(0);
+      hubRows = [hubRow()];
+      pick(root, ".confirm__connect").click();
+      await settle();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBe("all");
+    });
+
+    /** Picking a choice asks iOS, so "approvals" stored on a phone iOS never
+     * asked is the old default, saved along with another setting. */
+    it("replaces the old default nobody picked", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals", fontSize: 15 });
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(loadSettingsPreferences()).toMatchObject({ notifications: "all", fontSize: 15 });
+      expect(lastPreference()).toBe("all");
+    });
+
+    it("never asks a phone that already allowed them, and keeps its choice", async () => {
+      notificationPermission = "granted";
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals" });
+      await launch();
+      expect(permissionRequests).toBe(0);
+      expect(loadSettingsPreferences().notifications).toBe("approvals");
+      expect(lastPreference()).toBe("approvals");
+    });
+
+    it("never asks again after a refusal", async () => {
+      sheetAnswer = "denied";
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBeNull();
+      await comeBack();
+      await launch();
+      expect(permissionRequests).toBe(1);
+      expect(lastPreference()).toBeNull();
+    });
+
+    it("leaves Off alone", async () => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "off" });
+      await launch();
+      expect(permissionRequests).toBe(0);
+      expect(loadSettingsPreferences().notifications).toBe("off");
+      expect(lastPreference()).toBeNull();
+    });
+
+    /** Android takes no alerts from a computer, and reads a refusal as not asked. */
+    it("asks nothing on Android", async () => {
+      const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+      try {
+        await launch();
+        expect(permissionRequests).toBe(0);
+      } finally {
+        userAgent.mockRestore();
+      }
+    });
   });
 
   it("does not duplicate remote iOS alerts with attachment-local notifications", async () => {
@@ -3800,7 +3937,7 @@ describe("알림", () => {
     pushSupported = true;
     pushFailure = "Push service unavailable";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "notifications").click();
     await settle();
@@ -3816,7 +3953,7 @@ describe("알림", () => {
     pushFailure = "This computer has no configured push service";
     pushCode = "computer_update";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "notifications").click();
     await settle();
@@ -3842,6 +3979,7 @@ describe("알림", () => {
   });
 
   it("승인만이면 턴이 끝나도 알리지 않는다", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals" });
     setHidden(true);
     await openWith(working("4"), idle("5"));
     expect(sentNotifications).toEqual([]);
@@ -3893,11 +4031,11 @@ describe("알림", () => {
   it("모두나 승인만을 고르면 권한을 요청하고, 거부되면 행과 선택 화면이 그렇게 말한다", async () => {
     notificationPermission = "default";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     // Never asked: the row and the note say the choice is what asks.
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("{choice} · 권한 필요", { choice: t("승인만") }),
+      t("{choice} · 권한 필요", { choice: t("모두") }),
     );
     settingsRow(root, "notifications").click();
     await settle();
@@ -3934,10 +4072,10 @@ describe("알림", () => {
 
   it("이미 허용되어 있으면 다시 묻지 않고, 행은 선택만 보여 준다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("승인만"),
+      t("모두"),
     );
     settingsRow(root, "notifications").click();
     await settle();
@@ -3953,7 +4091,7 @@ describe("알림", () => {
     const root = await launch();
     const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
     try {
-      pick(root, ".home__settings").click();
+      pick(root, ".work-foot__settings").click();
       await settle();
       settingsRow(root, "notifications").click();
       await settle();
@@ -3970,7 +4108,7 @@ describe("알림", () => {
   it("처음 묻는 시트에서 허용하면 경고가 사라진다", async () => {
     notificationPermission = "default";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "notifications").click();
     await settle();
@@ -3990,10 +4128,10 @@ describe("알림", () => {
   it("설정 화면은 현재 권한 상태를 읽어 행에 보여 준다", async () => {
     notificationPermission = "denied";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("승인만") }),
+      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("모두") }),
     );
   });
 
@@ -4007,19 +4145,19 @@ describe("알림", () => {
   it("시스템 설정에서 허용하면 재시작 없이 행과 알림이 따라온다", async () => {
     notificationPermission = "denied";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("승인만") }),
+      t("{choice} · 권한 없음 — 설정에서 허용", { choice: t("모두") }),
     );
     // The plugin's snapshot is taken; the person now allows it in 설정 and comes back.
     notificationPermission = "granted";
     pick(root, ".settings .icon-tap").click();
     await settle();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(settingsRow(root, "notifications"), ".settings__row-detail").textContent).toBe(
-      t("승인만"),
+      t("모두"),
     );
     expect(permissionRequests).toBe(0);
 
@@ -4051,7 +4189,7 @@ describe("키 트레이 편집", () => {
   /** 설정 → 키 스트립. 서랍의 편집 문은 없어졌다(3211:82211). */
   async function openStrip(): Promise<HTMLElement> {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "key-strip").click();
     await settle();
@@ -4160,7 +4298,7 @@ describe("키 트레이 편집", () => {
   /** 설정 → 키보드 → 키스트립. 세션을 열지 않고도 같은 화면에 닿는다. */
   it("설정의 키스트립 행이 같은 화면을 연다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     const strip = settingsRow(root, "key-strip");
@@ -4299,7 +4437,7 @@ describe("홈 화면", () => {
     const root = await launch();
 
     const text = root.textContent ?? "";
-    expect(root.querySelector(".session-row__title")?.textContent).toBe("lab");
+    expect(root.querySelector(".work-row__name")?.textContent).toBe("lab");
     expect(text).toContain("lab");
   });
 
@@ -4307,7 +4445,7 @@ describe("홈 화면", () => {
     hubRows = [hubRow(), { ...hubRow(), id: ` ${HUB_ID}-2`, endpoint: "192.168.0.13:47821" }];
     const root = await launch();
 
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     expect(root.querySelector(".settings")).not.toBeNull();
@@ -4331,7 +4469,7 @@ describe("홈 화면", () => {
 
   it("햅틱 스위치를 누르면 저장되고 되돌릴 수 있다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     settingsRow(root, "haptics").click();
@@ -4357,14 +4495,14 @@ describe("홈 화면", () => {
   it("Face ID 행은 센서가 있을 때만 살아 있는 스위치다", async () => {
     biometricStatus = () => Promise.resolve({ isAvailable: true, biometryType: 2 });
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     const row = settingsRow(root, "face-id");
     expect(row.disabled).toBe(false);
     expect(row.textContent).toContain(t("settings.security.approvalBiometric"));
     expect(row.textContent).not.toContain("Face ID");
-    expect(row.getAttribute("aria-checked")).toBe("false");
+    expect(row.getAttribute("aria-checked")).toBe("true");
     expect(row.querySelector(".settings__row-detail")).toBeNull();
   });
 
@@ -4375,7 +4513,7 @@ describe("홈 화면", () => {
    */
   it("the alert details switch keeps phone alerts generic and tells the native mirror", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     const row = settingsRow(root, "alert-details");
@@ -4391,7 +4529,7 @@ describe("홈 화면", () => {
 
   it("센서가 없으면 Face ID 행은 꺼진 채 이유를 말한다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     const row = settingsRow(root, "face-id");
@@ -4414,8 +4552,15 @@ describe("홈 화면", () => {
       return Promise.resolve();
     };
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
+
+    // On by default, so the first tap turns it off.
+    settingsRow(root, "face-id").click();
+    await settle();
+    expect(reasons.splice(0)).toEqual([t("settings.security.disableApprovalBiometricReason")]);
+    expect(loadSettingsPreferences().approvalBiometric).toBe(false);
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
 
     settingsRow(root, "face-id").click();
     await settle();
@@ -4443,9 +4588,27 @@ describe("홈 화면", () => {
     );
   });
 
+  /** #3572: Android says a phone has no passcode only when the sheet is asked. */
+  it("a tap on a phone with no passcode turns the row into what it is, and changes nothing", async () => {
+    biometricStatus = () =>
+      Promise.resolve({ isAvailable: false, biometryType: 1, errorCode: "biometryNotEnrolled" });
+    biometricAuth = () => Promise.reject({ code: "passcodeNotSet", message: "No screen lock is set." });
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    await settle();
+    expect(settingsRow(root, "face-id").disabled).toBe(false);
+
+    settingsRow(root, "face-id").click();
+    await settle();
+    expect(settingsRow(root, "face-id").disabled).toBe(true);
+    expect(settingsRow(root, "face-id").textContent).toContain(t("이 기기에서 사용할 수 없음"));
+    expect(root.querySelector(".toast--destructive")).toBeNull();
+    expect(loadSettingsPreferences().approvalBiometric).toBe(true);
+  });
+
   it("네 설정 선택 화면이 한 저장값을 즉시 갱신한다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
 
     const openMainRow = async (id: string) => {
       settingsRow(root, id).click();
@@ -4473,7 +4636,7 @@ describe("홈 화면", () => {
       fontSize: 15,
       scrollSpeed: "fast",
       haptics: true,
-      approvalBiometric: false,
+      approvalBiometric: true,
       alertDetails: true,
     });
   });
@@ -4485,7 +4648,7 @@ describe("홈 화면", () => {
    */
   it("언어를 고르면 화면이 그 언어로 다시 그려진다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(pick(root, ".pair-bar__title").textContent).toBe("Settings");
 
@@ -4519,7 +4682,7 @@ describe("홈 화면", () => {
    */
   it("선택 화면에서 화살표로 옮겨도 고른 행이 포커스를 지킨다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "scroll").click();
     await settle();
@@ -4571,9 +4734,10 @@ describe("홈 화면", () => {
    * moved to, or the next arrow goes nowhere.
    */
   it("알림 화면은 권한 응답으로 다시 그려져도 고른 행이 포커스를 지킨다", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, notifications: "approvals" });
     notificationPermission = "default";
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "notifications").click();
     await settle();
@@ -4604,7 +4768,7 @@ describe("홈 화면", () => {
     biometricStatus = () => Promise.resolve({ isAvailable: true, biometryType: 2 });
     biometricAuth = () => Promise.resolve();
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     settingsRow(root, "haptics").focus();
@@ -4620,13 +4784,13 @@ describe("홈 화면", () => {
     settingsRow(root, "face-id").focus();
     settingsRow(root, "face-id").click();
     await settle();
-    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("true");
+    expect(settingsRow(root, "face-id").getAttribute("aria-checked")).toBe("false");
     expect(document.activeElement).toBe(settingsRow(root, "face-id"));
   });
 
   it("선택 화면에서 탭으로 고르면 포커스를 옮기지 않는다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     settingsRow(root, "scroll").click();
     await settle();
@@ -4638,7 +4802,7 @@ describe("홈 화면", () => {
 
   it("도움말 행이 시스템 브라우저로 도움말 주소를 연다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     invocations.length = 0;
 
@@ -4655,7 +4819,7 @@ describe("홈 화면", () => {
   it("도움말을 열지 못하면 배너로 알린다", async () => {
     failOpen = true;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     settingsRow(root, "help").click();
@@ -4669,7 +4833,7 @@ describe("홈 화면", () => {
 
   it("피드백 보내기 행이 이슈 페이지를 연다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     settingsRow(root, "feedback").click();
@@ -4683,6 +4847,18 @@ describe("홈 화면", () => {
     expect(root.querySelector(".settings")).not.toBeNull();
   });
 
+  it("the Privacy policy row opens the policy in the system browser, in the app's language", async () => {
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    await settle();
+
+    settingsRow(root, "privacy-policy").click();
+    await settle();
+
+    expect(openedUrls).toEqual([privacyPolicyUrl(currentLanguage())]);
+    expect(root.querySelector(".settings")).not.toBeNull();
+  });
+
   it("호스트 상세 저장은 화면에 없는 키와 식별자를 보존한다", async () => {
     censusReports = [
       {
@@ -4692,7 +4868,7 @@ describe("홈 화면", () => {
       },
     ];
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
@@ -4724,7 +4900,7 @@ describe("홈 화면", () => {
   it("서버 화면에서 세션을 시작하면 그 상자에 만들고 곧장 붙는다", async () => {
     createRefusal = false;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
@@ -4746,7 +4922,7 @@ describe("홈 화면", () => {
   it("생성을 허용하지 않은 상자의 거절 문장을 그대로 보여준다", async () => {
     createRefusal = true;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
@@ -4762,7 +4938,7 @@ describe("홈 화면", () => {
   it("편집 전 호스트 확인 결과를 새 엔드포인트 상태로 재사용하지 않는다", async () => {
     censusReports = [];
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     holdServerDiscovery = true;
     pick(root, ".host-settings__list-row").click();
@@ -4785,7 +4961,7 @@ describe("홈 화면", () => {
     censusReports = [];
     const clearTimeout = vi.spyOn(window, "clearTimeout");
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     holdServerDiscovery = true;
     pick(root, ".host-settings__list-row").click();
@@ -4814,7 +4990,7 @@ describe("홈 화면", () => {
 
   it("호스트 저장 실패 뒤 편집한 값을 그대로 둔다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
@@ -4834,7 +5010,7 @@ describe("홈 화면", () => {
     holdCensus = true;
     const root = await launch();
     expect(root.querySelector(".home__pull--busy")).not.toBeNull();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
@@ -5093,14 +5269,17 @@ describe("페어링한 컴퓨터", () => {
     hubRows = [hubRow()];
     const root = await launch();
 
-    const rows = () => [...root.querySelectorAll<HTMLButtonElement>(".list__open")];
+    const rows = () => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")];
     const row = (title: string) => rows().find((candidate) => candidate.textContent?.includes(title));
-    // The ended session rests in its group's closed Ended fold; opened, it
-    // stands there and does not open.
+    // The ended session is not in the Work list; Search finds it, and there
+    // it does not open.
     expect(row("끝난 것")).toBeUndefined();
-    root.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
+    pick(root, ".work-search").click();
     await settle();
     expect(row("끝난 것")?.disabled).toBe(true);
+    pick(root, ".work-search__cancel").click();
+    await settle();
+    expect(row("끝난 것")).toBeUndefined();
     const live = row("배선");
     expect(live?.disabled).toBe(false);
 
@@ -5127,50 +5306,6 @@ describe("페어링한 컴퓨터", () => {
     );
   });
 
-  /**
-   * The app keeps what each catalog read showed of an agent's rest, so home's
-   * Idle fold times a rest from the read that saw the turn end, not from
-   * whichever render came last.
-   */
-  it("folds an agent under Idle an hour after a catalog read saw it stop working", async () => {
-    hubRows = [hubRow()];
-    const agent = (displayState: "working" | "waiting") => ({
-      ...remoteSession(),
-      session_id: "hub-worker",
-      session_name: "작업자",
-      workspace_id: "agent-ide",
-      provider_id: "claude-code",
-      launch_program: null,
-      box_id: "this-laptop",
-      box_label: "맥북",
-      presentation: { displayState, agentId: "agent-worker", kind: "agent" as const },
-    });
-    let now = 1_800_000_000_000;
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-    try {
-      hubCatalogSessions = [agent("working")];
-      const root = await launch();
-      const listed = () =>
-        [...root.querySelectorAll(".list__open")].some((row) => row.textContent?.includes("작업자"));
-      const readAt = async (minutes: number) => {
-        now += minutes * 60_000;
-        pick(root, ".home__refresh").click();
-        await settle();
-      };
-      expect(listed()).toBe(true);
-
-      hubCatalogSessions = [agent("waiting")];
-      await readAt(5);
-      await readAt(59);
-      expect(listed()).toBe(true);
-      await readAt(2);
-      expect(listed()).toBe(false);
-      expect(pick(root, ".home__fold-toggle").textContent).toBe(`${t("work.list.idle")}1`);
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
   /** A session that reports a conversation, opened from the list: on Chat. */
   async function openConversation(): Promise<HTMLElement> {
     hubRows = [hubRow()];
@@ -5186,7 +5321,7 @@ describe("페어링한 컴퓨터", () => {
       conversation: true,
     }];
     const root = await launch();
-    [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
       .find((row) => row.textContent?.includes("배선"))?.click();
     await settle();
     await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
@@ -5255,6 +5390,10 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".chat")).toBeNull();
     expect(root.querySelector(".tray")).not.toBeNull();
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+    pick(root, ".session__header .session__back").click();
+    await settle();
+    expect(root.querySelector(".workspace--drawer .needs-you__card")).not.toBeNull();
+    expect(root.querySelector(".terminal")).toBeNull();
   });
 
   it("copies a code block from the agent's answer onto the clipboard", async () => {
@@ -5304,6 +5443,112 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 
+  it("shows the pending pairing preview after a paste field edit", async () => {
+    const { ipc } = await import("./ipc");
+    const root = await openPairing();
+    const preview = ipc.hubPreview;
+    const { pending, resume } = holdAnswer();
+    const held = vi.spyOn(ipc, "hubPreview").mockImplementation(async (code) => { await pending; return preview(code); });
+    try {
+      root.querySelector<HTMLTextAreaElement>(".paste__payload")!.value = "dure-hub:preview";
+      pick(root, ".paste__submit").click();
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+      const name = root.querySelector<HTMLInputElement>(".paste__label")!;
+      name.value = "Edited phone";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      resume();
+      await settle();
+      expect(root.querySelector(".confirm__connect")).not.toBeNull();
+    } finally {
+      held.mockRestore();
+    }
+  });
+
+  it("keeps Work open when a pairing succeeds after a group tap", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    const root = await openPairing();
+    const pair = ipc.pairFromScan;
+    const { pending, resume } = holdAnswer();
+    const held = vi.spyOn(ipc, "pairFromScan").mockImplementation(async (...args) => { await pending; return pair(...args); });
+    try {
+      root.querySelector<HTMLTextAreaElement>(".paste__payload")!.value = "hmux-pair:1?online";
+      pick(root, ".paste__submit").click();
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
+      tapGroup();
+      resume();
+      await settle();
+      expect(invocations.map((entry) => entry.command)).toContain("pair_from_scan");
+      expect(root.querySelector(".work-search")).not.toBeNull();
+      expect(root.querySelector(".pair__result")).toBeNull();
+    } finally {
+      held.mockRestore();
+    }
+  });
+
+  it("dismisses the computer sheet on a group tap", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    expect(root.querySelector(".sheet--computers")).not.toBeNull();
+    tapGroup();
+    await settle();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
+  it("stops pairing on a group tap and ignores a late camera result", async () => {
+    let finish!: (result: { content: string }) => void;
+    camera.checkPermissions.mockResolvedValueOnce("granted");
+    camera.scan.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    pick(root, ".computers-sheet__row").click();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const cancels = camera.cancel.mock.calls.length;
+    tapGroup();
+    await settle();
+    finish({ content: "dure-hub:late" });
+    await settle();
+    expect(camera.cancel).toHaveBeenCalledTimes(cancels + 1);
+    expect(invocations.map((entry) => entry.command)).not.toContain("pairing_flow_for");
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
+  it("opens Work when a group tap launched the app", async () => {
+    hubRows = [hubRow()];
+    launchTap = { hub: HUB_ID, sessionId: "hub-live", openWork: true };
+    const root = await launch();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+    expect(root.textContent).not.toContain(t("notifications.push.open.unavailable"));
+  });
+
+  it("returns to Work on a group tap, even from a terminal or after the agent leaves", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    const tap = (sessionId: string, openWork?: boolean) =>
+      pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId, openWork });
+    tap("hub-live");
+    await settle();
+    expect(root.querySelector(".terminal")).not.toBeNull();
+    tap("hub-live", true);
+    await settle();
+    expect(root.querySelector(".terminal")).toBeNull();
+    pick(root, ".work-search").click();
+    await settle();
+    expect(root.querySelector(".work-search__input")).not.toBeNull();
+    tap("gone", true);
+    await settle();
+    expect(root.querySelector(".work-search__input")).toBeNull();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(root.textContent).not.toContain(t("notifications.push.open.unavailable"));
+    expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+  });
+
   it("stays home with the reason when no paired computer lists the tapped alert's agent", async () => {
     hubRows = [hubRow()];
     const root = await launch();
@@ -5339,7 +5584,7 @@ describe("페어링한 컴퓨터", () => {
       agent_chat: true,
     }];
     const root = await launch();
-    [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
       .find((row) => row.textContent?.includes("Chat agent"))?.click();
     await settle();
 
@@ -5353,6 +5598,545 @@ describe("페어링한 컴퓨터", () => {
       input: { boxId: "this-laptop", agentId: "agent-chat-1" },
     });
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+  });
+
+  /** #3089: home stands over the agent last open, as a drawer, and keeps it
+   * across launches. */
+  it("stands home over the agent last open, and its edge opens that agent again", async () => {
+    const root = await openConversation();
+    expect(JSON.parse(localStorage.getItem("dure.work.lastConversation") ?? "null")).toEqual({
+      hubId: HUB_ID,
+      sessionId: "hub-live",
+    });
+    pick(root, ".session__header .icon-tap").click();
+    await settle();
+
+    const behind = root.querySelector<HTMLElement>(".workspace--drawer .workspace__behind");
+    expect(behind?.inert).toBe(true);
+    expect(behind?.textContent).toContain("배선");
+    expect(root.querySelector(".work-row--current .work-row__name")?.textContent).toBe("배선");
+    const attaches = () => invocations.filter((entry) => entry.command === "attach_hub_session").length;
+    const before = attaches();
+    pick(root, ".workspace__peek").click();
+    await settle();
+    expect(root.querySelector(".workspace__behind")).toBeNull();
+    expect(attaches()).toBe(before + 1);
+
+    // A new launch stands over it again.
+    const again = await launch();
+    expect(again.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
+  /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
+  it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
+    hubRows = [hubRow()];
+    const asking = { ...remoteSession(), session_id: "hub-asks", session_name: "질문", box_id: "this-laptop", box_label: "맥북" };
+    hubCatalogSessions = [
+      { ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
+        launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true },
+      { ...asking, presentation: { displayState: "error", kind: "agent", activityAt: Date.now() } },
+    ];
+    const root = await launch();
+    expect(root.querySelectorAll(".work-row--waits")).toHaveLength(1);
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("배선"))?.click();
+    await settle();
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+
+    const back = pick(root, ".session__header .session__back");
+    expect(back.querySelector(".list-back__count")?.textContent).toBe("1");
+    expect(back.getAttribute("aria-label")).toBe(t("work.back.waiting", { n: 1 }));
+
+    const swipe = (type: string, x: number, at: number) => {
+      const event = new Event(type, { bubbles: true });
+      const point = [{ clientX: x, clientY: 300 }];
+      Object.defineProperties(event, { touches: { value: type === "touchend" ? [] : point }, changedTouches: { value: point }, timeStamp: { value: at } });
+      root.querySelector(".chat__row")?.dispatchEvent(event);
+    };
+    swipe("touchstart", 20, 0);
+    swipe("touchmove", 70, 150);
+    swipe("touchmove", 140, 300);
+    swipe("touchend", 140, 300);
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
+  it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {
+    // Earlier app cases reload modules; spy on the instances this app will use.
+    const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
+    hubRows = [hubRow()];
+    hubNewOffered = true; // A computer that offers New serves the person's conversations too.
+    const talk = (id: string, name: string, seq: number, unread: number, text: string) => ({ conversation: `conversation-${id}`, kind: "dm",
+      with: [{ principal: `principal-${id}`, kind: "agent", agentId: id, name }],
+      newest: { seq, atMs: Date.now(), author: `principal-${id}`, text, files: 0 }, unread, lastReadSeq: seq - unread });
+    let items = [talk("wiring", "wiring", 1, 0, "Done."), talk("atlas", "atlas lead", 1, 0, "Earlier.")];
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items } } : { answer: "messages", with: { messages: [], more: false } } } }));
+    const notices: ((notice: "changed" | "ended") => void)[] = [];
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => {
+      notices.push(onNotice as (notice: "changed" | "ended") => void);
+      return () => {};
+    });
+    try {
+      const root = await launch();
+      // A computer tells a watch it took to read, and again at each change.
+      const changed = () => { for (const notice of notices) notice("changed"); };
+      await vi.waitFor(() => expect(notices).not.toHaveLength(0));
+      changed();
+      await vi.waitFor(() => expect(root.textContent).toContain("atlas lead"));
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("wiring"))?.click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("wiring");
+      expect(root.querySelector(".incoming")).toBeNull();
+
+      items = [items[0]!, talk("atlas", "atlas lead", 2, 1, "Should the importer skip rows without a date?")];
+      changed();
+      await vi.waitFor(() => expect(root.querySelector(".session > .session__header + .incoming")?.textContent).toContain("atlas lead"));
+      expect(root.querySelector(".incoming__words")?.textContent).toBe("Should the importer skip rows without a date?");
+      pick(root, ".incoming__open").click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("atlas lead");
+      expect(root.querySelector(".incoming")).toBeNull();
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [query, watch]) mock.mockRestore();
+    }
+  });
+
+  it("says in the open conversation that its agent's turn failed, and keeps the keyboard in the box (#4290)", async () => {
+    const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+    ]);
+    hubRows = [hubRow()];
+    let displayState = "working";
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, personal: true, boxes: [], sessions: [{
+        ...remoteSession(), session_id: "wiring", session_name: "wiring", box_id: "this-laptop", box_label: "Laptop", provider_id: "codex",
+        session_class: "chat_owned", lifecycle: "ready", ready: true, agent_chat: true,
+        presentation: { displayState, kind: "agent", agentId: "wiring", activityAt: displayState === "working" ? 1 : 2 },
+      }],
+    }) as never);
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValue({ outcome: "timeline", timeline: { provider_id: "codex",
+      items: [{ kind: "status", state: "turn_failed", reason: "authentication_failed", sequence: 7 }], older: null, history_complete: true,
+      latest: 7, turn: null, live_text: null, pending: [], queued: [], latest_failure: { sequence: 7 } } } as never);
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items: [{ conversation: "cnv-wiring", kind: "dm",
+        with: [{ principal: "prn-wiring", kind: "agent", agentId: "wiring", name: "wiring" }],
+        newest: { seq: 1, atMs: Date.now(), author: "prn-wiring", text: "Done.", files: 0 }, unread: 0, lastReadSeq: 1 }] } }
+      : { answer: "messages", with: { messages: [], more: false } } } }));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => { onNotice("changed"); return () => {}; });
+    try {
+      const root = await launch();
+      await vi.waitFor(() => expect(root.querySelector(".work-row__open")?.textContent).toContain("wiring"));
+      pick(root, ".work-row__open").click();
+      await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".talk .chat__input")!;
+      input.focus();
+      expect(root.querySelector(".talk__asks .talk-ask")).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+
+      displayState = "error";
+      await vi.waitFor(() => expect(root.querySelector(".talk__asks")?.textContent).toContain(t("talk.openChat")), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+
+      // A new turn runs: the card goes, with the conversation still open.
+      displayState = "working";
+      await vi.waitFor(() => expect(root.querySelector(".talk__asks")?.textContent).toBe(""), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [probe, read, query, watch]) mock.mockRestore();
+    }
+  }, 20_000);
+
+  describe("a message the terminal has not taken (#4125)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    async function waitingTalk(boxId = "this-laptop", kind = "waiting", hub = HUB_ID) {
+      const [{ ipc }, { personalCommands }, { watchCommands }, { placeId }] = await Promise.all([
+        import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./personalPlaces"),
+      ]);
+      hubRows = [hubRow()];
+      if (hub !== HUB_ID) hubRows.push({ ...hubRow(), id: hub, box_label: "Studio" });
+      const place = placeId(hub, boxId);
+      // The same agent ID on the other box must never get the tap.
+      vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+        ...hubProbe(), id, personal: true, agent_spawn: undefined,
+        boxes: [{ box_id: "build", user: "dev", host_key_fingerprints: ["build-key"] }],
+        sessions: ["this-laptop", "build"].map((box) => ({
+          ...remoteSession(), session_id: id === HUB_ID ? `terminal-${box}` : `studio-${box}`, provider_id: "claude", box_id: box, box_label: box,
+          conversation: kind !== "header", agent_chat: kind === "Chat",
+          presentation: { kind: "agent", displayState: kind === "blocked" || kind === "input" ? kind : "waiting", agentId: "login" },
+        })),
+      }));
+      const item = {
+        conversation: "cnv", kind: "dm", with: [{ principal: "agent", kind: "agent", agentId: "login", name: "Login" }],
+        newest: { seq: 1, atMs: Date.now(), author: "me", text: "Fix the tests", files: 0 }, unread: 0, lastReadSeq: 1,
+      };
+      const message = { id: "msg", conversation: "cnv", seq: 1, createdAtMs: item.newest.atMs, author: "me",
+        body: item.newest.text, ...(kind === "taken" ? {} : { notDelivered: [{ agent: "agent", limit: "delivery.waiting" }] }) };
+      let away = false;
+      let changed: () => void;
+      vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (id, query) => {
+        if (away && query.read === "recent") return { failed: "unavailable" };
+        return { result: { answer: query.read === "recent"
+          ? { answer: "recent", with: { organizationId: "org", items: id === place ? [item] : [] } }
+          : { answer: "messages", with: { messages: [message], more: false } } } };
+      });
+      vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (id, notify) => {
+        if (id === place) changed = () => notify("changed");
+        queueMicrotask(() => notify("changed"));
+        return () => {};
+      });
+      if (kind === "blocked") {
+        const { recentKey } = await import("@/lib/team/recentConversations");
+        localStorage.setItem("dure.work.lastConversation", JSON.stringify({ talk: recentKey(place, item.conversation) }));
+      }
+      const root = await launch();
+      const row = () => kind === "blocked" ? root.querySelector<HTMLButtonElement>(".workspace__peek") ?? undefined
+        : [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((each) => each.textContent?.includes(item.newest.text));
+      await vi.waitFor(() => expect(row()).toBeDefined());
+      row()!.click();
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta")?.textContent).toContain(
+        kind === "taken" ? t("talk.receipt.sent") : t("talk.delivery.other", { agent: "Login" })));
+      return { root, disconnect: () => { away = true; changed(); } };
+    }
+
+    it.each(["blocked", "input", "header"])("returns from the terminal opened by the conversation's %s action", async (kind) => {
+      const { root } = await waitingTalk("this-laptop", kind);
+      const talk = root.querySelector(".talk")!;
+      const action = pick(root, kind === "header" ? `[aria-label="${t("talk.work")}"]` : ".talk__asks .needs-you__action--primary");
+      if (kind !== "header") expect(action.textContent).toBe(t("chat.openTerminal"));
+      action.click();
+      await settle();
+      expect(root.querySelector(".terminal")).not.toBeNull();
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      expect(root.querySelector(".workspace--drawer")).toBeNull();
+      expect(root.querySelector(".talk")).toBe(talk);
+    });
+
+    it("finds the agent's new session on the next tap after its old one could not be opened", async () => {
+      const { ipc } = await import("./ipc");
+      const { root } = await waitingTalk("this-laptop", "taken");
+      const listed = vi.mocked(ipc.hubOpen).getMockImplementation()!;
+      vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => {
+        const probe = await listed(id);
+        return { ...probe, sessions: probe.sessions.map((session) => ({ ...session, session_id: `new-${session.session_id}` })) };
+      });
+      const attach = ipc.attachHubSession;
+      const tried: string[] = [];
+      vi.spyOn(ipc, "attachHubSession").mockImplementation(async (id, box, session, writable) => {
+        tried.push(session.session_id);
+        if (!session.session_id.startsWith("new-")) throw new Error("this session is gone");
+        return attach(id, box, session, writable);
+      });
+      const arrow = () => pick(root, `[aria-label="${t("talk.work")}"]`);
+      arrow().click();
+      await settle();
+      expect(root.querySelector(".talk")).not.toBeNull();
+      expect(new Set(tried)).toEqual(new Set(["terminal-this-laptop"]));
+      arrow().click();
+      await settle();
+      expect(tried.pop()).toBe("new-terminal-this-laptop");
+      expect(root.querySelector('.session__view[data-view="terminal"]')).not.toBeNull();
+    });
+
+    it("keeps the header's Chat destination returning to Work", async () => {
+      const { root } = await waitingTalk("this-laptop", "Chat");
+      pick(root, `[aria-label="${t("talk.work")}"]`).click();
+      await settle();
+      expect(root.querySelector(".agent-chat")).not.toBeNull();
+      pick(root, ".session__header .list-back").click();
+      await settle();
+      expect(root.querySelector(".workspace--drawer .work-row__open")).not.toBeNull();
+      expect(invocations.map(({ command }) => command)).not.toContain("attach_hub_session");
+    });
+
+    it("selects the second paired computer even with the same agent ID", async () => {
+      const { root } = await waitingTalk("this-laptop", "waiting", "SHA256:studio");
+      pick(root, ".talk .chat__meta button").click();
+      await settle();
+      expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args))
+        .toEqual([expect.objectContaining({ hubId: "SHA256:studio", session: expect.objectContaining({ session_id: "studio-this-laptop" }) })]);
+    });
+
+    it.each(["this-laptop", "build"])("opens the terminal on %s and comes back to the draft and reading position", async (boxId) => {
+      const { root, disconnect } = await waitingTalk(boxId);
+      const field = root.querySelector<HTMLTextAreaElement>(".talk textarea")!;
+      field.value = "Still writing";
+      field.dispatchEvent(new Event("input"));
+      const scroll = root.querySelector<HTMLElement>(".talk .chat__scroll")!;
+      Object.defineProperty(scroll, "scrollHeight", { value: 900 });
+      scroll.scrollTop = 120;
+      scroll.dispatchEvent(new Event("scroll"));
+      const button = pick(root, ".talk .chat__meta .needs-you__action--primary");
+      expect(button.textContent).toBe(t("chat.openTerminal"));
+      button.click();
+      await settle();
+      expect(invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args)).toEqual([
+        expect.objectContaining({ hubId: HUB_ID, boxId, session: expect.objectContaining({ session_id: `terminal-${boxId}` }) }),
+      ]);
+      expect(pick(root, '.session__view[data-view="terminal"]').getAttribute("aria-selected")).toBe("true");
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      expect(root.querySelector<HTMLTextAreaElement>(".talk textarea")?.value).toBe("Still writing");
+      expect(root.querySelector(".talk .chat__scroll")?.scrollTop).toBe(120);
+      // The computer may still list a session after the place stopped answering.
+      expect(root.querySelector(".talk .chat__meta button")).not.toBeNull();
+      disconnect();
+      await vi.waitFor(() => expect(root.querySelector(".talk .chat__meta button")).toBeNull());
+    });
+  });
+
+  describe("writing to a resting agent (#4179)", () => {
+    const other = "SHA256:studio";
+    const opened = { result: { conversation: "cnv-menu", principal: "prn-menu" } };
+    const write = (root: HTMLElement) => pick(root, ".chat__closed button");
+
+    async function listed({ transcript = true, personal = true, agentId = "agent-menu", chat = false, rests = true,
+      two = false, host = false, inferred = false, old = "" } = {}) {
+      const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+        import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+      ]);
+      hubRows = [hubRow()];
+      if (two) hubRows.push({ ...hubRow(), id: other, box_label: "Studio" });
+      const account = { user: "dev", host_key_fingerprints: ["build-key"] };
+      const build = { ...hubRow(), id: other, box_label: "Build", account };
+      if (host) hubRows.push(build);
+      // Only the second computer knows whose account the first one's session is on.
+      const namedBy = inferred ? "SHA256:mac" : HUB_ID;
+      if (inferred) hubRows.push({ ...hubRow(), id: namedBy });
+      if (old) {
+        const live = { ...hubRow(), account };
+        const away = { ...live, id: old };
+        hubRows = [away, live];
+      }
+      const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => id === old ? Promise.reject(new Error("offline")) : ({
+        ...hubProbe(), id, personal, agent_spawn: undefined,
+        boxes: host && id === namedBy ? [{ ...account, box_id: "build" }] : [],
+        sessions: host && id === other ? [] : [{
+          ...remoteSession(), session_id: id === other ? "second" : "first", session_name: "Menu",
+          box_id: host ? "build" : "this-laptop", box_label: id === other ? "Studio" : "Laptop", provider_id: "claude",
+          lifecycle: chat ? "ready" : "exited", ready: chat, agent_chat: chat, last_conversation: transcript,
+          presentation: { displayState: "exited", kind: "agent", agentId: agentId || undefined,
+            projectName: id === other ? "Studio project" : "Laptop project",
+            restingSinceMs: rests ? Date.now() - 50 * 3_600_000 : undefined },
+        }],
+      }));
+      const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+      // A new or older conversation may be absent from recent.
+      const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_id, query) => ({
+        result: { answer: query.read === "recent"
+          ? { answer: "recent", with: { organizationId: "org", items: [] } }
+          : { answer: "messages", with: { messages: [], more: false } } },
+      }));
+      const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue(opened);
+      const root = await launch();
+      pick(root, ".work-search").click();
+      const row = pick(root, two ? '[data-session-id="second"]' : '[data-session-id="first"]');
+      return { root, row, command, query, probe, watch };
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each(["SHA256:a-old", "SHA256:z-old"])("writes through the answering pairing after replacing %s", async (old) => {
+      const { row, command, root } = await listed({ old, transcript: false });
+      expect(row.disabled).toBe(false);
+      row.click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-menu" }]]);
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+    });
+
+    it.each([
+      { transcript: true, inferred: false }, { transcript: false, inferred: false },
+      { transcript: true, inferred: true }, { transcript: false, inferred: true },
+    ])("writes through the paired Host when only computers list the resting session %o", async ({ transcript, inferred }) => {
+      const { root, row, command, query, watch } = await listed({ host: true, transcript, inferred });
+      row.click();
+      if (transcript) write(root).click();
+      await settle();
+      if (transcript) expect(invocations.find(({ command }) => command === "hub_conversation_transcript")?.args).toMatchObject({ id: HUB_ID });
+      expect(command.mock.calls).toEqual([[other, { do: "open", agentId: "agent-menu" }]]);
+      expect(query).toHaveBeenCalledWith(other, expect.objectContaining({ read: "timeline", conversation: "cnv-menu" }));
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(watch).toHaveBeenCalledWith(other, expect.any(Function));
+      const input = root.querySelector<HTMLTextAreaElement>(".talk .chat__input")!;
+      input.value = "Keep the build note";
+      input.dispatchEvent(new Event("input"));
+      const { keptDraft } = await import("./personalKept");
+      expect(keptDraft(localStorage, other, "cnv-menu")?.text).toBe(input.value);
+    });
+
+    it("asks a computer again that had no conversation until this one opened (#4199)", async () => {
+      const { personalCommands } = await import("./personalCommands");
+      const { row, query } = await listed({ transcript: false });
+      const reads = () => query.mock.calls.filter(([, asked]) => asked.read === "recent").length;
+      const before = reads();
+      row.click();
+      await settle();
+      expect(personalCommands.hubPersonalCommand).toHaveBeenCalledTimes(1);
+      expect(reads()).toBe(before + 1);
+    });
+
+    it("does not mark old messages New when recent has no read position for this conversation", async () => {
+      const { root, row, query } = await listed({ transcript: false });
+      query.mockImplementation(async (_id, query) => ({ result: { answer: query.read === "recent"
+        ? { answer: "recent", with: { organizationId: "org", items: [] } }
+        : { answer: "messages", with: { more: false, messages: [
+          { id: "old", conversation: "cnv-menu", seq: 52, author: "prn-menu", body: "Already read", createdAtMs: Date.now() },
+        ] } } } }));
+      row.click();
+      await settle();
+      expect(root.textContent).toContain("Already read");
+      expect(root.querySelector(".talk__line--new")).toBeNull();
+    });
+
+    it("updates the resting action as the computer goes away and returns without reopening the transcript", async () => {
+      const { root, row, probe } = await listed();
+      vi.useFakeTimers();
+      try {
+        row.click();
+        expect(write(root)).toBeDefined();
+        probe.mockRejectedValueOnce({ code: "hub_unreachable", message: "offline" });
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(root.querySelector(".chat__closed button")).toBeNull();
+        expect(root.textContent).toContain(t("chat.restingWake"));
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(write(root).textContent).toBe(t("chat.writeTo", { name: "Menu" }));
+        expect(invocations.filter(({ command }) => command === "hub_conversation_transcript")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the rest time and opens one writable conversation on the selected computer", async () => {
+      const { root, row, command, query } = await listed({ two: true });
+      const { pending, resume } = holdAnswer();
+      command.mockImplementationOnce(async () => { await pending; return opened; });
+      row.click();
+      await settle();
+      expect(root.textContent).toContain("Run the tests");
+      expect(root.querySelector(".chat__input")).toBeNull();
+      const button = write(root);
+      expect(button.textContent).toBe(t("chat.writeTo", { name: "Menu" }));
+      expect(root.querySelector(".chat__closed")?.textContent).toContain(t("home.row.restingFor", { time: "2 days" }));
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      button.click();
+      button.click();
+      expect(button.disabled).toBe(true);
+      expect(button.querySelector(".dure-loader")).not.toBeNull();
+      expect(command.mock.calls).toEqual([[other, { do: "open", agentId: "agent-menu" }]]);
+      resume();
+      await settle();
+      expect(query).toHaveBeenCalledWith(other, expect.objectContaining({ read: "timeline", conversation: "cnv-menu" }));
+      expect(root.querySelector(".agent-chat-screen__machine")?.textContent).toBe("Studio project · Studio");
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(command).toHaveBeenCalledOnce();
+    });
+
+    it("opens directly from an enabled row without a transcript and allows retry after refusal", async () => {
+      const { root, row, command } = await listed({ transcript: false });
+      expect(row.disabled).toBe(false);
+      command.mockResolvedValueOnce({ failed: "unavailable" });
+      row.click();
+      row.click();
+      await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-menu" }]]);
+      expect(root.textContent).toContain(t("agentChat.refused.unavailable"));
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      pick(root, '[data-session-id="first"]').click();
+      await settle();
+      expect(root.querySelector(".talk .chat__input:enabled")).not.toBeNull();
+      expect(invocations.map(({ command }) => command)).not.toContain("hub_conversation_transcript");
+      expect(invocations.map(({ command }) => command)).not.toContain("attach_hub_session");
+    });
+
+    it.each([{ agentId: "" }, { personal: false }])("keeps the computer hint when opening is unavailable %o", async (options) => {
+      const { root, row, command } = await listed(options);
+      row.click();
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toContain(t("chat.restingWake"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(command).not.toHaveBeenCalled();
+    });
+
+    it.each([{ agentId: "" }, { personal: false }, { rests: false }])("keeps a row with no way to open disabled %o", async (options) => {
+      const { row, command } = await listed({ ...options, transcript: false });
+      expect(row.disabled).toBe(true);
+      row.click();
+      expect(command).not.toHaveBeenCalled();
+    });
+
+    it("keeps the transcript and offers another try on refusal", async () => {
+      const { root, row, command } = await listed();
+      command.mockResolvedValueOnce({ failed: "unavailable" });
+      row.click();
+      write(root).click();
+      await settle();
+      expect(root.textContent).toContain("Run the tests");
+      expect(root.textContent).not.toContain(t("chat.restingWake"));
+      expect(root.textContent).toContain(t("agentChat.refused.unavailable"));
+      write(root).click();
+      await settle();
+      expect(command).toHaveBeenCalledTimes(2);
+      expect(root.querySelector(".talk .chat__input")).not.toBeNull();
+    });
+
+    it("says only that the agent is gone, with nothing left to press, and keeps it so as the list changes", async () => {
+      const { root, row, command } = await listed();
+      vi.useFakeTimers();
+      try {
+        command.mockResolvedValueOnce({ failed: "agent_unknown" });
+        row.click();
+        write(root).click();
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(root.textContent).toContain("Run the tests");
+        const closed = root.querySelector(".chat__closed");
+        expect(closed?.textContent).toBe(t("agentChat.refused.agentNotFound"));
+        expect(closed?.querySelector("button")).toBeNull();
+        expect(command).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays on Work when the transcript is left behind the drawer before open answers", async () => {
+      const { root, row, command } = await listed();
+      const { pending, resume } = holdAnswer();
+      command.mockImplementationOnce(async () => { await pending; return opened; });
+      row.click();
+      write(root).click();
+      pick(root, ".list-back").click();
+      resume();
+      await settle();
+      expect(root.querySelector(".workspace--drawer")).not.toBeNull();
+      expect(root.querySelector(".talk")).toBeNull();
+    });
+
+    it("keeps Settings open when a row without a transcript gets a late answer", async () => {
+      const { root, row, command } = await listed({ transcript: false });
+      const { pending, resume } = holdAnswer();
+      command.mockImplementationOnce(async () => { await pending; return opened; });
+      row.click();
+      expect(command).toHaveBeenCalledOnce();
+      pick(root, ".work-search__cancel").click();
+      pick(root, ".work-foot__settings").click();
+      resume();
+      await settle();
+      expect(root.querySelector(".settings__row")).not.toBeNull();
+      expect(root.querySelector(".talk")).toBeNull();
+    });
+
+    it.each([true, false])("preserves the resting Chat box and the ordinary exit line (chat %s)", async (chat) => {
+      const { root, row, command } = await listed({ chat, rests: chat });
+      row.click();
+      await settle();
+      if (chat) expect(root.querySelector(".agent-chat .chat__input")).not.toBeNull();
+      else expect(root.querySelector(".chat__closed")?.textContent).toBe(t("chat.ended"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(command).not.toHaveBeenCalled();
+    });
   });
 
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
@@ -5375,9 +6159,10 @@ describe("페어링한 컴퓨터", () => {
       },
     };
     const root = await launch();
-    root.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
+    // An ended agent is found by Search.
+    pick(root, ".work-search").click();
     await settle();
-    [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
       .find((row) => row.textContent?.includes("Ended agent"))?.click();
     await settle();
 
@@ -5386,6 +6171,8 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".chat__closed")?.textContent).toContain(t("chat.ended"));
     expect(root.querySelector(".chat__input")).toBeNull();
     expect(root.querySelector(".terminal")).toBeNull();
+    // Search closed as the result opened: the list beside it lists again.
+    expect(root.querySelector(".work-search__input")).toBeNull();
     const asked = invocations.find((entry) => entry.command === "hub_conversation_transcript");
     expect(asked?.args).toMatchObject({
       id: HUB_ID,
@@ -5714,7 +6501,7 @@ describe("페어링한 컴퓨터", () => {
     pick(root, ".phone-update__update").click();
     await settle();
     expect(openedUrls).toEqual(["https://beta.itunes.apple.com/v1/app/6813029287"]);
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(root.querySelector('.settings__row[data-row="update"]')).toBeNull();
   });
@@ -5722,7 +6509,7 @@ describe("페어링한 컴퓨터", () => {
   it("offers the update in Settings only while the store lists a newer phone", async () => {
     appStoreVersion = packageMetadata.version;
     let root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     expect(root.querySelector('.settings__row[data-row="update"]')).toBeNull();
 
@@ -5734,7 +6521,7 @@ describe("페어링한 컴퓨터", () => {
     } finally {
       vi.useRealTimers();
     }
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     const update = settingsRow(root, "update");
     expect(update.textContent).toContain(t("settings.update.available"));
@@ -5761,7 +6548,7 @@ describe("페어링한 컴퓨터", () => {
   it("기기 초기화는 확인 뒤 모든 로컬 연결을 지운다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     settingsRow(root, "reset").click();
@@ -5823,7 +6610,7 @@ describe("페어링한 컴퓨터", () => {
     hubRows = [hubRow()];
     const root = await launch();
     expect(document.documentElement.lang).toBe("ko");
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
 
     settingsRow(root, "reset").click();
@@ -5841,12 +6628,26 @@ describe("페어링한 컴퓨터", () => {
     expect(document.documentElement.lang).toBe("en");
   });
 
+  it("keeps Work after a group tap during a failed reset", async () => {
+    hubRows = [hubRow()];
+    failReset = true;
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    settingsRow(root, "reset").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    tapGroup();
+    await settle();
+    expect(failReset).toBe(false);
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(root.querySelector(".toast--destructive")).not.toBeNull();
+  });
+
   /** A failed reset leaves the phone exactly as it was — nothing half-forgotten. */
   it("초기화가 실패하면 로컬 기록은 남는다", async () => {
     seedLocalStores();
     failReset = true;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     settingsRow(root, "reset").click();
     await settle();
     pick(root, ".confirm-dialog__button--confirm").click();
@@ -5875,7 +6676,7 @@ describe("페어링한 컴퓨터", () => {
     pick(root, ".session__header .icon-tap").click();
     await settle();
 
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     await settle();
     const row = settingsRow(root, "clear-commands");
     expect(row.querySelector(".settings__row-detail")?.textContent).toBe(
@@ -5903,7 +6704,7 @@ describe("페어링한 컴퓨터", () => {
 
   it("초기화 대화상자 안에서 포커스를 지키고 취소 뒤 호출 버튼으로 돌린다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     settingsRow(root, "reset").click();
     await settle();
 
@@ -5946,7 +6747,7 @@ describe("페어링한 컴퓨터", () => {
   it("초기화 실패 뒤에도 호출 버튼으로 포커스를 돌린다", async () => {
     failReset = true;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     settingsRow(root, "reset").click();
     await settle();
     pick(root, ".confirm-dialog__button--confirm").click();
@@ -5960,7 +6761,7 @@ describe("페어링한 컴퓨터", () => {
     hubRows = [hubRow()];
     holdServerList = true;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     settingsRow(root, "reset").click();
     pick(root, ".confirm-dialog__button--confirm").click();
     await settle();
@@ -5972,29 +6773,43 @@ describe("페어링한 컴퓨터", () => {
     expect(root.textContent).not.toContain("Loopback lab");
   });
 
+  async function holdHostChange(operation: "save" | "delete"): Promise<HTMLElement> {
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+
+    holdServerMutation = operation;
+    if (operation === "save") {
+      const port = root.querySelector<HTMLInputElement>('[name="port"]');
+      if (!port) throw new Error("host port input missing");
+      port.value = "2222";
+      port.dispatchEvent(new Event("input", { bubbles: true }));
+      pick(root, ".host-settings__save").click();
+    } else {
+      // The fixture is paired, so the remove asks first; the race is only
+      // exercised once the confirm has actually started the delete.
+      pick(root, ".host-settings__remove").click();
+      pick(root, ".confirm-dialog__button--confirm").click();
+    }
+    return root;
+  }
+
+  it.each(["save", "delete"] as const)("keeps Work after a group tap during host %s", async (operation) => {
+    hubRows = [hubRow()];
+    const root = await holdHostChange(operation);
+    expect(releaseServerMutation).toBeDefined();
+    tapGroup();
+    releaseServerMutation?.();
+    await settle();
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
+
   it.each(["save", "delete"] as const)(
     "초기화 전에 시작한 호스트 %s 응답이 초기화 화면을 덮지 않는다",
     async (operation) => {
-      const root = await launch();
-      pick(root, ".home__settings").click();
-      pick(root, ".settings__host").click();
-      pick(root, ".host-settings__list-row").click();
-      await settle();
-
-      holdServerMutation = operation;
-      if (operation === "save") {
-        const port = root.querySelector<HTMLInputElement>('[name="port"]');
-        if (!port) throw new Error("host port input missing");
-        port.value = "2222";
-        port.dispatchEvent(new Event("input", { bubbles: true }));
-        pick(root, ".host-settings__save").click();
-      } else {
-        // The fixture is paired, so the remove asks first; the race is only
-        // exercised once the confirm has actually started the delete.
-        pick(root, ".host-settings__remove").click();
-        pick(root, ".confirm-dialog__button--confirm").click();
-      }
-
+      const root = await holdHostChange(operation);
       pick(root, ".host-settings .icon-tap").click();
       pick(root, ".host-settings .icon-tap").click();
       settingsRow(root, "reset").click();
@@ -6011,240 +6826,178 @@ describe("페어링한 컴퓨터", () => {
 });
 
 /**
- * 추가 시트 — Figma 3096:86354.
- *
- * FAB 이 글자를 잃고 시트를 여는 버튼이 됐다. 그 시트가 여는 두 곳은 둘 다 이미
- * 있던 화면이다: 새 에이전트는 FAB 이 바로 열던 곳이고, SSH 호스트 추가는 설정
- * 안에 숨어 있던 폼이다. 새로 생긴 것은 능력이 아니라, 둘이 같은 자리에서
- * 제안된다는 사실이다.
+ * The Work list's foot (#3089): + opens New itself, and the computers entry
+ * opens the sheet where a computer is paired or an SSH host added. Each button
+ * does what its name says, and nothing else leads to the same place.
  */
-describe("추가 시트", () => {
+describe("the foot's + and computers entry", () => {
   beforeEach(() => {
     invocations.length = 0;
     censusReports = [];
   });
 
-  it("FAB 은 글자 없이 이름만 가지고, 시트를 연다", async () => {
+  it("+ has no words, only its name, and opens New itself", async () => {
     hubRows = [hubRow()];
     const root = await launch();
 
-    const fab = pick(root, ".fab");
-    expect(fab.textContent).toBe("");
-    expect(fab.getAttribute("aria-label")).toBe(t("새로 만들기"));
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    const plus = pick(root, ".work-foot__add");
+    expect(plus.textContent).toBe("");
+    expect(plus.getAttribute("aria-label")).toBe(t("새로 만들기"));
 
-    fab.click();
+    plus.click();
+    // Within the tap itself: iOS raises the keyboard only for a focus the tap caused.
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
     await settle();
 
-    expect(root.querySelector(".sheet--add")).not.toBeNull();
-    const names = [...root.querySelectorAll(".add-sheet__name")].map((node) => node.textContent);
-    expect(names).toEqual([t("새 에이전트"), t("SSH 호스트 추가")]);
+    expect(root.querySelector(".sheet")).toBeNull();
+    expect(root.querySelector(".new-agent .chat__input")).not.toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
   });
 
-  /** 시안의 요점: 아래 목록이 계속 보인다. 무엇에 더하는지가 그 목록이다. */
-  it("시트 아래로 세션 목록이 계속 보이고, 바깥을 누르면 닫힌다", async () => {
+  /** The list stays in sight under the sheet: it is what the computers serve. */
+  it("the computers entry names each computer over the list, and closes from outside", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".fab").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
 
-    expect(root.querySelector(".home")).not.toBeNull();
-    expect(root.querySelectorAll(".list__open").length).toBeGreaterThan(0);
+    // The paired computer that answered, and an SSH host the census has not
+    // found down: as Settings says it, also when a computer lists it instead.
+    const computers = () => [...root.querySelectorAll(".computers-sheet__computer")].map((item) => [
+      item.querySelector(".computers-sheet__label")?.textContent,
+      item.querySelector(".computers-sheet__state")?.textContent,
+    ]);
+    expect(computers()).toEqual([["맥북", t("연결됨")], ["Loopback lab", t("연결됨")]]);
+    const names = [...root.querySelectorAll(".computers-sheet__name")].map((node) => node.textContent);
+    expect(names).toEqual([t("컴퓨터 연결"), t("SSH 호스트 추가")]);
+    expect(root.querySelectorAll(".work-row__open").length).toBeGreaterThan(0);
 
-    root.querySelector<HTMLElement>(".sheet--add")?.click();
+    root.querySelector<HTMLElement>(".sheet--computers")?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
   });
 
-  it("새 에이전트는 노트북에게 무엇을 띄울 수 있는지 묻는다", async () => {
+  it("names a host the census found down, as the foot counts it", async () => {
+    hubRows = [hubRow()];
+    censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
+    const root = await launch();
+    await vi.waitFor(() =>
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.cantReach", { name: "Loopback lab" })));
+    pick(root, ".work-foot__computers").click();
+    await settle();
+
+    const lab = root.querySelector('.computers-sheet__computer[data-id="lab"] .computers-sheet__state');
+    expect(lab?.textContent).toBe(t("연결 안 됨"));
+  });
+
+  it("Connect a computer opens the scanner", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".fab").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    pick(root, ".add-sheet__row").click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[0]?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
-    expect(root.querySelector(".launch")).not.toBeNull();
-    expect(invocations.map((entry) => entry.command)).toContain("hub_launch_offer");
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+    expect(root.querySelector(".scan")).not.toBeNull();
   });
 
-  /**
-   * 브랜치 이름을 한 글자 칠 때마다 화면을 다시 그리면 입력 칸이 새 노드가 되고,
-   * 폰에서는 포커스가 날아가며 키보드가 닫힌다(2026-09-04 사용자 보고). 같은
-   * 노드가 살아 있는지로 확인한다 — 포커스는 jsdom 에서 믿을 값이 아니다.
-   */
-  it("브랜치를 치는 동안 입력 칸이 새로 그려지지 않는다", async () => {
+  it("moves a note from New into a lead's first conversation as an unsent draft", async () => {
+    const [{ ipc }, { personalCommands }, { watchCommands }, { keepNew }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"), import("./newAgent"),
+    ]);
     hubRows = [hubRow()];
-    const root = await launch();
-    pick(root, ".fab").click();
-    await settle();
-    pick(root, ".add-sheet__row").click();
-    await settle();
-    // 제안이 도착해야 폼이 그려진다.
-    await settle();
-
-    const input = root.querySelector<HTMLInputElement>(".launch-branch");
-    if (!input) throw new Error(`no branch input: ${root.querySelector(".launch")?.className}`);
-    input.value = "agent/pairing";
-    input.dispatchEvent(new Event("input"));
-    await settle();
-
-    expect(root.querySelector(".launch-branch")).toBe(input);
-    // 값은 상태에 적혔다 — 시작이 그 이름으로 나가야 한다.
-    pick(root, ".launch__start").click();
-    await settle();
-    const started = invocations.find((entry) => entry.command === "hub_start_agent");
-    expect(
-      (started?.args.input as { branch?: string } | undefined)?.branch,
-    ).toBe("agent/pairing");
-  });
-
-  it.each(["unchanged", "branch", "worktree"] as const)(
-    "retries an uncertain launch with the correct identity after %s edits",
-    async (change) => {
-      hubRows = [hubRow()];
+    hubNewOffered = true;
+    const note = "Check the footer";
+    keepNew(localStorage, { version: 1, draft: { hubId: HUB_ID, note, place: { kind: "project", projectId: "demo-project" } } });
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_id, query) => ({
+      result: { answer: query.read === "recent"
+        ? { answer: "recent", with: { organizationId: "org", items: [] } }
+        : { answer: "messages", with: { messages: [], more: false } } },
+    }));
+    const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue({
+      result: { conversation: "cnv-lead", principal: "prn-lead" },
+    });
+    try {
       const root = await launch();
-      pick(root, ".fab").click();
+      pick(root, ".work-foot__add").click();
       await settle();
-      pick(root, ".add-sheet__row").click();
+      pick(root, ".new-agent__lead").click();
       await settle();
-      await settle();
-      const branch = root.querySelector<HTMLInputElement>(".launch-branch");
-      if (!branch) throw new Error("launch branch input is missing");
-      branch.value = "agent/first";
-      branch.dispatchEvent(new Event("input"));
-      rejectNextHubStart = true;
-      pick(root, ".launch__start").click();
-      await settle();
-      expect(root.querySelector(".toast--destructive")?.textContent).toContain("response lost");
-      if (change === "branch") {
-        const next = root.querySelector<HTMLInputElement>(".launch-branch");
-        if (!next) throw new Error("retry branch input is missing");
-        next.value = "agent/second";
-        next.dispatchEvent(new Event("input"));
-      } else if (change === "worktree") {
-        pick(root, ".launch-switch").click();
-        await settle();
+      expect(command.mock.calls).toEqual([[HUB_ID, { do: "open", agentId: "agent-lead" }]]);
+      expect(root.querySelector(".session__title")?.textContent).toBe("website-lead");
+      expect(root.querySelector<HTMLTextAreaElement>(".talk .chat__input")?.value).toBe(note);
+    } finally {
+      for (const mock of [offer, watch, query, command]) mock.mockRestore();
+    }
+  });
+
+  it.each([false, true])("starts New once and opens its named conversation unless a group tap intervenes (%s)", async (tap) => {
+    // Earlier app cases reload modules; spy on the instance this app will use.
+    const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+    ]);
+    hubRows = [hubRow()];
+    hubNewOffered = true;
+    let committed = false;
+    const note = "Keep this exact first note";
+    const row = { conversation: "conversation-demo", kind: "dm", with: [{ principal: "principal-demo-agent", kind: "agent", agentId: "agent-demo", name: "stale-name" }],
+      newest: { seq: 1, atMs: Date.now(), author: "principal-demo-person", text: note, files: 0 }, unread: 0, lastReadSeq: 1 };
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const { pending, resume } = holdAnswer();
+    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => { await pending; committed = true; return answered(newResult); });
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items: committed ? [row] : [] } }
+      : { answer: "messages", with: { messages: [{ id: "message-demo", conversation: row.conversation, seq: 1, author: "principal-demo-person", body: note, createdAtMs: Date.now() }], more: false } } } }));
+    const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue({ result: { reply: { reply: "done" } } });
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+    try {
+      const root = await launch();
+      pick(root, ".work-foot__add").click(); await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
+      input.value = note; input.dispatchEvent(new Event("input"));
+      await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
+      pick(root, ".chat__send").click();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      if (tap) tapGroup();
+      resume();
+      if (tap) {
+        const { NEW_DRAFT_KEY } = await import("./newAgent");
+        await vi.waitFor(() => expect(localStorage.getItem(NEW_DRAFT_KEY)).toBeNull());
+        expect(committed).toBe(true);
+        expect(root.querySelector(".session__title")).toBeNull();
+        expect(root.querySelector(".work-search")).not.toBeNull();
+      } else {
+        await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
       }
-      pick(root, ".launch__start").click();
-      const retryBanner = root.querySelector(".toast--destructive");
-      await settle();
-      const calls = invocations.filter((entry) => entry.command === "hub_start_agent");
-      expect(calls).toHaveLength(2);
-      const first = calls[0]?.args.input as { actionId: string };
-      const second = calls[1]?.args.input as {
-        actionId: string;
-        useWorktree: boolean;
-        branch: string | null;
-      };
-      if (change === "unchanged") expect(second.actionId).toBe(first.actionId);
-      else expect(second.actionId).not.toBe(first.actionId);
-      expect(second.useWorktree).toBe(change !== "worktree");
-      expect(second.branch).toBe(
-        change === "worktree" ? null : `agent/${change === "branch" ? "second" : "first"}`,
-      );
-      expect(root.querySelector(".launch-outcome--ok")).not.toBeNull();
-      expect(root.querySelector(".toast--destructive")).toBeNull();
-      expect(retryBanner).toBeNull();
-    },
-  );
-
-  it("다른 폴더를 만들고 고르면 그 경로로 에이전트를 시작한다", async () => {
-    hubRows = [hubRow()];
-    const root = await launch();
-    pick(root, ".fab").click();
-    await settle();
-    pick(root, ".add-sheet__row").click();
-    await settle();
-    await settle();
-
-    root.querySelectorAll<HTMLButtonElement>(".launch-field__row")[1]?.click();
-    await settle();
-    pick(root, ".launch-menu__add").click();
-    await settle();
-    await settle();
-
-    expect(root.querySelector(".folder-browser")).not.toBeNull();
-    expect(invocations.map((entry) => entry.command)).toContain("hub_browse_folder");
-    pick(root, ".folder-browser__add").click();
-    await settle();
-    const input = root.querySelector<HTMLInputElement>(".folder-create__input");
-    if (!input) throw new Error("new-folder input is missing");
-    input.value = "feature";
-    input.dispatchEvent(new Event("input"));
-    await settle();
-    expect(root.querySelector(".folder-create__input")).toBe(input);
-    pick(root, ".folder-create__button--primary").click();
-    await settle();
-
-    pick(root, ".folder-browser__choose").click();
-    await settle();
-    expect(root.querySelector(".launch-field__meta")?.textContent).toContain(
-      "~/feature",
-    );
-
-    const branch = root.querySelector<HTMLInputElement>(".launch-branch");
-    if (!branch) throw new Error("launch branch input is missing");
-    branch.value = "agent/new-folder";
-    branch.dispatchEvent(new Event("input"));
-    pick(root, ".launch__start").click();
-    await settle();
-    const started = [...invocations].reverse().find((entry) => entry.command === "hub_start_agent");
-    expect((started?.args.input as { folderPath?: string } | undefined)?.folderPath).toBe(
-      "/Users/me/feature",
-    );
+      expect(start).toHaveBeenCalledOnce();
+      expect(start).toHaveBeenCalledWith(HUB_ID, expect.objectContaining({ note }));
+      expect(command.mock.calls.some(([, command]) => command.do === "post")).toBe(false);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [offer, start, query, command, watch]) mock.mockRestore();
+    }
   });
 
-  it.each(["aws", "tailscale"])(
-    "refreshes an initially empty catalog and opens the started %s session on its actual host",
-    async (host) => {
-      hubRows = [hubRow()];
-      hubCatalogSessions = [];
-      const session = {
-        ...remoteSession(),
-        session_id: `started-${host}`,
-        box_id: `host-${host}`,
-        box_label: host,
-      };
-      hubStartedSessionId = session.session_id;
-      hubLaunchOffer = {
-        published: true,
-        targets: [{ id: `target-${host}`, space_label: "Main", folder_label: "remote", box_label: host,
-          path_hint: "/tmp/qa", startable: true, worktree_supported: false, provider_installation: "check_on_start" }],
-        kinds: [{ id: "codex", label: "Codex", installed: false }],
-      };
-      const root = await launch();
-      expect(root.querySelector(".list__open")).toBeNull();
-      pick(root, ".fab").click();
-      await settle();
-      pick(root, ".add-sheet__row").click();
-      await settle();
-      await settle();
-      expect(pick(root, ".launch__start").disabled).toBe(true);
-      pick(root, ".launch-switch").click();
-      await settle();
-      expect(pick(root, ".launch__start").disabled).toBe(false);
-      pick(root, ".launch__start").click();
-      await settle();
-      const started = invocations.find((entry) => entry.command === "hub_start_agent");
-      expect(started?.args.input).toMatchObject({ targetId: `target-${host}`, kindId: "codex", useWorktree: false, branch: null });
-
-      hubCatalogSessions = [session];
-      const beforeOpen = invocations.length;
-      pick(root, ".launch-outcome .pair-button").click();
-      await settle();
-      await settle();
-      const opened = invocations.slice(beforeOpen);
-      const censusIndex = opened.findIndex((entry) => entry.command === "hub_open");
-      const attachIndex = opened.findIndex((entry) => entry.command === "attach_hub_session");
-      expect(censusIndex).toBeGreaterThanOrEqual(0);
-      expect(attachIndex).toBeGreaterThan(censusIndex);
-      expect(opened[attachIndex]?.args).toMatchObject({ hubId: HUB_ID, boxId: session.box_id, session });
-      expect(root.querySelector(".terminal")).not.toBeNull();
-    },
-  );
+  it("New opens the existing message box and refuses an older backend without launch fallback", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__add").click();
+    await settle();
+    await settle();
+    const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input");
+    expect(input).not.toBeNull();
+    if (!input) throw new Error("New composer missing");
+    input.value = "Keep this note";
+    input.dispatchEvent(new Event("input"));
+    expect(root.querySelector(".new-agent .chat__input")).toBe(input);
+    expect(pick(root, ".chat__send").disabled).toBe(true);
+    expect(invocations.map(({ command }) => command)).not.toContain("hub_start_agent");
+    expect(invocations.map(({ command }) => command)).not.toContain("hub_launch_offer");
+  });
 
   /**
    * 폼이지 설정 목록이 아니다. 그 줄이 약속하는 것은 "새 연결을 만듭니다" 이고,
@@ -6253,12 +7006,12 @@ describe("추가 시트", () => {
   it("SSH 호스트 추가는 새 연결 폼을 연다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".fab").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
     expect(root.querySelector(".ssh-add")).not.toBeNull();
     expect(root.querySelector<HTMLInputElement>(".ssh-add__input")?.value).toBe("");
   });
@@ -6270,9 +7023,9 @@ describe("추가 시트", () => {
   it("시트에서 연 폼은 취소하면 목록으로 돌아간다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".fab").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
 
     pick(root, ".ssh-add .icon-tap").click();
@@ -6298,9 +7051,9 @@ describe("SSH 호스트 추가", () => {
   async function openAdd(): Promise<HTMLElement> {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".fab").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
     return root;
   }
@@ -6314,6 +7067,18 @@ describe("SSH 호스트 추가", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
+
+  it.each([false, true])("keeps Work after a group tap during Add Host (unreachable %s)", async (unreachable) => {
+    sshHostUnreachable = unreachable;
+    const root = await openAdd();
+    fill(root, ["100.64.0.1", "", "demo"]);
+    pick(root, ".ssh-add__save").click();
+    tapGroup();
+    await settle();
+    expect(sshHostDrafts).toHaveLength(1);
+    expect(root.querySelector(".work-search")).not.toBeNull();
+    expect(invocations.some((entry) => entry.command === "server_public_key")).toBe(false);
+  });
 
   /**
    * 지문 칸이 없는 것이 이 화면의 요점이다. 사람은 호스트 키 해시를 알 수 없고,
@@ -6378,7 +7143,7 @@ describe("SSH 호스트 추가", () => {
     fill(root, ["100.64.0.1", "", "kattpish"]);
     pick(root, ".ssh-add__choice--password").click();
     await settle();
-    const password = pick(root, ".ssh-add__auth .ssh-add__input") as HTMLInputElement;
+    const password = pick<HTMLInputElement>(root, ".ssh-add__auth .ssh-add__input");
     password.value = "hunter2";
     password.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -6389,7 +7154,7 @@ describe("SSH 호스트 추가", () => {
     // 예전 것이면 방금 한 일이 되지 않은 것으로 보인다.
     expect(root.querySelector(".ssh-add")).toBeNull();
     expect(root.querySelector(".host-keys")).toBeNull();
-    pick(root, ".census__settings, .home__settings, .fab") as HTMLElement;
+    pick(root, ".census__settings, .work-foot__settings, .work-foot__add") as HTMLElement;
     expect(invocations.some((entry) => entry.command === "server_public_key")).toBe(false);
   });
 
@@ -6499,7 +7264,7 @@ describe("SSH 호스트 추가", () => {
     await settle();
     expect((pick(root, ".ssh-add__save") as HTMLButtonElement).disabled).toBe(true);
 
-    const password = pick(root, ".ssh-add__auth .ssh-add__input") as HTMLInputElement;
+    const password = pick<HTMLInputElement>(root, ".ssh-add__auth .ssh-add__input");
     password.value = "hunter2";
     password.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -6595,24 +7360,17 @@ describe("세션 화면의 데스크탑 묶음", () => {
     ];
   }
 
-  it("두 경로의 세션을 사용자가 만든 데스크탑 탭 아래에 세운다", async () => {
+  it("lists both paths' sessions in one Work list, whatever Spaces the sidebar seats them in", async () => {
     pairedLaptop();
 
     const root = await openAllSessions();
 
-    const tabs = [...root.querySelectorAll(".tab")].map((node) => node.textContent);
-    expect(tabs).toEqual([WORKSPACE, ONCHAIN]);
-    // 첫 탭은 노트북 로컬 세션(허브)이 앉은 데스크탑이다.
-    expect(root.textContent).toContain("배선");
-
-    // 서버 세션(SSH)은 다른 데스크탑에 있고, 그 탭을 누르면 나온다.
-    const onchain = [...root.querySelectorAll<HTMLButtonElement>(".tab")].find(
-      (tab) => tab.textContent === ONCHAIN,
-    );
-    onchain?.click();
-    await settle();
-
-    expect(root.textContent).toContain("lab");
+    // No Space tabs: the laptop's session and the server's stand together.
+    expect(root.querySelectorAll(".tab")).toHaveLength(0);
+    const names = [...root.querySelectorAll(".work-row__name")].map((node) => node.textContent);
+    expect(names).toEqual(expect.arrayContaining(["배선", "lab"]));
+    expect(root.textContent).not.toContain(WORKSPACE);
+    expect(root.textContent).not.toContain(ONCHAIN);
   });
 
   it("노트북 세션 줄도 같은 화면에서 열린다", async () => {
@@ -6620,7 +7378,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
 
     const root = await openAllSessions();
 
-    const rows = [...root.querySelectorAll<HTMLButtonElement>(".list__open")];
+    const rows = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")];
     const laptop = rows.find((row) => row.textContent?.includes("배선"));
     expect(laptop?.disabled).toBe(false);
 
@@ -6641,7 +7399,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     pairedLaptop();
     const root = await openAllSessions();
 
-    const row = [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+    const row = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
       node.textContent?.includes("배선"),
     );
     await holdRow(row);
@@ -6664,7 +7422,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
       [...root.querySelectorAll(".row-menu__label")].map((node) => node.textContent);
 
     await holdRow(
-      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("배선"),
       ),
     );
@@ -6677,7 +7435,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     await pullDown(root);
 
     await holdRow(
-      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("배선"),
       ),
     );
@@ -6706,7 +7464,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const root = await openAllSessions();
 
     await holdRow(
-      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("배선"),
       ),
     );
@@ -6766,7 +7524,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     rejectNextAccountSwitch = true;
     const root = await openAllSessions();
     const liveRow = () =>
-      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("배선"),
       );
 
@@ -6783,7 +7541,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(invocations.find((entry) => entry.command === "hub_session_accounts")?.args)
       .toMatchObject({ sessionId: "hub-live" });
     expect(sheet()?.querySelector('[data-account="acct-work"] .account-sheet__detail')?.textContent)
-      .toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+      .toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
 
     const choose = async () => {
       sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();
@@ -6818,6 +7576,21 @@ describe("세션 화면의 데스크탑 묶음", () => {
       .toBe(t("account.notice.scheduled", { account: "Spare" }));
     expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
       .toContain(t("account.pendingDetail", { usage: t("account.usage.unknown") }));
+
+    // The account that waits says "Cancel switch" (#3902): one press, with no question,
+    // asks for the account the session runs on, as a press of its own.
+    const waitingRow = sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    waitingRow?.click();
+    await settle();
+    expect(sheet()?.querySelector(".confirm-dialog")).toBeNull();
+    const stay = switches()[2] as { input: { actionId: string } };
+    expect(stay).toMatchObject({ input: { sessionId: "hub-live", accountId: "acct-work", confirmRestart: true } });
+    expect(stay.input.actionId).not.toBe(first.input.actionId);
+    expect(sheet()?.querySelector(".account-sheet__notice--done")?.textContent)
+      .toBe(t("account.notice.stayed", { current: "Work", account: "Spare" }));
+    expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
+      .toBe(t("account.usage.unknown"));
   });
 
   /** A paired computer's agent row that offers the mute, opened on the phone. */
@@ -6836,7 +7609,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     }];
     const root = await openAllSessions();
     const liveRow = () =>
-      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("배선"),
       );
     const menuLabels = async (): Promise<(string | null)[]> => {
@@ -6911,12 +7684,208 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(await menuLabels()).toContain(t("agentSetting.notifications.unmute"));
   });
 
+  const removableRow = () => {
+    pairedLaptop();
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "hub-removable",
+      session_name: "broken-worker",
+      workspace_id: "agent-ide",
+      provider_id: "claude-code",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { kind: "agent", agentId: "agent-dead-1", removable: true },
+    }];
+  };
+  /** The list with that row, and its Remove up to the confirmation. */
+  const openRemovable = async () => {
+    const root = await openAllSessions();
+    const row = () =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
+        node.textContent?.includes("broken-worker"),
+      );
+    const pressRemove = async () => {
+      await holdRow(row());
+      await settle();
+      const item = [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")]
+        .find((entry) => entry.textContent === t("agentRemove.action"));
+      expect(item).toBeDefined();
+      item?.click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')).not.toBeNull();
+    };
+    const press = async (button: string) => {
+      pick(root, button).click();
+      await settle();
+      expect(root.querySelector('[role="alertdialog"]')).toBeNull();
+    };
+    const removals = () => invocations.filter((entry) => entry.command === "hub_remove_agent");
+    return { root, row, pressRemove, press, removals };
+  };
+  const CONFIRM = ".confirm-dialog__button--confirm";
+
+  async function failedConversation(first = false) {
+    pairedLaptop();
+    hubNewOffered = true;
+    hubCatalogSessions = [];
+    const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
+    const item = { conversation: "cnv-failed", kind: "dm", with: [{ principal: "prn-worker", kind: "agent",
+      agentId: "agent-dead-1", name: "broken-worker", project: "Atlas", provider: "codex" }],
+      newest: { seq: 1, atMs: 123, author: "prn-person", text: "Note", files: 0 }, unread: 0, lastReadSeq: 1 };
+    let failure: unknown = { stage: "runtime_launch", reason: "agent_runtime_workspace_unavailable", startFailedAtMs: 123 };
+    let changed = () => {};
+    let timeout = false;
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async () => {
+      if (first) return { failed: "remote_unsupported" as const };
+      if (timeout) throw new Error("timed out");
+      return { result: { answer: { answer: "recent", with: { organizationId: "org-1",
+        items: removedFailed ? [] : [{ ...item, failedStart: failure }] } } } };
+    });
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_id, notify) => {
+      changed = () => notify("changed");
+      changed();
+      return () => {};
+    });
+    return {
+      started: () => { first = false; },
+      refresh: (lost: boolean) => { timeout = lost; if (!lost) failure = undefined; changed(); },
+      restore: () => { query.mockRestore(); watch.mockRestore(); },
+    };
+  }
+
+  it("reads the first failed conversation once New answers even without a personal watch", async () => {
+    const source = await failedConversation(true);
+    const { ipc } = await import("./ipc");
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => {
+      source.started();
+      return answered(newFailed("runtime_launch", "agent_runtime_workspace_unavailable"));
+    });
+    try {
+      const root = await launch();
+      pick(root, ".work-foot__add").click(); await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
+      input.value = "Note"; input.dispatchEvent(new Event("input"));
+      await vi.waitFor(() => expect(pick(root, ".chat__send").disabled).toBe(false));
+      pick(root, ".chat__send").click();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await settle();
+      tapGroup();
+      await vi.waitFor(() => {
+        const rows = [...root.querySelectorAll(".work-row__open")].filter((row) => row.textContent?.includes("broken-worker"));
+        expect(rows).toHaveLength(1);
+        expect(rows[0].textContent).toContain(t("agents.startFailure.general"));
+      });
+    } finally { source.restore(); offer.mockRestore(); start.mockRestore(); }
+  });
+
+  it("keeps an open failed start through a read timeout and closes it when desktop retry succeeds", async () => {
+    const source = await failedConversation();
+    try {
+      const { root, row } = await openRemovable();
+      row()?.click();
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeTruthy();
+      source.refresh(true);
+      await settle();
+      expect(root.querySelector(".failed-start")?.textContent).toContain(t("agents.startFailure.folderGone"));
+      source.refresh(false);
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeNull();
+      expect(row()?.textContent).not.toContain(t("agents.startFailure.general"));
+    } finally { source.restore(); }
+  });
+
+  it("closes an open failed start when another screen opens", async () => {
+    const source = await failedConversation();
+    try {
+      const { root, row } = await openRemovable();
+      row()?.click();
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeTruthy();
+      pick(root, ".work-foot__add").click();
+      await settle();
+      expect(root.querySelector(".new-agent")).toBeTruthy();
+      expect(root.querySelector(".failed-start")).toBeNull();
+    } finally { source.restore(); }
+  });
+
+  it("opens a failed start without a composer and keeps its reason until Remove succeeds", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    const source = await failedConversation();
+    try {
+      const { root, row, press, removals } = await openRemovable();
+      const before = removals().length;
+      for (const text of ["Atlas", "맥북", t("agents.startFailure.general"), t("agents.startFailure.folderGone")])
+        expect(row()?.textContent).toContain(text);
+      expect(row()?.querySelector(".session-row__badge")).toBeTruthy();
+      for (const refusal of ["remove_failed", undefined]) {
+        row()?.click();
+        await settle();
+        const sheet = root.querySelector(".failed-start");
+        expect(sheet?.textContent).toContain(t("agents.startFailure.general"));
+        expect(sheet?.textContent).toContain(t("agents.startFailure.folderGone"));
+        expect(sheet?.querySelector("input,textarea,[contenteditable]")).toBeNull();
+        refuseNextAgentRemove = refusal;
+        pick(root, ".failed-start button[data-remove]").click();
+        await settle();
+        expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.title", { name: "broken-worker" }));
+        expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.failedStart"));
+        await press(CONFIRM);
+        if (refusal) {
+          expect(row()?.textContent).toContain(t("agents.startFailure.folderGone"));
+          expect(root.textContent).toContain(t("agentRemove.refused.failed"));
+        }
+      }
+      expect(removals().slice(before)).toHaveLength(2);
+      expect(row()).toBeUndefined();
+    } finally { source.restore(); }
+  });
+
+  it("removes an agent from the row menu after the confirmation", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    removableRow();
+    const { root, row, pressRemove, press, removals: all } = await openRemovable();
+    const before = all().length;
+    const removals = () => all().slice(before);
+
+    await pressRemove();
+    await press(`.confirm-dialog__button:not(${CONFIRM})`);
+    expect(removals()).toEqual([]);
+
+    // The computer's refusal is said, and the row stays.
+    refuseNextAgentRemove = "source_retained";
+    await pressRemove();
+    await press(CONFIRM);
+    expect(root.textContent).toContain(t("agentRemove.refused.sourceRetained"));
+    expect(row()).toBeDefined();
+
+    await pressRemove();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(2);
+    expect(removals()[1]?.args).toMatchObject({ id: HUB_ID, input: { agentId: "agent-dead-1" } });
+    expect(root.querySelector(".toast--neutral")?.textContent).toBe(t("agentRemove.done"));
+    expect(row()).toBeUndefined();
+  });
+
+  it("removes nothing when the owner check after the confirmation does not pass", async () => {
+    // This phone has no way to check its owner, and the check is on by default.
+    removableRow();
+    const { row, pressRemove, press, removals } = await openRemovable();
+    const before = removals().length;
+    await pressRemove();
+    await press(CONFIRM);
+    expect(removals()).toHaveLength(before);
+    expect(row()).toBeDefined();
+  });
+
   it("shows why the last attach was refused until a controlling attach succeeds", async () => {
     pairedLaptop();
     refuseWritableAttach = true;
     const root = await openAllSessions();
     const liveRow = () =>
-      [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((node) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) =>
         node.textContent?.includes("배선"),
       );
     const lastError = async (): Promise<string | null | undefined> => {
@@ -6956,7 +7925,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const before = invocations.filter((entry) => entry.command === "attach_hub_session").length;
     hubUnreachable = false;
     await pullDown(root);
-    const row = [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+    const row = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
       .find((node) => node.textContent?.includes("배선"));
     expect(row?.disabled).toBe(false);
     row?.click();
@@ -6974,10 +7943,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     // 길이다. 끌기를 쓸 수 없는 사람을 위한 같은 동작은 아래 시험이 잡는다.
     await pullDown(root);
 
-    const tabs = [...root.querySelectorAll(".tab")].map((node) => node.textContent);
-    expect(tabs).toEqual([WORKSPACE, ONCHAIN]);
-
-    const local = [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((row) =>
+    const local = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) =>
       row.textContent?.includes("배선"),
     );
     expect(local?.disabled).toBe(true);
@@ -6987,15 +7953,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
     local?.click();
     await settle();
     expect(root.querySelector(".toast")).toBeNull();
-    expect(root.querySelector(".home__header")).not.toBeNull();
+    expect(root.querySelector(".work-foot")).not.toBeNull();
 
-    // 다른 데스크탑의 SSH 줄은 노트북과 무관하게 계속 열린다.
-    const onchain = [...root.querySelectorAll<HTMLButtonElement>(".tab")].find(
-      (tab) => tab.textContent === ONCHAIN,
-    );
-    onchain?.click();
-    await settle();
-    const server = [...root.querySelectorAll<HTMLButtonElement>(".list__open")].find((row) =>
+    // The server's SSH row keeps opening whatever the laptop does.
+    const server = [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) =>
       row.textContent?.includes("lab"),
     );
     expect(server?.disabled).toBe(false);
@@ -7004,9 +7965,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
   /**
    * 2026-08-12 에 실제로 밟은 것. 사이드바가 빈 노트북에 붙으면 세션은 99개가
    * 오는데 자리는 0개다. 그때 "실행 중인 세션이 없습니다" 라고 쓰면 그건
-   * 거짓말이고, 사용자는 에이전트가 전부 죽은 줄 안다.
+   * 거짓말이고, 사용자는 에이전트가 전부 죽은 줄 안다. The Work list seats no
+   * Space, so it lists them all.
    */
-  it("세션은 있는데 전부 사이드바 밖이면 그렇다고 말한다", async () => {
+  it("lists the sessions a computer's sidebar placed nowhere", async () => {
     hubRows = [hubRow()];
     // 데스크탑은 있는데 아무 세션도 올려두지 않은 사이드바.
     hubLayouts = { [HUB_ID]: { placements: {}, desktop_order: ["Main"] } };
@@ -7021,14 +7983,8 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const root = await openAllSessions();
 
     expect(root.textContent).not.toContain(t("실행 중인 세션이 없습니다"));
-    expect(root.textContent).toContain(
-      t(
-        "세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다",
-        {
-          count: 3,
-        },
-      ),
-    );
+    const names = [...root.querySelectorAll(".work-row__name")].map((node) => node.textContent);
+    expect(names).toEqual(expect.arrayContaining(["배선", "lab"]));
   });
 
   /**
@@ -7067,12 +8023,25 @@ describe("설정 › 호스트", () => {
 
   async function openDetail(): Promise<HTMLElement> {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
     return root;
   }
+
+  it("keeps Work after a group tap during session creation", async () => {
+    hubRows = [hubRow()];
+    createRefusal = false;
+    const root = await openDetail();
+    pick(root, ".host-settings__start").click();
+    tapGroup();
+    await settle();
+    const calls = invocations.map((entry) => entry.command);
+    expect(calls).toContain("ssh_create_session");
+    expect(calls).not.toContain("attach_session");
+    expect(root.querySelector(".work-search")).not.toBeNull();
+  });
 
   it("호스트 상세에서 SSH 키 화면에 들어간다", async () => {
     const root = await openDetail();
@@ -7181,7 +8150,7 @@ describe("설정 › 호스트", () => {
   it("확인 응답이 늦게 와도 붙여넣던 키는 남는다", async () => {
     holdServerDiscovery = true;
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__list-row").click();
     await settle();
@@ -7280,7 +8249,7 @@ describe("설정 › 호스트", () => {
   it("기본 포트는 목록에서 :22 없이 보인다", async () => {
     serverRows = [serverRow({ port: 22 })];
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
 
     expect(pick(root, ".host-settings__endpoint").textContent).toBe("kattpish@127.0.0.1");
@@ -7292,14 +8261,14 @@ describe("설정 › 호스트", () => {
     hubRows = [hubRow()];
     serverRows = [];
     const none = await launch();
-    pick(none, ".home__settings").click();
+    pick(none, ".work-foot__settings").click();
     expect(settingsRow(none, "hosts").querySelector(".settings__row-detail")?.textContent).toBe(
       t("연결 없음"),
     );
 
     serverRows = [serverRow(), serverRow({ id: "two", label: "Zwei", host: "10.0.0.2" })];
     const two = await launch();
-    pick(two, ".home__settings").click();
+    pick(two, ".work-foot__settings").click();
     expect(settingsRow(two, "hosts").querySelector(".settings__row-detail")?.textContent).toBe(
       t("{host} 외 {count}", { host: "Loopback lab", count: 1 }),
     );
@@ -7307,7 +8276,7 @@ describe("설정 › 호스트", () => {
 
   it("호스트 추가는 추가 화면을 열고 그 뒤로는 목록으로 돌아온다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
     pick(root, ".host-settings__add").click();
     await settle();
@@ -7327,7 +8296,7 @@ describe("설정 › 호스트", () => {
       },
     ];
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     pick(root, ".settings__host").click();
 
     expect(root.querySelector(".host-settings__offline")).not.toBeNull();
@@ -7353,7 +8322,7 @@ describe("설정 › 컴퓨터", () => {
 
   async function openComputers(): Promise<HTMLElement> {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
     settingsRow(root, "computers").click();
     await settle();
     return root;
@@ -7361,7 +8330,7 @@ describe("설정 › 컴퓨터", () => {
 
   it("설정의 컴퓨터 행은 호스트 위에 서고 짝지은 컴퓨터를 요약한다", async () => {
     const root = await launch();
-    pick(root, ".home__settings").click();
+    pick(root, ".work-foot__settings").click();
 
     const rows = [...root.querySelectorAll<HTMLElement>(".settings__row")].map(
       (row) => row.dataset.row,
@@ -7370,6 +8339,17 @@ describe("설정 › 컴퓨터", () => {
     expect(
       settingsRow(root, "computers").querySelector(".settings__row-detail")?.textContent,
     ).toBe(t("{host} 외 {count}", { host: "맥북", count: 1 }));
+  });
+
+  it.each([false, true])("keeps Work after a group tap during Forget (refused %s)", async (refused) => {
+    rejectHubForget = refused;
+    const root = await openComputers();
+    pick(root, ".host-settings__forget").click();
+    pick(root, ".confirm-dialog__button--confirm").click();
+    tapGroup(`${HUB_ID}-2`);
+    await settle();
+    expect(hubRows.some((row) => row.id === HUB_ID)).toBe(refused);
+    expect(root.querySelector(".work-search")).not.toBeNull();
   });
 
   it("설정 › 컴퓨터의 잊기는 확인 뒤 hub_forget 을 부르고 그 컴퓨터만 지운다", async () => {
@@ -7552,7 +8532,6 @@ describe("watchingBecause", () => {
 });
 
 describe("입장 모션 (#851)", () => {
-  beforeAll(async () => { await import("./app"); });
   beforeEach(() => {
     hubRows = [hubRow()];
     censusReports = [];
@@ -7560,14 +8539,14 @@ describe("입장 모션 (#851)", () => {
 
   it("a sheet enters with motion on the render it opens and stands still when rebuilt", async () => {
     const root = await launch();
-    pick(root, ".home__view-options").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
     const sheet = root.querySelector(".sheet");
     expect(sheet?.classList.contains("motion-enter")).toBe(true);
 
-    // A row opens its card, and the render that follows rebuilds the tree
-    // with the sheet still open: a new node, and no second entrance.
-    pick(root, ".home-menu__row").click();
+    // Home asks its computers again, and the render that follows rebuilds
+    // the tree with the sheet still open: a new node, and no second entrance.
+    pick(root, ".home__refresh").click();
     await settle();
     const rebuilt = root.querySelector(".sheet");
     expect(rebuilt).not.toBeNull();
@@ -7578,7 +8557,7 @@ describe("입장 모션 (#851)", () => {
   it("the view fades in only when the screen changes", async () => {
     const root = await launch();
     expect(root.querySelector(".view")?.classList.contains("motion-screen")).toBe(false);
-    pick(root, ".list__open").click();
+    pick(root, ".work-row__open").click();
     await settle();
     expect(root.querySelector(".view")?.classList.contains("motion-screen")).toBe(true);
   });

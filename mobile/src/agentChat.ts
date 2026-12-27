@@ -262,8 +262,7 @@ export type AgentChatRecovery = { readonly kind: "retry"; readonly text: string 
 export interface AgentChatTurnFailure {
   /** Dure's sentence for the cause, an i18n key. */
   readonly copy: string;
-  /** The provider's own words, beneath the sentence. */
-  readonly detail: string | null;
+  readonly detail: TurnFailurePresentation["detail"];
   /** On the conversation's latest failure only, while no turn runs. */
   readonly recoveries: readonly AgentChatRecovery[];
 }
@@ -292,6 +291,30 @@ export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, A
       return [sequence, { copy, detail, recoveries: offered }];
     }),
   );
+}
+
+/** The conversation's latest turn, when it failed. */
+export interface AgentChatLastFailure extends AgentChatTurnFailure {
+  readonly sequence: number;
+}
+
+/**
+ * The failure the conversation ended on, as the chat draws it, or nothing
+ * when no turn failed, one runs since, or a message waits: the agent then
+ * stopped on what holds that message. An older computer doesn't name the
+ * failure: there it is the last row, if that is one, as a computer sends no
+ * row for a turn that went well. One whose row the page lacks reads as a
+ * failure nobody knows the reason of.
+ */
+export function lastTurnFailure(timeline: AgentChatTimeline): AgentChatLastFailure | undefined {
+  if (timeline.turn || timeline.queued.length > 0) return undefined;
+  const last = [...timeline.items].reverse().find((item) => item.kind === "status" || item.kind === "message");
+  const sequence =
+    timeline.latest_failure?.sequence ??
+    (last?.kind === "status" && last.state === "turn_failed" ? last.sequence : undefined);
+  if (sequence === undefined) return undefined;
+  const failure = turnFailures(timeline).get(sequence);
+  return { sequence, ...(failure ?? { ...presentTurnFailure("provider_error"), recoveries: [] }) };
 }
 
 /** An older page put in front of what the chat shows. */
@@ -362,6 +385,13 @@ export function agentChatResponding(timeline: AgentChatTimeline): boolean {
   return !!timeline.turn && timeline.turn.held !== true;
 }
 
+/** The phone gets exits but not session_ready. Only an exit at the latest
+ * timeline position is known not to have been superseded. */
+export function agentChatProviderExited(timeline: AgentChatTimeline): boolean {
+  const last = timeline.items[timeline.items.length - 1];
+  return !timeline.turn && last?.kind === "status" && last.state === "session_exited" && last.sequence === timeline.latest;
+}
+
 /** The agent is busy or waiting for the person: ask more often. */
 export function agentChatActive(timeline: AgentChatTimeline | undefined): boolean {
   return !!timeline && (!!timeline.turn || timeline.pending.length > 0 || timeline.queued.length > 0);
@@ -400,7 +430,10 @@ const REFUSAL_TEXT: Record<string, string> = {
 
 /** A refusal's reason, said in the phone's own words. One it does not know
  * yet is said by the computer's `detail`. */
-const REASON_TEXT: ReadonlyMap<string, string> = new Map([["answer_on_computer", "agentChat.refused.answerOnComputer"]]);
+const REASON_TEXT: ReadonlyMap<string, string> = new Map([
+  ["answer_on_computer", "agentChat.refused.answerOnComputer"],
+  ["phone_not_allowed", "answer.phoneNotAllowed"],
+]);
 
 /** What the screen says about one action's answer. `undefined`: nothing to say. */
 export function actionNotice(

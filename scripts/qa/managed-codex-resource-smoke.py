@@ -70,15 +70,11 @@ def main():
                         help='Observe an unsubmitted draft as protected before submitting the resumed turn')
     parser.add_argument('--restart-idle-backend', action='store_true',
                         help='Require uninterrupted native idle age across a backend-only restart')
-    parser.add_argument('--initial-runtime', type=Path,
-                        help='Start on an older Host without native idle age, then wake on the current runtime')
     parser.add_argument('--resume-input-readiness', choices=('identity', 'provider'), default='provider',
                         help='Use provider readiness; identity selects the early-input diagnostic without retries')
     args = parser.parse_args()
     if args.restart_idle_backend and not args.automatic_hibernation:
         parser.error('--restart-idle-backend requires --automatic-hibernation')
-    if args.initial_runtime and not args.automatic_hibernation:
-        parser.error('--initial-runtime requires --automatic-hibernation')
     if args.generations is not None and not args.automatic_hibernation:
         parser.error('--generations requires --automatic-hibernation')
     if args.active_descendant and (not args.automatic_hibernation or any((
@@ -115,10 +111,6 @@ def main():
     codex = str(args.codex.resolve(strict=True))
     runtime = str(Path(os.environ['DURE_QA_HMUX_RUNTIME']).resolve(strict=True))
     cli = str(Path(os.environ['DURE_QA_HMUX_BIN']).resolve(strict=True))
-    initial_runtime = str(args.initial_runtime.resolve(strict=True)) if args.initial_runtime else runtime
-    if args.initial_runtime:
-        assert hashlib.sha256(Path(initial_runtime).read_bytes()).digest() != hashlib.sha256(Path(runtime).read_bytes()).digest(), (
-            'Cross-build proof requires distinct source and target runtime artifacts')
     env = {'PATH': os.environ.get('PATH', os.defpath), 'TERM': 'xterm-256color',
            'HOME': str(root), 'CODEX_HOME': str(profile), 'CODEX_SQLITE_HOME': str(profile),
            'DURE_HOME': str(root), 'HMUX_DISCOVERY_ROOT': os.environ['HMUX_DISCOVERY_ROOT'],
@@ -190,8 +182,7 @@ def main():
               'resumeInputReadiness': args.resume_input_readiness,
               'checkoutHead': subprocess.check_output(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], text=True).strip(),
               'artifacts': {name: {'path': path, 'sha256': hashlib.sha256(Path(path).read_bytes()).hexdigest()}
-                            for name, path in [('driver', driver), ('codex', codex), ('hmux', cli), ('runtime', runtime),
-                                               ('initialRuntime', initial_runtime)]},
+                            for name, path in [('driver', driver), ('codex', codex), ('hmux', cli), ('runtime', runtime)]},
               'fixtureSha256': {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
                                 for path in (Path(__file__).resolve(),
                                              REPO / 'scripts/qa/fixtures/codex-resource-mcp.py',
@@ -211,9 +202,9 @@ def main():
               'reportOutage': args.report_outage, 'responseOutage': args.response_outage,
               'generations': [], 'protection': []}
 
-    def broker(operation, body, expected='completed', executable=None):
+    def broker(operation, body, expected='completed'):
         encoded = json.dumps(body).encode()
-        response = subprocess.run([executable or runtime, '--no-autostart', f'internal-hmux-managed-{operation}'],
+        response = subprocess.run([runtime, '--no-autostart', f'internal-hmux-managed-{operation}'],
                                   input=len(encoded).to_bytes(4, 'big') + encoded,
                                   capture_output=True, cwd=root, env=env, timeout=30)
         assert response.returncode == 0, response.stderr.decode()
@@ -320,8 +311,7 @@ def main():
                                  'providerId': 'codex', 'permissionMode': 'default', 'providerCwd': str(root),
                                  'command': argv[:-1] if args.late_conversation else argv,
                                  'initialRows': 40, 'initialColumns': 120,
-                                 **(automatic.creation_fields(argv) if automatic else {})},
-                       executable=initial_runtime if generation == 1 else runtime)
+                                 **(automatic.creation_fields(argv) if automatic else {})})
                 if args.late_conversation:
                     def fresh_input_target():
                         value = command('session', 'show', session_id, '--workspace', 'resource-workspace')
@@ -358,10 +348,6 @@ def main():
             snapshot = wait(lambda: (value if ((value := command('session', 'snapshot', session_id,
                 '--workspace', 'resource-workspace')).get('agentRuntimeState') or {}).get('turn_completed_count') in (1, '1') else None))
             session = command('session', 'show', session_id, '--workspace', 'resource-workspace')
-            if args.initial_runtime:
-                has_native_idle_age = 'semantic_idle_observation_v1' in session['capabilities']
-                assert has_native_idle_age == (generation > 1), (
-                    'Legacy-to-current wake did not switch the actual Host idle-clock capability', session)
             if args.pending_input and generation > 1:
                 result['submittedInspection'] = session
                 assert session['controllerInputPending'] is False, session
@@ -444,8 +430,8 @@ def main():
             if automatic:
                 if generation == 1 and not args.inflight_tool and not args.late_conversation and not descendant:
                     automatic.bind(session)
-                if args.restart_idle_backend and generation <= (2 if args.initial_runtime else 1):
-                    continuity = automatic.verify_idle_continuity(legacy=bool(args.initial_runtime and generation == 1))
+                if args.restart_idle_backend and generation == 1:
+                    continuity = automatic.verify_idle_continuity()
                     result['backendIdleContinuity'] = continuity
                     result.setdefault('backendIdleContinuityByGeneration', {})[str(generation)] = continuity
                     observe('verify-live', generation)

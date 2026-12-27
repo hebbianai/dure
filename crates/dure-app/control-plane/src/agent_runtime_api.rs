@@ -15,6 +15,14 @@ pub(super) async fn dispatch(
     request: &BackendRequest,
 ) -> Result<serde_json::Value, BackendDispatchError> {
     match request.operation.as_str() {
+        "agent_runtime.project_move.availability.v1" => {
+            let body = serde_json::from_value(request.body.clone())
+                .map_err(|_| "agent_project_move_request_invalid".to_string())?;
+            boxed_operation(|| {
+                agent_runtime_transition_apply::project_move::availability(state, body)
+            })
+            .await
+        }
         "agent_runtime.project_move.preview.v1" => {
             let body = serde_json::from_value(request.body.clone())
                 .map_err(|_| "agent_project_move_request_invalid".to_string())?;
@@ -42,6 +50,18 @@ pub(super) async fn dispatch(
             )
             .map_err(|_| "runtime_idle_inspect_response_invalid".into())
         }
+        agent_runtime_resting::OPERATION => {
+            Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
+        }
+        agent_turn_model::OPERATION => {
+            Ok(boxed_operation(|| agent_turn_model::list(state, &request.body)).await?)
+        }
+        agent_keep_awake::GET_OPERATION => {
+            boxed_operation(|| agent_keep_awake::get(state, &request.body)).await
+        }
+        agent_keep_awake::SET_OPERATION => {
+            boxed_operation(|| agent_keep_awake::set(state, &request.body)).await
+        }
         "agent_runtime.idle.configure" => {
             let body = serde_json::from_value(request.body.clone())
                 .map_err(|_| "runtime_idle_configure_request_invalid".to_string())?;
@@ -50,22 +70,28 @@ pub(super) async fn dispatch(
             )
             .map_err(|_| "runtime_idle_configure_response_invalid".into())
         }
+        "agent_runtime.transition" if request.body.get("limitMove").is_some() => {
+            boxed_operation(|| state.limit_moves.apply(state, &request.body)).await
+        }
+        // A change that waits for its Agent's rest instead of being refused
+        // while it is busy (#3902). A backend that takes the field declares
+        // `agent_runtime.transition.at_rest.v1`.
+        "agent_runtime.transition" if request.body.get("atRest").is_some() => {
+            boxed_operation(|| {
+                agent_runtime_transition_apply::ask_at_rest(
+                    state,
+                    &request.request_id,
+                    &request.body,
+                )
+            })
+            .await
+        }
         "agent_runtime.transition" => {
             let body: agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_runtime_transition_request_invalid".to_string())?;
             let receipt = boxed_operation(|| {
                 agent_runtime_transition_apply::apply(state, &request.request_id, body)
-            })
-            .await?;
-            Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-        }
-        "agent_runtime.repair" => {
-            let body: agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 =
-                serde_json::from_value(request.body.clone())
-                    .map_err(|_| "agent_runtime_repair_request_invalid".to_string())?;
-            let receipt = boxed_operation(|| {
-                agent_runtime_transition_apply::repair(state, &request.request_id, body)
             })
             .await?;
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
@@ -119,6 +145,12 @@ pub(super) async fn dispatch(
                     "agent_runtime_native_session_resolve_request_invalid".to_string()
                 })?;
             Ok(boxed_operation(|| agent_runtime_session_lookup::resolve(state, body)).await?)
+        }
+        agent_runtime_session_lookup::LIST_OPERATION => {
+            Ok(
+                boxed_operation(|| agent_runtime_session_lookup::list(state, &request.body))
+                    .await?,
+            )
         }
         agent_runtime_stake::OPERATION => {
             boxed_operation(|| agent_runtime_stake::inspect(state, &request.body)).await

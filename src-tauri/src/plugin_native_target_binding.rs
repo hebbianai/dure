@@ -1378,6 +1378,7 @@ fn validate_authority_file(file: &File) -> Result<(), PluginNativeTargetBindingH
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::write_fixture_executable;
     use dure_app::{
         AgentAdapterIdV2, AgentInstallScopeV2, AgentIntegrationIdV2, AgentNativeMarketplaceNameV2,
         AgentNativePluginCliCommandV2, AgentNativePluginExecutableV2, AgentNativePluginNameV2,
@@ -1612,16 +1613,14 @@ mod tests {
         let release = temp.path().join("provider-release");
         std::fs::create_dir(&target).unwrap();
         std::fs::create_dir(&neutral).unwrap();
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             format!(
                 "#!/bin/sh\nset -eu\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n",
                 ready.display(),
                 release.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let child = Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
             .arg("plugin_native_target_binding::tests::orphan_provider_lease_child_helper")
@@ -1853,12 +1852,10 @@ mod tests {
         let retained = temp.path().join("retained-profile");
         std::fs::create_dir(&neutral).unwrap();
         std::fs::create_dir(&profile).unwrap();
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             b"#!/bin/sh\nset -eu\ntouch \"$CODEX_HOME/provider-executed\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let key = PhysicalTargetKeyV2::new("profile").unwrap();
         let targets = BTreeMap::from([(key.clone(), profile.clone())]);
         let version = PluginVersionV2::new("1.0.0").unwrap();
@@ -1906,12 +1903,10 @@ mod tests {
         let profile = temp.path().join("profile");
         std::fs::create_dir(&neutral).unwrap();
         std::fs::create_dir(&profile).unwrap();
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             b"#!/bin/sh\nset -eu\ntest -z \"${CLAUDE_CONFIG_DIR+x}\"\ntest -z \"${CODEX_SQLITE_HOME+x}\"\ntest -z \"${ANTHROPIC_API_KEY+x}\"\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\"\ntest -z \"${OPENAI_API_KEY+x}\"\nprofile=$(pwd -P)\nresolved=$(cd \"$CODEX_HOME\" && pwd -P)\ntest \"$resolved\" = \"$profile\"\ntouch \"$resolved/provider-executed\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let profile_key = PhysicalTargetKeyV2::new("profile").unwrap();
         let targets = BTreeMap::from([(profile_key.clone(), profile.clone())]);
         let version = PluginVersionV2::new("1.0.0").unwrap();
@@ -1959,8 +1954,7 @@ mod tests {
                 ))
             );
             std::fs::rename(&executable, temp.path().join("codex.retained")).unwrap();
-            std::fs::write(&executable, b"#!/bin/sh\nexit 42\n").unwrap();
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            write_fixture_executable(&executable, b"#!/bin/sh\nexit 42\n");
         }
         assert_eq!(
             execute_bound_plugin_native_cli_command(&prepared)
@@ -1983,12 +1977,10 @@ mod tests {
         std::fs::create_dir(&neutral).unwrap();
         std::fs::create_dir(&profile).unwrap();
         std::fs::create_dir(&workspace).unwrap();
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             b"#!/bin/sh\nset -eu\ntest -z \"${CLAUDE_CONFIG_DIR+x}\"\ntest -z \"${CODEX_SQLITE_HOME+x}\"\ntest -z \"${ANTHROPIC_API_KEY+x}\"\ntest -z \"${CLAUDE_CODE_OAUTH_TOKEN+x}\"\ntest -z \"${OPENAI_API_KEY+x}\"\ntouch \"$HOME/profile-executed\"\ntouch workspace-executed\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let profile_key = PhysicalTargetKeyV2::new("profile").unwrap();
         let workspace_key = PhysicalTargetKeyV2::new("workspace").unwrap();
         let targets = BTreeMap::from([
@@ -2075,12 +2067,10 @@ mod tests {
         std::fs::create_dir(&profile).unwrap();
         std::fs::create_dir(&neutral).unwrap();
         std::fs::write(resource_root.join("marker"), b"retained").unwrap();
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             b"#!/bin/sh\nset -eu\nfor argument in \"$@\"; do\n  case \"$argument\" in\n    */agents/codex) cat \"$argument/marker\"; exit 0 ;;\n  esac\ndone\nexit 91\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let package_root_lease = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW)

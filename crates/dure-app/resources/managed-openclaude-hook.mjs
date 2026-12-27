@@ -2,11 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { reportManagedHook } from "./managed-hook-report.mjs";
+import { managedFence, managedStateReport, reportManagedHook, stopFailureReason } from "./managed-hook-report.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
-const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
-  "channel_epoch", "host_instance_id", "terminal_epoch"];
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -49,14 +47,15 @@ function writeTurn(file, turn) {
 }
 
 export function normalizeOpenClaudeReport(input, environment, directory) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  if (fenceKeys.some((key) => typeof fence[key] !== "string" || !fence[key])) return;
+  const fence = managedFence(environment);
+  if (!fence) return;
   if (!input || typeof input.session_id !== "string" || !uuid.test(input.session_id)) return;
   const subagent = input.agent_id !== undefined && input.agent_id !== null;
   const record = turnRecord(directory, fence, input.session_id);
   let activity = "waiting";
   let attention = "none";
   let completionId;
+  let turnFailure;
   switch (input.hook_event_name) {
     case "SessionStart":
       // Compaction starts a new session record inside a running turn.
@@ -82,7 +81,10 @@ export function normalizeOpenClaudeReport(input, environment, directory) {
       if (subagent) return;
       const turn = readTurn(record);
       if (turn) writeTurn(record, { ...turn, open: false });
-      if (input.hook_event_name === "StopFailure") attention = "error";
+      if (input.hook_event_name === "StopFailure") {
+        attention = "error";
+        turnFailure = stopFailureReason(input.error);
+      }
       // A replayed Stop keeps its turn's id, so the Host counts it once.
       else completionId = turn?.id ?? "";
       break;
@@ -94,14 +96,11 @@ export function normalizeOpenClaudeReport(input, environment, directory) {
       return;
   }
   const completed = completionId !== undefined;
-  return {
-    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-    report: {
-      request_id: randomUUID(), identity_only: false, activity, attention, turn_completed: completed,
-      ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
-      ...(completionId ? { turn_completion_id: completionId } : {}),
-    },
-  };
+  return managedStateReport(fence, {
+    request_id: randomUUID(), activity, attention, turn_completed: completed,
+    ...(completionId ? { turn_completion_id: completionId } : {}),
+    ...(turnFailure ? { turn_failure: turnFailure } : {}),
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {

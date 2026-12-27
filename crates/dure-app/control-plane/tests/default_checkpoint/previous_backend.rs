@@ -74,6 +74,10 @@ impl Home {
             .unwrap();
         fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = temporary.path();
+        // Start as on a desktop where the app already published its hooks.
+        // Writing every provider's hooks can exhaust the startup budget before
+        // the test even pauses the owner.
+        write_provider_runtime_integration_fixture(root);
         let hmux = root.join("hmux");
         write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
         let release = root.join("other-release/bin");
@@ -101,6 +105,17 @@ impl Home {
         read_descriptor(self.root())
     }
 
+    /// Only after boot, when both pings of the source will go unanswered.
+    fn pause_owner(&self, owner: &Descriptor) -> PausedBackend {
+        shorten_cli_wait(
+            self.root(),
+            "local-backend-service-wait.mjs",
+            "const SERVICE_ANSWER_MS = 3_000;",
+            750,
+        );
+        PausedBackend::pause(owner.process_id)
+    }
+
     /// `dure backend activate` of the installation with `control_plane`.
     pub(super) fn activation(&self, control_plane: &Path) -> Command {
         let mut command = cli_command(
@@ -110,6 +125,8 @@ impl Home {
         );
         command
             .env("DURE_CONTROL_PLANE_BIN", control_plane)
+            // The successor retries shutdown while its source is paused.
+            .env("DURE_TEST_REPLACEMENT_WAIT_MS", "750")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
@@ -130,8 +147,13 @@ impl Home {
     }
 
     /// What the CLI reported, and each line it wrote meanwhile.
-    fn cli(&self, arguments: &[&str]) -> (ExitStatus, Value, String) {
-        let output = command_with_control_plane(self.root(), &self.hmux, &self.other, arguments);
+    fn cli(&self, arguments: &[&str], limit_ms: Option<u64>) -> (ExitStatus, Value, String) {
+        let mut command = cli_command(self.root(), &self.hmux, arguments);
+        command.env("DURE_CONTROL_PLANE_BIN", &self.other);
+        if let Some(ms) = limit_ms {
+            command.env("DURE_TEST_REPLACEMENT_WAIT_MS", ms.to_string());
+        }
+        let output = command.output().unwrap();
         let report = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{error}: {output:?}"));
         (
@@ -142,14 +164,28 @@ impl Home {
     }
 
     pub(super) fn previous(&self) -> Value {
-        let (status, previous, _) = self.cli(&["backend", "previous", "--json"]);
+        self.previous_with_limit(Some(250))
+    }
+
+    fn previous_with_limit(&self, limit_ms: Option<u64>) -> Value {
+        let (status, previous, _) = self.cli(&["backend", "previous", "--json"], limit_ms);
         assert!(status.success(), "{previous}");
         previous
     }
 
     pub(super) fn end_previous(&self, process: &str) -> (Option<i32>, Value) {
-        let (status, outcome, progress) =
-            self.cli(&["backend", "end-previous", "--process", process, "--json"]);
+        self.end_previous_with_limit(process, Some(500))
+    }
+
+    fn end_previous_with_limit(
+        &self,
+        process: &str,
+        limit_ms: Option<u64>,
+    ) -> (Option<i32>, Value) {
+        let (status, outcome, progress) = self.cli(
+            &["backend", "end-previous", "--process", process, "--json"],
+            limit_ms,
+        );
         // It says that it asks once more, and that it ends it only once it
         // told it to stop.
         let stages = progress
@@ -235,6 +271,7 @@ impl Home {
     }
 }
 
+#[track_caller]
 fn assert_waits_for_an_older_backend(output: &Output) {
     assert!(waits_for_an_older_backend(output), "{output:?}");
 }
@@ -320,7 +357,7 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
     let root = home.root();
     let owner = home.boot();
     assert_eq!(home.previous()["state"], "none");
-    let mut paused = PausedBackend::pause(owner.process_id);
+    let mut paused = home.pause_owner(&owner);
     // It hung inside a transition. The staged backend must start without
     // waiting for that, or it would keep the owner from ever being ended.
     let transition = home.hold_transition();
@@ -343,7 +380,7 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
 
     // Nor is one that answers again: the activation stops that one.
     paused.resume();
-    let (status, refused) = home.end_previous(process);
+    let (status, refused) = home.end_previous_with_limit(process, None);
     assert_eq!((status, &refused["reason"]), (Some(1), &json!("answers")));
     assert!(refused.get("signal").is_none(), "{refused}");
     assert!(paused.runs());
@@ -351,7 +388,8 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
     // while it was busy and the person pressed the button on waking.
     paused.pause_again();
     let (status, refused) = thread::scope(|scope| {
-        let end = scope.spawn(|| home.end_previous(process));
+        // This checks that even a reply three seconds later prevents a signal.
+        let end = scope.spawn(|| home.end_previous_with_limit(process, None));
         thread::sleep(Duration::from_secs(3));
         assert!(!end.is_finished(), "it was not asked for long");
         paused.resume();
@@ -360,7 +398,7 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
     assert_eq!((status, &refused["reason"]), (Some(1), &json!("answers")));
     assert!(refused.get("signal").is_none(), "{refused}");
     assert!(paused.runs());
-    let answering = home.previous();
+    let answering = home.previous_with_limit(None);
     assert_eq!(answering["state"], "answers");
     assert!(answering.get("process").is_none());
     // Nor one that still listens where this shell can't ask it.
@@ -408,13 +446,14 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         });
         // Asked for twice at the same moment, as by a second press or by the
         // app and a terminal: one acts, and the other says that it didn't.
-        let second = scope.spawn(|| home.end_previous(process));
+        let end = || home.end_previous_with_limit(process, Some(2500));
+        let second = scope.spawn(end);
         // Whoever looks meanwhile sees that one is under way.
         let looked = scope.spawn(|| {
             thread::sleep(Duration::from_secs(3));
             home.previous()
         });
-        let first = home.end_previous(process);
+        let first = end();
         let looked = looked.join().unwrap();
         assert_eq!(looked["beingEnded"], true, "{looked}");
         let second = second.join().unwrap();
@@ -470,6 +509,7 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     let home = Home::new("dure-hung-source-after-");
     let root = home.root();
     let source = home.boot();
+    shorten_takeover_wait(root);
 
     let (refused, mut paused) = thread::scope(|scope| {
         let activation = scope.spawn(|| home.activate());
@@ -507,7 +547,8 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     // It comes back once it was told to stop, and SIGTERM ends it.
     let trail = root.join(format!("backend/service.{}.ended.json", source.generation));
     let (status, ended) = thread::scope(|scope| {
-        let end = scope.spawn(|| home.end_previous(shown["process"].as_str().unwrap()));
+        let end = scope
+            .spawn(|| home.end_previous_with_limit(shown["process"].as_str().unwrap(), Some(2500)));
         while !trail.exists() {
             assert!(!end.is_finished(), "it was never told to stop");
             thread::sleep(Duration::from_millis(5));
@@ -587,20 +628,21 @@ fn a_source_that_listens_no_more_is_ended_only_once_it_hung() {
     let home = Home::new("dure-hung-closed-");
     let root = home.root();
     let owner = home.boot();
-    let mut paused = PausedBackend::pause(owner.process_id);
+    let mut paused = home.pause_owner(&owner);
     assert_waits_for_an_older_backend(&home.activate());
     paused.kill();
     let _ = fs::remove_file(&owner.socket_path);
 
     let mut stopping = in_place_of(&home, &owner, "3");
-    let shown = home.previous();
+    // Both normal exits need the real grace period to prove three seconds is safe.
+    let shown = home.previous_with_limit(None);
     assert_eq!(shown["state"], "none", "{shown}");
     assert!(stopping.wait().unwrap().success(), "it was ended");
 
     // Nor when it was asked to be ended.
     let mut stopping = in_place_of(&home, &owner, "3");
     let held = hmux_client::HeldLocalProcess::hold(stopping.id()).unwrap();
-    let (status, refused) = home.end_previous(held.start_marker());
+    let (status, refused) = home.end_previous_with_limit(held.start_marker(), None);
     assert_eq!((status, &refused["reason"]), (Some(1), &json!("none")));
     assert!(refused.get("signal").is_none(), "{refused}");
     assert!(stopping.wait().unwrap().success(), "it was ended");
@@ -630,7 +672,7 @@ fn a_process_is_not_ended_unless_every_check_holds() {
     let home = Home::new("dure-hung-checks-");
     let root = home.root();
     let owner = home.boot();
-    let paused = PausedBackend::pause(owner.process_id);
+    let paused = home.pause_owner(&owner);
     assert_waits_for_an_older_backend(&home.activate());
     let process = home.previous()["process"].as_str().unwrap().to_owned();
     let descriptor_path = root.join("backend/control-plane.json");
@@ -763,6 +805,12 @@ fn nothing_starts_or_is_activated_while_an_older_backend_is_being_ended() {
     let runs = || fs::read_dir(root.join("backend/hub-runs")).unwrap().count();
     let before = runs();
 
+    shorten_cli_wait(
+        root,
+        "local-backend-service-wait.mjs",
+        "const EXITED_SERVICE_READY_MS = 4_000;",
+        500,
+    );
     let refused = home.activate();
     assert!(!refused.status.success(), "{refused:?}");
     assert_eq!(read_descriptor(root).generation, owner.generation);

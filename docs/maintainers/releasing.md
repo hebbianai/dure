@@ -10,18 +10,15 @@ not publish, install or restart a user's app.
 
 ## Provision once
 
-The macOS jobs (`host-preflight`, `verification` and `build`) run on the
-dedicated `dure-release` runner group unless a dispatch opts into the hosted
-runner with `macos_runner=github-hosted`. A dispatch without that input, or
-with `macos_runner=self-hosted`, behaves as before. The hosted runner is a
-GitHub-hosted `macos-15` VM, a disposable Apple silicon machine for each job
-with no other work on it. Releases there do not depend on the load of a shared
-Mac and can run beside local work.
+The macOS jobs (`host-preflight`, `verification` and `build`) run on
+GitHub-hosted `macos-15` runners: a disposable Apple silicon VM for each job,
+with no other work on it. Releases do not depend on the load of a shared Mac and
+can run beside local work. The self-hosted release host was removed after it
+went unused (last used 2026-11-28).
 
 ### Hosted runner
 
-A hosted VM has no signing identity. Before the first
-`macos_runner=github-hosted` dispatch, register two more secrets in the
+A hosted VM has no signing identity. Register two more secrets in the
 `macos-release` environment:
 
 - `APPLE_CERTIFICATE`: the Developer ID Application identity named by
@@ -47,30 +44,12 @@ secrets. The build step never sees them, and the readiness check still refuses
 `APPLE_CERTIFICATE` in its environment, so the bundler never imports a
 certificate on its own. Before the tag exists, `host-preflight` or
 `verification` evaluates only whether both secrets are set. When either is
-missing, the run stops there and the version stays unused. Add the secrets, or
-dispatch again without `macos_runner=github-hosted`.
+missing, the run stops there and the version stays unused. Add the secrets,
+then dispatch again.
 
 Use the Apple ID notarization route on the hosted runner. The API-key route
 needs `APPLE_API_KEY_PATH` to name a key file that is already on the runner,
 and a fresh VM has none.
-
-### Self-hosted runner group
-
-Use a dedicated macOS ARM64 signing host with a logged-in Finder session.
-Do not register a maintainer's daily-driver host for public pull requests.
-Provision an organization runner group named `dure-release`, restricted to this
-repository and `hebbianai/dure/.github/workflows/release.yml@refs/heads/main`;
-its runners need the
-`dure-release`, `macOS` and `ARM64` labels. Public PR/source checks stay on
-GitHub-hosted runners and receive no publisher credentials.
-The workflow must first exist on `main`: GitHub rejects a selected-workflow
-runner-group rule for a workflow that is only present on a topic branch.
-An organization runner administrator must verify the selected-workflow policy
-is available and enforced before registration. Do not substitute an unrestricted
-group when that policy is unavailable; choose separately isolated signing
-infrastructure first. Environment approval alone does not protect a persistent
-host from other workflows. See GitHub's
-[runner-group access policy](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
 
 ### Signing environment
 
@@ -90,32 +69,22 @@ certificate above:
   Preserve the existing updater key: installed clients trust its shipped public
   key. Do not rotate it as a repository migration shortcut.
 
-On the self-hosted runner, the runner's owner provisions the certificate and
-its private key in that runner's signing keychain. The import helper refuses to
-run on a self-hosted runner, so a persistent host's keychains are never
-changed by a release.
 Keep credentials out of issues, shell arguments, logs and Git. Existing GitHub
 secret values cannot be read back for copying; use the original secure source or
 a narrowly scoped organization secret policy.
 
 Set environment variable `DURE_TELEMETRY_KEY` to the existing public telemetry
 project token. The build refuses an empty value and checks the compiled binary.
-Isolated Cargo/process ownership is unchanged on the self-hosted runner, and
-its storage admission follows that host's build storage policy (see
-[Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)).
-A release host that other worktrees also build on must opt in as a shared build
-host to keep the 60 GiB floor and automatic safe reclaim. On a GitHub-hosted
-runner, storage admission keeps no floor and reserves nothing (the `disposable`
-host in `scripts/lib/disk-space.mjs`): the VM is discarded after the job and
-shares its volume with no other build. A `macos-15` VM has about 46 GiB free.
-That is below the 60 GiB floor and the 50 GiB full-build reservation used on a
-shared build host, but well above what the release build uses.
-After uploading the signed files, the build job removes the outputs it left in
-its own release checkout (`git clean -ffdx` in `source/`, about 8 GiB), even when
-an earlier step failed. It does not touch the runner-owned Cargo target
-generations under `_hebbian-ci-targets-v1` or anything else outside that checkout.
-A cleanup failure only warns; it never fails a build that already uploaded its
-signed files.
+On the GitHub-hosted runner, storage admission keeps no floor and reserves
+nothing (the `disposable` host in `scripts/lib/disk-space.mjs`): the VM is
+discarded after the job and shares its volume with no other build. A
+`macos-15` VM has about 46 GiB free. That is below the 60 GiB floor and the
+50 GiB full-build reservation used on a shared build host (see
+[Build and install a local app](../../CONTRIBUTING.md#build-and-install-a-local-app)),
+but well above what the release build uses.
+The build job leaves its outputs in place: the VM is discarded with them, after
+its [compiled dependencies](#compiled-dependencies) are packed from its Cargo
+targets.
 The hosted version job uses its scoped `GITHUB_TOKEN` to create only the release
 branch/tag and request exact-tag CI; it does not need a private-repository deploy
 key or a main-branch protection bypass.
@@ -166,8 +135,8 @@ an Admin:
    removes. Both must pass, and they fail when the secret isn't set. When a
    part of the profile can't be read, the check stops at the first such part
    and names it, quoting what plutil or security said. Otherwise its refusal
-   lists every problem it finds. A release on the self-hosted runner still
-   runs the same check on that host before it builds.
+   lists every problem it finds. Every release still runs the same check on
+   its own runner before it builds.
 
 Make a new profile and replace the secret when the build says the profile has
 less than a year left, or when the Developer ID certificate is replaced: a
@@ -207,27 +176,32 @@ build as usual. An app that can't start has to be replaced from the DMG by hand.
 
 ## Reconcile versions after each release
 
-A release never changes `main`. The version job commits the nine version
+A release never changes `main`. The version job commits the seven version
 inventory files (`package.json`, `cli/package.json`, `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml`, `hmux/Cargo.toml` and the `Cargo.lock` files of
-`src-tauri`, `hmux`, `crates/dure-app` and `mobile/src-tauri`) only to
-`release/vX.Y.Z` and its tag. Once a version tag exists, reconcile `main` through
-it before the next dispatch, whether that release was published, left as a draft
-or stopped after tagging. Otherwise the next run selects the same version and
-preflight refuses it as already reserved.
+`src-tauri` and `hmux`) only to `release/vX.Y.Z` and its tag. Once a version
+tag exists, reconcile `main` through it before the next dispatch, whether that
+release was published, left as a draft or stopped after tagging. Otherwise the
+next run selects the same version and preflight refuses it as already reserved.
+
+Of Dure's own crates only the programs take the release version: the app
+(`dure`), `hmux-cli` and `hmux-runtime`. The libraries keep version 0.1.0, so a
+release recompiles none of them unless their code changed (#2866). A new Hmux
+library takes `version = "0.1.0"`, not `version.workspace = true`; a test of the
+release candidate refuses any other local package at the release version.
 
 From a clean checkout of current `main`:
 
 ```sh
 corepack pnpm release:bookkeeping v0.2.53           # dry run, writes nothing
 corepack pnpm release:bookkeeping v0.2.53 --apply
-git diff --stat                                     # the nine files, version lines only
+git diff --stat                                     # the seven files, version lines only
 git commit -am "chore(release): reconcile versions through v0.2.53"
 ```
 
 The command reads the tag's commit from `hebbianai/dure` and fetches the tag by
 exact name when it is missing locally; a local tag that differs is refused. The
-tag must be a single-parent commit that changes only the nine files' version
+tag must be a single-parent commit that changes only those files' version
 fields. Its lockfiles are checked against the Cargo crate inventory that the
 tag's own source declares in `scripts/lib/release-cargo-workspaces.json`, so a
 crate renamed on `main` after the release does not invalidate the tag. Only
@@ -246,7 +220,7 @@ files over current main or rewrite existing tags/assets.
 
 Run Release only on `main`, with `patch` or `minor` as `bump`. Leave `source_ref`
 empty or set it to `main` to use GitHub's dispatch commit, without manually
-copying a SHA. Alternatively supply a same-repository branch, tag or full
+copying a SHA; a Beta then builds main's newest checked commit instead (below). Alternatively supply a same-repository branch, tag or full
 40-character commit SHA. Qualified `refs/heads/...` and `refs/tags/...` remove
 name ambiguity. Fork URLs, pull-request refs and revision expressions are not
 release sources. The dispatch actor and rerun actor must have repository admin
@@ -269,9 +243,6 @@ gh workflow run release.yml --repo hebbianai/dure --ref main \
   -f source_ref=main -f bump=patch -f verification=full
 ```
 
-Add `-f macos_runner=github-hosted` to run the macOS jobs on the hosted runner
-instead of the `dure-release` group.
-
 The selected source and protected workflow commits each need public CI evidence:
 a successful `public-repository.yml` push or manual dispatch run for that exact
 commit (a pull request run checked a merge commit, so it never counts) in which
@@ -292,82 +263,123 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
-`verification=full` is the default and requires remote `pnpm verify:release`.
-An explicitly authorized `emergency-0.2` selection is confined to beta versions
-`0.2.x`; its public notes disclose that full regression is deferred. It does not
-waive source CI, normal admission, Apple signing/notarization, updater signature,
-artifact integrity, packaged acceptance or cleanup, and cannot admit `0.3.x`.
-Each emergency run needs fresh maintainer authorization for its selected version;
-the option does not reuse a historical exception for a later release.
+A Beta doesn't wait for a run of every suite on its commit (#2866). It needs
+main's checks to have reached its source, as main's push
+runs plan from them (`mainChecksReach` in `scripts/public-ci.mjs`): a successful
+push or dispatch run of main on the commit, or, above main's newest such run
+below it, the merge queue's successful check of every commit on top of its
+parent. Each of those runs planned the checks of what its change touched, the
+long tests of sensitive ground among them, so a red job elsewhere on main
+doesn't hold a Beta, and a commit put on main outside the queue holds it until
+main's run on that commit or a later one succeeds. A change to the checks
+themselves since the version the Beta follows, the files `decidesChecks` in
+`scripts/lib/push-gate-scope.mjs` names, judged its own queue run, so then the
+Beta's commit needs the evidence a `full` version needs. That evidence also lets
+a Beta through from a commit main's checks don't reach, such as one on another
+branch. Otherwise the source job refuses with `release_beta_ci_required` and
+names where main's checks reach. A Beta dispatched on `main` builds the newest of
+main's last 30 first-parent commits that passes this, so neither a head that
+isn't checked yet nor one whose check failed holds it, and no merge waits for a
+release. Main's head at dispatch, the workflow commit, runs the release tooling
+(`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
+tests, Cargo's configuration, the toolchain and package pins); while none of
+those files differs from the source's, the source's check covers it, and
+otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
+Publication relies on that source job, which it
+requires to have succeeded, and doesn't read main's runs again. A Beta's tag
+commit differs from its source only in the version files, which the release
+proves byte for byte, so its publication doesn't wait for the tag's own run.
+Main's runs and the tag's run still decide whether a version reaches Stable.
 
-No version ref is created before the signing host has been approved and has
-admitted the build. In full mode the verification job does this on the selected
-macOS runner. In emergency mode a `host-preflight` job runs there instead: it waits for
-the `macos-release` approval, checks the arm64 host and its Finder session,
-and, on the hosted runner, that the certificate secrets are set. On the
-self-hosted runner it also waits for, or refuses, an overloaded host and runs
-the full build's storage admission without building
-(`run-with-build-storage.mjs --wait-minutes 25 full -- true`). That admission
-re-checks a refusal every minute, with the same budget and floor (and, on a
-shared build host, the same safe reclaim), for up to 25 minutes before it
-refuses. It receives no publisher credentials or
-signing secrets. A rejected or
-cancelled approval, a missing hosted certificate, a load refusal or a storage
-refusal stops the run before `release/vX.Y.Z` and `vX.Y.Z` exist, so the
-version stays unused; fix the cause, then re-run the failed jobs or start a new
-dispatch. The build job uses the same environment after the tag exists, so every
-run asks for `macos-release` approval twice. The preflight does not reserve
-anything for later: the build admits its storage again, and a volume that fills
-up in between still stops the build after tagging.
+`verification` names what a version passes before publication (#2865):
 
-On the self-hosted runner, both pre-tag jobs run
-`check-release-host.mjs --max-load-per-core 16 --wait-minutes 25`. It waits up
-to 25 minutes for the one-minute load average to drop under 16 per logical core
-(256 on the 16-core signing host) and for memory pressure to leave critical.
-After that it refuses with `release_host_overloaded` or
-`release_host_memory_critical`. v0.2.73's preflight was refused twice within 19
-minutes, and v0.2.71's single refusal took 2 h 49 min to rerun (#836). A hosted VM skips the check. Nothing else runs
-on it, and its boot alone measured a load of 48 on 3 cores. The threshold comes from release run
-41195693547 (#308): the DMG step succeeded at a load of about 155 and failed at
-400–935 while the host swapped. The check refuses only before the version is
-reserved; the build job never refuses after tagging.
+- `beta` is the short check, the rule for every Beta version, whatever its
+  number. It needs no authorization of its own. It skips the full regression and
+  takes its source CI from the merge queue, as above, and the public notes say
+  that the full regression comes before a version reaches Stable. Source CI,
+  normal admission, Apple signing and notarization, the updater signature,
+  artifact integrity, packaged acceptance and cleanup all still apply.
+- `full`, the default, adds the full regression, remote `pnpm verify:release`.
+  A version needs it before it reaches Stable.
 
-On the self-hosted runner the release also leases its signing host (#836). The
-pre-tag job takes the lease before it waits for the host. `build` and
-`linux-sign` refresh it, and a final `release-host` job releases it however the
-run ended. Each job sets the expiry to cover its own deadline and the gap to the
-next job, so a run whose runner was lost frees the host within hours. The lease
-is one file per account,
-`~/.dure/release-host-lease-v1/lease.json` (`node scripts/release-host-lease.mjs
-path` prints it). Every build admitted through `run-with-build-storage.mjs`
-waits while another release holds it, which includes QA builds, push gates and
-`pnpm build:app`. The release's own builds carry the lease through
-`DURE_RELEASE_HOST_LEASE_V1` and never wait for it. An expired or unreadable
-lease never blocks anyone.
+A Beta version, a 0.3.x patch included, skips these parts of the full
+regression. Each runs on `main` every night instead, in the
+[full verification of main](../../.github/workflows/full-verification-of-main.yml):
 
-Other self-hosted runners on the signing host honour the lease through a
-job-started hook that waits before each job starts. Save it as an executable
-`~/actions-runner-<name>/wait-for-release.sh`:
+| Skipped | Why | What each change still passes |
+| --- | --- | --- |
+| App core and script tests on a Mac, and every suite in the release's isolated environment | hosted Macs are the scarcest runners, and the whole regression takes over an hour on six machines | the same suites on Linux, where tests that need macOS are skipped |
+| The bounded process crate, the feedback service, the terminal-state protocol's own checks, Hmux's client as the phone links it, the syntax of the QA and media tools | no public check runs them | the suites of the programs that use them |
+| Hmux, desktop, sampler, shared protocol and phone Rust checks on a Mac | a change that affects them already ran them there | the same checks, in the merge queue |
+
+The nightly run takes the commands of `full` on the newest commit of `main`, in
+parts that run at the same time
+([`scripts/full-verification.mjs`](../../scripts/full-verification.mjs)): two
+on hosted Macs once its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners)
+comes, and five on Linux. Every gate runs in one part, so a command added to a
+gate runs there without a change. A part can also run a package script that the
+release does not, after the release's commands, in a row marked night only: the
+Mac part with the app core serves a phone from real Hmux with no app
+(`pnpm test:hmux-phone-hub-native`), and a Linux part of its own runs, on the
+product Hmux, every test marked `#[ignore]` of the backend's libraries, Claude's
+driver and the SSH route, then the tests of Claude's driver that need the built
+relay, and OpenCode's and Pi's with the provider's own program and a stand-in
+model (`pnpm test:hmux-on-demand`). What it
+leaves out is named with its reason in
+[`on-demand-backend-tests.mjs`](../../scripts/qa/lib/on-demand-backend-tests.mjs).
+The script tests start processes and use the
+file system, so they run on the Macs as in the release; the interface tests and
+the static checks run on Linux. The Mac parts start from the builds of the Cargo
+dependencies that a night of the same week saved
+([`scripts/full-verification-cache.mjs`](../../scripts/full-verification-cache.mjs)),
+except on the Sunday night run, which builds clean; each part's summary says
+whether a copy was used and whether its own was saved or skipped for room. A
+part saves only a copy that fits, beside every other cache, under `LIMIT_GB` in
+that script, which follows the organization's Actions cache limit (15 GB): a job
+can't read that setting, so lower `LIMIT_GB` before the limit is lowered. A
+release never reads that cache. It publishes nothing, and no merge and no Beta
+version waits for it. A night with a failed check opens an issue, and later
+nights comment on it; a night that ended before its checks did says so in an
+issue of its own. Fix a failure on `main` soon: the next version for Stable
+needs every one of these checks but the night-only ones. To run it at another
+time:
 
 ```sh
-#!/bin/sh
-exec node /path/to/dure/scripts/release-host-lease.mjs wait
+gh workflow run full-verification-of-main.yml --repo hebbianai/dure --ref main
 ```
 
-Set `ACTIONS_RUNNER_HOOK_JOB_STARTED` to that script's path in the runner's
-`.env`, then restart the runner service. The script must point at a checkout
-that stays on `main`.
+Releases of 0.2.x made before this rule recorded the short check as
+`emergency-0.2`. The release tooling still reads those records and notes, and
+a new dispatch can no longer select it.
+
+No version ref is created before the `macos-release` environment has been
+approved. In full mode the verification job waits for that approval on a
+`macos-15` runner. With `beta` a `host-preflight` job runs there instead:
+it waits for the approval and checks that the runner is arm64 with a Finder
+session. It receives no publisher credentials or signing secrets. Both jobs
+first check that the certificate secrets are set. A rejected or cancelled
+approval or a missing certificate stops the run before `release/vX.Y.Z` and
+`vX.Y.Z` exist, so the version stays unused; fix the cause, then re-run the
+failed jobs or start a new dispatch. The build job uses the same environment
+after the tag exists, so every run asks for `macos-release` approval twice.
+
+On macOS the package takes `tauri.macos-package.conf.json` too: `hmux` and
+`hmux-runtime` in `Contents/MacOS` are links to the one copy in the CLI
+payload, not a second copy.
 
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
 DMG itself with `bundle-release-dmg.mjs` from that unchanged app, because the
 bundler can only rebuild a DMG together with the app. Up to two Finder layout
-attempts run, each after waiting up to three minutes for the load to drop under
-the same limit and each under a four-minute deadline that kills the attempt's
-process group. If both fail, the step produces a plain disk image (no background
-or icon positions), prints a warning in the job summary and lets the release
-continue. Every command's output is logged and uploaded as the
-`release-dmg-logs-vX.Y.Z` artifact, so a failure is diagnosable from the run.
+attempts run, each after waiting up to three minutes for the one-minute load
+average to drop under 16 per logical core, and each under a four-minute
+deadline that kills the attempt's process group. The limit comes from release
+run 41195693547 (#308): the DMG step succeeded at a load of about 155 on 16
+cores and failed at 400–935 while the machine swapped. If both attempts fail,
+the step produces a plain disk image (no background or icon positions), prints
+a warning in the job summary and lets the release continue. Every command's
+output is logged and uploaded as the `release-dmg-logs-vX.Y.Z` artifact, so a
+failure is diagnosable from the run.
 Accept a fallback DMG deliberately: it is signed and contains the same notarized
 app, but its Finder window is unstyled.
 
@@ -440,6 +452,17 @@ build the bundle carries, run its backend from that build, and stay up.
 - To rehearse it, dispatch the workflow with `-f tag=vX.Y.Z`. Add
   `-f previous_tag=vA.B.C` to update from an older release.
 
+The [account switch acceptance](../../.github/workflows/account-switch-acceptance.yml)
+(#2675) starts by itself when a Release run on main succeeds, and it only
+reports: nothing in the release waits for it. It takes that run's
+`linux-packages-<tag>-x86_64` artifact and runs
+`scripts/qa/account-switch-acceptance-container.sh` on it, with the newest
+Claude Code and Codex from npm and no network while the cases run. It comments
+the table on #2675 when a line changed since the last release's run, when the
+run left no table, and on its first run. To rehearse it, dispatch the workflow
+with `-f release_run=<Release run ID>`. A rehearsal comments the same way but
+doesn't become the next release's baseline.
+
 No runner offers macOS 11 to 14 or versions newer than 26. Start the app on a Mac
 with those versions as part of the acceptance below. Before the first release
 signed with the keychain entitlement is published, its signed build must have
@@ -482,6 +505,8 @@ anonymously, rechecks hashes/signatures, then conditionally updates the existing
 `hebbianai/hebbian-releases:main/beta/latest.json` from those anonymous copies.
 Its URL stays unchanged for installed clients; the new manifest points to the
 immutable archive in `dure`.
+After a feed write, the command checks the GitHub Contents API every two
+seconds for up to a minute because it can briefly return the previous version.
 `raw.githubusercontent.com` caches that URL for up to five minutes, so the
 anonymous readback checks it every 20 seconds for up to six minutes before
 failing with `beta_metadata_anonymous_readback_mismatch`.
@@ -494,23 +519,77 @@ protected-baseline comparison. Website routing is a separate integration:
 confirm its resolver accepts the new canonical `dure` release URLs before the
 first cutover; do not claim the website changed because the manifest changed.
 
+## Beta and Stable
+
+The app has two update feeds in `hebbianai/hebbian-releases` (#2865):
+
+- **Beta**, `beta/latest.json`, gets every published release at once, as
+  described above.
+- **Stable**, `stable/latest.json` beside it, offers the same signed files of a
+  version that has proved itself on Beta. Promoting a version moves this feed
+  and nothing else.
+
+The app reads one of the two by **Get Beta versions** under Settings ›
+Storage & updates › App updates. Both feeds serve the same signed files, so a build
+can't know which one it came from and the app shows no channel beside its
+version. macOS, the AppImage and the `.deb` all update this way
+(`src-tauri/src/app_update.rs`). Until the first Stable version exists the
+switch is on for everyone. An app with the switch off reads the Stable feed,
+takes a feed that isn't there yet as "nothing newer", and keeps its version.
+The updater only offers a version newer than the installed one, so turning the
+switch off never installs an older version.
+
+To promote a published release, from the reviewed release-tool checkout:
+
+```sh
+node scripts/release-public.mjs stable v0.3.4
+```
+
+It makes every check of `metadata-only` on the public release: provenance,
+exact CI of the source, workflow and tag commits, and anonymous downloads
+against the digests and updater signatures. It refuses, writing nothing, when
+one of these shows the version hasn't proved itself:
+
+| Refusal | What it has seen |
+| --- | --- |
+| `stable_requires_full_regression` | The release was built without the full regression: `verification=beta`, or `emergency-0.2` before that name changed. |
+| `stable_needs_a_day_on_beta` | It was published, and so reached Beta, less than 24 hours ago. |
+| `stable_not_on_beta` | The Beta feed offers an older version, as when publishing stopped before the feed moved: run `metadata-only` first. |
+| `stable_blocked_by_open_reports` | An open issue is labelled `blocks:stable`. Label a serious report so to hold every version back, and remove the label once it is fixed. |
+| `stable_metadata_downgrade_refused` | The Stable feed already offers a newer version. |
+
+Then it writes the release's own `latest.json`, with `"channel": "stable"`, as
+`stable/latest.json`, and checks the anonymous copy of it as publication checks
+the Beta feed. After an interrupted promotion, run the same command again: a
+feed that already holds the version is left as it is.
+
 ## Linux packages
 
 The Release workflow adds Linux x86_64 and arm64 AppImage and Debian packages
 to the same draft as the macOS app while the repository variable
 `DURE_RELEASE_LINUX` is `true`, as it has been since v0.2.63. They are a public
 beta. With the variable off, the `linux-packages` and `linux-sign` jobs are
-skipped and the draft holds the four macOS files only. The macOS jobs never
-depend on the Linux jobs either way.
+skipped and the draft holds the four macOS files only, and the macOS build
+builds its Linux SSH host programs itself. With it on, the macOS build takes
+them from this run's Linux supply (step 1), so both apps ship one build of
+them under one id. No macOS job lists a Linux job in `needs`, but a supply
+that fails, or does not match its receipt, fails the macOS build too: it never
+builds them itself under that id.
 
 How the packages are made:
 
 1. `linux-packages` calls [linux-desktop-build.yml](../../.github/workflows/linux-desktop-build.yml)
-   with the version-only tag commit. On a GitHub-hosted `macos-15` runner,
-   `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux sidecars,
-   the Linux SSH host runtimes and the remote checkout helper for both
-   architectures: they compile C code with the pinned Ghostty Zig toolchain,
-   which only runs on macOS ARM64. Hosted `ubuntu-22.04` and `ubuntu-22.04-arm`
+   with the version-only tag commit. On a GitHub-hosted `ubuntu-24.04`
+   runner, `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux
+   sidecars, the Linux SSH host runtimes and the remote checkout helper for
+   both architectures: they compile C code with the pinned Ghostty Zig
+   toolchain, whose Linux x86_64 build gives both Linux musl proofs the bytes a
+   Mac gives them, which the proof script pins. Meanwhile the macOS build's SSH lane
+   builds the macOS SSH host programs, then waits for this supply's artifact
+   and stages its Linux SSH host runtimes and checkout helper. The built
+   macOS app, and each finished AppImage and Debian package, are checked to
+   hold exactly the files and digests the supply's receipt lists for those
+   trees. Hosted `ubuntu-22.04` and `ubuntu-22.04-arm`
    runners stage that supply, build the packages with the beta updater
    configuration and start each AppImage under a virtual display. The build
    also stages the Dure CLI payload (CLI, its Node runtime, the control-plane
@@ -518,22 +597,20 @@ How the packages are made:
    `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
    the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
-   `dure backend install` and `dure backend update` send to a Linux host in
+   `dure backend install` and `dure backend update` install on a Linux host in
    place of the whole Debian package (about 90 MiB instead of 170). The smoke
    requires the app to install
    that CLI and start its backend, run a command and `dure ls` in a terminal
    pane, and start a managed agent there with the repository's QA fake
    provider as `claude`. Ubuntu 22.04 sets the glibc 2.35 floor.
    None of these jobs receive credentials.
-2. `linux-sign` runs in the `macos-release` environment. On the self-hosted
-   group it runs on the `dure-release` signing host, like `build`, so the
-   updater key reaches no other machine. With `macos_runner=github-hosted` it
-   runs on a hosted `ubuntu-24.04` VM: signing needs no macOS, and that VM is as
-   disposable as the hosted macOS VM that already receives the key for the
-   build, without queueing for another hosted macOS runner (#836). It builds
-   nothing. It downloads both
-   architectures' packages in parallel within 10 minutes, retrying once (a
-   stalled download once used the job's whole two hours, #836). The download
+2. `linux-sign` runs in the `macos-release` environment on a hosted
+   `ubuntu-24.04` VM: signing needs no macOS, and that VM is as disposable as
+   the hosted macOS VM that already receives the key for the build, without
+   queueing for another hosted macOS runner (#836). It builds nothing. It
+   downloads both architectures' packages in parallel within 10 minutes,
+   retrying once (a stalled download once used the job's whole two hours,
+   #836). The download
    action checks each archive's digest, and signing refuses anything but this
    version's four packages and two backend payloads as regular nonempty files
    (a source from before the payloads builds the four packages alone).
@@ -565,7 +642,9 @@ A run with Linux on asks for `macos-release` approval once more, for
 run; fix the cause and use **Re-run failed jobs**, which repeats only the failed
 Linux jobs and the draft. The four macOS files stay in their own
 `release-assets-vX.Y.Z` artifact meanwhile; nothing is rebuilt or re-signed for
-macOS.
+macOS. The exception is a failed supply, which fails the macOS build too: that
+re-run builds, signs and notarizes the macOS app again, after its approval,
+from the new supply.
 
 `verify`, `publish`, `metadata-only` and `recover-draft` detect Linux from the
 run itself: when `linux-sign` succeeded they also download
@@ -596,26 +675,53 @@ directly; it uploads unsigned packages as run artifacts for 14 days:
 gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 ```
 
-## Rehearse the release build
+## Compiled dependencies
 
-On a hosted runner, the signed macOS build is most of a release: about 55 of
-its 70 minutes are nine sequential release Cargo builds (#836). To measure a
-build change before it enters the release path, dispatch the
-[release build rehearsal](../../.github/workflows/release-build-rehearsal.yml).
-It runs the release's toolchain setup and build command without signing or
-any secret, and builds three times from clean outputs, one job after another:
-- `source_ref` without a compile cache;
-- `cache_ref` (for example the previous release's source) with an empty
-  sccache compile cache, which it keeps as a run artifact;
-- `source_ref` again, starting from that artifact.
+On a hosted runner the signed macOS build is most of a release, and most of
+that build is compiling Rust (#836, #2866). A release of `main` therefore hands
+the crates it compiled to the next release of `main`
+(`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
+Linux package keep the Cargo outputs their builds used as a
+`release-dependencies-…` artifact of their run, for 14 days, with the commit
+they were built from and the versions of the C compiler, the linker (on Linux)
+and the SDK (on macOS) they were built with. Cargo's fingerprints say which
+outputs those are, so a version that an update replaced, or everything an
+earlier Rust toolchain compiled, is left behind, and so are the programs that
+take the release version, which every release compiles. The same job of the
+next release starts from the newest one, unless the artifact names other
+versions of those tools, or none: Cargo does not compare them, so it then
+compiles every crate.
 
-It is a measurement, not release work. Each build first waits its hosted macOS
-turn, so main CI and releases go first, also between builds. Its summary
-compares the times and cache hits. It fails if the two builds of `source_ref`
-staged different bytes, because a cache may only save time:
+A fresh checkout gives every file a new time, which Cargo takes for a change.
+So before the build, every tracked file that is the same as at that commit gets
+an old time: one not changed between that commit and the release's, not changed
+in the checkout, and not among the files that differed from the commit when the
+outputs were built. The others get the time of that moment, and Cargo compiles the
+crates that read them and what is built on them, as on a developer's machine;
+so does a file that a tracked link leads to, as Cargo reads it through the link.
+An output whose files changed during its build is not kept, nor a build
+script's run whose watched files changed after it ran. When the checkout can't
+be compared with the archive's commit, or a link or `.gitattributes` changed
+since, every file keeps its time and Cargo compiles all of Dure's own crates. Only the programs take the release
+version (see [Reconcile versions after each release](#reconcile-versions-after-each-release)),
+so a release that changes no Rust compiles only them.
+
+The artifact never passes through a cache: any job that runs on `main` can
+write the repository's caches, and only the jobs of a release run write its
+artifacts. A release uses only an artifact of a `release.yml` dispatch on
+`main` whose workflow commit is in protected `main`'s history, and whose
+release-selection record says it built that commit or one in its history, as a
+Beta of main's newest checked commit does. A release of another source neither
+uses nor keeps one. Without one, or when any of these
+steps fails, Cargo compiles every crate, as before.
+
+To start from nothing, delete every `release-dependencies-…` artifact (a
+release takes the newest one any earlier run still has), then dispatch again:
 
 ```sh
-gh workflow run release-build-rehearsal.yml --repo hebbianai/dure --ref main -f cache_ref=<previous release source>
+gh api --paginate 'repos/hebbianai/dure/actions/artifacts?per_page=100' \
+  --jq '.artifacts[] | select(.name | startswith("release-dependencies-")) | .id' |
+  while read -r id; do gh api -X DELETE "repos/hebbianai/dure/actions/artifacts/$id"; done
 ```
 
 ## Homebrew cask

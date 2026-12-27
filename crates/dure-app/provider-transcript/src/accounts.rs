@@ -12,9 +12,9 @@
 //! managed launches use.
 
 use crate::{
-    ProviderConversationTranscript, TranscriptRoots, find_claude_conversation,
-    find_codex_conversation, find_pi_conversation, mtime, safe_id, transcript_from_file,
-    turn_parser,
+    ProviderConversationTranscript, TranscriptRoots, find_antigravity_conversation,
+    find_claude_conversation, find_codex_conversation, find_pi_conversation, mtime, safe_id,
+    transcript_from_file, turn_parser,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -109,6 +109,14 @@ pub fn newest_conversation_file(
                 .collect()
         }
         "pi" => vec![roots.pi_sessions.clone()],
+        "antigravity" => std::iter::once(roots.antigravity_brain.clone())
+            .chain(profiles.iter().map(|profile| {
+                profile
+                    .join(".gemini")
+                    .join("antigravity-cli")
+                    .join("brain")
+            }))
+            .collect(),
         _ => return Err("provider transcript export is unsupported".to_string()),
     };
     if !safe_id(conversation_id) {
@@ -129,6 +137,8 @@ pub fn newest_conversation_file(
             "pi" => {
                 find_pi_conversation(&canonical, conversation_id).map(|path| (mtime(&path), path))
             }
+            "antigravity" => find_antigravity_conversation(&canonical, conversation_id)
+                .map(|path| (mtime(&path), path)),
             _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
         };
         if let Some((modified, path)) = found {

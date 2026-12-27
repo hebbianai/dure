@@ -40,6 +40,12 @@ mod queue;
 mod recovery;
 #[path = "remote_message_notice_tests.rs"]
 mod remote_message_notices;
+#[path = "tool_call_input_tests.rs"]
+mod tool_call_input;
+#[path = "agent_unread_message_tests.rs"]
+mod unread_message;
+#[path = "write_receipt_tests.rs"]
+mod write_receipts;
 
 #[tokio::test]
 async fn canceled_effect_completion_rolls_back_before_reusing_its_connection() {
@@ -211,6 +217,23 @@ fn provider_event(
         source_fingerprint: format!("fake-source-{sequence}"),
         mutations,
         recorded_at_ms: 120 + sequence,
+    }
+}
+
+/// A recovery's replacement of runtime `source` by `target`, on the same
+/// conversation.
+fn replacement(source: u32, target: u32, revision: i64, at_ms: i64) -> AgentRuntimeReplacementV1 {
+    AgentRuntimeReplacementV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction_binding().interaction_session_id,
+        expected_binding_revision: revision,
+        source: runtime(source),
+        source_execution_profile: interaction_binding().execution_profile,
+        target: runtime(target),
+        target_execution_profile: interaction_binding().execution_profile,
+        provider_conversation_ref: Some("conversation-1".into()),
+        replaced_at_ms: at_ms,
+        target_provider_id: None,
     }
 }
 
@@ -407,6 +430,7 @@ async fn durable_replay_survives_reopen_and_exact_provider_duplicates_do_not_res
             vec![AgentTimelineMutationV1::FinishTextForProviderMessage {
                 provider_message_id: AgentProviderMessageIdV1::new("provider-message-1").unwrap(),
                 finished_at_ms: 130,
+                recorded_answer: None,
             }],
         ))
         .await
@@ -670,6 +694,123 @@ async fn a_session_starts_once_while_the_timeline_reads_as_running() {
     ));
 }
 
+/// hebbianai/dure#2836: Claude begins a turn by itself when a background task
+/// reports back. The store starts that turn unless one is active, and reads
+/// it as running until it ends: a prompt sent meanwhile steers it rather than
+/// starting a second. A prompt's turn the store admitted first holds the
+/// provider's, whose start then adds nothing.
+#[tokio::test]
+async fn a_turn_its_provider_began_runs_unless_a_turn_is_active() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    let turn_row = |item_id: &str, turn: &str, state, created_at_ms| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new(turn).unwrap()),
+        provider_message_id: None,
+        body: AgentTimelineItemBodyV1::Lifecycle {
+            state,
+            detail: None,
+        },
+        created_at_ms,
+    };
+    let own = |item_id: &str, turn: &str| AgentTimelineMutationV1::StartTurn {
+        item: turn_row(
+            item_id,
+            turn,
+            AgentTimelineLifecycleStateV1::TurnStarted,
+            130,
+        ),
+    };
+    // The bridge ends a turn under its client message alone.
+    let ended = |item_id: &str, turn: &str| AgentTimelineMutationV1::Append {
+        item: AgentTimelineItemDraftV1 {
+            turn_id: None,
+            ..turn_row(
+                item_id,
+                turn,
+                AgentTimelineLifecycleStateV1::TurnCompleted,
+                135,
+            )
+        },
+    };
+    let active = |page: dure_app::AgentTimelinePageV1| {
+        page.active_turn
+            .map(|turn| turn.client_message_id.as_str().to_owned())
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![session_lifecycle(
+                "session-ready",
+                AgentTimelineLifecycleStateV1::SessionReady,
+                100,
+            )],
+        ))
+        .await
+        .unwrap();
+
+    let started = store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![own("own-start-1", "provider-turn-1")],
+        ))
+        .await
+        .unwrap();
+    assert!(started.timeline_changed);
+    assert_eq!(
+        active(tail(&store).await).as_deref(),
+        Some("provider-turn-1")
+    );
+    assert!(matches!(
+        store.record_agent_turn_intent(&start_turn(), None).await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("provider-turn-1").unwrap(),
+        ..start_turn()
+    };
+    store.record_agent_steer_intent(&steer, None).await.unwrap();
+    store
+        .apply_agent_provider_event(&provider_event(
+            3,
+            vec![ended("own-end-1", "provider-turn-1")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(active(tail(&store).await), None);
+
+    let prompt = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("turn-2").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-message-2").unwrap(),
+        requested_at_ms: 140,
+        ..start_turn()
+    };
+    store.record_agent_turn_intent(&prompt, None).await.unwrap();
+    let held = store
+        .apply_agent_provider_event(&provider_event(
+            4,
+            vec![own("own-start-2", "provider-turn-2")],
+        ))
+        .await
+        .unwrap();
+    assert!(!held.timeline_changed);
+    assert_eq!(
+        active(tail(&store).await).as_deref(),
+        Some("client-message-2")
+    );
+
+    let mut unnamed = provider_event(5, vec![own("unnamed-start", "provider-turn-3")]);
+    let AgentTimelineMutationV1::StartTurn { item } = &mut unnamed.mutations[0] else {
+        unreachable!()
+    };
+    item.turn_id = None;
+    assert!(matches!(
+        store.apply_agent_provider_event(&unnamed).await,
+        Err(DomainStoreErrorV1::InvalidRecord { .. })
+    ));
+}
+
 /// What stays true until the provider says otherwise is kept when it changed:
 /// beside the newest evidence of its own namespace and kind, whatever else the
 /// timeline holds since.
@@ -772,6 +913,7 @@ async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_t
                     provider_message_id: AgentProviderMessageIdV1::new("provider-message-1")
                         .unwrap(),
                     finished_at_ms: 122,
+                    recorded_answer: None,
                 },
             ],
         ))
@@ -850,6 +992,7 @@ async fn a_replacement_keeps_the_answer_its_cut_turn_had_streamed() {
             target_execution_profile: interaction_binding().execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 130,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -881,6 +1024,37 @@ async fn a_replacement_keeps_the_answer_its_cut_turn_had_streamed() {
             "failed: runtime_replaced"
         ]
     );
+}
+
+/// Most providers don't say when they asked. Their open request reads as
+/// begun when it was recorded, also after the provider named it again
+/// (#4149).
+#[tokio::test]
+async fn an_undated_request_began_when_it_was_recorded() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let undated = AgentPendingRequestDraftV1 {
+        created_at_ms: 0,
+        ..pending_request()
+    };
+    let put = || {
+        vec![AgentTimelineMutationV1::PutPending {
+            request: undated.clone(),
+        }]
+    };
+    let mut first = provider_event(1, put());
+    first.recorded_at_ms = 5_000;
+    store.apply_agent_provider_event(&first).await.unwrap();
+    let mut again = provider_event(2, put());
+    again.recorded_at_ms = 9_000;
+    store.apply_agent_provider_event(&again).await.unwrap();
+    let open = tail(&store).await.pending_requests;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].request.created_at_ms, 5_000);
 }
 
 #[tokio::test]
@@ -939,6 +1113,7 @@ async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers
         target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
         provider_conversation_ref: Some("conversation-1".into()),
         replaced_at_ms: 140,
+        target_provider_id: None,
     };
     let replacement = store
         .replace_agent_interaction_runtime(&replacement_request)
@@ -1084,6 +1259,7 @@ async fn a_request_never_changes_under_its_id() {
             target_execution_profile: interaction_binding().execution_profile,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 140,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2251,6 +2427,7 @@ async fn runtime_replacement_marks_only_prepared_pending_answers_uncertain() {
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 140,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2618,6 +2795,7 @@ async fn runtime_replacement_converges_open_turns_with_a_terminal_row() {
         target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
         provider_conversation_ref: Some("conversation-1".into()),
         replaced_at_ms: 140,
+        target_provider_id: None,
     };
     store
         .replace_agent_interaction_runtime(&replacement_request)
@@ -2697,6 +2875,7 @@ async fn runtime_replacement_leaves_finished_turns_alone() {
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 140,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2793,4 +2972,623 @@ async fn bindings_page_in_order_and_the_newest_finished_turn_is_found_behind_lat
     assert_eq!(written(epoch, Item("nothing")).await, None);
     let older = AgentTimelineEpochV1::new("timeline-before").unwrap();
     assert_eq!(written(&older, Sequence(sequence)).await, None);
+}
+
+/// A move to another provider (#2857) goes on in the conversation the person
+/// reads: the epoch stays and the new provider's rows follow the old ones,
+/// also where both providers keyed an item alike, as Claude's and Codex's
+/// item IDs then differ only by their prefixes. The new conversation has no
+/// history of its own, so it is complete and nothing is seeded after the old
+/// rows, even when the old provider's history was still incomplete. A
+/// retried replacement adds nothing.
+#[tokio::test]
+async fn a_move_to_another_provider_keeps_the_conversation_and_both_providers_rows() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut source = interaction_binding();
+    source.provider_id = ProviderIdV1::new("claude").unwrap();
+    source.history_complete = false;
+    let store =
+        provision_with_binding(&temp_dir.path().join("domain.sqlite"), source.clone()).await;
+    let answer = |item_id: &str, markdown: &str| AgentTimelineMutationV1::Append {
+        item: AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+            turn_id: None,
+            client_message_id: None,
+            provider_message_id: None,
+            body: AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown: markdown.into(),
+            },
+            created_at_ms: 125,
+        },
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![answer("claude-item-same", "on Claude")],
+        ))
+        .await
+        .unwrap();
+
+    let codex = ProviderIdV1::new("codex").unwrap();
+    let replacement = AgentRuntimeReplacementV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: source.interaction_session_id.clone(),
+        expected_binding_revision: 1,
+        source: runtime(1),
+        source_execution_profile: source.execution_profile.clone(),
+        target: runtime(2),
+        target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        provider_conversation_ref: None,
+        replaced_at_ms: 140,
+        target_provider_id: Some(codex.clone()),
+    };
+    let moved = store
+        .replace_agent_interaction_runtime(&replacement)
+        .await
+        .unwrap();
+    assert_eq!(moved.provider_id, codex);
+    assert_eq!(moved.provider_conversation_ref, None);
+    assert_eq!(moved.timeline_epoch, source.timeline_epoch);
+    assert!(moved.history_complete);
+    assert_eq!(
+        store
+            .replace_agent_interaction_runtime(&replacement)
+            .await
+            .unwrap(),
+        moved
+    );
+
+    let mut on_codex = provider_event(1, vec![answer("codex-item-same", "on Codex")]);
+    on_codex.event.runtime = runtime(2);
+    store.apply_agent_provider_event(&on_codex).await.unwrap();
+    let page = tail(&store).await;
+    let answers: Vec<_> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message { markdown, .. } => Some(markdown.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, ["on Claude", "on Codex"]);
+    assert_eq!(page.binding, moved);
+}
+
+/// A replacement that names another provider starts that provider's own
+/// conversation: it can't name one to resume.
+#[tokio::test]
+async fn a_move_to_another_provider_never_resumes_a_named_conversation() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    let source = interaction_binding();
+    let error = store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: source.interaction_session_id.clone(),
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: source.execution_profile.clone(),
+            target: runtime(2),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 140,
+            target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, DomainStoreErrorV1::InvalidRecord { .. }),
+        "{error:?}"
+    );
+    assert_eq!(tail(&store).await.binding, source);
+}
+
+#[tokio::test]
+async fn active_turn_reads_lifecycle_index_without_parsing_message_history() {
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("indexed-timeline.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let binding = interaction_binding();
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 100 UNION ALL SELECT n + 1 FROM numbers WHERE n < 10100) \
+         INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+         SELECT ?1, ?2, n, 'large-message-' || n, \
+         json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%8192s', 'history')), n FROM numbers",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .execute(&store.pool).await.unwrap();
+    // A corrupt non-lifecycle row is ignored by the active-turn lookup, as
+    // before the index; a page that actually reads it still reports corruption.
+    sqlx::query("UPDATE agent_timeline_rows SET body_json = '{' WHERE sequence = 100")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let mut connection = store.pool.acquire().await.unwrap();
+    let active = super::agent_timeline::active_turn_for_session(&mut connection, &binding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.turn_id, start_turn().turn_id);
+
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::agent_timeline::ACTIVE_TURN_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert_eq!(
+        details
+            .iter()
+            .filter(|line| line.contains("INDEX agent_timeline_rows_lifecycle"))
+            .count(),
+        5,
+        "{details:?}"
+    );
+
+    let program = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN {}",
+        super::agent_timeline::ACTIVE_TURN_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    for instruction in program {
+        let function: Option<String> = instruction.get("p4");
+        assert!(
+            !function.is_some_and(|name| name.starts_with("json_")),
+            "the indexed lookup must not parse payloads"
+        );
+    }
+}
+
+#[tokio::test]
+async fn latest_turn_completed_reads_lifecycle_index_without_walking_history() {
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("latest-turn-completed.sqlite")).await;
+    let binding = interaction_binding();
+
+    // Seed an older epoch with a higher sequence (must be ignored), two
+    // completed turns in the active epoch, and 3,000+ trailing rows after the
+    // newest completed turn including a corrupt non-lifecycle row.
+    for (epoch, seq, item_id, body) in [
+        (
+            "stale-epoch",
+            9999_i64,
+            "stale-completed",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            binding.timeline_epoch.as_str(),
+            5_i64,
+            "completed-1",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            binding.timeline_epoch.as_str(),
+            20_i64,
+            "completed-2",
+            r#"{"type":"lifecycle","state":"turn_completed","detail":null}"#,
+        ),
+        (
+            binding.timeline_epoch.as_str(),
+            21_i64,
+            "started-after",
+            r#"{"type":"lifecycle","state":"turn_started","detail":null}"#,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows \
+             (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?3)",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(epoch)
+        .bind(seq)
+        .bind(item_id)
+        .bind(body)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 100 UNION ALL SELECT n + 1 FROM numbers WHERE n < 3100) \
+         INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+         SELECT ?1, ?2, n, 'trailing-message-' || n, \
+         json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%8192s', 'history')), n FROM numbers",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_timeline_rows SET body_json = '{' WHERE sequence = 3099")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+
+    let latest = store
+        .latest_agent_turn_completed(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .expect("newest completed turn in current epoch");
+    assert_eq!(latest.epoch, binding.timeline_epoch);
+    assert_eq!(latest.sequence, 20);
+
+    let missing = store
+        .latest_agent_turn_completed(&AgentInteractionSessionIdV1::new("unknown-session").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(missing, None);
+
+    let mut connection = store.pool.acquire().await.unwrap();
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::agent_timeline::LATEST_TURN_COMPLETED_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert!(
+        details.iter().any(|line| line.contains(
+            "INDEX agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? AND lifecycle_state=?)"
+        )),
+        "expected point seek on partial lifecycle index: {details:?}"
+    );
+    assert!(
+        !details
+            .iter()
+            .any(|line| line.contains("SCAN ") || line.contains("TEMP B-TREE")),
+        "query must not scan tables or sort in a temp B-tree: {details:?}"
+    );
+
+    let program = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN {}",
+        super::agent_timeline::LATEST_TURN_COMPLETED_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    for instruction in program {
+        let function: Option<String> = instruction.get("p4");
+        assert!(
+            !function.is_some_and(|name| name.starts_with("json_")),
+            "the indexed lookup must not parse payloads"
+        );
+    }
+}
+
+#[tokio::test]
+async fn closing_a_turn_clears_abandoned_live_text_and_starting_a_new_turn_heals_stale_rows() {
+    for terminal_state in [
+        AgentTimelineLifecycleStateV1::TurnCompleted,
+        AgentTimelineLifecycleStateV1::TurnFailed,
+        AgentTimelineLifecycleStateV1::TurnCanceled,
+    ] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let delta = provider_event(
+            1,
+            vec![AgentTimelineMutationV1::AppendText {
+                fragment: AgentTimelineTextFragmentV1 {
+                    stream_id: AgentTimelineStreamIdV1::new("abandoned-stream").unwrap(),
+                    item_id: AgentTimelineItemIdV1::new("abandoned-item").unwrap(),
+                    kind: AgentTimelineTextKindV1::Assistant,
+                    fragment: "Half-written draft before steer superseded it".into(),
+                    turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+                    client_message_id: Some(
+                        AgentClientMessageIdV1::new("client-message-1").unwrap(),
+                    ),
+                    provider_message_id: AgentProviderMessageIdV1::new("abandoned-provider-msg")
+                        .unwrap(),
+                    observed_at_ms: 121,
+                },
+            }],
+        );
+        store.apply_agent_provider_event(&delta).await.unwrap();
+        assert_eq!(tail(&store).await.live_text.len(), 1);
+
+        let closed = store
+            .apply_agent_provider_event(&provider_event(
+                2,
+                vec![AgentTimelineMutationV1::Append {
+                    item: AgentTimelineItemDraftV1 {
+                        item_id: AgentTimelineItemIdV1::new("turn-closed").unwrap(),
+                        turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+                        client_message_id: Some(
+                            AgentClientMessageIdV1::new("client-message-1").unwrap(),
+                        ),
+                        provider_message_id: None,
+                        body: AgentTimelineItemBodyV1::Lifecycle {
+                            state: terminal_state,
+                            detail: None,
+                        },
+                        created_at_ms: 150,
+                    },
+                }],
+            ))
+            .await
+            .unwrap();
+        assert!(closed.live_text_changed);
+        assert!(tail(&store).await.live_text.is_empty());
+    }
+
+    // Starting a new turn also heals any pre-existing stale live_text row from
+    // an older closed turn without touching turnless live heads.
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("heal.sqlite")).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![
+                AgentTimelineMutationV1::AppendText {
+                    fragment: AgentTimelineTextFragmentV1 {
+                        stream_id: AgentTimelineStreamIdV1::new("stale-turn-stream").unwrap(),
+                        item_id: AgentTimelineItemIdV1::new("stale-turn-item").unwrap(),
+                        kind: AgentTimelineTextKindV1::Assistant,
+                        fragment: "Leftover fragment from an earlier turn".into(),
+                        turn_id: Some(AgentTurnIdV1::new("old-closed-turn").unwrap()),
+                        client_message_id: Some(
+                            AgentClientMessageIdV1::new("old-message").unwrap(),
+                        ),
+                        provider_message_id: AgentProviderMessageIdV1::new("old-provider-msg")
+                            .unwrap(),
+                        observed_at_ms: 90,
+                    },
+                },
+                AgentTimelineMutationV1::AppendText {
+                    fragment: AgentTimelineTextFragmentV1 {
+                        stream_id: AgentTimelineStreamIdV1::new("turnless-stream").unwrap(),
+                        item_id: AgentTimelineItemIdV1::new("turnless-item").unwrap(),
+                        kind: AgentTimelineTextKindV1::Assistant,
+                        fragment: "Turnless live head".into(),
+                        turn_id: None,
+                        client_message_id: None,
+                        provider_message_id: AgentProviderMessageIdV1::new("turnless-msg").unwrap(),
+                        observed_at_ms: 95,
+                    },
+                },
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(tail(&store).await.live_text.len(), 2);
+
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let after_start = tail(&store).await;
+    assert_eq!(after_start.live_text.len(), 1);
+    assert_eq!(
+        after_start.live_text[0].stream_id.as_str(),
+        "turnless-stream"
+    );
+}
+
+#[tokio::test]
+async fn reading_a_legacy_oversized_tool_name_normalizes_it_into_contract_bounds() {
+    let dir = TempDir::new().unwrap();
+    let store = provision(&dir.path().join("legacy-tool-name.sqlite")).await;
+    let binding = interaction_binding();
+
+    let oversized = format!("python3 -c 'print(\"{}\")'\nsecond line", "가".repeat(400));
+    let body_json = serde_json::json!({
+        "type": "tool",
+        "tool_call_id": "call-legacy-1",
+        "name": oversized,
+        "state": "completed",
+        "input": {"CommandLine": "echo hi"},
+        "output": "hi"
+    })
+    .to_string();
+    sqlx::query(
+        r#"
+        INSERT INTO agent_timeline_rows (
+            interaction_session_id,
+            timeline_epoch,
+            sequence,
+            item_id,
+            turn_id,
+            client_message_id,
+            provider_message_id,
+            body_json,
+            created_at_ms
+        ) VALUES (?1, ?2, 1, 'legacy-tool-item', NULL, NULL, NULL, ?3, 1000)
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(body_json)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+
+    let read = store
+        .read_agent_timeline(&AgentTimelineReadRequestV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .expect("legacy oversized tool.name must normalize instead of failing read");
+    let AgentTimelineReadV1::Page { page } = read else {
+        panic!("expected page");
+    };
+    assert_eq!(page.rows.len(), 1);
+    let AgentTimelineItemBodyV1::Tool {
+        name,
+        input,
+        output,
+        ..
+    } = &page.rows[0].item.body
+    else {
+        panic!("expected tool row");
+    };
+    assert!(name.len() <= dure_app::MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1);
+    assert!(name.ends_with('…'));
+    assert!(!name.contains('\n'));
+    assert_eq!(*input, Some(serde_json::json!({"CommandLine": "echo hi"})));
+    assert_eq!(*output, Some(serde_json::json!("hi")));
+}
+
+/// The reads a page makes beside its rows find their row past a long turn's
+/// tool calls by index, and never parse those (#4217).
+#[tokio::test]
+async fn a_turns_boundary_message_and_end_are_read_by_index() {
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("boundary.sqlite")).await;
+    let binding = interaction_binding();
+    let row = async |sequence: i64, turn: Option<&str>, body: &str| {
+        sqlx::query(
+            "INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, \
+             item_id, turn_id, client_message_id, body_json, created_at_ms) \
+             VALUES (?1, ?2, ?3, 'row-' || ?3, ?4, 'client-long', ?5, ?3)",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(sequence)
+        .bind(turn)
+        .bind(body)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    };
+    row(
+        10_000,
+        None,
+        r#"{"type":"message","role":"user","markdown":"Do it"}"#,
+    )
+    .await;
+    row(
+        10_001,
+        Some("turn-long"),
+        r#"{"type":"lifecycle","state":"turn_started","detail":null}"#,
+    )
+    .await;
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 10002 UNION ALL SELECT n + 1 FROM numbers WHERE n < 13000) \
+         INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, turn_id, body_json, created_at_ms) \
+         SELECT ?1, ?2, n, 'long-' || n, 'turn-long', \
+         json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%2048s', 'step')), n FROM numbers",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    // A row none of these reads wants is not parsed, even a broken one.
+    sqlx::query("UPDATE agent_timeline_rows SET body_json = '{' WHERE sequence = 12000")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let mut connection = store.pool.acquire().await.unwrap();
+    let boundary = async |connection: &mut sqlx::SqliteConnection| {
+        super::agent_timeline::latest_turn_boundary_on(connection, &binding)
+            .await
+            .unwrap()
+            .unwrap()
+            .cursor
+            .sequence
+    };
+    assert_eq!(boundary(&mut connection).await, 10_001);
+    // A message sent after the turn began is the newer boundary.
+    row(
+        13_001,
+        None,
+        r#"{"type":"message","role":"user","markdown":"And this"}"#,
+    )
+    .await;
+    assert_eq!(boundary(&mut connection).await, 13_001);
+    row(
+        13_002,
+        Some("turn-long"),
+        r#"{"type":"lifecycle","state":"turn_failed","detail":"provider_error"}"#,
+    )
+    .await;
+    let failed: Option<String> = sqlx::query_scalar(super::agent_timeline::FAILED_INPUT_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(13_000_i64)
+        .bind("turn-long")
+        .bind("client-long")
+        .fetch_optional(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(failed.as_deref(), Some("Do it"));
+
+    for (query, indexes) in [
+        (
+            super::agent_timeline::LATEST_TURN_BOUNDARY_SQL,
+            &[
+                "agent_timeline_rows_lifecycle_sequence (interaction_session_id=? AND timeline_epoch=?",
+                "agent_timeline_rows_user_messages (interaction_session_id=? AND timeline_epoch=?",
+            ][..],
+        ),
+        (
+            super::agent_timeline::FAILED_INPUT_SQL,
+            &[
+                "agent_timeline_rows_user_messages (interaction_session_id=? AND timeline_epoch=? AND sequence<?",
+            ][..],
+        ),
+        (
+            super::agent_timeline::OPEN_TURNS_SQL,
+            &[
+                "agent_timeline_rows_lifecycle (interaction_session_id=? AND timeline_epoch=? AND lifecycle_state=?",
+            ][..],
+        ),
+    ] {
+        let plan: Vec<String> =
+            sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                .bind(binding.interaction_session_id.as_str())
+                .bind(binding.timeline_epoch.as_str())
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap()
+                .iter()
+                .map(|step| step.get("detail"))
+                .collect();
+        for index in indexes {
+            assert!(
+                plan.iter().any(|step| step.contains(index)),
+                "{index} in {plan:#?}"
+            );
+        }
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.contains("SCAN agent_timeline_rows")
+                    || step.contains("SCAN started")
+                    || step.contains("SCAN terminal")
+                    || step.contains("TEMP B-TREE")),
+            "{plan:#?}"
+        );
+    }
 }

@@ -11,7 +11,7 @@ description = "Reaches a Dure hub through the relay and proves it is the pinned 
 # macOS, Linux and Windows, to reach a hub it shares no files or processes with.
 [dependencies]
 base64 = "0.23"
-dure-hub-protocol = { path = "../dure-hub-protocol", default-features = false }
+dure-hub-protocol = { path = "../dure-hub-protocol", default-features = false, features = ["tls"] }
 # The `ring` provider, as the hub and the relay use.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }

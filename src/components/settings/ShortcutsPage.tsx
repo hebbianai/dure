@@ -20,6 +20,8 @@ import {
 } from "@/lib/settings/shortcutBindings";
 import { FlatRow } from "@/components/settings/FlatRow";
 import { PageTitle } from "@/components/settings/PageTitle";
+import { QuickMessageShortcutSetting } from "@/components/settings/QuickMessageShortcutSetting";
+import { ShortcutConflictBadge } from "@/components/settings/ShortcutConflictBadge";
 import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ShortcutKeys } from "@/components/ui/kbd";
@@ -60,10 +62,9 @@ export function ShortcutsPage() {
   // 캡처 중에는 전역 단축키보다 먼저 키를 가로챈다 — 그러지 않으면 ⌘W를
   // 지정하려다 pane이 닫힌다.
   useEffect(() => {
-    if (!capturing) {
-      setShortcutCaptureActive(false);
-      return;
-    }
+    // Not capturing leaves the flag alone: the cleanup below already released
+    // it, and the quick message row may hold it while it records.
+    if (!capturing) return;
     // 전역 단축키를 잠근다. stopPropagation으로는 부족하다 — 앱 전역 핸들러는
     // 같은 window 노드에 더 먼저 등록돼 있어서 그대로 실행된다.
     setShortcutCaptureActive(true);
@@ -101,7 +102,7 @@ export function ShortcutsPage() {
 
   return (
     <>
-      <PageTitle title={t("settings.shortcuts.title")} desc={t("settings.shortcuts.description")} />
+      <PageTitle title={t("settings.shortcuts.title")} />
       <div className="flex w-full flex-col">
         {/* 제목과 첫 그룹 사이 32px — 바깥 래퍼의 gap-6(24px)에 pt-2를 더한 값 */}
         <section className="flex w-full flex-col pt-2 pb-6">
@@ -123,6 +124,8 @@ export function ShortcutsPage() {
           </SelectField>
         </FlatRow>
         </section>
+
+        <QuickMessageShortcutSetting onRecordStart={() => setCapturing(null)} />
 
         <section className="flex w-full flex-col gap-6 border-t border-border py-6">
         <FlatRow
@@ -188,7 +191,7 @@ export function ShortcutsPage() {
                 <span className="pb-1 text-sm font-medium text-foreground">{t(g.group)}</span>
                 {g.items.map((s) => (
                   <div
-                    key={s.id}
+                    key={s.id} data-setting={t(s.command)}
                     className="flex items-center gap-3 border-b border-border pt-[13px] pb-[14px] last:border-0"
                   >
                     {/* Mockup 2527:84810 puts the scope chip right next to the
@@ -198,11 +201,7 @@ export function ShortcutsPage() {
                     <span className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="min-w-0 truncate text-sm text-foreground">
                       {t(s.command)}
-                      {conflicts.has(s.id) && (
-                        <span className="ml-1.5 rounded bg-status-warn/15 px-1 text-[9px] text-status-warn">
-                          {t("common.conflict")}
-                        </span>
-                      )}
+                      {conflicts.has(s.id) && <ShortcutConflictBadge className="ml-1.5" />}
                     </span>
                     <span className="flex shrink-0 items-center gap-1 rounded-md border border-input bg-glass-chrome px-2 py-0.5 text-[10px] text-muted-foreground">
                       {s.source === "terminal" ? (

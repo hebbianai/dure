@@ -126,6 +126,7 @@ impl Fixture {
             "generation-a",
             &body,
         )
+        .map_err(|error| error.code)
     }
 
     fn create_request(&self, key: &str) -> Value {
@@ -336,8 +337,96 @@ fn invalid_connections_and_escaping_scripts_are_rejected() {
     std::os::unix::fs::symlink(external.path(), fixture.project.path().join("create.sh")).unwrap();
     assert_eq!(
         recipe::catalog(fixture.project.path()).unwrap_err(),
-        "environment_script_outside_project"
+        recipe::RecipeError::recipe_field(
+            "environment_script_outside_project",
+            Some("test".into()),
+            "environments.test.create",
+        )
     );
+}
+
+#[test]
+fn duplicate_manifest_and_script_keys_are_rejected_without_echoing_values() {
+    let fixture = Fixture::new("true", "true");
+    for source in [
+        r#"{"schemaVersion":2,"schemaVersion":1,"environments":[]}"#,
+        r#"{"schemaVersion":1,"environments":[{"id":"test","name":"Test","create":"private.sh","create":"create.sh","destroy":"destroy.sh"}]}"#,
+    ] {
+        fs::write(fixture.project.path().join(recipe::MANIFEST), source).unwrap();
+        assert_eq!(
+            recipe::catalog(fixture.project.path()).unwrap_err(),
+            recipe::RecipeError::code("environment_recipe_invalid")
+        );
+    }
+}
+
+#[test]
+fn recipe_validation_names_the_refused_recipe_and_field_without_leaking_values() {
+    let fixture = Fixture::new("true", "true");
+    let manifest_path = fixture.project.path().join(recipe::MANIFEST);
+
+    // Bad schemaVersion names schemaVersion.
+    fs::write(
+        &manifest_path,
+        json!({ "schemaVersion": 2, "environments": [] }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        recipe::catalog(fixture.project.path()).unwrap_err(),
+        recipe::RecipeError::field("environment_recipe_invalid", "schemaVersion")
+    );
+
+    // Suspend without resume names the missing field and recipe id.
+    fs::write(
+        &manifest_path,
+        json!({
+            "schemaVersion": 1,
+            "environments": [{
+                "id": "gpu-box",
+                "name": "GPU Box",
+                "create": "create.sh",
+                "destroy": "destroy.sh",
+                "suspend": "suspend.sh",
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        recipe::catalog(fixture.project.path()).unwrap_err(),
+        recipe::RecipeError::recipe_field(
+            "environment_recipe_invalid",
+            Some("gpu-box".into()),
+            "environments.gpu-box.resume",
+        )
+    );
+
+    // Missing script names the script field, never its secret-bearing path value.
+    fs::write(
+        &manifest_path,
+        json!({
+            "schemaVersion": 1,
+            "environments": [{
+                "id": "ssh-host",
+                "name": "SSH Host",
+                "create": "secret-token-value.sh",
+                "destroy": "destroy.sh",
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let error = recipe::catalog(fixture.project.path()).unwrap_err();
+    assert_eq!(
+        error,
+        recipe::RecipeError::recipe_field(
+            "environment_script_unavailable",
+            Some("ssh-host".into()),
+            "environments.ssh-host.create",
+        )
+    );
+    let dispatched = dispatch_error(error);
+    assert!(!format!("{dispatched:?}").contains("secret-token-value"));
 }
 
 #[tokio::test]

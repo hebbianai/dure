@@ -37,18 +37,18 @@ import {
 } from "@/lib/ipc/dureBackendRoute";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
 import type { ExistingWorktreeRef } from "@/lib/ipc/git";
-import { gitExec } from "@/lib/scm/history/git";
+import { resolveBaseCommit } from "@/lib/scm/worktrees/baseCommit";
 import type { WorktreePlan } from "@/lib/scm/worktrees/worktreePlan";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { useStore } from "@/store";
 import type { AccountProfile, Project, Provider } from "@/types";
 
-const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-
 export interface CanonicalAddAgentRunPolicy {
 	project: Project;
 	agentName: string;
+	/** `agentName` follows a name somebody gave, so every client shows it. */
+	agentNameSupplied?: true;
 	provider: Provider;
 	/** The login to start on. In a project on this computer, the account
 	 * `account` names. In an SSH project, a login its Host's backend
@@ -106,23 +106,6 @@ export function supportsCanonicalAddAgentRun(
 		input.worktreePlan?.action === "create-new-branch" ||
 		input.worktreePlan?.action === "checkout-existing-branch"
 	);
-}
-
-async function resolveBaseCommit(
-	project: Project,
-	baseRef: string | undefined,
-): Promise<string> {
-	const revision = `${baseRef ?? "HEAD"}^{commit}`;
-	const result = await gitExec(project, [
-		"rev-parse",
-		"--verify",
-		revision,
-	]);
-	const commit = result.stdout.trim();
-	if (result.code !== 0 || !GIT_OBJECT_ID.test(commit)) {
-		throw new Error("agent_run_worktree_base_invalid");
-	}
-	return commit;
 }
 
 async function registerBackendProject(
@@ -253,6 +236,7 @@ async function buildCanonicalRunRequest(
 		providerId: input.provider,
 		executionProfile,
 		agentName: input.agentName,
+		...(input.agentNameSupplied ? { agentNameSupplied: true as const } : {}),
 		worktree,
 		...(input.existingWorkspace
 			? {
@@ -478,7 +462,13 @@ async function presentCanonicalAddAgentRun(
 	route: DureBackendRouteAuthorityV1,
 	paneTarget: CanonicalRunPaneTarget | null,
 ): Promise<CanonicalAddAgentPresentationResult> {
-	const shown = { projectPath: input.project.path, presentationWorktree };
+	// The app made this Agent now: its row in Work stands by this moment
+	// until it has words for the person.
+	const shown = {
+		projectPath: input.project.path,
+		presentationWorktree,
+		startedAtMs: Date.now(),
+	};
 	if (paneTarget) {
 		try {
 			const target = {

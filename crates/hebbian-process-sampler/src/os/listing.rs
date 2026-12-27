@@ -62,6 +62,27 @@ pub(crate) fn pids() -> io::Result<Vec<u32>> {
     imp::pids()
 }
 
+/// Whether `pid` is shown to run nothing any more: no process has it, or only
+/// one that ended and that its parent hasn't collected. `false` when that can't
+/// be told.
+#[must_use]
+pub fn process_has_ended(pid: u32) -> bool {
+    let Some(asked) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        return false;
+    };
+    // SAFETY: signal 0 sends nothing: it only asks whether the process is there.
+    if unsafe { libc::kill(asked, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    {
+        return true;
+    }
+    list(usize::MAX).is_ok_and(|(listed, _)| {
+        listed
+            .iter()
+            .any(|process| process.pid == pid && process.zombie)
+    })
+}
+
 /// One live process's entry in the process table, by pid: what `ps -p` reads,
 /// for a process of any user, so none of the rest of it is taken as readable.
 /// `None` when the table has no such process or it is a zombie.
@@ -251,19 +272,13 @@ mod imp {
     /// `KERN_PROCARGS2` holds the argument count, the executable path and its
     /// NUL padding, then the arguments and the environment.
     pub(super) fn command_line(bytes: &[u8]) -> Option<String> {
-        let count = libc::c_int::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
-        let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
-        let rest = bytes.get(4..)?;
-        let after_path = &rest[rest.iter().position(|byte| *byte == 0)?..];
-        let mut rest = &after_path[after_path.iter().position(|byte| *byte != 0)?..];
-        // Each argument ends with a NUL; fewer than counted is not read.
-        let mut arguments = Vec::new();
-        for _ in 0..count {
-            let end = rest.iter().position(|byte| *byte == 0)?;
-            arguments.push(String::from_utf8_lossy(&rest[..end]));
-            rest = &rest[end + 1..];
-        }
-        Some(arguments.join(" "))
+        // Fewer arguments than counted is not read.
+        let arguments: Vec<_> = crate::os::procargs2(bytes)?
+            .arguments
+            .iter()
+            .map(|argument| String::from_utf8_lossy(argument))
+            .collect();
+        (!arguments.is_empty()).then(|| arguments.join(" "))
     }
 }
 

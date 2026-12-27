@@ -30,8 +30,9 @@
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
 //! what it asks to run ([`AgentChatPendingKind::Permission`]), bounded, as a
-//! terminal agent's does, and the files it changes ([`AgentChatFile`]).
-//! Neither goes into a push payload or a log, and nothing of it stays once it
+//! terminal agent's does, and the files it changes ([`AgentChatFile`]), or a
+//! connector to reconnect ([`AgentChatPendingKind::Reconnect`]).
+//! None goes into a push payload or a log, and nothing of it stays once it
 //! is answered.
 //!
 //! # Being told of a change
@@ -56,10 +57,9 @@
 
 use crate::allow::AllowShown;
 use crate::catalog::SessionPresentation;
-use crate::conversation::{
-    ConversationError, read_versioned_as, serialized_len, truncate_on_char_boundary,
-};
+use crate::conversation::{serialized_len, truncate_on_char_boundary};
 use crate::frame::{self, FrameError};
+use crate::versioned::{Document, DocumentError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -155,12 +155,20 @@ pub enum AgentChatAnswer {
     /// The answer to each question, by the question's id: the chosen labels
     /// joined with ", ", or the person's own words.
     Question { answers: BTreeMap<String, String> },
+    /// The person reconnected the connector, as they say, or declined to. Only
+    /// for an [`AgentChatPendingKind::Reconnect`], so a desktop that predates
+    /// it is never sent one.
+    Reconnect { reconnected: bool },
 }
 
 /// Dure's notice a message is, in the terms the phone words itself: what
-/// became of a Chat lead's child Runs, or who a message from an agent on
-/// another backend is from. A phone that reads a kind it doesn't know shows
-/// the message as it would without one.
+/// became of a Chat lead's child Runs, who a message from an agent on
+/// another backend is from, or the move to another account that continues
+/// a stopped turn. The move and every later kind carry a `summary`, one
+/// English sentence that stands alone, which a phone that doesn't know the
+/// kind draws ([`Self::Other`]); a phone older than the move shows the
+/// message as it would without a notice. Today's two kinds carry none, as
+/// such a phone reads them.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatItemNotice {
@@ -170,19 +178,44 @@ pub enum AgentChatItemNotice {
     RemoteMessage {
         sender: AgentChatNoticeSender,
     },
-    /// A kind a later desktop sends.
+    /// The conversation moved to another account, which continues the turn
+    /// a stop ended (#2790): why, a `dure_app::AgentTurnFailureReasonV1`
+    /// token. It names no account.
+    AccountMove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped_by: Option<String>,
+        summary: String,
+    },
+    /// A kind the desktop or the phone doesn't know, by its summary alone.
+    Other {
+        summary: String,
+    },
+    /// A kind a later desktop sends without a summary.
     #[serde(other)]
     Unknown,
 }
 
 /// A notice the phone can't read as its kind, as a later desktop could send
-/// one, reads as [`AgentChatItemNotice::Unknown`]: the message it rides on
-/// still shows, and the rest of the timeline with it.
+/// one, reads as [`AgentChatItemNotice::Other`] with its summary, else as
+/// [`AgentChatItemNotice::Unknown`]: the message it rides on still shows,
+/// and the rest of the timeline with it.
 fn lenient_notice<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<AgentChatItemNotice>, D::Error> {
     let notice = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(notice.map(|notice| serde_json::from_value(notice).unwrap_or(AgentChatItemNotice::Unknown)))
+    Ok(notice.map(|notice| {
+        let summary = notice
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        match (serde_json::from_value(notice), summary) {
+            (Ok(AgentChatItemNotice::Unknown) | Err(_), Some(summary)) => {
+                AgentChatItemNotice::Other { summary }
+            }
+            (Ok(notice), _) => notice,
+            (Err(_), None) => AgentChatItemNotice::Unknown,
+        }
+    }))
 }
 
 /// One child Run's part: the name it was started under, and what became of
@@ -435,7 +468,10 @@ pub struct AgentChatLatestFailure {
     pub sequence: u64,
     /// The person's message that opened the failed turn, whole, which the
     /// phone may send again (`dure_app::AgentTimelineFailureV1::user_input`).
-    /// Absent when the turn had none or it is too long to cross whole.
+    /// Absent when the turn had none, when the page does not show that the
+    /// turn, as the phone shows it, holds nothing else, such as work the
+    /// agent had begun (`dure_app::failed_turn_only_message`), while anything
+    /// waits in the queue, or when it is too long to cross whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
 }
@@ -549,6 +585,17 @@ pub enum AgentChatPendingKind {
     Question {
         questions: Vec<AgentChatQuestion>,
     },
+    /// The provider asks the person to reconnect a connector on a page of its
+    /// own. A phone that predates it reads [`Self::Unknown`].
+    Reconnect {
+        connector: String,
+        /// Why it is needed, in the provider's words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// The page, whole, from outside Dure. A phone shows its host and
+        /// opens it only on `https` and when the person asks to.
+        url: String,
+    },
     /// A kind of request a later build sends. Answer it on the desktop.
     #[serde(other)]
     Unknown,
@@ -582,6 +629,16 @@ impl fmt::Debug for AgentChatPendingKind {
                 .debug_struct("Question")
                 .field("questions", questions)
                 .finish(),
+            Self::Reconnect {
+                connector,
+                message,
+                url,
+            } => formatter
+                .debug_struct("Reconnect")
+                .field("connector", connector)
+                .field("message_len", &message.as_ref().map(String::len))
+                .field("url_len", &url.len())
+                .finish(),
             Self::Unknown => formatter.write_str("Unknown"),
         }
     }
@@ -604,6 +661,11 @@ pub struct AgentChatPending {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatQueued {
     pub preview: String,
+    /// Dure's notice this queued input is (such as a message from a remote
+    /// agent, #2340). Absent for the person's own queued input and from older
+    /// desktops; an older phone ignores it and shows `preview`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<AgentChatItemNotice>,
 }
 
 /// What the timeline shows now.
@@ -807,6 +869,9 @@ pub enum AgentChatRefusalReason {
     /// The computer does not take this Allow: the phone did not show the whole
     /// request (`crate::allow`).
     AnswerOnComputer,
+    /// The person has not allowed this phone to answer for them yet, which they
+    /// do in the app on the computer.
+    PhoneNotAllowed,
     #[serde(other)]
     Unknown,
 }
@@ -993,42 +1058,32 @@ pub fn encode_watch_event(event: &HubAgentChatWatchEvent) -> Result<Vec<u8>, Fra
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_timeline<R: Read>(
-    reader: &mut R,
-) -> Result<HubAgentChatTimelineResult, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_TIMELINE_BYTES)
+pub fn read_timeline<R: Read>(reader: &mut R) -> Result<HubAgentChatTimelineResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_AGENT_CHAT_TIMELINE_BYTES)
 }
 
 /// Phone side: read an action answer. Another version is refused.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, ConversationError> {
-    read_versioned(reader, MAX_AGENT_CHAT_ACTION_RESULT_BYTES)
+pub fn read_action<R: Read>(reader: &mut R) -> Result<HubAgentChatActionResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_AGENT_CHAT_ACTION_RESULT_BYTES)
 }
 
 /// Phone side: read the next watch event. Another version is refused.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document is unreadable.
-pub fn read_watch_event<R: Read>(
-    reader: &mut R,
-) -> Result<HubAgentChatWatchEvent, ConversationError> {
-    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
+pub fn read_watch_event<R: Read>(reader: &mut R) -> Result<HubAgentChatWatchEvent, DocumentError> {
+    DOCUMENT.read(reader, MAX_WATCH_EVENT_BYTES)
 }
 
-fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
-    reader: &mut R,
-    limit: usize,
-) -> Result<T, ConversationError> {
-    read_versioned_as(
-        reader,
-        limit,
-        "hub_agent_chat_version",
-        HUB_AGENT_CHAT_VERSION,
-        "Could not read the chat answer",
-    )
-}
+const DOCUMENT: Document = Document {
+    name: "chat answer",
+    field: "hub_agent_chat_version",
+    version: HUB_AGENT_CHAT_VERSION,
+    unreadable: "Could not read the chat answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -1093,8 +1148,39 @@ mod tests {
             ],
             queued: vec![AgentChatQueued {
                 preview: "after that, run lint".to_string(),
+                notice: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_queued_notice_is_optional_and_round_trips() {
+        let mut with_notice = timeline(Vec::new());
+        with_notice.queued.push(AgentChatQueued {
+            preview: "The build is green.".to_string(),
+            notice: Some(AgentChatItemNotice::RemoteMessage {
+                sender: AgentChatNoticeSender {
+                    label: "claude-3 on build-box".to_string(),
+                    remote: Some(AgentChatNoticeRemote {
+                        profile_id: "build-box".to_string(),
+                        agent_id: "agent-3".to_string(),
+                        name: Some("claude-3".to_string()),
+                    }),
+                },
+            }),
+        });
+        let result = HubAgentChatTimelineResult::timeline(with_notice);
+        let framed = encode_timeline(&result).expect("encodes");
+        let read = read_timeline(&mut framed.as_slice()).expect("reads");
+        assert_eq!(read, result);
+        let wire = serde_json::to_value(&read.timeline.as_ref().expect("timeline").queued)
+            .expect("to value");
+        assert!(wire[0].get("notice").is_none());
+        assert_eq!(wire[1]["notice"]["kind"], "remote_message");
+
+        let older: AgentChatQueued =
+            serde_json::from_str(r#"{"preview":"after that"}"#).expect("reads older");
+        assert_eq!(older.notice, None);
     }
 
     #[test]
@@ -1234,6 +1320,39 @@ mod tests {
         };
         assert_eq!((count, hooks.len()), (70, MAX_AGENT_CHAT_SKIPPED_HOOKS));
         assert_eq!(hooks[0].event.len(), MAX_AGENT_CHAT_LABEL_BYTES);
+    }
+
+    /// A phone that predates it reads the kind as `Unknown`, as below.
+    #[test]
+    fn a_connector_to_reconnect_crosses_with_its_page() {
+        let pending = AgentChatPending {
+            request_id: "request-1".into(),
+            kind: AgentChatPendingKind::Reconnect {
+                connector: "GitHub".into(),
+                message: Some("Reconnect GitHub on ChatGPT.".into()),
+                url: "https://chatgpt.com/apps/github/connector_1".into(),
+            },
+        };
+        let wire = serde_json::json!({
+            "request_id": "request-1", "kind": "reconnect", "connector": "GitHub",
+            "message": "Reconnect GitHub on ChatGPT.",
+            "url": "https://chatgpt.com/apps/github/connector_1",
+        });
+        assert_eq!(serde_json::to_value(&pending).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatPending>(wire).expect("reads"),
+            pending
+        );
+        let logged = format!("{pending:?}");
+        assert!(logged.contains("message_len") && !logged.contains("on ChatGPT"));
+        assert!(!logged.contains("chatgpt.com"));
+        let answer = AgentChatAnswer::Reconnect { reconnected: true };
+        let wire = serde_json::json!({ "kind": "reconnect", "reconnected": true });
+        assert_eq!(serde_json::to_value(&answer).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatAnswer>(wire).expect("reads"),
+            answer
+        );
     }
 
     /// A row or request kind a later build adds does not break the answer.
@@ -1417,6 +1536,38 @@ mod tests {
             assert_eq!(notice, Some(AgentChatItemNotice::Unknown));
             assert_eq!(text, "1 run needs a look");
         }
+        // A kind this phone doesn't know, or one it can't read, with a
+        // summary: that summary.
+        for later in [
+            serde_json::json!({ "kind": "poll_results", "votes": 3, "summary": "A poll closed." }),
+            serde_json::json!({ "kind": "account_move", "stopped_by": 7, "summary": "A poll closed." }),
+        ] {
+            let mut item = wire.clone();
+            item["notice"] = later;
+            let read: AgentChatItem = serde_json::from_value(item).expect("reads");
+            let AgentChatItem::Message { notice, .. } = read else {
+                panic!("a message")
+            };
+            assert_eq!(
+                notice,
+                Some(AgentChatItemNotice::Other {
+                    summary: "A poll closed.".to_string()
+                })
+            );
+        }
+        let moved = AgentChatItemNotice::AccountMove {
+            stopped_by: Some("usage_limit".to_string()),
+            summary: "Moved to another account after a usage limit. The agent continues."
+                .to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&moved).expect("to value"),
+            serde_json::json!({
+                "kind": "account_move",
+                "stopped_by": "usage_limit",
+                "summary": "Moved to another account after a usage limit. The agent continues."
+            })
+        );
         let mut item = wire;
         item["notice"] = serde_json::Value::Null;
         let read: AgentChatItem = serde_json::from_value(item).expect("reads");
@@ -1495,7 +1646,7 @@ mod tests {
         let framed = encode_action(&result).expect("encodes");
         assert!(matches!(
             read_action(&mut framed.as_slice()),
-            Err(ConversationError::UnsupportedVersion { .. })
+            Err(DocumentError::UnsupportedVersion { .. })
         ));
     }
 

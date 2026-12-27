@@ -59,7 +59,7 @@ describe("dure send-keys", () => {
 
   it("sends ordered semantic keys once to an exact fenced target and emits receipts", () => {
     const f = fixture();
-    const result = f.run(["worker", "C-c", "Up", "Right", "--json"]);
+    const result = f.run(["agent-1", "C-c", "Up", "Right", "--json"]);
     expect(result.status, result.stderr).toBe(0);
     const commands = f.calls().filter((args) => args.includes("command-input"));
     expect(commands).toHaveLength(1);
@@ -72,9 +72,18 @@ describe("dure send-keys", () => {
       receipt: { keys: [{ recordId: "11" }, { recordId: "12" }, { recordId: "13" }] } });
   });
 
+  it("sends nothing by name where the backend can't say whether another Agent is named that", () => {
+    const f = fixture();
+    const result = f.run(["worker", "C-c", "--json"]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "target_not_unique", deliveryState: "not_written",
+      message: "Couldn't check this computer for another Agent named \"worker\". To be sure, use its ID: dure send-keys agent-1 C-c" } });
+    expect(f.calls()).toEqual([]);
+  });
+
   it.each([{ source: "ssh" }, { fence: false }, { capabilities: [] }])("refuses unavailable authority or capability without input: %j", (options) => {
     const f = fixture(options);
-    const result = f.run(["worker", "C-c", "--json"]);
+    const result = f.run(["agent-1", "C-c", "--json"]);
     expect(result.status).not.toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { deliveryState: "not_written" } });
     expect(f.calls().filter((args) => args.includes("command-input"))).toEqual([]);
@@ -87,8 +96,8 @@ describe("dure send-keys", () => {
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "target_not_unique", deliveryState: "not_written",
       message: "2 Agents match fixture/worker. Retry with one of them:\n" +
-        "  worker\tfixture\tunavailable\n    dure send-keys agent-1\n" +
-        "  worker\tfixture\tunavailable\n    dure send-keys agent-twin\nNo Agent was selected." } });
+        "  worker\tfixture\tunavailable\n    dure send-keys agent-1 Enter\n" +
+        "  worker\tfixture\tunavailable\n    dure send-keys agent-twin Enter\nNo Agent was selected." } });
     expect(f.calls()).toEqual([]);
   });
 
@@ -106,7 +115,7 @@ describe("dure send-keys", () => {
     const f = fixture({ failure: true, response: { schemaVersion: 1, ok: false,
       error: { code: "hmux_terminal_input_outcome_unknown", message: "Receipt deadline elapsed", deliveryState: "outcome_unknown", keyIndex: 1 },
       receipt: { terminalEpoch: "epoch-1", keys: [{ recordId: "11", state: "written_to_pty" }] } } });
-    const result = f.run(["worker", "C-c", "Escape", "--json"]);
+    const result = f.run(["agent-1", "C-c", "Escape", "--json"]);
     expect(result.status).not.toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { deliveryState: "outcome_unknown", keyIndex: 1 },
       receipt: { keys: [{ recordId: "11" }] } });
@@ -119,7 +128,7 @@ describe("dure send-keys", () => {
     { terminalEpoch: "epoch-1", keys: [] },
   ])("does not claim delivery from an invalid final receipt: %j", (receipt) => {
     const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1", receipt } });
-    const result = f.run(["worker", "Escape", "--json"]);
+    const result = f.run(["agent-1", "Escape", "--json"]);
     expect(result.status).not.toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { deliveryState: "outcome_unknown" } });
     expect(f.calls().filter((args) => args.includes("command-input"))).toHaveLength(1);
@@ -132,7 +141,7 @@ describe("dure send-keys", () => {
     ]) {
       const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
         receipt: { terminalEpoch: "epoch-1", keys: ["11", "12", "13"].map((recordId) => ({ recordId, state: "written_to_pty" })) }, ...patch } });
-      const result = f.run(["worker", "C-c", "Up", "Right", "--json"]);
+      const result = f.run(["agent-1", "C-c", "Up", "Right", "--json"]);
       expect(result.status).not.toBe(0);
       expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");
       expect(f.calls().filter((args) => args.includes("command-input"))).toHaveLength(1);
@@ -171,7 +180,7 @@ describe("dure send-keys", () => {
       const flag = args.findIndex((arg) => arg.startsWith("--"));
       const keys = flag < 0 ? args : args.slice(0, flag);
       const f = fixture({ response: keyReceipt(ids, wait ? { draftGuarded: true, ...(atomic ? { atomic } : {}) } : {}) });
-      const result = f.run(["worker", ...args, "--json"]);
+      const result = f.run(["agent-1", ...args, "--json"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe(wait);
       const command = f.calls().find((call) => call.includes("command-input"));
@@ -180,7 +189,7 @@ describe("dure send-keys", () => {
 
     it("reports one draft-guarded write for keys and their Enter", () => {
       const f = fixture({ response: keyReceipt(["21", "21"], { draftGuarded: true, atomic: true }) });
-      const result = f.run(["worker", "Down", "Enter"]);
+      const result = f.run(["agent-1", "Down", "Enter"]);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe("Sent 2 key(s) · written_to_pty (one draft-guarded write)\n");
       expect(result.stderr).toBe("");
@@ -188,7 +197,7 @@ describe("dure send-keys", () => {
 
     it("reports a guarded batch of several writes, including one after a refused attempt", () => {
       const f = fixture({ response: keyReceipt(["21", "21", "23", "23", "24"]) });
-      const result = f.run(["worker", "y", "Enter", "n", "Enter", "Down"]);
+      const result = f.run(["agent-1", "y", "Enter", "n", "Enter", "Down"]);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toBe("Sent 5 key(s) · written_to_pty (draft-guarded)\n");
     });
@@ -196,18 +205,18 @@ describe("dure send-keys", () => {
     it("refuses Escape before Enter with the two commands that send it on its own", () => {
       const f = fixture(refused({ code: "hmux_key_input_escape_before_submit", keyIndex: 0,
         message: "Key 0 encodes a lone ESC", keyDeliveryState: "not_written", deliveryState: "not_written" }));
-      const result = f.run(["worker", "Escape", "Up", "Enter", "--json"]);
+      const result = f.run(["agent-1", "Escape", "Up", "Enter", "--json"]);
       expect(result.status).toBe(1);
       const report = JSON.parse(result.stdout);
       expect(report.error).toMatchObject({ code: "invalid_arguments", deliveryState: "not_written" });
-      expect(report.error.message).toContain("'dure send-keys worker Escape', then 'dure send-keys worker Up Enter'");
+      expect(report.error.message).toContain("'dure send-keys agent-1 Escape', then 'dure send-keys agent-1 Up Enter'");
     });
 
     it("names the keys already written when a later Enter is refused, and what is left to send", () => {
       const f = fixture(refused({ code: "hmux_input_draft_pending", keyIndex: 2, keyDeliveryState: "not_written",
         deliveryState: "partial", message: "Nothing from keyIndex 2 on was written: the target terminal is waiting for its user. The 2 key(s) before keyIndex 2 were written; send only the keys from keyIndex 2 on again." },
       ["21", "21"]));
-      const result = f.run(["worker", "y", "Enter", "n", "Enter", "--draft-wait", "1", "--json"]);
+      const result = f.run(["agent-1", "y", "Enter", "n", "Enter", "--draft-wait", "1", "--json"]);
       expect(result.status).toBe(1);
       const report = JSON.parse(result.stdout);
       expect(report.error).toMatchObject({ code: "hmux_input_draft_pending", keyIndex: 2, deliveryState: "partial" });
@@ -219,7 +228,7 @@ describe("dure send-keys", () => {
     it("fails with nothing written while the terminal is the person's, and says how to proceed", () => {
       const f = fixture(refused({ code: "hmux_input_draft_pending", keyIndex: 0, keyDeliveryState: "not_written",
         deliveryState: "not_written", message: "Nothing was written: the target terminal is waiting for its user." }));
-      const result = f.run(["worker", "Down", "Enter", "--draft-wait", "1"]);
+      const result = f.run(["agent-1", "Down", "Enter", "--draft-wait", "1"]);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("hmux_input_draft_pending");
       expect(result.stderr).toContain("Retry later");
@@ -229,14 +238,14 @@ describe("dure send-keys", () => {
 
     it("warns when a session's Host predates guarded keys and wrote them as typed", () => {
       const f = fixture({ response: keyReceipt(["11", "12"], { draftGuarded: false }) });
-      const result = f.run(["worker", "Down", "Enter"]);
+      const result = f.run(["agent-1", "Down", "Enter"]);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toContain("predates draft-guarded keys. Restart that session");
     });
 
     it("writes keys as typed with a warning when the selected hmux cannot guard them", () => {
       const f = fixture({ capabilities: ["semantic_key_input_v1"] });
-      const result = f.run(["worker", "C-c", "Up", "Enter"]);
+      const result = f.run(["agent-1", "C-c", "Up", "Enter"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe(null);
       expect(result.stderr).toContain("the selected hmux predates draft-guarded keys. Update Hmux");
@@ -244,7 +253,7 @@ describe("dure send-keys", () => {
 
     it("asks an hmux that guards only submits to guard digits before the last Enter", () => {
       const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21", "21"], { draftGuarded: true, atomic: true }) });
-      const result = f.run(["worker", "3", "Enter"]);
+      const result = f.run(["agent-1", "3", "Enter"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe("30000");
       expect(result.stderr).toBe("");
@@ -253,7 +262,7 @@ describe("dure send-keys", () => {
     it.each(OPTION_KEYS)("asks for the guard on the keys hmux guards: $key", ({ key, submits, choosesOption }) => {
       for (const [capabilities, guarded] of [[KEY_CAPABILITIES, choosesOption], [KEY_CAPABILITIES.slice(0, 2), submits]]) {
         const f = fixture({ capabilities, response: keyReceipt(["21"], guarded ? { draftGuarded: true, atomic: true } : {}) });
-        const result = f.run(["worker", key, "--json"]);
+        const result = f.run(["agent-1", key, "--json"]);
         expect(result.status, result.stderr).toBe(0);
         expect(guardFlag(f)).toBe(guarded ? "30000" : null);
       }
@@ -261,7 +270,7 @@ describe("dure send-keys", () => {
 
     it("keeps an older hmux's guard on Enter and names the digit after it that went as typed", () => {
       const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21", "21", "22", "23"]) });
-      const result = f.run(["worker", "y", "Enter", "Down", "1", "--json"]);
+      const result = f.run(["agent-1", "y", "Enter", "Down", "1", "--json"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe("30000");
       expect(JSON.parse(result.stdout).receipt).toMatchObject({ draftGuarded: true, unguardedKeyIndex: 3 });
@@ -270,7 +279,7 @@ describe("dure send-keys", () => {
 
     it("writes a lone digit as typed with a warning when the selected hmux cannot guard it", () => {
       const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21"], {}) });
-      const result = f.run(["worker", "1"]);
+      const result = f.run(["agent-1", "1"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe(null);
       expect(result.stderr).toContain("the selected hmux predates draft-guarded digits");
@@ -278,7 +287,7 @@ describe("dure send-keys", () => {
 
     it("warns when a session's Host guarded the Enter but not the digit after it", () => {
       const f = fixture({ response: keyReceipt(["21", "22"], { draftGuarded: true, unguardedKeyIndex: 1 }) });
-      const result = f.run(["worker", "Enter", "1", "--json"]);
+      const result = f.run(["agent-1", "Enter", "1", "--json"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe("30000");
       expect(JSON.parse(result.stdout).receipt.unguardedKeyIndex).toBe(1);
@@ -291,7 +300,7 @@ describe("dure send-keys", () => {
       { draftGuarded: false, unguardedKeyIndex: 1 },
     ])("does not claim delivery from a receipt that names an impossible unguarded digit: %j", (extra) => {
       const f = fixture({ response: keyReceipt(["21", "22"], extra) });
-      const result = f.run(["worker", "Enter", "1", "--json"]);
+      const result = f.run(["agent-1", "Enter", "1", "--json"]);
       expect(result.status).not.toBe(0);
       expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");
     });
@@ -304,14 +313,14 @@ describe("dure send-keys", () => {
     ])("does not claim delivery from an inconsistent guarded receipt: %j", ({ keys, ...rest }) => {
       const f = fixture({ response: { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
         receipt: { terminalEpoch: "epoch-1", keys: keys.map((recordId) => ({ recordId, state: "written_to_pty" })), ...rest } } });
-      const result = f.run(["worker", "Down", "Enter", "--json"]);
+      const result = f.run(["agent-1", "Down", "Enter", "--json"]);
       expect(result.status).not.toBe(0);
       expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");
     });
 
     it("does not accept a guarded receipt for a batch it did not guard", () => {
       const f = fixture({ response: keyReceipt(["21", "21"], { draftGuarded: true, atomic: true }) });
-      const result = f.run(["worker", "Down", "Up", "--json"]);
+      const result = f.run(["agent-1", "Down", "Up", "--json"]);
       expect(result.status).not.toBe(0);
       expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");
     });

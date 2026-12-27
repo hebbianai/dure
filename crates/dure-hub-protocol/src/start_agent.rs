@@ -19,6 +19,7 @@
 //! 문장을 다듬는 순간 그 분기가 조용히 사라진다.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -88,49 +89,16 @@ pub fn encode(result: &HubStartAgentResult) -> Result<Vec<u8>, FrameError> {
 ///
 /// # Errors
 /// 프레임이 깨졌거나, 판이 다르거나, 문서를 읽지 못하면.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubStartAgentResult, StartAgentError> {
-    let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| StartAgentError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_start_agent_version != HUB_START_AGENT_VERSION {
-        return Err(StartAgentError::UnsupportedVersion {
-            found: probe.hub_start_agent_version,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| StartAgentError::Frame(FrameError::Malformed("시작 결과를 읽지 못했습니다")))
+pub fn read<R: Read>(reader: &mut R) -> Result<HubStartAgentResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_HELLO_BYTES)
 }
 
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_start_agent_version: u16,
-}
-
-#[derive(Debug)]
-pub enum StartAgentError {
-    Frame(FrameError),
-    UnsupportedVersion { found: u16 },
-}
-
-impl From<FrameError> for StartAgentError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl std::fmt::Display for StartAgentError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 컴퓨터는 시작 결과 {found}판을 말합니다. 한쪽을 갱신하세요"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for StartAgentError {}
+const DOCUMENT: Document = Document {
+    name: "start result",
+    field: "hub_start_agent_version",
+    version: HUB_START_AGENT_VERSION,
+    unreadable: "Could not read the start result",
+};
 
 #[cfg(test)]
 mod tests {
@@ -173,7 +141,7 @@ mod tests {
 
         assert!(matches!(
             read(&mut framed.as_slice()),
-            Err(StartAgentError::UnsupportedVersion { .. })
+            Err(DocumentError::UnsupportedVersion { .. })
         ));
     }
 }

@@ -2,9 +2,11 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -51,7 +53,7 @@ const painted = () =>
 
 function conversation(key: string): HTMLElement | null {
 	return document.querySelector<HTMLElement>(
-		`[data-work-column="${CSS.escape(key)}"] [data-slot="work-conversation"]`,
+		`[data-work-agent="${CSS.escape(key)}"] [data-slot="work-conversation"]`,
 	);
 }
 
@@ -80,9 +82,6 @@ function imageFacts(key: string) {
 			'[data-slot="message-images-unavailable"]',
 		) ?? [],
 	).filter(inView);
-	const card = root
-		?.closest("[data-work-column]")
-		?.querySelector("header")?.textContent;
 	return {
 		thumbnails: thumbnails.map((image) => {
 			// The frame is the thumbnail a person sees: its box is the one the
@@ -132,8 +131,6 @@ function imageFacts(key: string) {
 			root?.querySelectorAll<HTMLElement>("article") ?? [],
 			(bubble) => bubble.textContent ?? "",
 		),
-		/** The detail card, whose "Asked:" line summarises the last prompt. */
-		card: card ?? null,
 	};
 }
 
@@ -215,7 +212,7 @@ async function run(
 	useStore.setState((state) => ({
 		agents: [...state.agents, ...fixture.agents],
 	}));
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkForQa();
 	await waitFor(
 		"The ended agents did not read Exited",
 		() =>
@@ -299,7 +296,9 @@ async function run(
 		["none-dark", fixture.none, none("[Image #9] the release notes")],
 	];
 	for (const [phase, key, expected, scroll] of phases) {
-		useWorkViewStore.getState().select(key);
+		useWorkConversationStore
+			.getState()
+			.select(agentKey(LOCAL_BACKEND_PROFILE, key));
 		await holdTheme(phase);
 		// The rows read each image as it nears the view: a phase is measured
 		// once the ones in view have arrived or left a tile.
@@ -323,7 +322,9 @@ async function run(
 	}
 	if (!before) {
 		for (const phase of ["viewer-light", "viewer-dark"]) {
-			useWorkViewStore.getState().select(fixture.few);
+			useWorkConversationStore
+				.getState()
+				.select(agentKey(LOCAL_BACKEND_PROFILE, fixture.few));
 			await holdTheme(phase);
 			const open = conversation(fixture.few)?.querySelector<HTMLButtonElement>(
 				'[data-slot="message-images"] button',

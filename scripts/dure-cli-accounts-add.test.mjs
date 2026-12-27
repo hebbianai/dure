@@ -135,7 +135,7 @@ test("add --json gives the page, code and expiry while it waits, then the result
   assert.deepEqual(result, { schemaVersion: 1, kind: "dure.accounts.add", complete: true,
     stage: "signed_in", backend: "vm", providerId: "codex", accountId: "codex-work", newlyRegistered: true,
     account: { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-new",
-      name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null } });
+      name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null, recoveryListed: null } });
 });
 
 /** A Claude sign-in as the backend keeps it: a read waits for the next
@@ -317,7 +317,7 @@ function olderBackend(...missing) {
 }
 
 const PREDATES = "Backend vm predates dure accounts add. Update Dure on that host, then run " +
-  "`dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).";
+  "`dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).";
 
 test("a backend that predates add prints the commands that sign in on its host and register the login", async () => {
   for (const [args, expected] of [
@@ -325,7 +325,11 @@ test("a backend that predates add prints the commands that sign in on its host a
       "To sign codex in by hand instead, run on that host:",
       "  mkdir -p ~/.dure/accounts/codex-work",
       "  chmod 700 ~/.dure/accounts ~/.dure/accounts/codex-work",
-      "  CODEX_HOME=~/.dure/accounts/codex-work codex login --device-auth",
+      '  if dure accounts help 2>/dev/null | grep -Fq "dure accounts login codex"; then',
+      "    CODEX_HOME=~/.dure/accounts/codex-work dure accounts login codex --device-auth",
+      "  else",
+      "    CODEX_HOME=~/.dure/accounts/codex-work codex login --device-auth",
+      "  fi",
       "Then register it from this computer:",
       "  dure accounts register codex --dir codex-work --backend vm"]],
     // Only the backend knows which names are free there.

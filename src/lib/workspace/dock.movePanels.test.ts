@@ -9,6 +9,11 @@ import {
 import { dropPosition } from "@/lib/workspace/pane/panePlacement";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { useStore } from "@/store";
+import { dismissShownToasts, shownToasts } from "@/test/shownToasts";
+
+/** The panes a failure notice is shown at, in this window. */
+const toldAt = () =>
+  shownToasts().filter((toast) => toast.severity === "error").map((toast) => toast.paneId);
 
 function layout(panelId: string, sessionId: string) {
   return {
@@ -60,6 +65,7 @@ describe("dropPosition", () => {
 });
 
 const registered: { desktopId: string; api: DockviewApi }[] = [];
+const spacesAtStart = useStore.getState().spaces;
 
 function terminalPanel(id: string, sessionId: string) {
   return { id, params: { sessionId }, api: { component: "terminal", getParameters: () => ({ sessionId }) } };
@@ -85,7 +91,8 @@ afterEach(() => {
     unregisterDockview(entry.desktopId, entry.api);
   }
   vi.useRealTimers();
-  useStore.setState({ layouts: {} });
+  useStore.setState({ layouts: {}, spaces: spacesAtStart });
+  dismissShownToasts();
 });
 
 describe("movePanelsToDesktop", () => {
@@ -154,6 +161,7 @@ describe("movePanelsToDesktop", () => {
     registerDockview("source", api);
     registered.push({ desktopId: "source", api });
     useStore.setState({
+      spaces: [...spacesAtStart, { id: "source", name: "Source" }],
       layouts: { source: sourceLayout, target: targetLayout },
     });
 
@@ -169,6 +177,8 @@ describe("movePanelsToDesktop", () => {
     const layouts = useStore.getState().layouts;
     expect(layouts.source).toBe(sourceLayout);
     expect(layouts.target).toBe(targetLayout);
+    // The person who made the move is told, where the pane still is.
+    expect(toldAt()).toEqual(["term:moved"]);
   });
 });
 
@@ -176,6 +186,7 @@ describe("movePanelToDesktopDrop", () => {
   it("keeps the source layout when the target window is unavailable", async () => {
     const sourceLayout = layout("term:moved", "moved-session");
     useStore.setState({
+      spaces: [...spacesAtStart, { id: "source", name: "Source" }],
       layouts: { source: sourceLayout },
     });
 
@@ -191,6 +202,8 @@ describe("movePanelToDesktopDrop", () => {
     });
     expect(useStore.getState().layouts.source).toBe(sourceLayout);
     expect(useStore.getState().layouts["closed-target"]).toBeUndefined();
+    // The person who dropped it is told that the pane stayed.
+    expect(toldAt()).toEqual(["term:moved"]);
   });
 
   it("projects the target position before committing source removal", async () => {

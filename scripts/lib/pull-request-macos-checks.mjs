@@ -1,7 +1,7 @@
 // Which pull requests run the hosted macOS checks themselves (#1598).
 //
-// The merge queue runs every macOS check a change selects, on the commit it then
-// puts on main, so nothing reaches main unchecked. On pull requests the same
+// The merge queue runs every macOS check a change waits for, on the commit it then
+// puts on main, and main runs the others after the merge. On pull requests the same
 // checks took 70% of the account's few macOS runners and found a defect in 2 of
 // 139 runs, and a pull request that ran them waited behind the queue for a
 // runner, then ran them again in the queue. A pull request therefore leaves them

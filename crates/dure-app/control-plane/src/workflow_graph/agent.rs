@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
 use agent_orchestration::domain::graph::{
-    ActionState, ActionTask, ActionValues, ExecutingWorkflow,
+    ActionState, ActionTask, ActionValues, ExecutingWorkflow, RunTrigger,
 };
 use dure_app::{
     AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnJournalStore, AgentSpawnPermissionModeV1, AgentSpawnPromptDigestV1, OperationIdV1,
-    ProviderIdV1, ProviderLaunchPermissionOverrideV1,
+    AgentSpawnJournalStore, AgentSpawnPermissionModeV1, AgentSpawnPromptDigestV1,
+    AgentStartCauseV1, OperationIdV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -116,7 +116,14 @@ pub(super) async fn execute(
     }
     let receipt = match receipt.state {
         AgentSpawnJournalStateV1::Applying | AgentSpawnJournalStateV1::ReadyToSucceed => {
-            let result = crate::apply_agent_spawn(
+            let cause = match execution.run().trigger {
+                RunTrigger::Schedule { .. } => AgentStartCauseV1::Schedule,
+                RunTrigger::Manual => AgentStartCauseV1::Request,
+            };
+            // A workflow's own record has no place for a wait yet: in a folder
+            // its provider doesn't trust the start launches, and the provider
+            // asks in its own dialog.
+            let result = crate::apply_agent_spawn_in(
                 state,
                 &authority,
                 crate::agent_spawn_apply::AgentSpawnApplyBody {
@@ -126,6 +133,8 @@ pub(super) async fn execute(
                     expected_last_sequence: receipt.last_sequence,
                     prompt: Some(prompt),
                 },
+                crate::folder_questions::UntrustedFolder::Launch,
+                cause,
             )
             .await
             .map_err(|_| failure("agent_launch_unavailable", true))?;

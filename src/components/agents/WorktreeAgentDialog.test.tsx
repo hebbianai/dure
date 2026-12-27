@@ -1,69 +1,66 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project } from "@/types";
+import { WorktreeAgentDialog } from "./WorktreeAgentDialog";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 
-const mocks = vi.hoisted(() => ({
-	homeDir: vi.fn(),
-	inspectLocalProject: vi.fn(),
-	addAgentBody: vi.fn(),
-	ensureProjectForPath: vi.fn(),
+const mocks = vi.hoisted(() => ({ show: vi.fn(), change: vi.fn() }));
+vi.mock("@/components/work/useWorkNew", () => ({
+	useWorkNew: () => ({
+		...mocks,
+		projects: [{ id: "cedar", path: "/work/cedar", sshHostId: "server" }],
+	}),
 }));
-
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
-vi.mock("@/lib/ipc", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/ipc")>()),
-	homeDir: mocks.homeDir,
-}));
-vi.mock("@/lib/spaces/projectAdd", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/spaces/projectAdd")>()),
-	inspectLocalProject: mocks.inspectLocalProject,
-}));
-vi.mock("@/components/agents/addAgent/AddAgentBody", () => ({
-	AddAgentBody: (props: Record<string, unknown>) => {
-		mocks.addAgentBody(props);
-		return <div>agent form</div>;
-	},
-}));
-
-import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
-import { useStore } from "@/store";
-
-const home: Project = {
-	id: "location-home",
-	name: "jwan",
-	path: "/Users/jwan",
-	kind: "local",
-	isRepo: false,
-};
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	mocks.homeDir.mockResolvedValue(home.path);
-	mocks.inspectLocalProject.mockResolvedValue(home);
-	useStore.setState({
-		projects: [],
-		ensureProjectForPath: mocks.ensureProjectForPath,
-	});
+	useComposerDrafts.setState({ drafts: new Map() });
 });
-
 afterEach(cleanup);
 
-describe("WorktreeAgentDialog default location", () => {
-	it("offers Home without registering a project just by opening the dialog", async () => {
+describe("existing Add Agent callers open New", () => {
+	it("opens Work without a separate form or an invented Home project", () => {
+		const onClose = vi.fn();
+		const { container } = render(
+			<WorktreeAgentDialog desktopId="desktop-1" onClose={onClose} />,
+		);
+		expect(mocks.show).toHaveBeenCalledOnce();
+		expect(mocks.change).toHaveBeenCalledWith({});
+		expect(onClose).toHaveBeenCalledOnce();
+		expect(container.childElementCount).toBe(0);
+	});
+	it("carries the caller's folder, computer and provider into an empty New draft", () => {
 		render(
 			<WorktreeAgentDialog
 				desktopId="desktop-1"
 				onClose={vi.fn()}
+				host={{ id: "server", name: "Build server" }}
+				initialPath="/work/cedar"
+				initialProvider="codex"
 			/>,
 		);
-
-		await waitFor(() =>
-			expect(mocks.addAgentBody).toHaveBeenLastCalledWith(
-				expect.objectContaining({ defaultProject: home }),
-			),
+		expect(mocks.change).toHaveBeenCalledWith({
+			hostId: "server",
+			provider: "codex",
+			projectId: "cedar",
+			folderPath: "/work/cedar",
+		});
+	});
+	it("preserves the choices of a draft already in progress", () => {
+		useComposerDrafts
+			.getState()
+			.change(NEW_AGENT_DRAFT, () => ({ body: "Keep my note" }));
+		render(
+			<WorktreeAgentDialog
+				desktopId="desktop-1"
+				onClose={vi.fn()}
+				initialPath="/work/elsewhere"
+				initialProvider="claude"
+			/>,
 		);
-		expect(mocks.ensureProjectForPath).not.toHaveBeenCalled();
+		expect(mocks.show).toHaveBeenCalledOnce();
+		expect(mocks.change).not.toHaveBeenCalled();
 	});
 });

@@ -1,3 +1,4 @@
+import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "./dureBackendRoute";
 import { t } from "@/lib/i18n";
 import { createDureAgentRuntimeClient } from "./dureAgentRuntime";
 import {
@@ -49,16 +50,19 @@ function record(value: unknown): Record<string, unknown> | undefined {
  * There is no retry: an uncertain PTY write must never be sent twice. */
 export async function sendNativeAgentPrompt(
 	target: NativeAgentPromptTargetV1,
-	text: string,
+	input: string | {
+		readonly retryScheduleNoticeRevision: number;
+		readonly selectionRevision: number;
+		readonly routeAuthority: DureBackendRouteAuthorityV1;
+	},
 	options?: { invokeCommand?: DureBackendInvoke },
 ): Promise<NativeAgentPromptReceiptV1> {
 	if (
 		!isDureDomainIdV1(target.agentId) ||
 		!isDureBackendProfileIdV1(target.backendProfileId) ||
 		!target.expectedTerminalEpoch ||
-		!text.trim() ||
-		text.includes("\0") ||
-		new TextEncoder().encode(text).length > MAX_PROMPT_BYTES
+		(typeof input === "string" &&
+			(!input.trim() || input.includes("\0") || new TextEncoder().encode(input).length > MAX_PROMPT_BYTES))
 	) {
 		throw refused(
 			"agent_runtime_native_request_invalid",
@@ -72,7 +76,12 @@ export async function sendNativeAgentPrompt(
 	if (
 		projection.state !== "stable" ||
 		projection.interactionProfile !== "native_cli" ||
-		projection.stopFence.terminalEpoch !== target.expectedTerminalEpoch
+		projection.stopFence.terminalEpoch !== target.expectedTerminalEpoch ||
+		(typeof input !== "string" &&
+			(!projection.scheduleNotice ||
+				projection.scheduleNotice.revision !== input.retryScheduleNoticeRevision ||
+				projection.selectionRevision !== input.selectionRevision ||
+				!sameDureBackendRouteAuthority(projection.routeAuthority, input.routeAuthority)))
 	) {
 		throw refused(
 			"agent_runtime_native_changed",
@@ -96,7 +105,9 @@ export async function sendNativeAgentPrompt(
 			agentId: target.agentId,
 			expectedSelectionRevision: projection.selectionRevision,
 			expectedTerminalEpoch: target.expectedTerminalEpoch,
-			text,
+			...(typeof input === "string"
+				? { text: input }
+				: { retryScheduleNoticeRevision: input.retryScheduleNoticeRevision }),
 		},
 		{ kind: "exact", authority: projection.routeAuthority },
 	);

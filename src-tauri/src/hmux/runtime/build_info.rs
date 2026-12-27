@@ -80,7 +80,7 @@ pub(super) fn inspect_runtime_at(source: &Path, timeout: Duration) -> Result<Bui
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::fixture_executable::write_fixture_executable;
 
     #[test]
     fn selected_executable_capabilities_are_observed_without_install_metadata_or_cache() {
@@ -103,15 +103,13 @@ mod tests {
             if let Some(capabilities) = &capabilities {
                 info["capabilities"] = serde_json::json!(capabilities);
             }
-            std::fs::write(
+            write_fixture_executable(
                 &executable,
                 format!(
                     "#!/bin/sh\n[ \"$1\" = hmux-build-info ] || exit 1\nprintf '%s' '{}'\n",
                     info,
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            );
             assert_eq!(
                 selected.capabilities().unwrap(),
                 capabilities.unwrap_or_default()
@@ -123,7 +121,7 @@ mod tests {
     fn background_capability_observation_uses_the_existing_capability_probe_budget() {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("slow-runtime");
-        std::fs::write(
+        write_fixture_executable(
             &executable,
             concat!(
                 "#!/bin/sh\n/bin/sleep 2.25\n",
@@ -131,9 +129,7 @@ mod tests {
                 "\"protocol\":{\"minimum\":\"1.0\",\"maximum\":\"1.0\"},",
                 "\"capabilities\":[\"slow-capability\"]}'\n",
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let selected = super::super::InstalledBuild {
             build_id: "slow-build".into(),
             runtime: executable,

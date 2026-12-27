@@ -1,13 +1,13 @@
 use dure_app::{
-    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentIdV1, AgentProviderRegistry,
-    AgentProviderStructuredSessionRequestV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentSpawnAuthorityV1, AgentSpawnExistingWorkspaceAuthorityV1,
-    AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
-    AgentSpawnLaunchPlanV1, AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1,
-    AgentSpawnRuntimePlanV1, AgentSpawnSourceRuntimeAuthorityV1,
-    AgentSpawnSourceSelectionAuthorityV1, CapabilityIdV1, DomainStoreErrorV1, OperationEventIdV1,
-    OperationIdV1, ProjectIdV1, RuntimeKindIdV1, WorkspaceIdV1, WorkspaceRecordV1,
-    validate_agent_spawn_plan_intent_v1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentIdV1, AgentProviderOperationErrorV1, AgentProviderRegistry,
+    AgentProviderStructuredSessionPlanV1, AgentProviderStructuredSessionRequestV1, AgentRecordV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentSpawnAuthorityV1,
+    AgentSpawnExistingWorkspaceAuthorityV1, AgentSpawnInteractionPreferenceV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
+    AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1, AgentSpawnRuntimePlanV1,
+    AgentSpawnSourceRuntimeAuthorityV1, AgentSpawnSourceSelectionAuthorityV1, CapabilityIdV1,
+    DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProjectIdV1, ProviderPermissionModeV1,
+    RuntimeKindIdV1, WorkspaceIdV1, WorkspaceRecordV1, validate_agent_spawn_plan_intent_v1,
 };
 use dure_app_sqlite::{AgentSpawnListing, SqliteDomainStore};
 use serde::Deserialize;
@@ -36,6 +36,8 @@ pub(crate) struct AgentSpawnStatusBody {
     /// watcher such as `dure wait` (`agent_spawn.conversation_observation.v1`).
     #[serde(default)]
     pub(crate) observe_conversation: bool,
+    #[serde(default)]
+    pub(crate) include_start: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -44,6 +46,11 @@ pub(crate) struct AgentSpawnListBody {
     pub(crate) schema_version: u16,
     pub(crate) after: Option<OperationIdV1>,
     pub(crate) selector: Option<String>,
+}
+
+/// An ID or a handle, or a name in plain words.
+fn valid_selector(value: &str) -> bool {
+    valid_token(value) || (value.len() <= 1024 && !dure_app::agent_name_key(value).is_empty())
 }
 
 /// One page of Run records, each with the pull requests observed for it,
@@ -57,7 +64,7 @@ pub(crate) async fn list(
         || body
             .selector
             .as_ref()
-            .is_some_and(|value| !valid_token(value))
+            .is_some_and(|value| !valid_selector(value))
     {
         return Err("agent_spawn_list_request_invalid".into());
     }
@@ -68,6 +75,8 @@ pub(crate) async fn list(
     let (receipts, next_cursor) = run_page(store, body.after.as_ref(), listing).await?;
     let mut runs: Vec<_> = receipts.iter().map(run_entry).collect();
     pull_requests::attach_to_runs(store, &receipts, &mut runs).await;
+    crate::agent_name::attach_to_runs(store, &mut runs).await;
+    crate::agent_lifecycle::attach_to_runs(store, &mut runs).await;
     let mut page =
         serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor });
     if let Some(notices) = pull_requests::observation_json(observations) {
@@ -151,6 +160,7 @@ struct PreviewInput<'a> {
     request: AgentSpawnPreviewIntentV1,
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
+    nonce: Option<&'a str>,
 }
 
 pub(crate) fn runtime_kind_id() -> RuntimeKindIdV1 {
@@ -213,6 +223,7 @@ pub(crate) async fn preview(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
+            nonce: None,
         },
     )
     .await
@@ -237,6 +248,39 @@ pub(crate) async fn preview_with_service_resolved_base(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
+            nonce: None,
+        },
+    )
+    .await
+}
+
+/// New uses the same journal, with an identity reserved before its owned
+/// directory is created. The nonce is deterministic for this backend and key.
+pub(crate) async fn preview_for_start(
+    store: &SqliteDomainStore,
+    agent_providers: &AgentProviderRegistry,
+    authority: &crate::BackendRequestAuthority,
+    project: ProjectProjection,
+    request: AgentSpawnPreviewIntentV1,
+    recorded_at_ms: i64,
+    identity: (&str, bool),
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    let (nonce, service_resolved_base) = identity;
+    preview_inner(
+        store,
+        agent_providers,
+        PreviewInput {
+            backend_id: &authority.backend_id,
+            backend_generation: &authority.generation,
+            project,
+            request,
+            recorded_at_ms,
+            nonce: Some(nonce),
+            worktree_base_reconciliation: if service_resolved_base {
+                WorktreeBaseReconciliation::ServiceResolved
+            } else {
+                WorktreeBaseReconciliation::Exact
+            },
         },
     )
     .await
@@ -254,6 +298,7 @@ async fn preview_inner(
         request,
         worktree_base_reconciliation,
         recorded_at_ms,
+        nonce,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
     let runtime = spawn_runtime_plan();
@@ -289,7 +334,7 @@ async fn preview_inner(
         );
     }
 
-    let nonce = random_nonce()?;
+    let nonce = nonce.map(str::to_owned).map_or_else(random_nonce, Ok)?;
     let draft = build_intent_draft(
         authority.clone(),
         request.clone(),
@@ -317,52 +362,53 @@ async fn preview_inner(
             draft,
             event_id,
             recorded_at_ms,
-            |plan| match if plan.request.interaction_preference
-                == Some(AgentSpawnInteractionPreferenceV1::NativeCli)
-            {
-                // Caller pinned the PTY surface (basic interface mode) — do
-                // not consult the structured session plan at all.
-                Ok(None)
-            } else {
-                agent_providers.structured_session_plan(AgentProviderStructuredSessionRequestV1 {
-                    provider_id: &plan.request.provider_id,
-                    execution_profile: &plan.request.execution_profile,
-                    permission_mode: &plan.request.permission_mode,
-                    model: plan.request.model.as_ref(),
-                    effort: plan.request.effort.as_ref(),
-                    has_setup_command: plan.request.setup_command.is_some(),
-                    provider_conversation_ref: &plan.request.provider_conversation_ref,
-                })
-            } {
-                Ok(Some(_)) => plan
-                    .with_launch(AgentSpawnLaunchPlanV1::StructuredProtocol)
-                    .map_err(|_| DomainStoreErrorV1::InvalidRecord {
-                        field: "agentSpawnPlan",
-                        reason: "structured launch selection is invalid".into(),
-                    }),
-                Ok(None) => match agent_providers.launch_plan(
-                    &plan.request.provider_id,
-                    &plan.request.permission_mode,
-                    plan.request.model.as_ref(),
-                    plan.request.effort.as_ref(),
-                    plan.request.provider_conversation_ref.as_option(),
+            |plan| {
+                if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
+                    return Ok(plan);
+                }
+                match structured_plan(
+                    agent_providers,
+                    plan.request.interaction_preference,
+                    AgentProviderStructuredSessionRequestV1 {
+                        provider_id: &plan.request.provider_id,
+                        execution_profile: &plan.request.execution_profile,
+                        permission_mode: &plan.request.permission_mode,
+                        model: plan.request.model.as_ref(),
+                        effort: plan.request.effort.as_ref(),
+                        has_setup_command: plan.request.setup_command.is_some(),
+                        provider_conversation_ref: &plan.request.provider_conversation_ref,
+                    },
                 ) {
-                    Ok(Some(_)) => Ok(plan),
-                    Ok(None) => Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
-                        code: "agent_spawn_provider_unavailable",
-                    }),
+                    Ok(Some(_)) => plan
+                        .with_launch(AgentSpawnLaunchPlanV1::StructuredProtocol)
+                        .map_err(|_| DomainStoreErrorV1::InvalidRecord {
+                            field: "agentSpawnPlan",
+                            reason: "structured launch selection is invalid".into(),
+                        }),
+                    Ok(None) => match agent_providers.launch_plan(
+                        &plan.request.provider_id,
+                        &plan.request.permission_mode,
+                        plan.request.model.as_ref(),
+                        plan.request.effort.as_ref(),
+                        plan.request.provider_conversation_ref.as_option(),
+                    ) {
+                        Ok(Some(_)) => Ok(plan),
+                        Ok(None) => Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
+                            code: "agent_spawn_provider_unavailable",
+                        }),
+                        Err(error) => {
+                            provider_failure = Some(error.code);
+                            Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
+                                code: PROVIDER_PREFLIGHT_FAILED,
+                            })
+                        }
+                    },
                     Err(error) => {
                         provider_failure = Some(error.code);
                         Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
                             code: PROVIDER_PREFLIGHT_FAILED,
                         })
                     }
-                },
-                Err(error) => {
-                    provider_failure = Some(error.code);
-                    Err(DomainStoreErrorV1::AgentSpawnPlanAdmissionRejected {
-                        code: PROVIDER_PREFLIGHT_FAILED,
-                    })
                 }
             },
         )
@@ -390,6 +436,44 @@ async fn preview_inner(
             (error, _) => store_error(error),
         }),
     }
+}
+
+/// The Chat plan a start gets, or none for a terminal. A caller that pinned
+/// the terminal gets one without the provider being asked.
+fn structured_plan(
+    agent_providers: &AgentProviderRegistry,
+    preference: Option<AgentSpawnInteractionPreferenceV1>,
+    request: AgentProviderStructuredSessionRequestV1<'_>,
+) -> Result<Option<AgentProviderStructuredSessionPlanV1>, AgentProviderOperationErrorV1> {
+    if preference == Some(AgentSpawnInteractionPreferenceV1::NativeCli) {
+        return Ok(None);
+    }
+    agent_providers.structured_session_plan(request)
+}
+
+/// Whether `request` would start as a Chat. Its permission mode is resolved
+/// only when the plan is recorded, and can refuse the plan but never turn a
+/// Chat into a terminal.
+pub(crate) fn starts_as_chat(
+    agent_providers: &AgentProviderRegistry,
+    request: &AgentSpawnPreviewIntentV1,
+) -> bool {
+    matches!(
+        structured_plan(
+            agent_providers,
+            request.interaction_preference,
+            AgentProviderStructuredSessionRequestV1 {
+                provider_id: &request.provider_id,
+                execution_profile: &request.execution_profile,
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: request.model.as_ref(),
+                effort: request.effort.as_ref(),
+                has_setup_command: request.setup_command.is_some(),
+                provider_conversation_ref: &request.provider_conversation_ref,
+            },
+        ),
+        Ok(Some(_))
+    )
 }
 
 /// The provider check named by a preview's `code:reason` preflight refusal.
@@ -473,6 +557,15 @@ fn build_intent_draft(
     identities: PlanIdentities,
     runtime: AgentSpawnRuntimePlanV1,
 ) -> AgentSpawnPlanIntentDraftV1 {
+    let launch = match request.worktree {
+        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. } => {
+            AgentSpawnLaunchPlanV1::StructuredProtocol
+        }
+        _ => AgentSpawnLaunchPlanV1::NativeCli {
+            session_id: identities.session_id,
+            runtime,
+        },
+    };
     AgentSpawnPlanIntentDraftV1 {
         schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
         operation_id: identities.operation_id,
@@ -480,10 +573,7 @@ fn build_intent_draft(
         request,
         agent_id: identities.agent_id,
         workspace_id: identities.workspace_id,
-        launch: AgentSpawnLaunchPlanV1::NativeCli {
-            session_id: identities.session_id,
-            runtime,
-        },
+        launch,
     }
 }
 
@@ -979,6 +1069,7 @@ mod tests {
                 operation_id: None,
                 idempotency_key: Some("spawn-request-1".into()),
                 observe_conversation: false,
+                include_start: false,
             },
         )
         .await
@@ -1058,6 +1149,144 @@ mod tests {
         );
         // Every repository is observed, so the page carries no notices.
         assert!(listed.get("pullRequestObservation").is_none());
+    }
+
+    /// `dure runs list` and `show` read an Agent's given name from its Runs
+    /// (#1978); the handle the Run started with stays its `name`.
+    #[tokio::test]
+    async fn a_listed_run_carries_the_name_somebody_gave_its_agent() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let receipt = preview(
+            &store,
+            &providers,
+            "dure-local",
+            "generation-1",
+            project(),
+            request("worker"),
+            1,
+        )
+        .await
+        .unwrap();
+        crate::agent_spawn_records::prepare(
+            &store,
+            &receipt,
+            std::path::Path::new("/workspace/dure"),
+            "Dure",
+            "/workspace/dure",
+            2,
+        )
+        .await
+        .unwrap();
+        let listed = async || {
+            let body = AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: None,
+            };
+            list(&store, &Default::default(), body).await.unwrap()["runs"][0].clone()
+        };
+        assert!(listed().await.get("givenName").is_none());
+
+        let name = dure_app::AgentNameInputV1::new("서버 메시지").unwrap();
+        store
+            .rename_agent(
+                &receipt.plan.agent_id,
+                Some(&name),
+                dure_app::AgentNamedByV1::Person,
+                false,
+            )
+            .await
+            .unwrap();
+        let run = listed().await;
+        assert_eq!(run["givenName"], "서버 메시지");
+        assert_eq!(run["name"], "worker");
+
+        let selected = async |selector: &str| {
+            let body = AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: Some(selector.into()),
+            };
+            list(&store, &Default::default(), body)
+                .await
+                .map(|page| page["runs"].as_array().unwrap().len())
+        };
+        for typed in ["서버 메시지", " 서버  메시지 ", "worker", "Worker"] {
+            assert_eq!(selected(typed).await.unwrap(), 1, "{typed:?}");
+        }
+        assert_eq!(selected("서버").await.unwrap(), 0);
+        assert_eq!(selected(receipt.plan.agent_id.as_str()).await.unwrap(), 1);
+        for nothing in ["", "  ", "\n"] {
+            assert_eq!(
+                selected(nothing).await.unwrap_err(),
+                "agent_spawn_list_request_invalid"
+            );
+        }
+    }
+
+    /// One Agent's handle that is another's name lists both: which was meant
+    /// is for whoever asked to say.
+    #[tokio::test]
+    async fn a_handle_that_is_another_agents_name_lists_both() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let mut agents = Vec::new();
+        for name in ["fix-login", "fix-login-2"] {
+            let mut wanted = request(name);
+            wanted.provider_id = ProviderIdV1::new("pi").unwrap();
+            wanted.idempotency_key = name.into();
+            let receipt = preview(
+                &store,
+                &providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                wanted,
+                1,
+            )
+            .await
+            .unwrap();
+            crate::agent_spawn_records::prepare(
+                &store,
+                &receipt,
+                std::path::Path::new("/workspace/dure"),
+                "Dure",
+                "/workspace/dure",
+                2,
+            )
+            .await
+            .unwrap();
+            agents.push(receipt.plan.agent_id);
+        }
+        store
+            .rename_agent(
+                &agents[1],
+                Some(&dure_app::AgentNameInputV1::new("fix-login").unwrap()),
+                dure_app::AgentNamedByV1::Person,
+                false,
+            )
+            .await
+            .unwrap();
+        for (selector, count) in [
+            ("fix-login", 2),
+            ("fix-login-2", 1),
+            (agents[0].as_str(), 1),
+        ] {
+            let body = AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: Some(selector.into()),
+            };
+            let page = list(&store, &Default::default(), body).await.unwrap();
+            assert_eq!(page["runs"].as_array().unwrap().len(), count, "{selector}");
+        }
     }
 
     #[tokio::test]

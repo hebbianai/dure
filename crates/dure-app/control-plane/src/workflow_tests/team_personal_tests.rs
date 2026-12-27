@@ -1,10 +1,10 @@
-//! The personal workspace over this backend's local operations (#2651): off
-//! until its person turns it on, where they and this backend's agents talk,
-//! and nobody else.
+//! The personal workspace over this backend's local operations (#2651),
+//! where its person and this backend's agents talk, and nobody else.
 
 use dure_team::conversation::{Range, Visibility};
-use dure_team::host::{Command, Query};
-use dure_team::id::{AgentRef, ClientId, PrincipalId, ResourceId};
+use dure_team::home::{HomeChange, Origin, TeamOrigin, Turn};
+use dure_team::host::{Command, Query, Refusal};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, PrincipalId, ResourceId, TurnId};
 use std::sync::Weak;
 
 use super::native_session_lookup_tests::seed_native_owner;
@@ -13,7 +13,7 @@ use super::*;
 const TEAM: &str = "team.v1";
 
 /// One request over the backend wire, as a client sends it.
-async fn request(
+pub(super) async fn request(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -25,7 +25,7 @@ async fn request(
     dispatch(state, &wire).await
 }
 
-fn refused(result: Result<Value, BackendDispatchError>) -> String {
+pub(super) fn refused(result: Result<Value, BackendDispatchError>) -> String {
     backend_error_body(result.unwrap_err())["code"]
         .as_str()
         .unwrap()
@@ -37,14 +37,14 @@ async fn status(state: &ServiceState) -> Value {
     request(state, "team.status", body).await.unwrap()
 }
 
-async fn switch(state: &ServiceState, on: bool) -> Value {
+pub(super) async fn switch(state: &ServiceState, on: bool) -> Value {
     let body = json!({ "schemaVersion": 1, "on": on });
     request(state, "team.personal_switch", body).await.unwrap()
 }
 
 /// A command, as the person's, or as the agent `agent`'s process says it
 /// runs as.
-async fn command(
+pub(super) async fn command(
     state: &ServiceState,
     agent: Option<&str>,
     command: &Command,
@@ -56,7 +56,7 @@ async fn command(
     request(state, "team.personal_command", body).await
 }
 
-async fn query(
+pub(super) async fn query(
     state: &ServiceState,
     agent: Option<&str>,
     query: &Query,
@@ -69,19 +69,19 @@ async fn query(
 }
 
 /// The backend, hosting, with its person's workspace on.
-async fn turned_on() -> (TempDir, ServiceState) {
+pub(super) async fn turned_on() -> (TempDir, ServiceState) {
     let (root, state, _, _) = fixture(Vec::new()).await;
     state.phone_hub.host(Weak::new()).await.unwrap();
     assert_eq!(switch(&state, true).await["personal"]["on"], true);
     (root, state)
 }
 
-fn client(id: &str) -> ClientId {
+pub(super) fn client(id: &str) -> ClientId {
     ClientId::new(id).unwrap()
 }
 
 /// Makes `notes`, open, as the person.
-async fn notes(state: &ServiceState) -> ResourceId {
+pub(super) async fn notes(state: &ServiceState) -> ResourceId {
     let create = Command::CreateChannel {
         name: "notes".to_string(),
         visibility: Visibility::Open,
@@ -91,7 +91,7 @@ async fn notes(state: &ServiceState) -> ResourceId {
     serde_json::from_value(made["reply"]["id"].clone()).unwrap()
 }
 
-fn register(agent: &str) -> Command {
+pub(super) fn register(agent: &str) -> Command {
     Command::RegisterAgent {
         agent: AgentRef::new(agent).unwrap(),
         managers: Vec::new(),
@@ -100,7 +100,11 @@ fn register(agent: &str) -> Command {
 
 /// Registers an agent of this backend and seats it in `conversation`, as
 /// the person: its principal there.
-async fn add(state: &ServiceState, agent: &str, conversation: &ResourceId) -> PrincipalId {
+pub(super) async fn add(
+    state: &ServiceState,
+    agent: &str,
+    conversation: &ResourceId,
+) -> PrincipalId {
     let registered = command(state, None, &register(agent)).await.unwrap();
     let principal: PrincipalId =
         serde_json::from_value(registered["reply"]["principal"].clone()).unwrap();
@@ -114,7 +118,7 @@ async fn add(state: &ServiceState, agent: &str, conversation: &ResourceId) -> Pr
     principal
 }
 
-fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
+pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
     Command::Post {
         conversation: conversation.clone(),
         thread: None,
@@ -122,11 +126,13 @@ fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
 
-fn latest(conversation: &ResourceId) -> Query {
+pub(super) fn latest(conversation: &ResourceId) -> Query {
     Query::Timeline {
         conversation: conversation.clone(),
         range: Range::Latest,
@@ -138,31 +144,31 @@ fn feature_missing(feature: &str) -> Value {
     json!({ "refused": "feature_missing", "why": { "feature": feature } })
 }
 
-/// Off until the person turns it on, and kept so for the next backend. Off
-/// again, nothing reaches it, and what it holds stays for when it is on.
+/// Its switch says only whether the old Channels tab shows (#2651): off,
+/// nothing is written until the workspace is used, and turned off, what it
+/// holds can still be read and written. On, it is founded, and kept so for
+/// the next backend.
 #[tokio::test]
-async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
+async fn the_switch_says_only_whether_the_channels_tab_shows() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
     assert_eq!(refused(unhosted), "team_not_hosted");
+    // A request nobody can read is told apart, also by a backend that doesn't host.
+    let unread = request(&state, "team.personal_query", json!({ "schemaVersion": 2 })).await;
+    assert_eq!(refused(unread), "team_request_invalid");
     state.phone_hub.host(Weak::new()).await.unwrap();
     let off = status(&state).await;
     assert_eq!(off["personal"]["on"], false, "{off}");
     assert_eq!(off["personal"].get("organizationId"), None, "{off}");
     assert_eq!(off["unsaved"], false);
-    // It says what it offers, on or off: its agents, and no join.
+    // It says what it offers, on or off: its agents, the list, kept
+    // notices, and no join.
     let features = off["personal"]["features"].as_array().unwrap();
-    assert!(features.contains(&json!("agents.v1")), "{off}");
+    for offered in ["agents.v1", "conversations.recent.v1", "kept_notices.v1"] {
+        assert!(features.contains(&json!(offered)), "{off}");
+    }
     assert!(!features.contains(&json!("join.v1")), "{off}");
-    let read = Query::Conversations {
-        after: None,
-        limit: 10,
-    };
-    assert_eq!(
-        refused(query(&state, None, &read).await),
-        "team_personal_off"
-    );
-    // Off, nothing of it is written.
+    // Nothing of it is written while nothing is kept.
     let place = state.home.join("team").join("personal");
     assert!(!place.exists(), "{}", place.display());
 
@@ -177,21 +183,17 @@ async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
     let kept = status(&state).await;
     assert_eq!(kept["personal"], on["personal"], "the same workspace, on");
 
-    switch(&state, false).await;
-    assert_eq!(
-        refused(query(&state, None, &read).await),
-        "team_personal_off"
-    );
-    assert_eq!(
-        refused(command(&state, None, &post(&conversation, "hi", "c-1")).await),
-        "team_personal_off"
-    );
-    let off = status(&state).await;
+    let off = switch(&state, false).await;
     assert_eq!(off["personal"]["on"], false, "{off}");
-    assert_eq!(off["personal"].get("organizationId"), None, "{off}");
-
-    let again = switch(&state, true).await;
-    assert_eq!(again["personal"]["organizationId"], organization);
+    assert_eq!(off["personal"]["organizationId"], organization, "{off}");
+    let posted = command(&state, None, &post(&conversation, "hi", "c-1"))
+        .await
+        .unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let read = Query::Conversations {
+        after: None,
+        limit: 10,
+    };
     let listed = query(&state, None, &read).await.unwrap();
     let items = &listed["answer"]["with"]["items"];
     assert_eq!(
@@ -241,6 +243,46 @@ async fn an_agent_of_this_backend_posts_and_its_person_reads_it() {
     // The agent reads its channel too, as itself.
     let read = query(&state, Some("agent-lead"), &latest(&conversation)).await;
     assert_eq!(read.unwrap()["answer"]["with"]["messages"], json!(messages));
+}
+
+/// What an agent works for comes from this backend's own record of its
+/// turn, as the home of its agents. With no record it posts. Once its home
+/// says its turn is for a delivery the host never gave it, it is refused:
+/// no turn started with that delivery, so nothing is done in a sender's
+/// name. With the home's records unread, the second post would go through.
+#[tokio::test]
+async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let conversation = notes(&state).await;
+    add(&state, "agent-lead", &conversation).await;
+    let first = post(&conversation, "the tests pass", "c-lead-1");
+    let posted = command(&state, Some("agent-lead"), &first).await.unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    let origin = TeamOrigin {
+        organization: opened.organization.clone(),
+        requester: opened.person.clone(),
+        through: Vec::new(),
+        by_owner: true,
+        conversation: conversation.clone(),
+        thread: 1,
+        delivery: DeliveryId::new("dlv-never").unwrap(),
+    };
+    let turn = Turn::Running {
+        origin: Origin::Team(origin),
+        turn: TurnId::new("turn-1").unwrap(),
+    };
+    let agent = AgentRef::new("agent-lead").unwrap();
+    opened
+        .keep_at_home(vec![HomeChange::SetTurn { agent, turn }])
+        .await
+        .unwrap();
+    let second = post(&conversation, "and the build", "c-lead-2");
+    let refused = command(&state, Some("agent-lead"), &second).await.unwrap();
+    let unknown = serde_json::to_value(Refusal::UnknownDelivery).unwrap();
+    assert_eq!(refused["refused"], unknown, "{refused}");
 }
 
 /// Only an agent this backend runs comes in, and only once its person adds
@@ -454,4 +496,95 @@ async fn the_hosted_organizations_operations_never_reach_the_personal_workspace(
         status(&state).await["personal"]["organizationId"],
         organization
     );
+}
+
+pub(super) async fn watch(state: &ServiceState, cursor: Option<&Value>) -> Value {
+    let mut body = json!({ "schemaVersion": 1, "limit": 50 });
+    if let Some(cursor) = cursor {
+        body["cursor"] = cursor.clone();
+    }
+    let watched = request(state, "team.personal_watch", body).await.unwrap();
+    assert_eq!(watched["answer"]["answer"], "watched", "{watched}");
+    watched["answer"]["with"].clone()
+}
+
+/// A window's watch starts with a gap, hears of what is logged as soon as it
+/// is, and with nothing to tell answers so after a few seconds with a cursor
+/// to go on from.
+#[tokio::test]
+async fn a_window_hears_at_once_of_what_is_logged() {
+    let (_root, state) = turned_on().await;
+    let conversation = notes(&state).await;
+    let first = watch(&state, None).await;
+    assert_eq!(first["gap"], true, "{first}");
+
+    let quiet = watch(&state, Some(&first["cursor"])).await;
+    assert_eq!(quiet["gap"], false, "{quiet}");
+    assert_eq!(quiet["events"], json!([]), "{quiet}");
+
+    let watching = watch(&state, Some(&quiet["cursor"]));
+    let posting = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        command(&state, None, &post(&conversation, "hello", "c-hello"))
+            .await
+            .unwrap()
+    };
+    // Well before the watch's own wait is over: what was logged woke it.
+    let (heard, posted) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(watching, posting)
+    })
+    .await
+    .expect("the post wakes the watch");
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let events = heard["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "posted" && event["body"] == "hello"),
+        "{heard}"
+    );
+}
+
+/// Which of this backend's agents are in the workspace, asked by their ids
+/// here or by their principals there: each once, and nobody else. Only the
+/// person's windows ask, and only so much at once.
+#[tokio::test]
+async fn the_workspace_says_which_of_this_backends_agents_are_in() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    known_agent(&state, "agent-docs", "project-one").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let person = status(&state).await["personal"]["person"].clone();
+
+    let asked = json!({
+        "schemaVersion": 1,
+        "agents": ["agent-lead", "agent-docs", "agent-gone"],
+        "principals": [lead, person],
+    });
+    let found = request(&state, "team.personal_agents", asked)
+        .await
+        .unwrap();
+    assert_eq!(
+        found["agents"],
+        json!([{ "agentId": "agent-lead", "principal": lead }])
+    );
+
+    let many: Vec<String> = (0..513).map(|index| format!("agent-{index}")).collect();
+    let too_many = json!({ "schemaVersion": 1, "agents": many });
+    let refused_many = request(&state, "team.personal_agents", too_many).await;
+    assert_eq!(refused(refused_many), "team_request_invalid");
+    for (operation, body) in [
+        (
+            "team.personal_agents",
+            json!({ "schemaVersion": 1, "agent": { "agentId": "agent-lead" } }),
+        ),
+        (
+            "team.personal_watch",
+            json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } }),
+        ),
+    ] {
+        let answer = request(&state, operation, body).await;
+        assert_eq!(refused(answer), "team_request_invalid", "{operation}");
+    }
 }

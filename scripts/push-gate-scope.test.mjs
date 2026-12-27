@@ -4,11 +4,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { moduleImportClosure } from "./lib/module-import-closure.mjs";
 import {
-  PUSH_GATE_SCOPES,
   classifyChangedPaths,
   classifyNullDelimitedGitDiff,
+  decidesChecks,
   gitDiffNameOnlyArgs,
   parseNullDelimitedGitPaths,
+  PUSH_GATE_SCOPES,
+  suiteOwnsPath,
   verificationScopesRequireHeavyRuntime,
   verificationScopesRequireRootNodeDependencies,
 } from "./lib/push-gate-scope.mjs";
@@ -120,10 +122,10 @@ describe("push-gate-scope", () => {
         "frontend",
       ]);
     }
-    // The CLI's SSH reference tests read the backend client's vectors.
+    // The CLI's SSH tests and Hmux's SSH route test read the backend client's vectors.
     expect(
       classifyChangedPaths(["crates/dure-app/backend-client/testdata/ssh-reference-failures.json"]),
-    ).toEqual(["app-core", "desktop", "frontend", "script-tests"]);
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "script-tests"]);
     // The CLI's notify test reads the notice rules' table.
     expect(
       classifyChangedPaths(["crates/dure-hub-protocol/testdata/notice-text-v1.json"]),
@@ -131,6 +133,11 @@ describe("push-gate-scope", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/push.rs"])).not.toContain(
       "script-tests",
     );
+    // Hmux's and the process crates' tests compile the fixture writer in, and
+    // the phone links hmux-client.
+    expect(
+      classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [
@@ -218,7 +225,13 @@ describe("push-gate-scope", () => {
 
   it("gates the hub client through its own suite and those that test with it", () => {
     for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["app-core", "desktop", "hub-client", "team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual([
+        "app-core",
+        "desktop",
+        "hub-client",
+        "mobile-rust",
+        "team-qa",
+      ]);
     }
   });
 
@@ -265,7 +278,7 @@ describe("push-gate-scope", () => {
       "app-core",
       "qa-tooling",
     ]);
-    expect(classifyChangedPaths(["src-tauri/src/plugin_bundled_package/slack.rs"])).toEqual([
+    expect(classifyChangedPaths(["src-tauri/src/dure_backend_transport/operations.json"])).toEqual([
       "app-core",
       "desktop",
     ]);
@@ -447,10 +460,19 @@ describe("push-gate-scope", () => {
 
   it("keeps private Hmux test modules on the Hmux core gate", () => {
     for (const path of [
-      "hmux/crates/hmux-client/src/recovery_journal/tests.rs",
+      "hmux/crates/hmux-host/src/session_host/tests.rs",
       "hmux/crates/hmux-runtime-contract/src/wire/tests/compatibility.rs",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["hmux-core"]);
+    }
+    // The phone's lint compiles hmux-client with its tests, so one that uses
+    // what only a computer's build has breaks it (#3381, #3449). No other
+    // consumer compiles them.
+    for (const path of [
+      "hmux/crates/hmux-client/src/recovery_journal/tests.rs",
+      "hmux/crates/hmux-client/src/recovery_journal/managed_create_ledger/tests/older_runtimes.rs",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["hmux-core", "hmux-mobile-compat"]);
     }
 
     expect(
@@ -480,7 +502,7 @@ describe("push-gate-scope", () => {
   it("keeps local-runtime-only Hmux implementation changes off mobile gates", () => {
     for (const path of [
       "hmux/crates/hmux-host/src/session_host.rs",
-      "hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs",
+      "hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs",
       "hmux/crates/hmux-client/src/runtime_broker.rs",
       "hmux/crates/hmux-client/src/transport/unix_socket.rs",
     ]) {
@@ -492,9 +514,48 @@ describe("push-gate-scope", () => {
     }
   });
 
+  it("names the suites whose tests cover a path themselves, each of which the path selects", () => {
+    const suites = ["app-core", "desktop", "hmux-core"];
+    for (const [path, owners] of [
+      ["crates/dure-app/team/src/lib.rs", ["app-core"]],
+      ["crates/dure-app/presence/src/lib.rs", ["app-core", "desktop"]],
+      ["crates/hebbian-process-sampler/src/lib.rs", ["desktop"]],
+      ["crates/hebbian-bounded-process/src/lib.rs", []],
+      ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],
+      ["mobile/push-service/service.mjs", ["app-core"]],
+      ["src-tauri/src/lib.rs", ["desktop"]],
+      ["src-tauri/src/dure_backend_transport/operations.json", ["app-core", "desktop"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
+      ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
+      ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
+      ["cli/dure.mjs", ["app-core"]],
+      ["cli/lib/control-plane-build-identity.json", ["app-core"]],
+      ["cli/lib/backend-capability-limit.json", ["app-core"]],
+      ["cli/lib/mcp-memory-worker.sha256", ["app-core"]],
+      ["plugins/beads/dure-plugin.json", ["app-core", "desktop"]],
+      ["crates/dure-app/backend-client/testdata/profile-ssh-options.json", ["app-core", "hmux-core"]],
+      ["crates/dure-app/control-plane/src/fixture_executable.rs", ["app-core", "desktop", "hmux-core"]],
+      ["cli/lib/managed-rehost-status.mjs", ["app-core", "hmux-core"]],
+      // The CLI's own tests, documents and shared inputs belong to none of them.
+      ["cli/lib/provider-launch-selection.test.mjs", []],
+      ["cli/lib/ssh-command.d.mts", []],
+      ["hmux/README.md", []],
+      ["hmux/docs/notes.md", []],
+      ["package.json", []],
+      [".github/workflows/public-repository.yml", []],
+    ]) {
+      expect(suites.filter((suite) => suiteOwnsPath(suite, path)), path).toEqual(owners);
+      expect(classifyChangedPaths([path]), path).toEqual(expect.arrayContaining(owners));
+    }
+  });
+
   it("maps mobile web and Rust trees independently", () => {
     expect(classifyChangedPaths(["mobile/src/App.tsx"])).toEqual(["mobile-web"]);
     expect(classifyChangedPaths(["mobile/src-tauri/src/lib.rs"])).toEqual(["mobile-rust"]);
+    expect(classifyChangedPaths(["mobile/testdata/alert-reply-taps.json"])).toEqual([
+      "mobile-rust",
+      "mobile-web",
+    ]);
     expect(
       classifyChangedPaths(["mobile/src/App.tsx", "mobile/src-tauri/src/lib.rs"]),
     ).toEqual(["mobile-rust", "mobile-web"]);
@@ -613,7 +674,7 @@ describe("push-gate-scope", () => {
     expect(
       classifyChangedPaths([
         "scripts/lib/disk-space.mjs",
-        "scripts/runner-disk-maintenance.mjs",
+        "scripts/run-with-build-storage.mjs",
       ]),
     ).toEqual(["script-tests"]);
     expect(
@@ -949,6 +1010,7 @@ describe("push-gate-scope", () => {
       "tools/release/publish.mjs",
       "src/contracts/generated/unknown-contract.ts",
       ".cargo/config.toml",
+      "scripts/lib/ci-queue-wait.mjs",
       "scripts/lib/main-caches.mjs",
       "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
@@ -1015,5 +1077,30 @@ describe("push-gate-scope", () => {
       PUSH_GATE_SCOPES,
     );
     expect(classifyNullDelimitedGitDiff(Uint8Array.from([0xff, 0]))).toEqual(PUSH_GATE_SCOPES);
+  });
+});
+
+describe("the files that decide the checks (#2866)", () => {
+  it("names the plan, what it accepts and the workflows that run it, nothing a change merely touches", () => {
+    for (const path of [
+      ".github/workflows/public-repository.yml",
+      ".github/workflows/hosted-macos-turn.yml",
+      "scripts/public-ci.mjs",
+      "scripts/lib/push-gate-scope.mjs",
+      "scripts/lib/main-merge-queue.mjs",
+      "scripts/lib/script-test-projects.mjs",
+    ]) {
+      expect(decidesChecks(path), path).toBe(true);
+    }
+    for (const path of [".github/workflows/release.yml", "scripts/release-public.mjs", "src/app.ts", "README.md"]) {
+      expect(decidesChecks(path), path).toBe(false);
+    }
+  });
+
+  it("names every workflow the public workflow calls", () => {
+    const workflow = fs.readFileSync(".github/workflows/public-repository.yml", "utf8");
+    for (const [, called] of workflow.matchAll(/uses: \.\/(\.github\/workflows\/[\w.-]+\.yml)/g)) {
+      expect(decidesChecks(called), called).toBe(true);
+    }
   });
 });

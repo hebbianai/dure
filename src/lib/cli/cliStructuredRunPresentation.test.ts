@@ -309,25 +309,32 @@ describe("handleCliStructuredRunPresentation", () => {
 		});
 	});
 
-	it("presents the exact auto-edit mode selected for a structured run", async () => {
-		const present = vi.fn(async () => ({ ok: true }));
-		const result = await handleCliStructuredRunPresentation(
-			{ ...request(), permissionMode: "auto_edit" },
-			"request-auto-edit",
-			{
-				windowLabel: inMain,
-				claim: async () => true,
-				present,
-				presentBackground: vi.fn(),
-			},
-		);
+	it.each([
+		"auto_edit",
+		// An agent a person put in Plan mode opens in it (#2905).
+		"plan",
+	])(
+		"presents the exact %s mode selected for a structured run",
+		async (permissionMode) => {
+			const present = vi.fn(async () => ({ ok: true }));
+			const result = await handleCliStructuredRunPresentation(
+				{ ...request(), permissionMode },
+				`request-${permissionMode}`,
+				{
+					windowLabel: inMain,
+					claim: async () => true,
+					present,
+					presentBackground: vi.fn(),
+				},
+			);
 
-		expect(result).toEqual({ ok: true });
-		expect(present).toHaveBeenCalledWith(
-			expect.objectContaining({ permissionMode: "auto_edit" }),
-			expect.any(Object),
-		);
-	});
+			expect(result).toEqual({ ok: true });
+			expect(present).toHaveBeenCalledWith(
+				expect.objectContaining({ permissionMode }),
+				expect.any(Object),
+			);
+		},
+	);
 
 	it("rejects identities that cannot survive persisted projection", async () => {
 		for (const invalid of [

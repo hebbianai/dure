@@ -16,7 +16,6 @@ export const workflows: Record<string, string> = {
 	"workflows.delegation.sessionGenerationMultiplePanes": "所选会话世代已连接到多个代理窗格。",
 	"workflows.delegation.selectedAgentNotDurableTarget": "所选的现有代理不是持久任务目标。",
 	"workflows.delegation.selectedAgentNotSinglePane": "无法将所选的现有代理确定为单一窗格。",
-	"workflows.delegation.completeRequestNotFound": "找不到要完成的委派请求。",
 	"workflows.delegation.bindingGenerationInvalid": "委派绑定世代无效。",
 	"workflows.delegation.recoveryStoreUnavailable": "无法使用委派恢复存储。",
 	"workflows.delegation.receiptNoAttachableWorker": "委派回执中没有可连接的工作器会话。",

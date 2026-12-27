@@ -1,4 +1,5 @@
 import { homeDir } from "@/lib/ipc";
+import { readQaFlag } from "@/lib/qa/qaFlag";
 
 export interface SshRegistrationRecovery {
 	desktopId: string;
@@ -17,11 +18,13 @@ export async function readSshRegistrationFixture() {
 	const runId = import.meta.env.VITE_DURE_SSH_REGISTRATION_QA_RUN_ID;
 	if (typeof runId !== "string" || !/^[a-f0-9-]{36}$/.test(runId))
 		throw new Error("invalid QA identity");
-	const response = await fetch("/__qa_flag", {
-		signal: AbortSignal.timeout(2_000),
+	const parsed = await readQaFlag({
+		fresh: true,
+		timeoutMs: 2_000,
+		strict: true,
 	});
-	if (!response.ok) throw new Error("SSH QA fixture is unavailable");
-	const flag = await response.json();
+	const flag = parsed.json;
+	if (!flag) throw new Error("SSH QA fixture is unavailable");
 	const home = (await homeDir()).replace(/\/$/, "");
 	if (
 		flag.runId !== runId ||

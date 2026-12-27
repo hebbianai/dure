@@ -83,6 +83,21 @@ describe("presentLocalFile", () => {
 			reused: true,
 		});
 		expect(readFilePresentation()).not.toHaveProperty("presenterAgentId");
+		expect(readFilePresentation()).not.toHaveProperty("readOnly");
+	});
+
+	it("says when a file is shown only, in the stored record and the announcement", async () => {
+		await presentLocalFile("/tmp/dure-received-x/notes.md", undefined, {
+			readOnly: true,
+		});
+		expect(readFilePresentation()).toMatchObject({
+			file: { source: "local", path: "/tmp/dure-received-x/notes.md" },
+			readOnly: true,
+		});
+		expect(mocks.emitWhenReady).toHaveBeenCalledWith(
+			"dure://file-presentation/changed",
+			expect.objectContaining({ readOnly: true }),
+		);
 	});
 
 	it("runs presentations one at a time so the second reuses the first window", async () => {

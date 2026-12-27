@@ -1,91 +1,322 @@
 /**
  * The session screens that are a chat and nothing else, and the one chat
  * such a screen keeps: a chat-owned agent's (#562), which has no terminal,
- * and an ended agent's last conversation, read only (#844), whose terminal
- * is gone. Both open from a computer's row without attaching anything, and
- * stand on one screen: a header over the chat (`renderAgentChatScreen`).
- * Which rows open on one is `chat.opensChatOnly`.
+ * an ended agent's last conversation, read only (#844), whose terminal
+ * is gone, and the conversation with an agent that said something to the
+ * person (#2824). All open without attaching anything, and stand on one
+ * screen: a header over the chat (`renderAgentChatScreen`). Which rows open
+ * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
-import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
+import type { hubSessionOrigin } from "./allSessions";
+import { recoveryText } from "./agentRowText";
+import { allowRefusals } from "./allowRefusals";
+import { sendChatAction } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
+import { CHAT_TRANSCRIPT_LIMIT, restingAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
+import type { agentWay } from "./homeListing";
+import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
+import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
+import type { PlaceReach } from "./personalInbox";
+import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
+import { isServer, placeOf, writablePlace } from "./personalPlaces";
+import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { type TalkAskApp, talkAskCard } from "./talkAsk";
+import { seenPictures } from "./talkFiles";
+import type { QuestionDraft } from "./talkQuestion";
+import { secretPort } from "./secretCards";
+import { createTalkView, type TalkController } from "./talkView";
 
-/** A chat-only screen: the computer's row it opened from. */
-interface ChatOnlyScreen {
-  readonly source: { readonly id: string; readonly label: string; readonly boxId: string };
-  readonly session: RemoteSession;
+/** The computer's row a chat-only screen opened from. */
+interface SessionChat {
+  readonly source: ReturnType<typeof hubSessionOrigin>;
+  readonly session: RemoteSession & Partial<HubProbeSession>;
 }
 
+/** The conversation one opened on (`homeTalks.ts`). */
+interface TalkChat {
+  readonly talk: PersonalTalk;
+}
+
+type ChatOnlyScreen = SessionChat | TalkChat;
+
 interface ChatOnlyController {
+  /** Follows what home lists: a resting transcript whether its computer is there, a
+   * conversation what its agent asks, whether it works and what its last turn failed on. */
+  listed?(): void;
+  giveFirst?(): void;
   mount(container: HTMLElement): void;
   setVisible(visible: boolean): void;
+  /** Its computer told of a change in what agents said to the person. */
+  told?(): void;
+  /** What its agent asks the person may have changed. */
+  asked?(): void;
+  /** Whether the agent of its conversation works now. */
+  agentWorks?: TalkController["agentWorks"];
+  /** Settles once what it sends went, or didn't. None: nothing is on its way. */
+  sent?(): Promise<void> | undefined;
   dispose(): void;
 }
 
+/** What the person did on questions' cards, by conversation, while the app runs. */
+const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
+
+function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
+  const { source, row } = talk;
+  const agentId = talkAgent(row)?.agentId;
+  const asks = deps.asks;
+  const { hubId } = placeOf(source.id);
+  const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
+  questionDrafts.set(talk.key, drafts);
+  const view = createTalkView({
+    row,
+    computer: source.label,
+    terminal: () => {
+      if (!agentId || !asks || !deps.place?.(source.id)?.reachable) return undefined;
+      const terminal = deps.agent(agentId, source.id).terminal;
+      return terminal && (() => asks.open(terminal, "terminal"));
+    },
+    files: !isServer(source.id),
+    secrets: secretPort(talk, () => asks?.listing().hubs ?? []),
+    // This computer's app passes no answer to a server's question on yet
+    // (`server_workspace.rs`, #2825). A computer is answered once its listing
+    // says it takes them, and not before it listed.
+    unanswered: () => {
+      if (isServer(source.id)) return { why: "talk.question.server" };
+      const hub = asks?.listing().hubs.find((listed) => listed.hubId === hubId);
+      if (!hub) return {};
+      return hub.personalAnswers ? undefined : { why: "talk.question.update" };
+    },
+    questionDrafts: drafts,
+    query: (query) => personalCommands.hubPersonalQuery(source.id, query),
+    command: (command) => personalCommands.hubPersonalCommand(source.id, command),
+    kept: keptTalk(localStorage, source.id, row.conversation),
+    keep: (kept) => keepTalk(localStorage, source.id, row.conversation, kept),
+    draft: {
+      read: () => keptDraft(localStorage, source.id, row.conversation),
+      write: (draft) => keepDraft(localStorage, source.id, row.conversation, draft, (id) => !!deps.place?.(id)),
+    },
+    copyText: deps.copyText,
+    showFile: personalCommands.showReceivedFile,
+    pictures: seenPictures,
+    holdBack: deps.holdBack,
+    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
+  });
+  return {
+    ...view,
+    listed() {
+      view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
+      view.listed();
+    },
+  };
+}
+
+/** The header's line for an agent on `place`, led by the usage limit that
+ * stopped it until that resets (#2170). */
+export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
+  const limit =
+    presentation?.displayState === "error"
+      ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
+      : undefined;
+  return limit ? `${limit} · ${place}` : place;
+}
+
+/** The same action from the end of the transcript or directly from Work. */
+function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
+  const listing = deps.asks?.listing();
+  if (!listing) return undefined;
+  const place = writablePlace(source.place, listing);
+  const agentId = restingAgentId(session, !!place);
+  const write = deps.write;
+  if (!place || !agentId || !write) return undefined;
+  const name = sessionTitle(session);
+  const label = place.hubId === source.id ? source.label : place.label;
+  return { name, open: () => write(place.id, agentId, { name, label }) };
+}
+
 /** The chat a chat-only screen shows, made for its row. */
-function chatOf({ source, session }: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
-  const offers = session as Partial<HubProbeSession>;
+function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
+  if ("talk" in screen) return talkOf(screen.talk, deps);
+  const { source, session } = screen;
+  const offers = session;
   if (offers.agent_chat === true) {
     const target = { boxId: source.boxId, agentId: session.session_id };
+    const terminalEpoch = session.terminal_epoch;
+    const removable = offers.presentation?.removable === true;
+    const onRemove =
+      removable && deps.removeAgent
+        ? () => deps.removeAgent?.({
+            hubId: source.id,
+            agentId: offers.presentation?.agentId ?? session.session_id,
+            sessionId: session.session_id,
+            title: sessionTitle(session),
+          })
+        : undefined;
     return createAgentChatView({
+      refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
-      act: (action) => ipc.hubAgentChatAction(source.id, target, action),
+      act: (action) =>
+        sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch }, action),
       copyText: deps.copyText,
+      openLink: deps.openLink,
+      ...(onRemove ? { onRemove } : {}),
       watch: offers.chat_watch === true ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
     });
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
+  const restingSinceMs = sessionRestingSince(session);
   return createEndedChatView({
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
     holdBack: deps.holdBack,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
+    ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+    write: restingSinceMs === undefined || !offers.presentation?.agentId ? undefined : () => restingWrite(screen, deps),
   });
 }
 
 interface ChatOnlyDeps {
+  /** A paired place keeps drafts even while it can't be reached. */
+  readonly place?: (id: string) => PlaceReach | undefined;
+  readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
   readonly copyText: CopyText;
+  /** Opens a page in the system browser, and says so when it can't. */
+  readonly openLink: (url: string) => void;
   readonly holdBack: (close: () => void) => () => void;
+  /** The way to the session of the agent a conversation is with, and its
+   * project, as home lists it. */
+  readonly agent: (
+    agentId: string,
+    place: string,
+  ) => ReturnType<typeof agentWay>;
+  /** A conversation with an agent of this computer is open, or none. */
+  readonly talking: (hubId: string | undefined) => void;
+  /** What the card above a conversation's box reads and acts through: what
+   * its agent asks the person now (`talkAsk.ts`). */
+  readonly asks?: TalkAskApp;
+  /** The approval sheet a chat-owned agent's permission answer passes. */
+  readonly approvalGate: () => ApprovalGate;
+  /** Prompt to stop and remove a removable agent from its chat failure surface. */
+  readonly removeAgent?: (target: {
+    readonly hubId: string;
+    readonly agentId: string;
+    readonly sessionId: string;
+    readonly title: string;
+  }) => void;
 }
 
 /**
  * The chat of the chat-only screen that is up: made when its screen is
  * drawn, kept across renders while that row's screen stays up, and let go
- * once another screen is up.
+ * once another screen is up. One left while an answer is on its way, which
+ * with files takes a while, goes on until that went, and is the one that shows
+ * again when its row is opened meanwhile.
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
-  let kept: { readonly key: string; readonly chat: ChatOnlyController } | undefined;
-  const keyOf = ({ source, session }: ChatOnlyScreen) =>
-    JSON.stringify([source.id, source.boxId, session.session_id]);
+  let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
+  const keyOf = (screen: ChatOnlyScreen) =>
+    "talk" in screen
+      ? screen.talk.key
+      : JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id]);
+  /** Those left while an answer is on its way, by their rows' keys. */
+  const leaving = new Map<string, ChatOnlyController>();
   const letGo = () => {
-    kept?.chat.dispose();
+    if (!kept) return;
+    const { key, chat } = kept;
     kept = undefined;
+    deps.talking(undefined);
+    const sent = chat.sent?.();
+    if (!sent) return chat.dispose();
+    chat.setVisible(false);
+    leaving.set(key, chat);
+    void sent.then(() => end(key, chat));
+  };
+  /** Ends one that was left, unless its row was opened again. */
+  const end = (key: string, chat = leaving.get(key)) => {
+    if (!chat || leaving.get(key) !== chat) return;
+    leaving.delete(key);
+    chat.dispose();
   };
   return {
-    render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
+    needsListing: () => kept?.chat.listed !== undefined,
+    listed: () => kept?.chat.listed?.(),
+    restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
+    /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
+    render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
       if (kept?.key !== key) {
         letGo();
-        kept = { key, chat: chatOf(screen, deps) };
+        const { source } = "talk" in screen ? screen.talk : screen;
+        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps) };
+        leaving.delete(key);
+        if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;
+      const mount = (container: HTMLElement) => chat.mount(container);
+      if (!("talk" in screen)) {
+        const { presentation } = screen.session;
+        return renderAgentChatScreen(
+          {
+            title: sessionTitle(screen.session),
+            machine: limitedPlace(screen.source.label, presentation, Date.now()),
+            waiting,
+          },
+          { back, chat: mount },
+        );
+      }
+      const { source, row } = screen.talk;
+      const party = talkAgent(row);
+      // A background listing can replace the session while the header stays mounted.
+      const current = () => party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
+      const agent = current();
+      chat.agentWorks?.(agent?.works ?? false);
       return renderAgentChatScreen(
-        { title: sessionTitle(screen.session), machine: screen.source.label },
-        { back, chat: (container) => chat.mount(container) },
+        {
+          title: party?.name ?? t("talk.agent"),
+          machine: [agent?.project, source.label].filter(Boolean).join(" · "),
+          waiting,
+        },
+        { back, chat: mount, ...(agent?.open ? { work: () => current()?.open?.() } : {}) },
       );
     },
-    /** After a render: the chat-only screen now up, or none. Its chat is
-     * shown; any other is let go. */
-    sync(screen: ChatOnlyScreen | undefined): void {
-      if (!screen || kept?.key !== keyOf(screen)) letGo();
-      kept?.chat.setVisible(true);
+    giveFirst(key: string): void {
+      if (kept?.key === key) kept.chat.giveFirst?.();
     },
-    dispose: letGo,
+    /** An answer typed on an alert was not sent: it goes into the conversation's
+     * field. One that is open is made again, to show it. */
+    putBack(hubId: string, conversation: string, unsent: Unsent): boolean {
+      const key = recentKey(hubId, conversation);
+      if (kept?.key === key) letGo();
+      end(key);
+      putBack(localStorage, hubId, conversation, unsent);
+      return keptDraft(localStorage, hubId, conversation)?.text.includes(unsent.text) === true;
+    },
+    /** This computer told of a change in what agents said to the person. */
+    told(hubId: string): void {
+      if (kept?.hubId === hubId) kept.chat.told?.();
+    },
+    /** After a render: the chat-only screen now up, or none. Its chat is
+     * shown, or kept unseen under the Work list (`visible` false), where it
+     * neither reads nor marks anything read; any other is let go. */
+    sync(screen: ChatOnlyScreen | undefined, visible = true): void {
+      if (!screen || kept?.key !== keyOf(screen)) letGo();
+      kept?.chat.setVisible(visible);
+      kept?.chat.listed?.();
+      // A render follows each listing its computers send and each answer
+      // given: what the agent asks is drawn from them.
+      kept?.chat.asked?.();
+    },
+    dispose(): void {
+      letGo();
+      for (const key of [...leaving.keys()]) end(key);
+    },
   };
 }

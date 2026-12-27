@@ -1,3 +1,4 @@
+import { sshProfileReferences } from "./backend-profiles.mjs";
 import {
   describeSshFailure,
   exchangeOverSshProfile,
@@ -7,22 +8,33 @@ import {
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
-import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
-  parseWaitsForPrevious,
+  environmentRecipeRefusalDetails,
+  integrationRefusalDetails,
+  remoteRefusalDetails,
   validTransportToken as validToken,
-  waitsForPreviousSentence,
 } from "./backend-transport-error.mjs";
+import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { localReply } from "./backend-local-reply.mjs";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
 
 export { BackendTransportError };
+
+export const AGENT_PERSON_INPUT_CAPABILITY = "agent_conversation.person_input.v1";
+const TURN_INPUT_OPERATIONS = new Set([
+  "agent_conversation.start_turn", "agent_conversation.steer_turn",
+  "agent_conversation.enqueue_turn", "agent_conversation.deliver_input",
+]);
+
+export function takesPersonInputOrigin(operation, capabilities) {
+  return TURN_INPUT_OPERATIONS.has(operation) && capabilities.includes(AGENT_PERSON_INPUT_CAPABILITY);
+}
 
 export const BACKEND_TRANSPORT_SCHEMA_VERSION = 1;
 export const BACKEND_TRANSPORT_API_VERSION = "dure.backend-transport/v1";
@@ -103,24 +115,6 @@ function assertOnlyKeys(value, allowed) {
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) fail("backend_transport_malformed_response");
   }
-}
-
-// The managed integration document, relative to the execution host's Dure home.
-const INTEGRATION_FILE =
-  /^(?:channels\/[a-z0-9-]{1,64}\/)?managed-provider-integrations-v1\.json$/;
-
-export function validIntegrationFile(value) {
-  return typeof value === "string" && INTEGRATION_FILE.test(value);
-}
-
-/** A refused managed integration names its unmet requirement and document. */
-function integrationRefusalDetails(details) {
-  return {
-    ...(validToken(details?.requirement) ? { requirement: details.requirement } : {}),
-    ...(validIntegrationFile(details?.integrationFile)
-      ? { integrationFile: details.integrationFile }
-      : {}),
-  };
 }
 
 function validGeneration(value) {
@@ -241,13 +235,15 @@ export function createBackendTransportRequest(
     requestId = randomUUID(),
     requiredCapabilities = [],
     scopeId,
+    inputOrigin,
   },
 ) {
   validateProfile(profile);
   if (
     !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
-    (scopeId !== undefined && !validToken(scopeId))
+    (scopeId !== undefined && !validToken(scopeId)) ||
+    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities)))
   ) {
     fail("backend_transport_invalid_request");
   }
@@ -263,6 +259,7 @@ export function createBackendTransportRequest(
     kind: "dure.backend.request",
     requestId,
     operation,
+    ...(inputOrigin === undefined ? {} : { inputOrigin }),
     expected: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
@@ -439,24 +436,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
-    const backgroundWork = normalizeBackgroundWork(
-      response.error.details?.backgroundWork,
-    );
-    const waits = parseWaitsForPrevious(response.error.details?.waitsForPrevious);
-    const details = {
-      code: response.error.code,
-      ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
-      ...(disposition ? { disposition } : {}),
-      ...(validToken(response.error.details?.reasonCode)
-        ? { reasonCode: response.error.details.reasonCode }
-        : {}),
-      ...integrationRefusalDetails(response.error.details),
-      ...(backgroundWork ? { backgroundWork } : {}),
-      // The profile a consent refused for another of its backend's is on through.
-      ...(validToken(response.error.details?.throughProfileId)
-        ? { throughProfileId: response.error.details.throughProfileId }
-        : {}),
-    };
+    const details = remoteRefusalDetails(profile, response.error);
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);
     }
@@ -630,7 +610,8 @@ export function exchangeLocalBackendRequest(
   endpoint,
   input,
   {
-    connect = createConnection,
+    connect,
+    clearResponse = false,
     deadlineMs,
     lstat = lstatSync,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
@@ -654,54 +635,35 @@ export function exchangeLocalBackendRequest(
     }
     let socket;
     let settled = false;
-    let size = 0;
-    const chunks = [];
-    const finish = (result) => {
+    const finish = (kind) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       socket?.destroy();
-      resolve(result);
+      resolve({ kind, stdout: reply.finish(kind) });
     };
-    const onAbort = () =>
-      finish({ kind: "aborted", stdout: Buffer.concat(chunks) });
-    const timer = setTimeout(
-      () => finish({ kind: "timeout", stdout: Buffer.concat(chunks) }),
-      deadlineMs,
-    );
+    const reply = localReply(maxResponseBytes, clearResponse, () => finish("output_limit"));
+    const onAbort = () => finish("aborted");
+    const timer = setTimeout(() => finish("timeout"), deadlineMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      socket = connect(
-        endpoint.kind === "unix_socket" ? endpoint.path : endpoint.name,
-      );
+      const path = endpoint.kind === "unix_socket" ? endpoint.path : endpoint.name;
+      socket = reply.open(path, connect);
       socket.on("connect", () => {
         if (
           endpoint.kind === "unix_socket" &&
           !ownerOnlySocket(endpoint.path, lstat)
         ) {
-          finish({ kind: "peer_untrusted", stdout: Buffer.alloc(0) });
+          finish("peer_untrusted");
           return;
         }
         socket.write(input);
       });
-      socket.on("data", (chunk) => {
-        const bytes = Buffer.from(chunk);
-        size += bytes.byteLength;
-        if (size > maxResponseBytes) {
-          finish({ kind: "output_limit", stdout: Buffer.concat(chunks) });
-          return;
-        }
-        chunks.push(bytes);
-      });
-      socket.on("end", () =>
-        finish({ kind: "success", stdout: Buffer.concat(chunks) }),
-      );
-      socket.on("error", () =>
-        finish({ kind: "unavailable", stdout: Buffer.concat(chunks) }),
-      );
+      socket.on("end", () => finish("success"));
+      socket.on("error", () => finish("unavailable"));
     } catch {
-      finish({ kind: "unavailable", stdout: Buffer.concat(chunks) });
+      finish("unavailable");
     }
   });
 }
@@ -726,7 +688,13 @@ function ownerOnlySocket(pathname, lstat) {
 export function exchangeSshBackendRequest(
   argv,
   input,
-  { deadlineMs, maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES, ...options },
+  {
+    deadlineMs,
+    maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
+    signal,
+    onStdout,
+    spawnProcess,
+  },
 ) {
   if (
     !Array.isArray(argv) || !validMessage(argv[0]) ||
@@ -736,7 +704,7 @@ export function exchangeSshBackendRequest(
     return Promise.resolve({ kind: "unavailable", stdout: Buffer.alloc(0) });
   }
   return exchangeSshStdio(argv, input, {
-    ...options, deadlineMs, maxResponseBytes,
+    deadlineMs, maxResponseBytes, signal, onStdout, spawnProcess,
   });
 }
 
@@ -761,12 +729,21 @@ function mapExchangeFailure(result, transportKind) {
   fail("backend_transport_unavailable");
 }
 
+/** How long a client waits for an operation that the backend answers within
+ * its workflow deadline of 180 seconds (`WORKFLOW_REQUEST_DEADLINE`), such as
+ * one that changes an Agent's runtime. That one first waits for the Agent's
+ * lock, which an attach to a running provider may hold for 90 seconds. A
+ * client that gives up sooner reports an outcome as unknown that the backend
+ * is still working on. */
+export const BACKEND_WORKFLOW_DEADLINE_MS = 185_000;
+
 export async function performBackendProfileRequest(
   profile,
   requestOptions,
   {
     deadlineMs: requestedDeadlineMs,
     localExchange = exchangeLocalBackendRequest,
+    clearResponse = false,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
     now = Date.now,
     resolveSshReferences,
@@ -812,6 +789,7 @@ export async function performBackendProfileRequest(
   let exchange;
   if (profile.transport.kind === "local") {
     exchange = await localExchange(profile.transport.endpoint, bytes, {
+      clearResponse,
       deadlineMs,
       maxResponseBytes,
       signal,
@@ -822,11 +800,7 @@ export async function performBackendProfileRequest(
     }
     let references;
     try {
-      references = resolveSshReferences({
-        auth: { ...profile.auth },
-        profileId: profile.id,
-        trust: { ...profile.trust },
-      });
+      references = resolveSshReferences(sshProfileReferences(profile));
     } catch (error) {
       // A profile that pins no host key says so, with the way to pin one
       // again (#2232); any other failure to read its material stays opaque.
@@ -843,20 +817,24 @@ export async function performBackendProfileRequest(
   } else {
     fail("backend_transport_endpoint_unsupported");
   }
-  if (exchange?.kind !== "success") {
-    if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
-    mapExchangeFailure(
-      exchange ?? { kind: "unavailable" },
-      profile.transport.kind,
-    );
+  try {
+    if (exchange?.kind !== "success") {
+      if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
+      mapExchangeFailure(
+        exchange ?? { kind: "unavailable" },
+        profile.transport.kind,
+      );
+    }
+    return parseBackendTransportResponse(exchange.stdout, {
+      nowMs: now(),
+      profile,
+      requestId: request.requestId,
+      requiredCapabilities,
+      maxResponseBytes,
+    });
+  } finally {
+    if (clearResponse && Buffer.isBuffer(exchange?.stdout)) exchange.stdout.fill(0);
   }
-  return parseBackendTransportResponse(exchange.stdout, {
-    nowMs: now(),
-    profile,
-    requestId: request.requestId,
-    requiredCapabilities,
-    maxResponseBytes,
-  });
 }
 
 export function backendTransportErrorReport(error, profile) {
@@ -873,7 +851,7 @@ export function backendTransportErrorReport(error, profile) {
       : null,
     error: {
       code: typed.code,
-      message: typed.message,
+      message: typed.details?.remoteMessage ?? typed.message,
       ...(typed.details?.capability
         ? { capability: typed.details.capability }
         : {}),
@@ -881,13 +859,33 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
         : {}),
+      ...(validToken(typed.details?.reasonCheck)
+        ? { reasonCheck: typed.details.reasonCheck }
+        : {}),
+      ...(validToken(typed.details?.reasonLogin)
+        ? { reasonLogin: typed.details.reasonLogin }
+        : {}),
+      ...(validToken(typed.details?.keptCause)
+        ? { keptCause: typed.details.keptCause }
+        : {}),
+      ...(validToken(typed.details?.pendingCheck)
+        ? { pendingCheck: typed.details.pendingCheck }
+        : {}),
+      ...moveBackgroundDetails(typed.details),
+      ...(validToken(typed.details?.providerCode)
+        ? { providerCode: typed.details.providerCode }
+        : {}),
       ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
       ...integrationRefusalDetails(typed.details),
+      ...environmentRecipeRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)
         ? { disposition: typed.details.disposition }
         : {}),
       ...(typed.details?.backgroundWork
         ? { backgroundWork: typed.details.backgroundWork }
+        : {}),
+      ...(typed.details?.limitResetsAtMs !== undefined
+        ? { limitResetsAtMs: typed.details.limitResetsAtMs }
         : {}),
     },
   };

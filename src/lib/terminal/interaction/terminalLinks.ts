@@ -7,8 +7,14 @@ import type {
 	TerminalRow,
 	TerminalTables,
 } from "@/contracts/terminalStateProtocol";
-import { isMachineLocalUrl } from "@/lib/browser/browserAddress";
-import type { FileTarget } from "@/lib/files/fileTarget";
+import { isWebAddress, sshHostOfLocalAddress } from "@/lib/browser/browserAddress";
+import {
+	type FileLocationContext,
+	hasFileExtension,
+	isRootedPath,
+	type LocatedFile,
+	locatedFile,
+} from "@/lib/files/fileLocation";
 import type { TerminalCellSpan } from "@/lib/terminal/geometry/terminalCellSpan";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
@@ -49,28 +55,14 @@ export type TerminalLinkDestination =
 			readonly hostId: string;
 	  }
 	| { readonly kind: "external_path"; readonly path: string }
-	| {
-			readonly kind: "file";
-			readonly target: FileTarget;
-			readonly reveal?: { readonly line: number; readonly column?: number };
-	  };
-
-export interface TerminalLinkContext {
-	/** The backend the pane's session runs on. */
-	readonly backend:
-		| { readonly source: "local" }
-		| { readonly source: "ssh"; readonly hostId: string };
-	/** The session's working folder, against which relative paths resolve. */
-	readonly workingDirectory?: string;
-	/** The local home folder, for `~/` in a local pane. An SSH Host's shell
-	 * expands a leading `~/` itself, so remote paths keep it. */
-	readonly homeDirectory?: string;
-}
+	| ({ readonly kind: "file" } & LocatedFile);
 
 const URL_PATTERN = /https?:\/\/[^\s"'`<>]+/gi;
 /** Characters that end a path token: whitespace, quotes, angle brackets,
  * pipes and `=` (as in `--config=path`). */
 const PATH_BOUNDARY = /[\s"'`<>|=]/;
+/** The runs of text PATH_BOUNDARY separates. */
+const TOKEN = /[^\s"'`<>|=]+/g;
 const TRAILING_PUNCTUATION = ".,;:!?";
 const CLOSERS: Readonly<Record<string, string>> = {
 	")": "(",
@@ -78,12 +70,14 @@ const CLOSERS: Readonly<Record<string, string>> = {
 	"}": "{",
 };
 const LEADING_OPENERS = "([{";
+/** Letters of another script right after a file's name or line: a Korean or
+ * Japanese particle, as in `review.md에` or `src/a.ts:3에서`. */
+const PARTICLE = /([A-Za-z0-9)])[^ -~]+$/;
+const MARKDOWN_LINK_SEAM = "](";
 /** `path:line[:col]` or the `path(line[,col])` form TypeScript prints. The
  * suffix must end the token or precede another `:` (grep's `path:12:text`). */
 const LOCATION_SUFFIX =
 	/^(.+?)(?::(\d+)(?::(\d+))?|\((\d+)(?:,\s?(\d+))?\))(?=$|:)/;
-const WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|\\\\)/;
-const FILE_EXTENSION = /\.[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*$/;
 const EMAIL = /^[^/\\@]+@[^/\\@]+\.[A-Za-z]+$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 
@@ -101,6 +95,24 @@ export function terminalTextLinkAt(
 		}
 	}
 	return pathLinkAt(text, index);
+}
+
+/** A file path that text names, as `terminalTextLinkAt` finds it. */
+export type TextPathLink = Extract<TerminalTextLink, { kind: "path" }>;
+
+/** Every file path `text` names, in order, by the rule a click in a terminal
+ * follows; a web address is none. One pass over the text's tokens. */
+export function textPathLinks(text: string): TextPathLink[] {
+	const urls = Array.from(text.matchAll(URL_PATTERN), ({ index = 0, 0: url }) => [index, index + url.length]);
+	const links: TextPathLink[] = [];
+	for (const { index = 0, 0: token } of text.matchAll(TOKEN)) {
+		const end = index + token.length;
+		const first = end - token.replace(/^[([{]+/, "").length;
+		if (first === end || urls.some(([from, to]) => from < end && to > index)) continue;
+		const link = pathLinkAt(text, first);
+		if (link?.kind === "path") links.push(link);
+	}
+	return links;
 }
 
 /** Reads the logical line under one viewport cell and returns the link it
@@ -182,68 +194,28 @@ export function isTerminalLinkGesture(
 	return event.button === 0 && isTerminalLinkModifier(event, platform);
 }
 
-/** The absolute path a link names on the pane's backend, or null when a
- * relative path has no working folder to resolve against. */
-export function resolveTerminalLinkPath(
-	path: string,
-	context: Pick<
-		TerminalLinkContext,
-		"backend" | "workingDirectory" | "homeDirectory"
-	>,
-): string | null {
-	if (path.startsWith("~/")) {
-		if (context.backend.source === "ssh") return path;
-		return context.homeDirectory
-			? joinPath(context.homeDirectory, path.slice(2))
-			: null;
-	}
-	if (path.startsWith("/") || WINDOWS_ROOT.test(path)) {
-		return normalizePath(path);
-	}
-	return context.workingDirectory
-		? joinPath(context.workingDirectory, path)
-		: null;
-}
-
 /** Routes one activated link. Shift sends it to the operating system where
  * the operating system can open it: URLs and local files. */
 export function terminalLinkDestination(
 	link: TerminalTextLink,
-	context: TerminalLinkContext,
+	context: FileLocationContext,
 	options: { readonly external: boolean },
 ): TerminalLinkDestination | null {
 	if (link.kind === "url") {
-		if (!isHttpUrl(link.url)) return null;
+		if (!isWebAddress(link.url)) return null;
 		// `localhost` printed on an SSH Host names that Host, not this computer.
-		return context.backend.source === "ssh" &&
-			!options.external &&
-			isMachineLocalUrl(link.url)
-			? {
-					kind: "host_browser",
-					url: link.url,
-					hostId: context.backend.hostId,
-				}
+		const hostId = options.external
+			? undefined
+			: sshHostOfLocalAddress(link.url, context.backend);
+		return hostId
+			? { kind: "host_browser", url: link.url, hostId }
 			: { kind: "external_url", url: link.url };
 	}
-	const path = resolveTerminalLinkPath(link.path, context);
-	if (!path) return null;
-	if (options.external && context.backend.source === "local") {
-		return { kind: "external_path", path };
-	}
-	const target: FileTarget =
-		context.backend.source === "ssh"
-			? { path, source: "ssh", hostId: context.backend.hostId }
-			: { path, source: "local" };
-	return link.line === undefined
-		? { kind: "file", target }
-		: {
-				kind: "file",
-				target,
-				reveal:
-					link.column === undefined
-						? { line: link.line }
-						: { line: link.line, column: link.column },
-			};
+	const file = locatedFile(link, context);
+	if (!file) return null;
+	return options.external && context.backend.source === "local"
+		? { kind: "external_path", path: file.target.path }
+		: { kind: "file", ...file };
 }
 
 /** One painted grapheme of a logical line: where its text starts in the line
@@ -287,11 +259,22 @@ function pathLinkAt(text: string, index: number): TerminalTextLink | null {
 		tokenEnd += 1;
 	}
 	let token = text.slice(tokenStart, tokenEnd);
+	// `[text](path)` printed as it was written names two paths.
+	const seam = token.indexOf(MARKDOWN_LINK_SEAM);
+	if (seam >= 0 && index < tokenStart + seam) {
+		token = token.slice(0, seam);
+	} else if (seam >= 0) {
+		const destination = seam + MARKDOWN_LINK_SEAM.length;
+		token = token.slice(destination);
+		tokenStart += destination;
+	}
 	while (token && LEADING_OPENERS.includes(token[0] ?? "")) {
 		token = token.slice(1);
 		tokenStart += 1;
 	}
 	token = token.slice(0, trimmedEnd(token));
+	const named = token.replace(PARTICLE, "$1");
+	if (LOCATION_SUFFIX.test(named) || hasFileExtension(named)) token = named;
 	if (!token) return null;
 	const located = LOCATION_SUFFIX.exec(token);
 	const path = located ? (located[1] ?? "") : token;
@@ -319,16 +302,15 @@ function looksLikePath(path: string, hasLine: boolean): boolean {
 	const segments = path.split(/[\\/]/).filter(Boolean);
 	const last = segments[segments.length - 1];
 	if (!last || /^\.+$/.test(last)) return false;
-	const extension = FILE_EXTENSION.test(last);
+	const extension = hasFileExtension(last);
 	if (extension) return true;
 	if (hasLine) return segments.length > 1;
 	return (
 		segments.length > 1 &&
-		(path.startsWith("/") ||
+		(isRootedPath(path) ||
 			path.startsWith("./") ||
 			path.startsWith("../") ||
-			path.startsWith("~/") ||
-			WINDOWS_ROOT.test(path))
+			path.startsWith("~/"))
 	);
 }
 
@@ -359,37 +341,4 @@ function count(text: string, character: string): number {
 	let total = 0;
 	for (const current of text) if (current === character) total += 1;
 	return total;
-}
-
-function isHttpUrl(value: string): boolean {
-	try {
-		const protocol = new URL(value).protocol;
-		return protocol === "http:" || protocol === "https:";
-	} catch {
-		return false;
-	}
-}
-
-function joinPath(base: string, relative: string): string {
-	const separator = WINDOWS_ROOT.test(base) ? "\\" : "/";
-	return normalizePath(`${base}${separator}${relative}`);
-}
-
-/** Resolves `.` and `..` so one file keeps one document identity. */
-function normalizePath(path: string): string {
-	const windows = WINDOWS_ROOT.test(path);
-	const separator = windows ? "\\" : "/";
-	const parts = path.split(windows ? /[\\/]+/ : /\/+/);
-	const root = windows
-		? path.startsWith("\\\\")
-			? "\\\\"
-			: `${parts.shift() ?? ""}\\`
-		: "/";
-	const resolved: string[] = [];
-	for (const part of parts) {
-		if (!part || part === ".") continue;
-		if (part === "..") resolved.pop();
-		else resolved.push(part);
-	}
-	return root + resolved.join(separator);
 }

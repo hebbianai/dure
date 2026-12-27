@@ -45,7 +45,8 @@ export class AppErrorBoundary extends Component<
       | "session-window"
       | "source-control-window"
       | "popout-window"
-      | "presentation-window";
+      | "presentation-window"
+      | "quick-message-window";
   },
   AppErrorBoundaryState
 > {

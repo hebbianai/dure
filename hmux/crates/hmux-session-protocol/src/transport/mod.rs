@@ -183,6 +183,14 @@ pub trait FrameReader: Send {
         Ok(None)
     }
 
+    /// Whether the peer has closed its end, as far as the carrier can tell
+    /// at once, without consuming or waiting. Bytes still to read mean it is
+    /// there. A server asks while it holds a peer's request, so as not to act
+    /// for one that left. Carriers that cannot tell keep the default.
+    fn peer_closed(&mut self) -> bool {
+        false
+    }
+
     /// Reads exactly one length-delimited payload without decoding it.
     fn read_payload(&mut self, codec: &FrameCodec) -> Result<PayloadOutcome, TransportError>;
 

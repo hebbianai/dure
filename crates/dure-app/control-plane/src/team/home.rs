@@ -23,7 +23,12 @@ use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalId};
 use serde::{Deserialize, Serialize};
 
 use super::cursor::CURSOR_KEY_BYTES;
-use crate::{ControlPlaneError, assert_owner_directory, ensure_owner_subdirectory, private_record};
+use crate::backend_log::event::{FileStep, OwnFile, own_file_failed};
+use crate::backend_log::{record, record_file_failed};
+use crate::{
+    ControlPlaneError, NotOwnerOnly, assert_owner_directory, ensure_owner_subdirectory,
+    private_record,
+};
 
 /// Beside an organization's store: which request of the home owner's app
 /// asked for it, and when.
@@ -316,7 +321,7 @@ impl TeamHome {
                 fs::remove_file(&path)
             };
             if let Err(error) = removed {
-                eprintln!("[team-host] Could not remove {}: {error}", path.display());
+                record_file_failed(OwnFile::RemovedTeam, FileStep::Remove, &error);
             }
         }
     }
@@ -341,16 +346,12 @@ impl TeamHome {
         match private_record::read_bounded(&path, bound) {
             Ok(Some(bytes)) => match <[u8; CURSOR_KEY_BYTES]>::try_from(bytes.as_slice()) {
                 Ok(key) => return Ok(key),
-                Err(_) => eprintln!(
-                    "[team-host] The watch cursor key is {} bytes, not {CURSOR_KEY_BYTES}; a new one replaces it",
-                    bytes.len()
-                ),
+                // Of another length: a new one replaces it.
+                Err(_) => record(own_file_failed(OwnFile::WatchKey, FileStep::Read, None)),
             },
             Ok(None) => {}
             Err(error) => {
-                eprintln!(
-                    "[team-host] The watch cursor key does not read ({error}); a new one replaces it"
-                );
+                record_file_failed(OwnFile::WatchKey, FileStep::Read, &error);
             }
         }
         let mut key = [0_u8; CURSOR_KEY_BYTES];
@@ -385,13 +386,13 @@ impl TeamHome {
 fn owner_only(directory: &Path) -> Result<(), NotKept> {
     match assert_owner_directory(directory) {
         Ok(()) => Ok(()),
-        Err(ControlPlaneError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+        Err(NotOwnerOnly::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             Err(NotKept::Missing)
         }
-        Err(ControlPlaneError::Invalid(_)) => Err(NotKept::Refused(format!(
+        Err(NotOwnerOnly::Refused(_)) => Err(NotKept::Refused(format!(
             "{} is a link, not a directory, or open to others",
             directory.display()
         ))),
-        Err(error) => Err(NotKept::Refused(error.to_string())),
+        Err(NotOwnerOnly::Io(error)) => Err(NotKept::Refused(error.to_string())),
     }
 }

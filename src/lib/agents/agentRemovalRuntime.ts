@@ -217,6 +217,22 @@ function assertBackendRemovalTarget(
 	}
 }
 
+/** The backend's answer must be for the place the agent works in: its project,
+ * or, where this app has no such project, the backend its record names. */
+function assertAgentRemovalRoute(
+	authority: DureBackendRouteAuthorityV1,
+	backendProfileId: string,
+	project: Project | undefined,
+	sshHosts: readonly SshHostConfig[],
+): void {
+	const fail = (code: string, message: string): never => {
+		throw new Error(`${code}: ${message}`);
+	};
+	if (project) assertExactDureBackendProjectTarget(authority, project, sshHosts, fail);
+	else if (authority.profileId !== backendProfileId)
+		fail("client_backend_profile_mismatch", "backend route and Agent backend disagree");
+}
+
 async function backendRuntimeTargets(
 	agents: readonly Agent[],
 	executionTarget?: AgentRemovalExecutionTarget,
@@ -229,12 +245,15 @@ async function backendRuntimeTargets(
 		const profileId =
 			agent.interactionProfile?.kind === "structured_protocol"
 				? agent.interactionProfile.backendProfileId
-				: agentRuntimeTransitionBackendProfileId(agent, project);
+				: // A Terminal without a project here is stopped through its exact
+					// Hmux binding: the backend's removal needs the project's target.
+					project && agentRuntimeTransitionBackendProfileId(agent, project);
 		return profileId
 			? [
 					{
 						agent,
 						client: createDureAgentRuntimeClient({ profileId }),
+						profileId,
 						project,
 					},
 				]
@@ -245,18 +264,11 @@ async function backendRuntimeTargets(
 		candidates.map(async (target) => {
 			const observation = await target.client.inspect(target.agent.id);
 			if (observation.state === "unmanaged") return undefined;
-			if (!target.project) {
-				throw new Error(
-					"client_backend_project_missing: backend-owned Agent has no Project",
-				);
-			}
-			assertExactDureBackendProjectTarget(
+			assertAgentRemovalRoute(
 				observation.routeAuthority,
+				target.profileId,
 				target.project,
 				sshHosts,
-				(code, message) => {
-					throw new Error(`${code}: ${message}`);
-				},
 			);
 			if (executionTarget) {
 				assertBackendRemovalTarget(observation.routeAuthority, executionTarget);
@@ -291,18 +303,11 @@ async function canonicalStopTargets(
 			const project = projects.find(
 				(candidate) => candidate.id === agent.projectId,
 			);
-			if (!project) {
-				throw new Error(
-					"client_backend_project_missing: canonical Agent has no Project",
-				);
-			}
-			assertExactDureBackendProjectTarget(
+			assertAgentRemovalRoute(
 				target.routeAuthority,
+				agent.canonicalSpawn.backendProfileId,
 				project,
 				sshHosts,
-				(code, message) => {
-					throw new Error(`${code}: ${message}`);
-				},
 			);
 			if (executionTarget) {
 				assertBackendRemovalTarget(target.routeAuthority, executionTarget);
@@ -323,6 +328,14 @@ function agentRemovalPlan(
 		sessions: [agentRemovalSession(agent)],
 		stopAuthority,
 	};
+}
+
+/** Plans that take `agents` out of this app only: nothing is asked to stop,
+ * and nothing says that they did. */
+export function unstoppedAgentRemovalPlans(
+	agents: readonly Agent[],
+): AgentRemovalPlan[] {
+	return agents.map((agent) => agentRemovalPlan(agent, { kind: "registry" }));
 }
 
 function assertExecutionTargetSource(
@@ -485,6 +498,16 @@ export async function prepareAgentRemovalDispatch(
 	return { kind: "registry", plan, finalizationIdentity };
 }
 
+export async function prepareAgentRemovalDispatches(
+	plans: readonly AgentRemovalPlan[],
+): Promise<AgentRemovalDispatch[]> {
+	const dispatches: AgentRemovalDispatch[] = [];
+	for (const plan of plans) {
+		dispatches.push(await prepareAgentRemovalDispatch(plan));
+	}
+	return dispatches;
+}
+
 export async function executeAgentRemovalDispatch(
 	dispatch: AgentRemovalDispatch,
 	options: { readonly resumeCanonical?: boolean } = {},
@@ -567,6 +590,16 @@ export async function executeAgentRemovalDispatch(
 		plan: dispatch.plan,
 		finalizationIdentity: dispatch.finalizationIdentity,
 	};
+}
+
+export async function executeAgentRemovalDispatches(
+	dispatches: readonly AgentRemovalDispatch[],
+): Promise<StoppedAgentRemoval[]> {
+	const stopped: StoppedAgentRemoval[] = [];
+	for (const dispatch of dispatches) {
+		stopped.push(await executeAgentRemovalDispatch(dispatch));
+	}
+	return stopped;
 }
 
 export async function stoppedAgentRemovalAppliesToAgent(

@@ -8,6 +8,21 @@ use std::thread::{self, JoinHandle};
 
 const MAX_STDERR_BYTES: usize = 256 * 1024;
 
+/// On Windows, gives the child `command` starts no console window; elsewhere
+/// it changes nothing. The runtime is a console program: started by the app,
+/// which has no console, it would get a console window of its own, which
+/// comes to the front and takes the keys each time one starts (#3742). The
+/// child still has a console, without a window, and what it starts shares it.
+/// Every child this crate starts talks over pipes, so none needs a window.
+pub(crate) fn without_console_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
+    command
+}
+
 pub(crate) struct RuntimeBroker<Response> {
     label: &'static str,
     error_code: &'static str,
@@ -30,7 +45,7 @@ where
         // The Hosts this runtime starts run the person's agents and shells.
         #[cfg(unix)]
         hebbian_bounded_process::person_launch::restore(command);
-        let mut child = command
+        let mut child = without_console_window(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

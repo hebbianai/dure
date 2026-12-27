@@ -250,7 +250,7 @@ async fn rows_follow_the_hosts_while_the_watch_is_behind() {
         .show("a", approval("a-terminal", 0, "attention-1"));
     let (open, mut held) = watched.pushes.hold();
     let mut live = watched.reader().await;
-    let mut watch = AlertWatch::start(&watched.hosts.state, true, {
+    let mut watch = AlertWatch::start(&watched.hosts.state, std::sync::Weak::new(), {
         let clock = Arc::clone(&watched.clock);
         Arc::new(move || clock.load(Ordering::SeqCst))
     });
@@ -328,6 +328,30 @@ async fn a_phone_that_takes_no_alerts_reads_what_an_approval_asks() {
     assert_eq!(presentation["approval"], asks("attention-1", "Bash", &BOTH));
 }
 
+/// The same reader serves what a question asks, beside the row's `input`
+/// (#2011).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reads_what_a_question_asks() {
+    let mut watched = Watched::hosting().await;
+    watched.quiet_phone();
+    watched.hosts.add("a", OTHER).await;
+    let asked = json!([{ "question": "Which database?", "options": [{ "label": "PostgreSQL" }, { "label": "SQLite" }] }]);
+    let mut waiting = question("a-terminal", 0, "attention-1");
+    waiting["question_request"] = json!({ "questions": asked });
+    watched.hosts.show("a", waiting);
+    let mut live = watched.reader().await;
+    let _ = watched.rows(&[]).await;
+    watched.pass_of(&mut [&mut live]).await;
+    let [Some(presentation)] = &watched.presentations(&["a"]).await[..] else {
+        panic!("the row has no presentation");
+    };
+    assert_eq!(presentation["displayState"], "input");
+    assert_eq!(
+        presentation["question"],
+        json!({ "attentionId": "attention-1", "request": { "questions": asked } })
+    );
+}
+
 /// The watch and the rows' reader write one store. The watch stopping, as
 /// when the phone turns its alerts off, costs the rows nothing: not their
 /// state and not their times.
@@ -337,7 +361,7 @@ async fn the_watch_stopping_costs_the_rows_nothing() {
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "waiting", 0));
     let mut live = watched.reader().await;
-    let mut watch = AlertWatch::start(&watched.hosts.state, true, {
+    let mut watch = AlertWatch::start(&watched.hosts.state, std::sync::Weak::new(), {
         let clock = Arc::clone(&watched.clock);
         Arc::new(move || clock.load(Ordering::SeqCst))
     });
@@ -374,11 +398,14 @@ impl Watched {
     /// The row of the Agent `name` as a phone lists it, with what recovery
     /// does for it, read as the hub's catalog reads it at the watch's time.
     async fn listing(&self, name: &str) -> SessionPresentation {
-        let recovery = crate::phone_hub::recovery::recovery(
+        let mut recovery = crate::phone_hub::recovery::recovery(
             &self.hosts.state.store,
             self.clock.load(Ordering::SeqCst),
         )
         .await;
+        recovery.wait_for_leads =
+            crate::phone_hub::lead_wait::wait_for_leads(&self.hosts.state, Duration::from_secs(10))
+                .await;
         let sessions = {
             let hosting = self.hosts.state.phone_hub.hosting.lock().await;
             let hosting = hosting.as_ref().expect("the hub hosts");
@@ -410,6 +437,7 @@ impl Watched {
 async fn a_sign_out_recovery_is_moving_reads_switching_and_raises_no_alert() {
     let mut watched = Watched::new().await;
     watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.converse("r").await;
     watched.hosts.show("r", signed_out("attention-1"));
     let mut live = watched.reader().await;
     watched.pass_of(&mut [&mut live]).await;
@@ -473,7 +501,7 @@ async fn a_row_says_when_recovery_continues_its_agent() {
     };
     let store = &watched.hosts.state.store;
     store
-        .prepare_agent_recovery(&agent_id, 300, Some(&limit))
+        .prepare_agent_recovery(&agent_id, 300, Some((&limit).into()))
         .await
         .unwrap()
         .unwrap();
@@ -499,4 +527,70 @@ async fn a_row_says_when_recovery_continues_its_agent() {
     let row = watched.listing("a").await;
     assert_eq!(row.display_state.as_deref(), Some("error"));
     assert_eq!(row.continues_at_ms, None);
+}
+
+/// With no screen, a phone's row says that a worker's request is its lead's
+/// to answer for a minute from when it began, and no longer once the lead
+/// can't answer it (#4149).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_says_that_a_worker_waits_for_its_lead() {
+    let mut watched = Watched::with_a_worker().await;
+    watched.quiet_phone();
+    let mut live = watched.reader().await;
+    let mut asks = state(
+        "worker-terminal",
+        0,
+        Some(("approval_required", "attention-1")),
+    );
+    asks["attention_since_unix_ms"] = watched.clock.load(Ordering::SeqCst).into();
+    asks["revision"] = "2".into();
+    watched.hosts.show("worker", asks);
+    watched.hosts.show("lead", shows("lead", 2, "working", 0));
+    // A phone asks, so the rows are read.
+    watched.listing("worker").await;
+    let said = |row: SessionPresentation| (row.display_state, row.waits_for_lead);
+    let blocked = || Some("blocked".to_owned());
+
+    watched.later(40 * SECOND);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
+    assert_eq!(watched.listing("lead").await.waits_for_lead, None);
+    watched.later(19 * SECOND);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
+
+    watched.later(SECOND);
+    assert_eq!(said(watched.listing("worker").await), (blocked(), None));
+
+    // The next request is its lead's again, until the lead fails.
+    let mut next = state(
+        "worker-terminal",
+        0,
+        Some(("approval_required", "attention-2")),
+    );
+    next["attention_since_unix_ms"] = watched.clock.load(Ordering::SeqCst).into();
+    next["revision"] = "3".into();
+    watched.hosts.show("worker", next);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(
+        said(watched.listing("worker").await),
+        (blocked(), Some(true))
+    );
+    let mut failed = state("lead-terminal", 0, Some(("error", "failed-1")));
+    failed["revision"] = "3".into();
+    watched.hosts.show("lead", failed);
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(said(watched.listing("worker").await), (blocked(), None));
+
+    // The person was called for it: it stays theirs once the lead works again.
+    watched.pass().await;
+    watched.hosts.show("lead", shows("lead", 4, "working", 0));
+    watched.pass_of(&mut [&mut live]).await;
+    assert_eq!(said(watched.listing("worker").await), (blocked(), None));
 }

@@ -206,6 +206,26 @@ describe("deriveNeedsPerson", () => {
 		});
 		expect([...map]).toEqual([["b", { reason: "error" }]]);
 	});
+
+	it("leaves out an agent whose request is still its lead's to answer (#4149)", () => {
+		const map = deriveNeedsPerson([{ id: "a" }, { id: "b" }], {
+			displayStates: { a: "blocked", b: "input" },
+			waitingSince: { a: 1, b: 2 },
+			failures: {},
+			waitsForLead: { a: true },
+		});
+		expect([...map]).toEqual([["b", { reason: "input", sinceMs: 2 }]]);
+	});
+});
+
+describe("an agent that rests after a failed turn (#3928)", () => {
+	it("still needs its person, since when it did before the rest, until it is woken", () => {
+		const facts = { waitingSince: { a: 5 }, failures: {}, restingAfterFailure: { a: true } } as const;
+		const need = (state: "exited" | "working") =>
+			deriveNeedsPerson([{ id: "a" }], { ...facts, displayStates: { a: state } }).get("a");
+		expect(need("exited")).toEqual({ reason: "error", sinceMs: 5 });
+		expect(need("working")).toBeUndefined();
+	});
 });
 
 describe("the window's needs-person map", () => {

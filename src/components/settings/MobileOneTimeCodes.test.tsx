@@ -63,7 +63,7 @@ beforeEach(() => {
 	ipc.hubCodeWithdraw.mockImplementation(async (id: string) =>
 		listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
 	);
-	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
+	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.hubConnectionOn.mockResolvedValue(true);
 	ipc.hubPushService.mockResolvedValue({ kind: "official" });

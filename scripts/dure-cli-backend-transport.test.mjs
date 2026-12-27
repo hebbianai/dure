@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -152,7 +152,7 @@ function localProfile(overrides = {}) {
         minimum: { major: 1, minor: 0 },
         maximum: { major: 1, minor: 3 },
       },
-      capabilities: ["agent_checkpoint.read", "agent_checkpoint.write"],
+      capabilities: ["agent_runtime.inspect", "agent_runtime.stop"],
     },
     deadlineMs: 1_000,
     ...overrides,
@@ -180,7 +180,7 @@ function remoteProfile(overrides = {}) {
         minimum: { major: 1, minor: 0 },
         maximum: { major: 1, minor: 2 },
       },
-      capabilities: ["agent_checkpoint.read", "agent_checkpoint.write"],
+      capabilities: ["agent_runtime.inspect", "agent_runtime.stop"],
       deadlineMs: 2_000,
     }),
     ...overrides,
@@ -219,8 +219,8 @@ function gatewayProfile() {
         maximum: { major: 1, minor: 2 },
       },
       capabilities: [
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
         "backend.transport.ssh_gateway",
       ],
     },
@@ -301,12 +301,12 @@ describe("Dure backend profile transport", () => {
     chmodSync(profile.transport.endpoint.path, 0o600);
     try {
       await performBackendProfileRequest(profile, {
-        operation: "agent_checkpoint.write", body: { agentId: "agent-1" },
-        requiredCapabilities: ["agent_checkpoint.write"], scopeId: "backend-scope-original",
+        operation: "agent_runtime.stop", body: { agentId: "agent-1" },
+        requiredCapabilities: ["agent_runtime.stop"], scopeId: "backend-scope-original",
       }, { now: () => 1_000 });
       expect(observedRequest.expected).toMatchObject({
         scopeId: "backend-scope-original",
-        requiredCapabilities: ["agent_checkpoint.write", "backend.scope.v1"],
+        requiredCapabilities: ["agent_runtime.stop", "backend.scope.v1"],
       });
     } finally {
       await closeServer(server);
@@ -315,7 +315,7 @@ describe("Dure backend profile transport", () => {
 
   it("requires receiver support for a saved scope and keeps malformed options typed", async () => {
     const profile = localProfile();
-    const options = { operation: "agent_checkpoint.write", body: {}, scopeId: "backend-scope-original" };
+    const options = { operation: "agent_runtime.stop", body: {}, scopeId: "backend-scope-original" };
     await expectErrorCode(() => createBackendTransportRequest(profile, options), "backend_transport_profile_capability_missing");
     profile.expected.capabilities.push("backend.scope.v1");
     await expectErrorCode(() => createBackendTransportRequest(profile, { ...options, requiredCapabilities: null }), "backend_transport_invalid_request");
@@ -349,9 +349,9 @@ describe("Dure backend profile transport", () => {
               bindingGeneration: 3,
             },
           },
-          operation: "agent_checkpoint.read",
+          operation: "agent_runtime.inspect",
           requestId: "request-local-1",
-          requiredCapabilities: ["agent_checkpoint.read"],
+          requiredCapabilities: ["agent_runtime.inspect"],
         },
         { now: () => 1_000 },
       );
@@ -361,11 +361,11 @@ describe("Dure backend profile transport", () => {
         apiVersion: BACKEND_TRANSPORT_API_VERSION,
         kind: "dure.backend.request",
         requestId: "request-local-1",
-        operation: "agent_checkpoint.read",
+        operation: "agent_runtime.inspect",
         expected: {
           backendId: "local-backend",
           generation: "generation-local-1",
-          requiredCapabilities: ["agent_checkpoint.read"],
+          requiredCapabilities: ["agent_runtime.inspect"],
         },
       });
       expect(result).toMatchObject({
@@ -383,6 +383,85 @@ describe("Dure backend profile transport", () => {
     } finally {
       await closeServer(server);
     }
+  });
+
+  it("reads a bounded reply directly into the buffer cleared after parsing", async () => {
+    const profile = localProfile();
+    const path = profile.transport.endpoint.path;
+    const frame = responseBytes(profile, "one");
+    const server = createServer((socket) => socket.once("data", () => socket.end(frame)));
+    await listen(server, path);
+    chmodSync(path, 0o600);
+    let received;
+    try {
+      const reply = await performBackendProfileRequest(profile, {
+        operation: "team.personal_secret", body: {}, requestId: "one",
+      }, {
+        clearResponse: true, maxResponseBytes: frame.length, now: () => 1_000,
+        localExchange: async (endpoint, input, options) => {
+          let target;
+          const result = await exchangeLocalBackendRequest(endpoint, input, {
+            ...options,
+            connect: (args) => {
+              target = args.onread.buffer();
+              return createConnection(args);
+            },
+          });
+          received = result.stdout;
+          expect(received.buffer === target.buffer && received.equals(frame)).toBe(true);
+          return result;
+        },
+      });
+      expect(reply.result.revision).toBe(7);
+      expect(received.every((byte) => byte === 0)).toBe(true);
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it.each(["refused", "malformed"])("clears just the received slice for a %s reply", async (kind) => {
+    const profile = localProfile();
+    const frame = kind === "malformed" ? Buffer.from("{") : responseBytes(profile, "one", {
+      kind: "dure.backend.error", result: undefined, error: { code: "team_refused", message: "Refused" },
+    });
+    const pool = Buffer.concat([Buffer.of(1), frame, Buffer.of(2)]);
+    const stdout = pool.subarray(1, -1);
+    await expectErrorCode(() => performBackendProfileRequest(profile, {
+      operation: "team.personal_secret", body: {}, requestId: "one",
+    }, {
+      clearResponse: true, now: () => 1_000, localExchange: async () => ({ kind: "success", stdout }),
+    }), kind === "malformed" ? "backend_transport_malformed_response" : "backend_transport_remote_error");
+    expect(stdout.every((byte) => byte === 0)).toBe(true);
+    expect([pool[0], pool.at(-1)]).toEqual([1, 2]);
+  });
+
+  it.each(["timeout", "aborted", "output_limit", "unavailable"])("clears a partial read on %s", async (kind) => {
+    const controller = new AbortController();
+    let received;
+    let remaining;
+    const answer = await exchangeLocalBackendRequest(
+      { kind: "windows_named_pipe", name: "fixture" }, Buffer.alloc(0), {
+        clearResponse: true, maxResponseBytes: 4, signal: controller.signal, deadlineMs: 50,
+        connect: ({ onread }) => {
+          const socket = new EventEmitter();
+          socket.destroy = () => {};
+          queueMicrotask(() => {
+            received = onread.buffer();
+            received.fill(1, 0, 2);
+            onread.callback(2, received);
+            const rest = onread.buffer();
+            remaining = rest.length;
+            if (kind === "output_limit") onread.callback(rest.fill(1).length, rest);
+            if (kind === "aborted") controller.abort();
+            if (kind === "unavailable") socket.emit("error");
+          });
+          return socket;
+        },
+      },
+    );
+    expect(answer.kind).toBe(kind);
+    expect(remaining).toBe(3);
+    expect(received.every((byte) => byte === 0)).toBe(true);
   });
 
   it("refuses a local socket owned by another OS user before writing", async () => {
@@ -454,9 +533,9 @@ describe("Dure backend profile transport", () => {
       profile,
       {
         body: { agentId: "agent-remote" },
-        operation: "agent_checkpoint.read",
+        operation: "agent_runtime.inspect",
         requestId: "request-ssh-1",
-        requiredCapabilities: ["agent_checkpoint.read"],
+        requiredCapabilities: ["agent_runtime.inspect"],
       },
       {
         now: () => 1_000,
@@ -492,7 +571,7 @@ describe("Dure backend profile transport", () => {
     expect(JSON.stringify(observedArgv)).not.toContain(
       "known-hosts-profile:remote-build",
     );
-    expect(observedRequest.operation).toBe("agent_checkpoint.read");
+    expect(observedRequest.operation).toBe("agent_runtime.inspect");
     expect(result.backend.id).toBe("remote-backend");
   });
 
@@ -504,9 +583,9 @@ describe("Dure backend profile transport", () => {
       profile,
       {
         body: { agentId: "agent-remote" },
-        operation: "agent_checkpoint.read",
+        operation: "agent_runtime.inspect",
         requestId: "request-ssh-gateway-1",
-        requiredCapabilities: ["agent_checkpoint.read"],
+        requiredCapabilities: ["agent_runtime.inspect"],
       },
       {
         now: () => 1_000,
@@ -535,7 +614,7 @@ describe("Dure backend profile transport", () => {
       "generation-remote-7",
     ]);
     expect(request.expected.requiredCapabilities).toEqual([
-      "agent_checkpoint.read",
+      "agent_runtime.inspect",
       "backend.transport.ssh_gateway",
     ]);
     expect(result.backend.capabilities).toContain(
@@ -563,14 +642,14 @@ describe("Dure backend profile transport", () => {
     const profile = localProfile();
     const created = createBackendTransportRequest(profile, {
       body: { agentId: "agent-1" },
-      operation: "agent_checkpoint.read",
+      operation: "agent_runtime.inspect",
       requestId: "request-capability-1",
-      requiredCapabilities: ["agent_checkpoint.read"],
+      requiredCapabilities: ["agent_runtime.inspect"],
     });
     expect(created.bytes.byteLength).toBeLessThan(
       MAX_BACKEND_TRANSPORT_REQUEST_BYTES,
     );
-    expect(created.requiredCapabilities).toEqual(["agent_checkpoint.read"]);
+    expect(created.requiredCapabilities).toEqual(["agent_runtime.inspect"]);
 
     await expectErrorCode(
       () =>
@@ -589,9 +668,9 @@ describe("Dure backend profile transport", () => {
         Promise.resolve(
           createBackendTransportRequest(profile, {
             body: { checkpoint: "x".repeat(MAX_BACKEND_TRANSPORT_REQUEST_BYTES) },
-            operation: "agent_checkpoint.write",
+            operation: "agent_runtime.stop",
             requestId: "request-too-large",
-            requiredCapabilities: ["agent_checkpoint.write"],
+            requiredCapabilities: ["agent_runtime.stop"],
           }),
         ),
       "backend_transport_invalid_request",
@@ -611,7 +690,7 @@ describe("Dure backend profile transport", () => {
           profile,
           {
             body: {},
-            operation: "agent_checkpoint.read",
+            operation: "agent_runtime.inspect",
             requestId: `request-${kind}`,
           },
           {
@@ -630,7 +709,7 @@ describe("Dure backend profile transport", () => {
   const requestOver = (profile, exchange) =>
     performBackendProfileRequest(
       profile,
-      { body: {}, operation: "agent_checkpoint.read", requestId: "request-replaced" },
+      { body: {}, operation: "agent_runtime.inspect", requestId: "request-replaced" },
       {
         resolveSshReferences: () => sshReferences(profile),
         sshExchange: async () => ({ ...exchange, stdout: Buffer.alloc(0) }),
@@ -688,7 +767,7 @@ describe("Dure backend profile transport", () => {
           profile,
           {
             body: {},
-            operation: "agent_checkpoint.read",
+            operation: "agent_runtime.inspect",
             requestId: `request-ssh-${kind}`,
           },
           {
@@ -718,7 +797,7 @@ describe("Dure backend profile transport", () => {
     ],
     [
       "required capability",
-      (response) => (response.backend.capabilities = ["agent_checkpoint.read"]),
+      (response) => (response.backend.capabilities = ["agent_runtime.inspect"]),
       "backend_transport_capability_missing",
     ],
     [
@@ -747,7 +826,7 @@ describe("Dure backend profile transport", () => {
             nowMs: _name === "stale handshake" ? 120_000 : 1_000,
             profile,
             requestId: "request-response-1",
-            requiredCapabilities: ["agent_checkpoint.read"],
+            requiredCapabilities: ["agent_runtime.inspect"],
           }),
         ),
       code,
@@ -757,7 +836,7 @@ describe("Dure backend profile transport", () => {
   it("names the capability a refusal is about in its text, as its report does", async () => {
     const profile = localProfile();
     const response = responseFor(profile, "request-capability-named", {
-      backend: { capabilities: ["agent_checkpoint.read"] },
+      backend: { capabilities: ["agent_runtime.inspect"] },
     });
     const missing = await expectErrorCode(() => Promise.resolve(
       parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
@@ -765,12 +844,12 @@ describe("Dure backend profile transport", () => {
       }),
     ), "backend_transport_capability_missing");
     expect(missing.message).toBe(
-      "the backend does not provide a required capability (agent_checkpoint.write)",
+      "the backend does not provide a required capability (agent_runtime.stop)",
     );
     expect(backendTransportErrorReport(missing, profile).error).toEqual({
       code: "backend_transport_capability_missing",
       message: missing.message,
-      capability: "agent_checkpoint.write",
+      capability: "agent_runtime.stop",
     });
 
     const undeclared = await expectErrorCode(() => Promise.resolve(
@@ -794,7 +873,7 @@ describe("Dure backend profile transport", () => {
       nowMs: 1_000,
       profile,
       requestId: "request-malformed-1",
-      requiredCapabilities: ["agent_checkpoint.read"],
+      requiredCapabilities: ["agent_runtime.inspect"],
     };
     for (const value of [
       Buffer.from(`banner\n${JSON.stringify(responseFor(profile, options.requestId))}`),
@@ -851,6 +930,75 @@ describe("Dure backend profile transport", () => {
         disposition: "stale_generation",
       },
     });
+  });
+
+  it.each([
+    ["account_conversations_conflict", "conversation 1111 is in both places, so nothing was changed", true],
+    ["account_conversation_missing", "its files are not there", true],
+    ["account_switch_shares_conversations", "nobody agreed to that yet", true],
+    ["account_conversations_io", "read /Users/name/private: denied", false],
+    ["account_conversations_io", "read ~\\private: denied", false],
+    ["revision_conflict", "private backend diagnostic", false],
+    ["other_account_conversations_io", "private backend diagnostic", false],
+  ])("shows the backend's own sentence for a sharing refusal without a path: %s, %s", async (code, message, shown) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-sharing", {
+      kind: "dure.backend.error", error: { code, message, details: { disposition: "terminal" } } });
+    delete response.result;
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-sharing",
+      }),
+    ), "backend_transport_remote_error");
+    expect(backendTransportErrorReport(error, profile).error).toEqual({ code: "backend_transport_remote_error",
+      message: shown ? message : "the backend rejected the request", remoteCode: code, disposition: "terminal" });
+  });
+
+  const PROVIDER_SENTENCE = "thread/resume: thread/resume.excludeTurns requires experimentalApi capability";
+  it.each([
+    ["a backend on this computer", localProfile, "managed_provider_launch_failed",
+      `provider command managed_provider_launch_failed: ${PROVIDER_SENTENCE}`,
+      `managed_provider_launch_failed: ${PROVIDER_SENTENCE}`],
+    // As `dure send` and the app's Chat say a provider's failure.
+    ["a backend over SSH", remoteProfile, "managed_provider_launch_failed",
+      "provider command managed_provider_launch_failed: spawn /home/name/.local/bin/codex: denied",
+      "managed_provider_launch_failed: spawn /home/name/.local/bin/codex: denied"],
+    ["a sentence with a control character", localProfile, "managed_provider_launch_failed",
+      "provider command managed_provider_launch_failed: Codex said \u009b31m no",
+      "managed_provider_launch_failed: Codex said  31m no"],
+    ["a message in another shape", localProfile, "managed_provider_launch_failed",
+      "private backend diagnostic", "managed_provider_launch_failed"],
+  ])("says why a Chat's provider failed, from %s", async (_name, makeProfile, providerCode, message, shown) => {
+    const profile = makeProfile();
+    const response = responseFor(profile, "request-provider", { kind: "dure.backend.error",
+      error: { code: "agent_conversation_provider_failed", message,
+        details: { disposition: "terminal", providerCode } } });
+    delete response.result;
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-provider",
+      }),
+    ), "backend_transport_remote_error");
+    expect(backendTransportErrorReport(error, profile).error).toEqual({ code: "backend_transport_remote_error",
+      message: shown, remoteCode: "agent_conversation_provider_failed", providerCode, disposition: "terminal" });
+  });
+
+  it.each([
+    ["another refusal", "agent_conversation_conflict", "managed_provider_launch_failed"],
+    ["a provider code that is no token", "agent_conversation_provider_failed", `${"x".repeat(256)}…`],
+  ])("keeps the backend's words of %s to itself", async (_name, code, providerCode) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-provider", { kind: "dure.backend.error",
+      error: { code, message: `provider command ${providerCode}: private backend diagnostic`,
+        details: { disposition: "terminal", providerCode } } });
+    delete response.result;
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-provider",
+      }),
+    ), "backend_transport_remote_error");
+    expect(backendTransportErrorReport(error, profile).error).toEqual({ code: "backend_transport_remote_error",
+      message: "the backend rejected the request", remoteCode: code, disposition: "terminal" });
   });
 
   it.each(["dispatch_completed", "private /Users/name/path", "secret\nvalue", "x".repeat(129)])(
@@ -910,6 +1058,43 @@ describe("Dure backend profile transport", () => {
     expect(report.requirement).toBe(requirement.startsWith("private") ? undefined : requirement);
     expect(report.integrationFile).toBe(kept ? integrationFile : undefined);
     expect(JSON.stringify(report)).not.toContain("/Users/name");
+  });
+
+  it.each([
+    [{ file: "~/.codex/config.toml", problem: "invalid" }, true],
+    [{ file: "managed-backend-hooks", problem: "unsafe" }, true],
+    [{ file: "channels/dev-a1/managed-backend-hooks/managed-pi-launch.sh", problem: "unwritable" }, true],
+    [{ file: "/Users/name/.codex/config.toml", problem: "invalid" }, false],
+    [{ file: "managed-backend-hooks/../../private", problem: "unwritable" }, false],
+    [{ file: "~/.codex/config.toml", problem: "private /Users/name" }, false],
+  ])("only exposes the file a backend left a provider out for by a known name: %j", (integrationFault, kept) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-integration-fault", {
+      kind: "dure.backend.error",
+      error: {
+        code: "agent_spawn_provider_preflight_failed",
+        message: "private backend diagnostic",
+        details: {
+          reasonCode: "provider_runtime_integration_unavailable",
+          requirement: "integration_provider_unpublished",
+          integrationFault: { ...integrationFault, extra: "private" },
+          disposition: "retry_same",
+        },
+      },
+    });
+    delete response.result;
+    let refusal;
+    try {
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-integration-fault",
+      });
+    } catch (error) {
+      refusal = error;
+    }
+    const report = backendTransportErrorReport(refusal, profile).error;
+    expect(report.requirement).toBe("integration_provider_unpublished");
+    expect(report.integrationFault).toEqual(kept ? integrationFault : undefined);
+    expect(JSON.stringify(report)).not.toContain("private");
   });
 
   it.each([["build-box-lan", true], ["a server\nname", false], [7, false]])(
@@ -1013,7 +1198,7 @@ describe("Dure backend profile transport", () => {
       () =>
         performBackendProfileRequest(profile, {
           body: {},
-          operation: "agent_checkpoint.read",
+          operation: "agent_runtime.inspect",
           requestId: "request-no-reference",
         }),
       "backend_transport_reference_unavailable",

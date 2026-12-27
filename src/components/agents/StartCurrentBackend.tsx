@@ -8,12 +8,15 @@ import { openSettingsPage } from "@/lib/settings/settingsBus";
 export function StartCurrentBackend({
 	app,
 	starting,
+	updatingData = false,
 	inTheWay,
 	onStart,
 }: {
 	/** This app's own release. */
 	app: string;
 	starting: boolean;
+	/** This computer's store schema is upgrading while the backend starts. */
+	updatingData?: boolean;
 	/** An older backend hung in its way. */
 	inTheWay: boolean;
 	onStart: () => void;
@@ -37,12 +40,14 @@ export function StartCurrentBackend({
 			onClick={onStart}
 		>
 			{starting && <DureLoader decorative />}
-			{t(
-				starting
-					? "agents.nativeChat.error.startingCurrent"
-					: "agents.nativeChat.error.startCurrent",
-				{ app },
-			)}
+			{starting && updatingData
+				? t("common.backend.updatingData")
+				: t(
+						starting
+							? "agents.nativeChat.error.startingCurrent"
+							: "agents.nativeChat.error.startCurrent",
+						{ app },
+					)}
 		</Button>
 	);
 }

@@ -205,19 +205,18 @@ describe("buildUnifiedListing", () => {
     expect(remote?.source.kind).toBe("ssh");
   });
 
-  /** 사이드바에 없는 세션은 그리지 않는다(소유자 결정). 수만 말한다. */
-  it("자리가 없는 세션은 그리지 않고 세기만 한다", () => {
-    const { groups, hidden } = buildUnifiedListing({
+  /** The Spaces stand only the sessions a sidebar seats; home's rows add the rest after them (#3089). */
+  it("leaves out a session the sidebar seats nowhere", () => {
+    const { groups } = buildUnifiedListing({
       census: [censusRow("s-1"), censusRow("s-없는것")],
       hubs: [],
       layout: layout({ "s-1": seat("Workspace") }, ["Workspace"]),
     });
     expect(groups[0].rows).toHaveLength(1);
-    expect(hidden).toBe(1);
   });
 
-  it("두 경로에 함께 있는 자리 없는 세션은 한 번만 센다", () => {
-    const { groups, hidden } = buildUnifiedListing({
+  it("leaves out an unseated session that both routes list", () => {
+    const { groups } = buildUnifiedListing({
       census: [censusRow("s-1")],
       hubs: [
         { hubId: "SHA256:a", hubLabel: "맥북", reachable: true, sessions: [hubSession("s-1")] },
@@ -226,18 +225,16 @@ describe("buildUnifiedListing", () => {
     });
 
     expect(groups).toEqual([]);
-    expect(hidden).toBe(1);
   });
 
   /** 노트북 화면이 방금 지운 데스크탑이다. 폰이 되살릴 자리가 아니다. */
   it("순서에 없는 데스크탑의 자리는 줄로도 못-닿음으로도 세지 않는다", () => {
-    const { groups, hidden } = buildUnifiedListing({
+    const { groups } = buildUnifiedListing({
       census: [censusRow("s-1")],
       hubs: [],
       layout: layout({ "s-1": seat("지워진것"), "s-2": seat("지워진것") }, ["Workspace"]),
     });
     expect(groups).toEqual([]);
-    expect(hidden).toBe(1);
   });
 
   it("실행 프로그램이 제공자를 이긴다", () => {
@@ -477,7 +474,8 @@ describe("agents the computer's sidebar never placed", () => {
       hubs,
       layout: mergeLayouts({ "SHA256:laptop": remembered }),
     });
-    expect(listing.hidden).toBe(2);
+    // Only the one it had a pane for; the two it never placed are left out.
+    expect(listing.groups.flatMap((group) => group.rows.map((row) => row.sessionId))).toEqual(["session-open"]);
   });
 
   it("are listed once the computer's hub seats them in the unopened group", () => {
@@ -486,7 +484,6 @@ describe("agents the computer's sidebar never placed", () => {
       hubs,
       layout: mergeLayouts({ "SHA256:laptop": table.catalogLayout }),
     });
-    expect(listing.hidden).toBe(0);
     expect(
       listing.groups.map((group) => [group.label, group.rows.map((row) => row.sessionId)]),
     ).toEqual([

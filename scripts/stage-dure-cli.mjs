@@ -10,7 +10,12 @@ import { packagedNodeProblem } from "./lib/packaged-node.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-execFileSync("git", ["diff", "--quiet", "HEAD"], { cwd: root });
+try {
+  execFileSync("git", ["diff", "--quiet", "HEAD"], { cwd: root });
+} catch {
+  const status = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
+  throw new Error(`Dure packaging requires tracked files as committed; git status --porcelain:\n${status}`);
+}
 const untrackedPayload = execFileSync("git", [
   "ls-files", "--others", "--exclude-standard", "--", "cli",
   "orchestration/integration", "crates/dure-app/control-plane/provider-drivers/claude",

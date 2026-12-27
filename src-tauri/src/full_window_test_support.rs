@@ -9,8 +9,9 @@ use super::{configure, main_opened, MAIN_WINDOW_LABEL};
 
 pub(crate) type MockApp = tauri::App<MockRuntime>;
 
-/// The origin of the app's own pages: Windows serves them over http.
-const LOCAL_ORIGIN: &str = if cfg!(windows) {
+/// The origin of the app's own pages: Windows serves them over http. The app
+/// refuses a request from any other.
+pub(crate) const LOCAL_ORIGIN: &str = if cfg!(windows) {
     "http://tauri.localhost"
 } else {
     "tauri://localhost"
@@ -62,6 +63,25 @@ pub(crate) fn invoke_from(
     command: &str,
     body: Value,
 ) -> Result<(), String> {
+    respond(window, url, command, body).map(|_| ())
+}
+
+/// `command`'s answer to `window`'s page; an error is its JSON text.
+pub(crate) fn answer(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    body: Value,
+) -> Result<Value, String> {
+    respond(window, LOCAL_ORIGIN, command, body)
+        .map(|answer| answer.deserialize().expect("an answer is JSON"))
+}
+
+fn respond(
+    window: &WebviewWindow<MockRuntime>,
+    url: &str,
+    command: &str,
+    body: Value,
+) -> Result<tauri::ipc::InvokeResponseBody, String> {
     tauri::test::get_ipc_response(
         window,
         tauri::webview::InvokeRequest {
@@ -74,7 +94,6 @@ pub(crate) fn invoke_from(
             invoke_key: tauri::test::INVOKE_KEY.into(),
         },
     )
-    .map(|_| ())
     .map_err(|error| error.to_string())
 }
 

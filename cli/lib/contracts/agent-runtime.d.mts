@@ -64,10 +64,55 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly targetInteractionProfile: RuntimeInteractionProfile;
   readonly expectedSourceRevision?: number;
   readonly expectedOperationId?: string;
+  readonly expectedJournalRevision?: number;
   readonly sourceStopPolicy?: RuntimeSourceStopPolicy;
+  /** The person agreed that the accounts share their conversations. */
+  readonly shareConversations?: true;
   readonly targetExecutionProfile?: ExecutionProfile;
   readonly targetLaunchSelection?: RuntimeLaunchSelectionTarget;
+  /** Another provider the agent goes on with, as the same agent (#2857). */
+  readonly targetProviderId?: string;
+  /** The change waits for the agent's rest instead of being refused while it
+   * is busy (#3902). `replaces` names the waiting change the request was
+   * built on; `withinMs` is how long it may wait, a day when left out. */
+  readonly atRest?: { readonly replaces?: string; readonly withinMs?: number };
 }
+
+/** One chosen value. A null `id` is the provider's own default. */
+export interface RuntimeAtRestPick {
+  readonly id: string | null;
+}
+
+/** The change an Agent keeps for its rest (#3902): only what was changed. */
+export interface RuntimeAtRest {
+  readonly changeId: string;
+  readonly askedRevision: number;
+  readonly choice: {
+    readonly account?: RuntimeAtRestPick;
+    readonly model?: RuntimeAtRestPick;
+    readonly effort?: RuntimeAtRestPick;
+    readonly interactionProfile?: RuntimeInteractionProfile;
+  };
+  readonly askedAtMs: number;
+  readonly deadlineMs: number;
+  /** Why it ended without applying. One without a cause waits. */
+  readonly cause?: string;
+}
+
+export function parseAgentRuntimeAtRest(value: unknown): RuntimeAtRest | undefined;
+
+export function parseAgentRuntimeWaitingEnvelope(
+  value: unknown,
+): { readonly atRest: RuntimeAtRest; readonly reasonCode: string } | undefined;
+
+export const AGENT_RUNTIME_AT_REST_CAPABILITY: "agent_runtime.transition.at_rest.v1";
+
+export function agentRuntimeLaunchSelectionWith<
+  Selection extends { readonly model: string | null; readonly effort: string | null },
+>(
+  choice: Pick<RuntimeAtRest["choice"], "model" | "effort"> | undefined,
+  source: Selection,
+): Selection;
 
 export interface RuntimeTransitionLineageV1 {
   readonly operationId: string;
@@ -158,18 +203,42 @@ export function agentRuntimeWakeTarget(
   value: unknown,
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
+export function agentRuntimeRestingSinceMs(value: unknown): number | undefined;
+
 export function agentRuntimeRepairTarget(
-  value: unknown,
+  value: unknown, stage?: "repair_required" | "admitted",
 ): { readonly operationId: string; readonly expectedJournalRevision: number } | undefined;
 
-export function parseAgentRuntimeRepairIntent(
+export function parseAgentRuntimeIntent(
   value: unknown,
-  required: { readonly agentId: string; readonly operationId: string; readonly expectedJournalRevision: number },
+  required: { readonly agentId: string; readonly stage: "repair_required" | "admitted"; readonly operationId: string; readonly expectedJournalRevision: number },
 ): { readonly sourceSelectionRevision: number; readonly sourceInteractionProfile: RuntimeInteractionProfile } | undefined;
+
+export type AgentRuntimeChangeOutcome = "under_way" | "repair_required" | "completed" | "not_changed" | "unknown";
+export interface AgentRuntimeChange {
+  readonly sourceRevision: number;
+  ours(transition: Record<string, unknown>): boolean;
+  done(stable: RuntimeTransitionEnvelope): boolean;
+}
+export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeChange): AgentRuntimeChangeOutcome;
+export function agentRuntimeRestartChange(receipt: RuntimeTransitionEnvelope["receipt"]): AgentRuntimeChange;
+export function agentRuntimeSelectionChange(change: {
+  readonly sourceRevision: number;
+  readonly interactionProfile: RuntimeInteractionProfile;
+  readonly executionProfile?: unknown;
+  readonly launchSelection?: { readonly model: string | null; readonly effort: string | null; readonly permissionMode?: string };
+}): AgentRuntimeChange;
 
 export function agentRuntimeRestartableClosedSource(
   value: unknown,
-): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile } | undefined;
+): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
+  readonly executionProfile?: { readonly kind: string; readonly reference_id?: string;
+    readonly credential_generation?: string | null } } | undefined;
+
+export function agentRuntimeLaunchSource(
+  value: unknown,
+): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
+  readonly launchSelection: { readonly model: string | null; readonly effort: string | null; readonly permissionMode: string } } | undefined;
 
 export interface AgentRuntimeFence {
   readonly runtimeGeneration: string;
@@ -204,6 +273,24 @@ export function agentConversationResumeArgs(
 export interface RuntimeHibernateIntent {
   readonly agentId: string;
   readonly expectedSourceRevision: number;
+  /** Start the same conversation again once the stop is recorded
+   * (`agent_runtime.hibernate.wake_after_stop.v1`). */
+  readonly wakeAfterStop?: boolean;
+  /** That restart waits for the agent's scheduled tasks, as for running work
+   * (`agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1`). Only
+   * with `wakeAfterStop`. */
+  readonly scheduledWorkHolds?: boolean;
+  /** That restart may end running background work left after an ended turn,
+   * while still refusing an active turn, open attention, or unsent text
+   * (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
+   * with `wakeAfterStop` and never with `scheduledWorkHolds`. */
+  readonly stopBackgroundWork?: boolean;
+  /** Start an agent whose session already ended by itself again, on this
+   * conversation or, with `null`, on a new one
+   * (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`). The
+   * backend refuses a session that still runs, and a conversation other than
+   * the one it knows. Only with `wakeAfterStop` and neither other option. */
+  readonly endedConversation?: { readonly id: string | null };
 }
 
 export interface RuntimeWakeIntent {

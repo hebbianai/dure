@@ -81,6 +81,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use token::{PairingSession, PairingToken, RedeemRefusal};
 
+const REMOVAL_WAIT: Duration = Duration::from_secs(5);
+
 pub(crate) type CommandResult = Result<(), Box<dyn Error>>;
 
 #[derive(Debug, Subcommand)]
@@ -472,7 +474,7 @@ fn serve<I: AuthorizedKeyInstaller>(
                     terms,
                     installer,
                     registry_path,
-                    Instant::now() + PAIRING_EXCHANGE_BUDGET,
+                    &(Instant::now() + PAIRING_EXCHANGE_BUDGET),
                 ) {
                     Ok(Some(answer)) => return Ok(Some(answer)),
                     Ok(None) => {}
@@ -507,7 +509,8 @@ pub(crate) fn handle_request<I: AuthorizedKeyInstaller>(
     raw: &[u8],
     now: SystemTime,
 ) -> PairingResponse {
-    match verify_request(session, raw, now, Instant::now() + PAIRING_EXCHANGE_BUDGET) {
+    let deadline = Instant::now() + PAIRING_EXCHANGE_BUDGET;
+    match verify_request(session, raw, now, &deadline) {
         Ok(verified) => {
             complete_after_lease(session, hosts, terms, installer, registry, verified, now)
         }
@@ -515,20 +518,36 @@ pub(crate) fn handle_request<I: AuthorizedKeyInstaller>(
     }
 }
 
-struct VerifiedPairingRequest {
+/// The exchange shares one absolute deadline across the lease and every host.
+/// Read it again at each guard, including after recording the endpoint identity.
+pub(crate) trait PairingDeadline {
+    fn instant(&self) -> Instant;
+
+    fn remaining(&self) -> Result<Duration, &'static str> {
+        pairing_time_remaining(self.instant())
+    }
+}
+
+impl PairingDeadline for Instant {
+    fn instant(&self) -> Instant {
+        *self
+    }
+}
+
+struct VerifiedPairingRequest<'a> {
     device_name: String,
     nonce: Vec<u8>,
     key: PhonePublicKey,
     accepted_at: SystemTime,
-    deadline: Instant,
+    deadline: &'a dyn PairingDeadline,
 }
 
-fn verify_request(
+fn verify_request<'a>(
     session: &mut PairingSession,
     raw: &[u8],
     now: SystemTime,
-    deadline: Instant,
-) -> Result<VerifiedPairingRequest, PairingResponse> {
+    deadline: &'a dyn PairingDeadline,
+) -> Result<VerifiedPairingRequest<'a>, PairingResponse> {
     // First, before any parsing: a private key must not reach a parser, a log
     // line, or the device registry, no matter which field it arrived in.
     if let Err(refusal) = entry::refuse_private_key_material(raw) {
@@ -610,7 +629,7 @@ fn complete_after_lease<I: AuthorizedKeyInstaller>(
     terms: PairingTerms<'_>,
     installer: &I,
     registry: &mut DeviceRegistryLease,
-    verified: VerifiedPairingRequest,
+    verified: VerifiedPairingRequest<'_>,
     now: SystemTime,
 ) -> PairingResponse {
     if now >= session.expires_at() {
@@ -619,7 +638,7 @@ fn complete_after_lease<I: AuthorizedKeyInstaller>(
             "this pairing QR expired while waiting to begin; show a new one",
         );
     }
-    if pairing_time_remaining(verified.deadline).is_err() {
+    if verified.deadline.remaining().is_err() {
         return PairingResponse::refused(
             PAIRING_DEADLINE_ELAPSED,
             "the pairing exchange expired before installation; nothing was installed",
@@ -634,7 +653,7 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
     terms: PairingTerms<'_>,
     installer: &I,
     registry: &mut DeviceRegistryLease,
-    verified: VerifiedPairingRequest,
+    verified: VerifiedPairingRequest<'_>,
 ) -> PairingResponse {
     let VerifiedPairingRequest {
         device_name,
@@ -723,7 +742,7 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
         });
     }
 
-    if pairing_time_remaining(deadline).is_err() {
+    if deadline.remaining().is_err() {
         return PairingResponse::refused(
             PAIRING_DEADLINE_ELAPSED,
             format!(
@@ -772,7 +791,7 @@ fn install_host<I: AuthorizedKeyInstaller>(
     host: &InventoryHost,
     entry: &str,
     installer: &I,
-    deadline: Option<Instant>,
+    deadline: Option<&dyn PairingDeadline>,
 ) -> HostInstallResult {
     let mut record_identity = |fingerprint: &str| {
         device.hosts[host_index].host_key_fingerprint = Some(fingerprint.to_owned());
@@ -783,15 +802,22 @@ fn install_host<I: AuthorizedKeyInstaller>(
             )
         })?;
         if let Some(deadline) = deadline {
-            pairing_time_remaining(deadline).map_err(str::to_owned)?;
+            deadline.remaining().map_err(str::to_owned)?;
         }
         Ok(())
     };
     let installation = deadline
-        .map(pairing_time_remaining)
+        .map(PairingDeadline::remaining)
         .transpose()
         .map_err(str::to_owned)
-        .and_then(|_| installer.install(host, entry, deadline, &mut record_identity));
+        .and_then(|_| {
+            installer.install(
+                host,
+                entry,
+                deadline.map(PairingDeadline::instant),
+                &mut record_identity,
+            )
+        });
     let result = match installation {
         Ok(true) => HostInstallResult::Installed,
         Ok(_) => HostInstallResult::Failed(format!(
@@ -978,7 +1004,25 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     let home = dirs::home_dir().ok_or_else(|| {
         CliError("revocation could not resolve this account's home directory".into())
     })?;
-    let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
+    let mut registry = match DeviceRegistry::acquire(
+        DeviceRegistry::default_path()?,
+        Some(&(Instant::now() + REMOVAL_WAIT)),
+    ) {
+        Ok(registry) => registry,
+        Err(error) if json && error.0 == PAIRING_DEADLINE_ELAPSED => {
+            cli_println!(
+                "{}",
+                serde_json::json!({
+                    "schemaVersion": 1,
+                    "deviceId": args.device,
+                    "registryBusy": true,
+                    "hosts": [],
+                })
+            )?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let device = registry.find(&args.device)?.clone();
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
     let current_hosts = args
@@ -993,7 +1037,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         // The pin is recorded before anything is sent, so a server that
         // failed without one was never sent the key.
         if !record.this_laptop && !record.installed && record.host_key_fingerprint.is_none() {
-            results.push((record, Ok(false)));
+            results.push((record, Ok(None)));
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
@@ -1006,7 +1050,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             &device.authorized_keys_entry,
             record.host_key_fingerprint.as_deref(),
         ) {
-            Ok(removed) => results.push((record, Ok(removed))),
+            Ok(receipt) => results.push((record, Ok(Some(receipt)))),
             Err(error) => {
                 unreachable += 1;
                 results.push((record, Err(error)));
@@ -1026,7 +1070,10 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                     "host": record.host,
                     "port": record.port,
                     "user": record.user,
-                    "removed": outcome.as_ref().ok().copied().unwrap_or(false),
+                    "removed": outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
+                    "skipped": matches!(outcome, Ok(None)),
+                    "connections": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.connections),
+                    "connectionWarning": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.warning()),
                     "failure": outcome.as_ref().err(),
                 })).collect::<Vec<_>>(),
             }))
@@ -1036,11 +1083,26 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         cli_println!("Revoking {} ({})", device.device_name, device.device_id)?;
         for (record, outcome) in &results {
             match outcome {
-                Ok(true) => {
-                    cli_println!("  Removed  {}@{}:{}", record.user, record.host, record.port)?
-                }
-                Ok(false) => {
-                    cli_println!("  Absent   {}@{}:{}", record.user, record.host, record.port)?
+                Ok(receipt) => {
+                    let action = if receipt.as_ref().is_some_and(|r| r.installed) {
+                        "Removed"
+                    } else {
+                        "Absent "
+                    };
+                    cli_println!(
+                        "  {action}  {}@{}:{}",
+                        record.user,
+                        record.host,
+                        record.port
+                    )?;
+                    if let Some(receipt) = receipt {
+                        cli_println!(
+                            "           {}",
+                            receipt.warning().unwrap_or(
+                                "All earlier phone gateways using the current Hmux have ended."
+                            )
+                        )?;
+                    }
                 }
                 Err(error) => cli_println!(
                     "  FAILED   {}@{}:{} — {error}",
@@ -1179,14 +1241,8 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .into());
     }
     let (receipt, legacy_host_key_fingerprint) = if remove {
-        let removed = installer::revoke_locally(&home, &line).map_err(CliError)?;
         (
-            installer::ApplyReceipt {
-                version: installer::APPLY_PROTOCOL_VERSION,
-                installed: removed,
-                already_present: !removed,
-                authorized_keys_path: home.join(".ssh/authorized_keys").display().to_string(),
-            },
+            installer::revoke_locally(&home, &line).map_err(CliError)?,
             None,
         )
     } else {

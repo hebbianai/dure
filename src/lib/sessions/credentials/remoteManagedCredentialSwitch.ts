@@ -3,13 +3,13 @@ import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { requireIndependentProviderConversationInputForAgent } from "@/lib/agents/providerConversationInputAuthority";
 import { remoteAccountDir } from "@/lib/agents/providers";
 import { preflightRemoteAccountLaunch } from "@/lib/agents/remoteAccountOverlay";
-import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import {
 	planRemoteHmuxCatalogTarget,
 	type RemoteHmuxCatalogTargetV1,
 } from "@/lib/hmux/remote/remoteHmuxBroker";
-import type { HmuxManagedIdleReplacementGuardV1 } from "@/lib/ipc";
+import { waitForExactHmuxPaneAttachment } from "@/lib/hmux/hmuxPaneAttachment";
 import {
+	hmux,
 	remoteHmuxKnownHostTrust,
 	remoteHmuxManagedRehost,
 	remoteHmuxManagedRehostReconcile,
@@ -30,6 +30,7 @@ import {
 	remoteHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
+import { wakePaneSpace } from "@/lib/workspace/desktop/wakePaneSpace";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import {
 	resolveNamedAgentPaneSelection,
@@ -70,16 +71,13 @@ function operationId(
 	conversationId: string | undefined,
 	targetCredentialId: string | null,
 	purpose: RemoteManagedRehostPurpose,
-	idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1,
 	expectedTargetBuildId?: string,
 ): string {
 	const fence = binding.stopFence;
 	const seed = [
 		purpose === "credential_switch"
 			? "remote-managed-credential-switch-v1"
-			: idleReplacementGuard
-				? "remote-managed-build-rehost-idle-guard-v1"
-				: "remote-managed-build-rehost-v1",
+			: "remote-managed-build-rehost-v1",
 		agentId,
 		binding.hostId,
 		binding.workspaceId,
@@ -91,10 +89,12 @@ function operationId(
 		fence?.terminalEpoch ?? "",
 		conversationId,
 		targetCredentialId ?? "runtime-default",
-		idleReplacementGuard?.runtimeRevision ?? "",
-		idleReplacementGuard?.outputSequence ?? "",
-		idleReplacementGuard?.providerId ?? "",
-		idleReplacementGuard?.conversationId ?? "",
+		// Four slots a retired idle guard filled; empty keeps every operation
+		// ID that a remote journal already holds the same.
+		"",
+		"",
+		"",
+		"",
 		expectedTargetBuildId ?? "",
 	].join("\0");
 	const prefix =
@@ -157,6 +157,41 @@ function assertRemoteManagedSourceAdmission(agent: Agent): void {
 	}
 }
 
+/** The guard below reads what the source's pane shows. In a resting Space it
+ * shows nothing, or what it showed before the rest: have it attach first. */
+async function showFreshSource(
+	pane: { desktopId: string; panelId: string } | undefined,
+	binding: FencedRemoteManagedBinding,
+): Promise<void> {
+	if (!pane || !wakePaneSpace(pane.panelId)) return;
+	try {
+		await waitForExactHmuxPaneAttachment(
+			{
+				windowLabel: getCurrentWebviewWindow().label,
+				desktopId: pane.desktopId,
+				panelId: pane.panelId,
+				sessionId: binding.sessionId,
+				workspaceId: binding.workspaceId,
+			},
+			({ ownerId, sessionId, workspaceId }) =>
+				hmux.paneAttachmentStatus(ownerId, sessionId, workspaceId),
+		);
+	} catch {
+		return; // The guard refuses what it can't see.
+	}
+	const paneHealthId = hmuxPaneHealthId(pane.desktopId, pane.panelId);
+	for (let check = 0; check < 40; check += 1) {
+		const health = getHmuxPaneHealth(paneHealthId);
+		if (
+			health?.state === "live" &&
+			health.receivedSequence === health.presentedSequence
+		) {
+			return;
+		}
+		await new Promise<void>((resolve) => setTimeout(resolve, 50));
+	}
+}
+
 function freshRemoteSourceGuard(
 	agent: Agent,
 	binding: FencedRemoteManagedBinding,
@@ -195,7 +230,6 @@ async function requestRemoteManagedRehost(
 	targetCredentialId: string | null,
 	requestedPanelId: string | undefined,
 	action: RemoteManagedRehostAction,
-	idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1,
 	expectedTargetBuildId?: string,
 	expectedCatalogTarget?: RemoteHmuxCatalogTargetV1,
 ): Promise<{ conversationId: string | null }> {
@@ -268,7 +302,6 @@ async function requestRemoteManagedRehost(
 		conversationId,
 		targetCredentialId,
 		purpose,
-		idleReplacementGuard,
 		expectedTargetBuildId,
 	);
 	let reconcileRequest = {
@@ -332,8 +365,10 @@ async function requestRemoteManagedRehost(
 			);
 		}
 		assertRemoteManagedSourceAdmission(agent);
-		if (!conversationId)
+		if (!conversationId) {
+			await showFreshSource(freshPane, sourceBinding);
 			freshRemoteSourceGuard(agent, sourceBinding, sourcePaneHealthId);
+		}
 		if (conversationId) {
 			await requireIndependentProviderConversationInputForAgent(
 				agent,
@@ -360,6 +395,8 @@ async function requestRemoteManagedRehost(
 				{ requireCredential: true },
 			);
 		}
+		// The preflight can outlast the wake.
+		if (!conversationId) await showFreshSource(freshPane, sourceBinding);
 		const preflighted = useStore.getState();
 		const currentAgent = preflighted.agents.find(
 			(candidate) => candidate.id === agent.id,
@@ -394,20 +431,9 @@ async function requestRemoteManagedRehost(
 		const freshSourceGuard = conversationId
 			? undefined
 			: freshRemoteSourceGuard(currentAgent, sourceBinding, sourcePaneHealthId);
-		revalidateAgentPaneSelection(selection);
 		// A new pane-scoped command retains its recipient across preflight. An
 		// accepted journal receipt above needs no surviving presentation.
-		const sourcePane =
-			purpose === "build_rehost"
-				? mountedSourcePane(agent.id, selectedPanelId)
-				: undefined;
-		const sourceOwnerId = sourcePane
-			? hmuxPaneOwnerId(
-					getCurrentWebviewWindow().label,
-					sourcePane.desktopId,
-					sourcePane.panelId,
-				)
-			: undefined;
+		revalidateAgentPaneSelection(selection);
 		try {
 			receipt = await remoteHmuxManagedRehost({
 				...reconcileRequest,
@@ -417,9 +443,7 @@ async function requestRemoteManagedRehost(
 				initialRows: REMOTE_REHOST_ROWS,
 				initialColumns: REMOTE_REHOST_COLUMNS,
 				terminalEnvironment: currentAgent.terminalEnv ?? {},
-				...(idleReplacementGuard ? { idleReplacementGuard } : {}),
 				...(expectedTargetBuildId ? { expectedTargetBuildId } : {}),
-				...(sourceOwnerId ? { sourceOwnerId } : {}),
 				...(targetCredentialId && targetCredentialProfileDirectory
 					? {
 							targetCredentialId,
@@ -589,7 +613,6 @@ export async function requestRemoteManagedBuildRehost(
 	agentId: string,
 	requestedPanelId?: string,
 	options?: {
-		idleReplacementGuard?: HmuxManagedIdleReplacementGuardV1;
 		expectedTargetBuildId?: string;
 		expectedCatalogTarget?: RemoteHmuxCatalogTargetV1;
 	},
@@ -613,7 +636,6 @@ export async function requestRemoteManagedBuildRehost(
 		binding.credentialId ?? null,
 		requestedPanelId,
 		{ kind: "build_rehost" },
-		options?.idleReplacementGuard,
 		options?.expectedTargetBuildId,
 		options?.expectedCatalogTarget,
 	);

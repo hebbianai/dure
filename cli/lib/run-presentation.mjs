@@ -5,16 +5,23 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
+import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
-import { stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate, watchedStartupGate } from "./run-startup-gate.mjs";
+import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
-export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
+export {
+  resolveClientSpaceTarget as resolveRunPresentationTarget,
+  resolveRunSpaceTarget,
+} from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { GENERATION_FIELDS } from "./session-runtime-projection.mjs";
 import { checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
 
 const API_VERSION = "dure.run-presentation/v1";
 const SAFE_TOKEN = /^[A-Za-z0-9._:+-]{1,512}$/;
+const GENERATION_KEYS = GENERATION_FIELDS.map(([key]) => key);
 
 class RunPresentationError extends Error {
   constructor(code, message, options = {}) {
@@ -37,7 +44,7 @@ export const APP_HOST_TARGET_FEATURE = "app_host_target_v1";
  * unknown request keys and finds the Host by the address. */
 function presentedAppHost({ profile, descriptor, loadLinks = backendHostLinksOrNone }) {
   if (!appCapabilityFeature(descriptor, RUN_BACKGROUND_CAPABILITY, APP_HOST_TARGET_FEATURE)) return {};
-  const appHostId = loadLinks().get(profile.id)?.hostId;
+  const appHostId = profileHostLink(profile, (id) => loadLinks().get(id))?.hostId;
   return appHostId === undefined ? {} : { appHostId };
 }
 
@@ -139,11 +146,7 @@ function presentableRunPlan(report) {
         (launchIdempotencyKey === preparedLaunchIdempotencyKey) ||
       runtimeGeneration?.workspaceId !== plan.workspaceId ||
       runtimeGeneration?.providerId !== request.providerId ||
-      !SAFE_TOKEN.test(runtimeGeneration?.runnerPrincipal ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.runnerInstance ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.channelEpoch ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.hostInstanceId ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.terminalEpoch ?? "")
+      GENERATION_KEYS.some((key) => !SAFE_TOKEN.test(runtimeGeneration?.[key] ?? ""))
     ) {
       fail(
         "client_run_receipt_invalid",
@@ -194,6 +197,22 @@ function presentableRunPlan(report) {
   };
 }
 
+/** The native runtime the backend selected for an agent now: its Hmux session,
+ * runtime workspace and generation. Both ways of opening a terminal read it here. */
+function currentNativeRuntime(current, agentId) {
+  const source = current?.authority?.authority;
+  const binding = source?.binding;
+  const generation = Object.fromEntries(GENERATION_KEYS.map((key) => [key, source?.[key]]));
+  const launchIdempotencyKey = current?.launchIdempotencyKey ?? undefined;
+  if (binding?.agentId !== agentId || binding.runtimeKindId !== "runtime.hmux" ||
+      ![binding.sessionId, source.runtimeWorkspaceId, current.providerId, ...Object.values(generation)]
+        .every((value) => typeof value === "string" && SAFE_TOKEN.test(value)) ||
+      (launchIdempotencyKey !== undefined && !SAFE_TOKEN.test(launchIdempotencyKey))) {
+    fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
+  }
+  return { sessionId: binding.sessionId, workspaceId: source.runtimeWorkspaceId, generation, launchIdempotencyKey };
+}
+
 /** A retained spawn receipt locates the Run; current backend selection supplies
  * its runtime. Never attach the predecessor merely because its launch succeeded. */
 export function currentRunPresentationPlan(report, inspection) {
@@ -201,11 +220,10 @@ export function currentRunPresentationPlan(report, inspection) {
   const current = inspection?.receipt;
   const context = inspection?.projectionContext;
   if (context?.workspaceMove !== undefined) {
+    // The parse checks that the move's source, terminal or Chat, is this agent.
     if (!parseAgentRuntimeInspectionEnvelope(inspection, projected.plan.agentId) ||
         current?.selectionRevision < context.workspaceMove.committedSelectionRevision ||
-        context.workspaceMove.sourceAuthority.binding.agentId !== projected.plan.agentId ||
         context.agent.providerId !== projected.request.providerId ||
-        current.providerConversationRef !== context.workspaceMove.sourceAuthority.binding.providerConversationId ||
         !validProjectPath(context.workspace.rootPath)) {
       fail("client_run_runtime_invalid", "The committed project move could not be verified.");
     }
@@ -225,39 +243,27 @@ export function currentRunPresentationPlan(report, inspection) {
       !validProjectPath(context.project?.rootPath)) {
     fail("client_run_runtime_unavailable", "Inspect this Run's current runtime before opening it.");
   }
+  // It opens as the kind, account and permission mode it has now (#2905).
   const selected = current.authority;
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
-  if (selected?.interactionProfile !== projected.interactionProfile ||
-      !sameAgentExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
-      current.permissionMode !== projected.request.permissionMode) {
-    fail("client_run_runtime_changed", "The Run's interaction or launch profile has changed; use its current runtime controls.");
-  }
-  if (selected.interactionProfile === "structured_protocol") {
+  if (selected?.interactionProfile === "structured_protocol") {
     const binding = selected.binding;
     if (binding?.agentId !== current.agentId || binding?.providerId !== current.providerId ||
         !SAFE_TOKEN.test(binding?.interactionSessionId ?? "")) {
       fail("client_run_runtime_invalid", "The current conversation binding is invalid.");
     }
-    return { ...projected, request, binding };
+    return { ...projected, interactionProfile: selected.interactionProfile, request, binding };
   }
-  const source = selected.authority;
-  const binding = source?.binding;
-  const sessionId = binding?.sessionId;
-  const launchIdempotencyKey = current.launchIdempotencyKey ??
-    (sessionId === projected.runtimeGeneration.sessionId ? projected.launchIdempotencyKey : undefined);
-  const runtimeGeneration = {
-    sessionId, workspaceId: source?.runtimeWorkspaceId, providerId: current.providerId,
-    ...Object.fromEntries(["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
-      .map((key) => [key, source?.[key]])),
-  };
-  if (binding?.agentId !== current.agentId || binding.runtimeKindId !== "runtime.hmux" ||
-      source.runtimeWorkspaceId !== projected.plan.workspaceId ||
-      !SAFE_TOKEN.test(launchIdempotencyKey ?? "") ||
-      Object.values(runtimeGeneration).some((value) => typeof value !== "string" || !SAFE_TOKEN.test(value))) {
+  const { sessionId, workspaceId, generation, launchIdempotencyKey: currentKey } =
+    currentNativeRuntime(current, current.agentId);
+  const launchIdempotencyKey = currentKey ??
+    (sessionId === projected.runtimeGeneration?.sessionId ? projected.launchIdempotencyKey : undefined);
+  if (workspaceId !== projected.plan.workspaceId || !SAFE_TOKEN.test(launchIdempotencyKey ?? "")) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
   }
-  return { ...projected, request, runtimeGeneration, launchIdempotencyKey,
+  const runtimeGeneration = { sessionId, workspaceId, providerId: current.providerId, ...generation };
+  return { ...projected, interactionProfile: "native_cli", request, runtimeGeneration, launchIdempotencyKey,
     providerConversationRef: current.providerConversationRef ?? null };
 }
 
@@ -279,7 +285,8 @@ export function hasPresentableAgentRuntime(report) {
  * Hmux session, so it is `null` for a structured-protocol Run, which has
  * no PTY session — `interactionProfile` says which case this is.
  * `startupGate` names the first-run gate an unfinished Run is stopped at,
- * so a `prompt_delivery_uncertain` head says why the prompt is undelivered.
+ * so a `prompt_delivery_uncertain` head says why the prompt is undelivered, or
+ * the one its agent's start was seen to wait on (`startWait`).
  */
 export function runReceiptSummary(report, presentation = null) {
   const receipt = report?.receipt ?? null;
@@ -312,21 +319,35 @@ export function runReceiptSummary(report, presentation = null) {
     parent: validSpawnParent(plan?.request?.parent) ? plan.request.parent : null,
     parentAgent: validSpawnParentAgent(plan?.request?.parentAgent) ? plan.request.parentAgent : null,
     sendDelivery: AGENT_SPAWN_SEND_DELIVERIES.includes(plan?.request?.sendDelivery) ? plan.request.sendDelivery : null,
-    startupGate: stoppedAtStartupGate(receipt),
-    error: runReceiptError(receipt, token),
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "claude" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "claude", delivery: "sent", stop: "Open Claude to stop this cloud session.", read: `dure read ${plan.agentId} --json` } }
+      : {}),
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "antigravity" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "antigravity", delivery: "sent", read: `dure read ${plan.agentId} --json` } }
+      : {}),
+    startupGate: stoppedAtStartupGate(receipt) ?? watchedStartupGate(report?.startWait),
+    error: runReceiptError(report, token, presentation),
   };
 }
 
+/** What to do about a Run that stopped short, where the CLI knows: a Codex
+ * login it can't use, or a first-run question only a person answers. */
+export const runReceiptGuidance = (report, presentation = null) =>
+  runLoginGuidance(report) ?? folderTrustGuidance(report) ?? startupGateGuidance(report, presentation);
+
 /** Why a Run stopped short, from the receipt's recovery or terminal code:
- *  the stage that failed, its machine code and the bounded detail line. */
-function runReceiptError(receipt, token) {
+ *  the stage that failed, its machine code, the bounded detail line, and what
+ *  to do about it where the CLI knows (`message`). */
+function runReceiptError(report, token, presentation) {
+  const receipt = report?.receipt;
   const recovery = receipt?.recovery;
   const code = token(recovery?.error_code) ?? token(receipt?.terminalCode);
   if (code === null) return null;
   const detail = recovery?.error_code === code && typeof recovery.error_detail === "string"
     ? recovery.error_detail
     : null;
-  return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail };
+  return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail,
+    message: runReceiptGuidance(report, presentation) };
 }
 
 /** App capability: presentation requests may carry the Run's `parent`, the
@@ -426,13 +447,7 @@ function managedRunPresentationRequestFromPlan(projected, destination) {
         }),
     workspaceId: plan.workspaceId,
     worktree: workspace,
-    generation: {
-      runnerPrincipal: runtimeGeneration.runnerPrincipal,
-      runnerInstance: runtimeGeneration.runnerInstance,
-      channelEpoch: runtimeGeneration.channelEpoch,
-      hostInstanceId: runtimeGeneration.hostInstanceId,
-      terminalEpoch: runtimeGeneration.terminalEpoch,
-    },
+    generation: Object.fromEntries(GENERATION_KEYS.map((key) => [key, runtimeGeneration[key]])),
     permissionMode: request.permissionMode,
     ...(target.state === "background" ? {} : { spaceId: target.spaceId, windowLabel: target.windowLabel }),
     ...(target.referencePanelId
@@ -524,15 +539,8 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, ...dest
     fail("agent_runtime_presentation_unsupported",
       "Only Terminal Agents without a Run record can be opened from the CLI. Open this Chat Agent from the app.");
   }
-  const source = selected.authority;
-  const binding = source?.binding;
-  const generationKeys = ["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"];
-  const launchIdempotencyKey = current.launchIdempotencyKey ?? undefined;
-  if (binding?.agentId !== agent.agentId || binding.runtimeKindId !== "runtime.hmux" ||
-      !SAFE_TOKEN.test(binding.sessionId ?? "") || !SAFE_TOKEN.test(source.runtimeWorkspaceId ?? "") ||
-      generationKeys.some((key) => !SAFE_TOKEN.test(source[key] ?? "")) ||
-      (launchIdempotencyKey !== undefined && !SAFE_TOKEN.test(launchIdempotencyKey)) ||
-      !["default", "auto_edit", "plan", "skip_permissions"].includes(current.permissionMode)) {
+  const { sessionId, workspaceId, generation, launchIdempotencyKey } = currentNativeRuntime(current, agent.agentId);
+  if (!["default", "auto_edit", "plan", "skip_permissions"].includes(current.permissionMode)) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
   }
   const workspaceRoot = context.workspace.rootPath;
@@ -550,11 +558,11 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, ...dest
     providerId: current.providerId,
     executionProfile: current.executionProfile,
     providerConversationRef: current.providerConversationRef ?? null,
-    sessionId: binding.sessionId,
+    sessionId,
     ...(launchIdempotencyKey === undefined ? {} : { launchIdempotencyKey }),
-    workspaceId: source.runtimeWorkspaceId,
+    workspaceId,
     workspaceRootPath: workspaceRoot,
-    generation: Object.fromEntries(generationKeys.map((key) => [key, source[key]])),
+    generation,
     permissionMode: current.permissionMode,
     spaceId: target.spaceId,
     windowLabel: target.windowLabel,
@@ -640,14 +648,21 @@ export function appAdoptsBackgroundRuns(descriptor, profile) {
   return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
-/** Register a started local native Run for the existing durable Agent
- * recovery lifecycle, so the app lists it without a pane. The Run has started
- * either way: a registration the app refused is reported, never thrown. */
+/** Register a started local Run, terminal or chat, so the app lists it
+ * without a pane, also when no pane opens for it (#2905). A terminal Run
+ * joins the existing durable Agent recovery lifecycle; a chat Run is
+ * presented in the background, which every app that adopts background Runs
+ * accepts. The Run has started either way: a registration the app refused
+ * is reported, never thrown. */
 export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
   try {
     const projected = presentableRunPlan(report);
-    if (projected.interactionProfile !== "native_cli") return undefined;
+    if (projected.interactionProfile === "structured_protocol") {
+      const { agent } = await presentAgentRunRuntime({ report, target: { state: "background", windowLabel: "main" },
+        profile, projectPath, descriptor, fetchImpl });
+      return { state: "registered", agentId: agent.agentId, interactionSessionId: agent.interactionSessionId };
+    }
     const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
     const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
     if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {
@@ -730,7 +745,10 @@ export async function presentAgentRunRuntime({
   };
 }
 
-export function failedRunPresentation(error, requested = true) {
+/** What `dure run` reports when the pane of the started Run in `report` did
+ * not open in `target`: why, and the command that opens it. */
+export function failedRunPresentation(error, { report, target }) {
+  const requested = target.state === "requested";
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
@@ -743,6 +761,11 @@ export function failedRunPresentation(error, requested = true) {
               typeof error?.code === "string"
                 ? error.code
                 : "client_presentation_failed",
+            message: `Open its pane with ${openInApp({
+              agentId: report.receipt.plan.agentId,
+              backendProfileId: report.source?.profileId,
+              spaceId: target.spaceId,
+            })}.`,
           },
         }
       : {}),
@@ -769,7 +792,7 @@ export function formatRunPresentation(presentation) {
     return `pane\t${presentation.pane.spaceId}/${presentation.pane.panelId}`;
   }
   if (presentation.state === "failed") {
-    return `pane\tfailed (${presentation.error.code}); the Run continues headlessly.`;
+    return `pane\tfailed (${presentation.error.code}); the Run continues headlessly. ${presentation.error.message}`;
   }
   if (presentation.state === "background" && presentation.reason) {
     return `pane\tbackground (${presentation.reason}); the Run continues without a pane.`;

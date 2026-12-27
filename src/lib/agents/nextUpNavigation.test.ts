@@ -5,11 +5,15 @@ const mocks = vi.hoisted(() => ({
 	mountedDockviewEntries: vi.fn(),
 	navigateToPanel: vi.fn(),
 	openAgentPanelOnDesktop: vi.fn(),
+	openAgentInWork: vi.fn(async () => {}),
+	openWorkRow: vi.fn(async () => {}),
 	hidden: {} as Record<string, { paneId: string; desktopId: string; at: number }>,
 	storeState: {
 		activeSpaceId: "space-a",
 		agents: [] as { id: string; name: string }[],
 		layouts: {} as Record<string, unknown>,
+		sessionAgentRuntimeState: {} as Record<string, unknown>,
+		uiPrefs: {} as { interfaceMode?: string },
 		spaces: [{ id: "space-a" }, { id: "space-b" }],
 	},
 }));
@@ -27,12 +31,20 @@ vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 vi.mock("@/lib/workspace/pane/hiddenPanesStore", () => ({
 	useHiddenPanes: { getState: () => ({ hidden: mocks.hidden }) },
 }));
+vi.mock("@/lib/work/openWorkConversation", () => ({
+	openAgentInWork: mocks.openAgentInWork,
+}));
+vi.mock("@/lib/work/openWorkRow", () => ({ openWorkRow: mocks.openWorkRow }));
 vi.mock("@/store", () => ({
 	useStore: { getState: () => mocks.storeState },
 }));
 
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { goToNextUp, revealAgent } from "@/lib/agents/nextUpNavigation";
+import { goToNextUp, openWaitingAgent, revealAgent } from "@/lib/agents/nextUpNavigation";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import type { FailedStart } from "@/lib/work/failedStart";
+import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { managedAgentFixture } from "@/test/agentFixtures";
 
 function agentPanel(panelId: string, agentId: string) {
 	const params = { agentRef: { agentId } };
@@ -53,9 +65,65 @@ beforeEach(() => {
 	mocks.storeState.activeSpaceId = "space-a";
 	mocks.storeState.agents = ["a", "b", "c"].map((id) => ({ id, name: id }));
 	mocks.storeState.layouts = {};
+	mocks.storeState.sessionAgentRuntimeState = {};
 	mocks.mountedDockviewEntries.mockReturnValue([]);
 	mocks.getDockview.mockReturnValue(undefined);
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+});
+
+describe("openWaitingAgent (#3113)", () => {
+	const terminal = managedAgentFixture({ id: "a", name: "a" });
+	const asking = (choices: string[]) => ({
+		terminalEpoch: "epoch-1",
+		revision: "1",
+		observedThroughOutputSeq: "1",
+		lifecycle: "running",
+		activity: "waiting",
+		attention: "approval_required",
+		attentionId: "attention-1",
+		source: "provider_event",
+		approvalRequest: { toolName: "Bash", summary: "cargo test", choices },
+	});
+
+	it("opens the agent in Work, and no Space, with the card or the terminal that takes the answer (#4173)", () => {
+		mocks.storeState.agents = [terminal as { id: string; name: string }];
+		for (const choices of [["approve", "deny"], []]) {
+			mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking(choices) };
+			expect(openWaitingAgent("a")).toBe(true);
+			expect(mocks.openAgentInWork).toHaveBeenLastCalledWith(terminal);
+		}
+		expect(mocks.openAgentInWork).toHaveBeenCalledTimes(2);
+		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
+		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
+	});
+
+	it("brings forward the pane of an agent that names no runtime of its own", () => {
+		expect(openWaitingAgent("a")).toBe(true);
+		expect(mocks.openAgentInWork).not.toHaveBeenCalled();
+		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["starts", "waits"])("opens the Work row of one that has not started, among the %s (#3532, #3460)", (among) => {
+		expect(openWaitingAgent("lost")).toBe(false);
+		useFailedStarts.setState({ [among]: new Map([["server\nlost", { agentId: "lost" } as FailedStart]]) });
+		expect(openWaitingAgent("lost")).toBe(true);
+		expect(mocks.openWorkRow).toHaveBeenCalledExactlyOnceWith({ key: "server\nlost" });
+		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+	});
+
+	it.each([
+		["pro", "automations"],
+		["basic", "work"],
+	])("goes to a schedule that waits, where %s has Automations (#3460)", (interfaceMode, tab) => {
+		useWindowSidebarStore.setState({ tab: "work" });
+		mocks.storeState.uiPrefs = { interfaceMode };
+		useFailedStarts.getState().questionsChanged(
+			new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]),
+		);
+		expect(openWaitingAgent("run")).toBe(true);
+		expect(useWindowSidebarStore.getState().tab).toBe(tab);
+		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+	});
 });
 
 describe("revealAgent", () => {
@@ -143,5 +211,20 @@ describe("goToNextUp", () => {
 		space.activePanel = space.panels[2];
 		goToNextUp();
 		expect(mocks.navigateToPanel).toHaveBeenLastCalledWith("space-a", "pane-a");
+	});
+
+	it("goes on past a schedule that waits, which takes no focus (#3460)", () => {
+		mocks.storeState.uiPrefs = { interfaceMode: "pro" };
+		useWindowSidebarStore.setState({ tab: "work" });
+		useFailedStarts.getState().questionsChanged(
+			new Map([["run", { scheduleId: "nightly", name: "Nightly", provider: "codex", sinceMs: 1 }]]),
+		);
+		useAgentAttention.setState({ displayStates: { b: "input" }, waitingSince: { b: 2 } });
+		expect(goToNextUp()).toBe(true);
+		expect(useWindowSidebarStore.getState().tab).toBe("automations");
+		expect(mocks.navigateToPanel).not.toHaveBeenCalled();
+		goToNextUp();
+		expect(mocks.navigateToPanel).toHaveBeenLastCalledWith("space-a", "pane-b");
+		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
 	});
 });

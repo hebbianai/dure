@@ -1,8 +1,8 @@
 //! 허브가 자신을 증명하는 것과, 폰이 자신을 증명하는 것.
 //!
-//! 폰은 이 앱이 띄운 리스너에 붙는다. SSH 가 아니므로 sshd 가 주던 두 가지를
-//! 우리가 져야 한다: 폰이 **맞는 기계**에 붙었다는 것과, 붙은 쪽이 **허락받은
-//! 기기**라는 것.
+//! A phone reaches the hub through the relay, not over SSH, so the hub carries
+//! the two things sshd gave: that the phone reached the **right machine**, and
+//! that what reached it is an **allowed device**.
 //!
 //! - 기계의 증명: 자체 서명 인증서. 페어링 때 그 지문을 폰이 고정하고, 이후
 //!   지문이 다르면 붙지 않는다. 인증서 기관이 없으므로 신뢰의 출발점은 책상에서
@@ -357,9 +357,33 @@ pub struct DeviceToken {
     /// their alerts comes twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// When the phone was registered. Absent from one paired before Dure kept
+    /// it, unless it redeemed a code (`redeemed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_at_ms: Option<u64>,
+    /// Whether the phone has connected, for one whose code carried its token:
+    /// that code may never have been read. One that redeemed a code keeps it in
+    /// `redeemed`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connected: bool,
+    /// When the person allowed this phone, in the app's main window, to answer
+    /// for them (`may_answer.rs`). A build from before it drops it when it
+    /// rewrites the list, and the person is asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_allowed_at_ms: Option<u64>,
+    /// The person chose Don't allow there: they aren't asked again by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_declined: bool,
 }
 
 impl DeviceToken {
+    /// Whether a phone has connected as this device.
+    #[must_use]
+    pub fn has_connected(&self) -> bool {
+        self.redeemed
+            .map_or(self.connected, |redeemed| redeemed.connected)
+    }
+
     /// How an alert reaches this phone now, and with which subscription: over
     /// the API it registered with, once the service took it. None: nothing
     /// is sent to it.
@@ -501,6 +525,10 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         push_api: None,
         known_as: None,
         held_hosts: Vec::new(),
+        paired_at_ms: Some(super::devices::now_ms()),
+        connected: false,
+        answers_allowed_at_ms: None,
+        answers_declined: false,
     })
 }
 
@@ -517,7 +545,7 @@ pub(super) fn random_token() -> Result<String, IdentityError> {
 ///
 /// **상수 시간 비교**를 쓰는 이유: 보통의 `==` 는 첫 다른 바이트에서 멈추므로,
 /// 붙었다 끊기는 시간을 재는 것만으로 토큰을 한 바이트씩 알아낼 수 있다. 이
-/// 리스너는 네트워크에 열려 있고 공격자가 원하는 만큼 시도할 수 있다.
+/// 허브는 릴레이를 거쳐 누구에게나 열려 있고 공격자가 원하는 만큼 시도할 수 있다.
 ///
 /// 길이가 다르면 즉시 실패하는 것은 상수 시간이 아니지만 문제되지 않는다 —
 /// 토큰 길이는 비밀이 아니고 페이로드 형식에서 이미 드러난다.

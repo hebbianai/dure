@@ -66,3 +66,59 @@ async fn changed_worktree_input_is_not_replaced(change_branch_mode: bool) {
         original
     );
 }
+
+#[tokio::test]
+async fn a_cloud_plan_survives_reopening_and_only_an_unsupported_runtime_is_refused() {
+    use crate::agent_spawn_apply::{AgentSpawnApplyBody, authorize};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("domain.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let providers = crate::provider_extension::test_codex_structured_agent_provider_registry();
+    for cloud in [true, false] {
+        let mut intent = request(if cloud { "cloud" } else { "here" });
+        intent.idempotency_key = intent.agent_name.clone();
+        if cloud {
+            // A writer from a later release could choose an unsupported runtime.
+            intent.provider_id = ProviderIdV1::new("future").unwrap();
+            intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+                environment_id: Some("ws~asenvcfg_sample".into()),
+            };
+        }
+        preview(
+            &store,
+            &providers,
+            "dure-local",
+            "generation-1",
+            project(),
+            intent,
+            1,
+        )
+        .await
+        .unwrap();
+    }
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let (runs, _) = run_page(&store, None, AgentSpawnListing::All)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        let result = authorize(
+            &store,
+            "dure-local",
+            &AgentSpawnApplyBody {
+                schema_version: 1,
+                operation_id: run.operation_id.clone(),
+                plan_token: run.plan.plan_token.clone(),
+                expected_last_sequence: run.last_sequence,
+                prompt: Some("private prompt".into()),
+            },
+        )
+        .await;
+        if run.plan.request.agent_name == "cloud" {
+            assert_eq!(result.unwrap_err(), "cloud_runtime_unsupported");
+        } else {
+            assert_eq!(result.unwrap(), run);
+        }
+    }
+}

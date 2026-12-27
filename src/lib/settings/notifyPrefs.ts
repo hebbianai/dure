@@ -4,13 +4,9 @@
 export interface NotifyPrefs {
   /** 마스터 스위치 — 끄면 모든 데스크톱 알림 중단 */
   enabled: boolean;
-  /** 에이전트가 응답을 마치고 입력을 기다릴 때 */
-  agentDone: boolean;
-  /** Also for an agent another agent manages. Off by default: its manager
-   *  follows its work, so only agents with no known manager tell the person
-   *  that a turn finished. Approval, input and exit notify at any depth. */
-  managedAgentDone: boolean;
-  /** 에이전트가 명령 실행이나 권한 승인을 기다릴 때 */
+  /** An agent waits for the person: an approval, an answer to a question
+   *  open in its terminal, or a sign-in. A finished turn alerts nothing by
+   *  itself (#3124). */
   approvalRequired: boolean;
   /** 에이전트 세션 프로세스가 종료됐을 때 */
   agentExited: boolean;
@@ -52,8 +48,6 @@ export function notificationSoundForDispatch(
 
 export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
   enabled: true,
-  agentDone: true,
-  managedAgentDone: false,
   approvalRequired: true,
   agentExited: true,
   agentMessage: true,
@@ -75,4 +69,21 @@ export interface AppStats {
   activeMs: number;
   /** 추적 시작 시각 (epoch ms) */
   since: number;
+}
+
+const NOTIFY_PREF_KEYS: ReadonlySet<string> = new Set(Object.keys(DEFAULT_NOTIFY_PREFS));
+
+/** The preferences as stored, with the defaults for what they don't name:
+ *  only the preferences this build has, so one an older build stored and
+ *  this one retired (the finished-turn switches, #3124) is left out and goes
+ *  with the next save. */
+export function normalizedNotifyPrefs(stored: Record<string, unknown>): NotifyPrefs {
+  const known = Object.fromEntries(
+    Object.entries(stored).filter(([key]) => NOTIFY_PREF_KEYS.has(key)),
+  );
+  return {
+    ...DEFAULT_NOTIFY_PREFS,
+    ...known,
+    sound: normalizedNotificationSoundPreference(stored.sound),
+  } as NotifyPrefs;
 }

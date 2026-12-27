@@ -8,14 +8,13 @@
 //! was given a single key for it: whoever answers holds [`OneMachine::key`].
 //! Nothing the server says or sends is asked for that.
 
-use super::operation_capability::declared_form;
 use super::{
-    app_root, coordinator_error, parse_response, request_id, required_capabilities,
-    selected_profile, serialize_request, DureBackendTransportError, DureBackendTransportState,
-    PersistentConnection, RuntimeConfig, SelectedProfile, SupportedOperation,
+    app_root, coordinator_error, parse_response, request_id, selected_profile, serialize_request,
+    DureBackendTransportError, DureBackendTransportState, PersistentConnection, RuntimeConfig,
+    SelectedProfile, SupportedOperation,
 };
 use dure_backend_client::pinned_keys::PinnedKey;
-use dure_backend_client::{pinned_keys_of, ssh_references};
+use dure_backend_client::{pinned_keys_of, run_script_pinned_to, ssh_references};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tokio::sync::Mutex;
@@ -117,6 +116,16 @@ impl OneMachine {
         Ok(answer)
     }
 
+    /// Run `script` in a shell of the account the backend runs as, on this very
+    /// machine. What it printed, once it succeeded.
+    pub(crate) async fn run_script(
+        &self,
+        script: &str,
+    ) -> Result<String, DureBackendTransportError> {
+        let deadline = Instant::now() + self.selected.profile.deadline();
+        run_script_pinned_to(&self.selected, &self.config, deadline, &self.key, script).await
+    }
+
     async fn exchange(
         &self,
         operation: &str,
@@ -124,13 +133,7 @@ impl OneMachine {
         deadline: Instant,
     ) -> Result<Value, DureBackendTransportError> {
         let operation = SupportedOperation::parse(operation, &body)?;
-        let required = required_capabilities(
-            &self.selected,
-            declared_form(
-                operation.capability,
-                &self.selected.profile.expected.capabilities,
-            ),
-        )?;
+        let required = operation.required(&self.selected, &body)?;
         let id = request_id()?;
         let request =
             serialize_request(&self.selected, &id, operation.name, &body, &required, None)?;

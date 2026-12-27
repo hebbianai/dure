@@ -3,12 +3,14 @@ import {
 	type AppCommandContext,
 	appCommandApplies,
 	appCommandSpaceTargets,
+	appCommandViewTargets,
 	appCommands,
 } from "@/lib/commands/appCommands";
 import { t } from "@/lib/i18n";
 import { rankNativeSearchItems } from "@/lib/search/nativeSearch";
 import { appCommandSearchItems } from "@/lib/search/nativeSearchAppCommands";
 import { resolveShortcuts } from "@/lib/settings/shortcutBindings";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 const SPACES = [
@@ -26,6 +28,14 @@ const EVERYTHING: AppCommandContext = {
 	hasNextUp: true,
 	devBuild: true,
 	proInterface: true,
+	views: [
+		{ key: "work", name: "Work", keywords: ["work"] },
+		{ key: "spaces", name: "Spaces", keywords: ["spaces"] },
+		{ key: "recovery", name: "Sessions", keywords: ["sessions", "history"] },
+		{ key: "ssh", name: "SSH", keywords: ["ssh"] },
+		{ key: '["dure.github","dure.github.views","dure.github.issues"]', name: "GitHub", keywords: ["GitHub"] },
+	],
+	shownView: "spaces",
 };
 
 const NOTHING: AppCommandContext = {
@@ -37,6 +47,8 @@ const NOTHING: AppCommandContext = {
 	hasNextUp: false,
 	devBuild: false,
 	proInterface: false,
+	views: [],
+	shownView: null,
 };
 
 function itemFor(id: string, context = EVERYTHING, overrides = {}) {
@@ -64,8 +76,8 @@ describe("app command registry", () => {
 			if (shortcut.id === "switch-desktop") {
 				// The range is listed once per Space, each row with its own step.
 				expect(spaceRows().map((item) => item.shortcut)).toEqual([
-					[["⌘", "2"]],
-					[["⌘", "3"]],
+					[["Ctrl", "2"]],
+					[["Ctrl", "3"]],
 				]);
 				continue;
 			}
@@ -77,6 +89,10 @@ describe("app command registry", () => {
 		const remapped = {
 			"split-right": { mod: true, shift: false, alt: true, key: "r" },
 		};
+		expect(itemFor("split-right", EVERYTHING, remapped)?.shortcut).toEqual([
+			["Ctrl", "Alt", "R"],
+		]);
+		setDesktopPlatform("macos");
 		expect(itemFor("split-right", EVERYTHING, remapped)?.shortcut).toEqual([
 			["⌘", "⌥", "R"],
 		]);
@@ -140,6 +156,47 @@ describe("app command context", () => {
 	});
 });
 
+function viewRows(context = EVERYTHING) {
+	return appCommandSearchItems(context, {}).filter((item) =>
+		item.id.startsWith("command:app:open-view:"),
+	);
+}
+
+describe("view commands (#2847)", () => {
+	it("opens every view the window can open but the one on screen, in its order", () => {
+		const rows = viewRows();
+		expect(rows.map(({ title }) => title)).toEqual(
+			["Work", "Sessions", "SSH", "GitHub"].map((name) =>
+				t("search.appCommand.showView", { name }),
+			),
+		);
+		expect(rows[1]?.action).toEqual({
+			type: "app-command",
+			command: "open-view",
+			view: "recovery",
+		});
+	});
+
+	it("offers the view on screen once the sidebar is folded", () => {
+		expect(
+			appCommandViewTargets({ ...EVERYTHING, shownView: null }).map(({ key }) => key),
+		).toContain("spaces");
+	});
+
+	it("offers no view the window cannot open", () => {
+		expect(viewRows(NOTHING)).toEqual([]);
+	});
+
+	it("finds a view by its English words under any UI language", () => {
+		const sessions = viewRows().find(
+			(row) => row.id === "command:app:open-view:recovery",
+		);
+		expect(sessions?.keywords).toEqual(
+			expect.arrayContaining(["sessions", "history"]),
+		);
+	});
+});
+
 describe("Space commands", () => {
 	it("offers a switch to every other Space, in tab-strip order", () => {
 		const rows = spaceRows();
@@ -163,9 +220,15 @@ describe("Space commands", () => {
 				shortcut,
 			]),
 		).toEqual([
-			["desk-main", [["⌘", "1"]]],
-			["desk-plan", [["⌘", "3"]]],
+			["desk-main", [["Ctrl", "1"]]],
+			["desk-plan", [["Ctrl", "3"]]],
 		]);
+		setDesktopPlatform("macos");
+		expect(
+			spaceRows({ ...EVERYTHING, activeSpaceId: "desk-api" }).map(
+				({ shortcut }) => shortcut,
+			),
+		).toEqual([[["⌘", "1"]], [["⌘", "3"]]]);
 	});
 
 	it("has no Space to switch to in a one-Space app", () => {
@@ -217,6 +280,14 @@ describe("app command matching", () => {
 		expect(
 			rankNativeSearchItems(items, "> equalize").map(({ id }) => id),
 		).toContain("command:app:balance-panes");
+	});
+
+	it("finds a view off the rail by its name", () => {
+		expect(firstId("> sessions")).toBe("command:app:open-view:recovery");
+		expect(firstId("> ssh")).toBe("command:app:open-view:ssh");
+		expect(firstId("> github")).toBe(
+			'command:app:open-view:["dure.github","dure.github.views","dure.github.issues"]',
+		);
 	});
 
 	it("finds a Space by its name", () => {

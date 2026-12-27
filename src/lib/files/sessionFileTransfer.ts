@@ -47,7 +47,8 @@ async function routePreparedFiles(
 
 /** The receiving session's host determines where its file references resolve.
  * Each native save/upload creates a fresh private directory and never replaces
- * a user file. Pin the server key at the explicit transfer boundary. */
+ * a user file. Answers one checked path per file (`preparedFilePaths`): this
+ * computer's in its own form, a Host's starting with `/`. */
 export async function saveSessionFiles(
 	hostId: string | undefined,
 	files: DroppedFilePayload[],
@@ -55,8 +56,26 @@ export async function saveSessionFiles(
 ): Promise<string[]> {
 	if (hostId === undefined) {
 		const paths = await saveTempFiles(files);
-		return session ? routePreparedFiles({ ...session, paths }) : paths;
+		return preparedFilePaths(
+			session ? await routePreparedFiles({ ...session, paths }) : paths,
+			files.length,
+			"this_computer",
+		);
 	}
+	return preparedFilePaths(
+		await saveOnHost(hostId, files, session),
+		files.length,
+		"server",
+	);
+}
+
+/** Uploads files to a Host, pinning its server key at this transfer
+ * boundary, and routes them to the session when one is given. */
+async function saveOnHost(
+	hostId: string,
+	files: DroppedFilePayload[],
+	session?: { sessionId: string; workspaceId: string; terminalEpoch: string },
+): Promise<string[]> {
 	const host = useStore
 		.getState()
 		.sshHosts.find((candidate) => candidate.id === hostId);
@@ -139,12 +158,16 @@ export async function saveTerminalSessionAttachments(
 		`native-${crypto.randomUUID()}`,
 		files,
 	);
-	return routePreparedFiles({
-		sessionId: binding.sessionId,
-		workspaceId: binding.workspaceId,
-		terminalEpoch,
-		paths,
-	});
+	return preparedFilePaths(
+		await routePreparedFiles({
+			sessionId: binding.sessionId,
+			workspaceId: binding.workspaceId,
+			terminalEpoch,
+			paths,
+		}),
+		files.length,
+		"this_computer",
+	);
 }
 
 /** Saves the files a person attached to a Chat agent's message where its
@@ -161,9 +184,10 @@ export async function saveChatSessionAttachments(
 	files: DroppedFilePayload[],
 ): Promise<string[]> {
 	if (target.kind === "this_computer")
-		return saveChatAttachments(interactionSessionId, files);
-	return preparedFilePaths(
-		await saveSessionFiles(target.hostId, files),
-		files.length,
-	);
+		return preparedFilePaths(
+			await saveChatAttachments(interactionSessionId, files),
+			files.length,
+			"this_computer",
+		);
+	return saveSessionFiles(target.hostId, files);
 }

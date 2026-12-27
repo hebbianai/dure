@@ -90,6 +90,7 @@ pub(crate) fn pair<G>(
 /// A computer that is paired and whose session list could not be read yet.
 fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubProbe {
     HubProbe {
+        now_unix_ms: None,
         id: offer.fingerprint.clone(),
         box_label: offer.box_label.clone(),
         device_label: device_label.to_string(),
@@ -108,6 +109,13 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         newer_phone_feature: None,
         ssh_key_asks: Vec::new(),
         ssh_key_answer: false,
+        folder_questions: Vec::new(),
+        folder_answer: false,
+        personal: false,
+        personal_answers: false,
+        secret_v1: false,
+        secret_until_v1: false,
+        agent_spawn: None,
         boxes: Vec::new(),
         held_hosts: false,
     }
@@ -120,7 +128,6 @@ fn redeem(
     known_as: Option<KnownAs>,
 ) -> Result<String, HubClientError> {
     hub_client::redeem_offer(
-        &offer.endpoint,
         offer
             .relay_endpoint
             .as_deref()
@@ -152,6 +159,7 @@ fn entry_for(offer: &HubOffer, token: String) -> HubEntry {
         boxes: Vec::new(),
         held_hosts: false,
         told_hosts: Vec::new(),
+        offline_since_unix_ms: None,
     }
 }
 

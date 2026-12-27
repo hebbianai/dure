@@ -11,6 +11,16 @@ function bridge(overrides: Partial<ScannerBridge> = {}): ScannerBridge {
 }
 
 describe("scanPairingCode", () => {
+  it("keeps the camera off when the person left while permission was requested", async () => {
+    let current = true;
+    const result = await scanPairingCode(bridge({
+      checkPermissions: async () => "prompt",
+      requestPermissions: async () => { current = false; return "granted"; },
+      scan: async () => { throw new Error("unexpected scan"); },
+    }), () => current);
+    expect(result).toEqual({ kind: "cancelled" });
+  });
+
   it("허가된 카메라에서 읽은 내용을 그대로 돌려준다", async () => {
     const outcome = await scanPairingCode(
       bridge({ scan: async () => ({ content: "hmux-pair:1?a=10.0.0.1&p=1" }) }),

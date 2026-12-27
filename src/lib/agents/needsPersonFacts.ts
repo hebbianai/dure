@@ -1,7 +1,8 @@
 // The window's needs-person map, read from the stores. Every reader — the
 // rail badge, Next up, the Dock badge and the Spaces rows — goes through the
 // same single-entry caches here, so a window derives the map once per change
-// and every surface holds the same object.
+// and every surface holds the same object. Work's rows and the counts that
+// lead to them read it as `readWorkNeedsPerson` narrows it.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
@@ -69,6 +70,8 @@ let mapCache: {
 	waitingSince?: Readonly<Record<string, number>>;
 	failures?: AgentExitFailures;
 	recoveryWaits?: Readonly<Record<string, number>>;
+	waitsForLead?: Readonly<Record<string, true>>;
+	restingAfterFailure?: Readonly<Record<string, true>>;
 	value: NeedsPersonMap;
 } = { value: new Map() };
 
@@ -80,13 +83,17 @@ function needsPersonFor(
 	waitingSince: Readonly<Record<string, number>>,
 	failures: AgentExitFailures,
 	recoveryWaits: Readonly<Record<string, number>>,
+	waitsForLead: Readonly<Record<string, true>>,
+	restingAfterFailure: Readonly<Record<string, true>>,
 ): NeedsPersonMap {
 	if (
 		mapCache.agents === agents &&
 		mapCache.displayStates === displayStates &&
 		mapCache.waitingSince === waitingSince &&
 		mapCache.failures === failures &&
-		mapCache.recoveryWaits === recoveryWaits
+		mapCache.recoveryWaits === recoveryWaits &&
+		mapCache.waitsForLead === waitsForLead &&
+		mapCache.restingAfterFailure === restingAfterFailure
 	) {
 		return mapCache.value;
 	}
@@ -95,9 +102,11 @@ function needsPersonFor(
 		waitingSince,
 		failures,
 		recoveryWaits,
+		waitsForLead,
+		restingAfterFailure,
 	});
 	const value = sameNeedsPersonMap(mapCache.value, next) ? mapCache.value : next;
-	mapCache = { agents, displayStates, waitingSince, failures, recoveryWaits, value };
+	mapCache = { agents, displayStates, waitingSince, failures, recoveryWaits, waitsForLead, restingAfterFailure, value };
 	return value;
 }
 
@@ -111,6 +120,8 @@ export function readNeedsPerson(): NeedsPersonMap {
 		attention.waitingSince,
 		selectAgentExitFailures(state),
 		attention.recoveryWaits,
+		attention.waitsForLead,
+		attention.restingAfterFailure,
 	);
 }
 

@@ -329,6 +329,7 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
                 dialog: prompt.dialog,
                 dialog_name: None,
                 always: None,
+                reason: None,
             })
             .filter(AgentApprovalRequest::is_valid),
     )

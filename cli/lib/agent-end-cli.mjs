@@ -45,11 +45,21 @@ export async function runAgentEndCommand(command, args, { loadServer, loadRegist
     process.stdout.write(`${help}\n`);
     return;
   }
-  const request = agentEndRequest(options);
-  if (!options.keep && !options.yes && !await confirmed(request.selector, fail)) fail("Nothing was stopped or removed.");
-  const report = await collect({ ...request, ...(options.keep ? { keep: true } : {}), appServer: options.keep ? undefined : loadServer(),
-    registry: loadRegistry(), backendId: options.backend, resolveBackend: (placed) => resolveBackend(options.backend ?? placed) });
-  const output = options.json ? JSON.stringify(report) : format(report, request.selector);
-  (options.json || report.ok ? process.stdout : process.stderr).write(`${output}\n`);
-  if (!report.ok) process.exitCode = 1;
+  const requests = options.ids?.map((agentId) => ({ agentId })) ?? [agentEndRequest(options)];
+  const confirmation = options.ids?.join(", ") ?? requests[0].selector;
+  if (!options.keep && !options.yes && !await confirmed(confirmation, fail)) fail("Nothing was stopped or removed.");
+  const receipts = [];
+  for (const request of requests) {
+    const report = await collect({ ...request, ...(options.keep ? { keep: true } : {}), appServer: options.keep ? undefined : loadServer(),
+      registry: request.agentId ? undefined : loadRegistry(), backendId: options.backend, resolveBackend: (placed) => resolveBackend(options.backend ?? placed) });
+    if (!report.ok) process.exitCode = 1;
+    if (options.json) {
+      receipts.push(request.agentId ? { ...report, agentId: request.agentId } : report);
+    } else {
+      const prefix = request.agentId ? `${request.agentId}: ` : "";
+      const output = format(report, request.agentId ?? request.selector);
+      (report.ok ? process.stdout : process.stderr).write(`${prefix}${output}\n`);
+    }
+  }
+  if (options.json) process.stdout.write(JSON.stringify(options.ids ? receipts : receipts[0]) + "\n");
 }

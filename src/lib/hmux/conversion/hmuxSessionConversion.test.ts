@@ -14,6 +14,8 @@ import {
 	hmuxManagedBinding,
 	hmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
+import { agentPinKeyOf } from "@/lib/agents/agentPin";
+import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -351,7 +353,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		const promotionPayload: HmuxSessionConversionSyncPayload = {
@@ -401,10 +402,16 @@ describe("Hmux session conversion CAS", () => {
 			agents: [],
 			agentActivity: {},
 			layouts: { [payload.desktopId]: terminalLayout },
+			// The person pinned the shell before it became an agent's pane.
+			pinnedPanes: { [panePinKey(payload.desktopId, sourcePanelId)]: true },
 			sessionCwd: { [source.sessionId]: payload.cwd },
 		});
 
 		expect(applyHmuxSessionConversionSync(promotionPayload)).toBe(true);
+		// The pin is the agent's from here on.
+		expect(useStore.getState().pinnedPanes).toEqual({
+			[agentPinKeyOf(useStore.getState().agents[0])]: true,
+		});
 		expect(useStore.getState().agents).toEqual([
 			expect.objectContaining({
 				id: promotion.agentId,
@@ -492,7 +499,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		useStore.setState({
@@ -577,7 +583,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		const terminalLayout = {
@@ -659,7 +664,6 @@ describe("Hmux session conversion CAS", () => {
 					isRepo: true,
 				},
 			],
-			detected: {},
 			agents: [],
 		});
 		useStore.setState({

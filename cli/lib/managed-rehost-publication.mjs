@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentDisplayName, loadSessionClientProjection } from "./client-registry.mjs";
+import { withAgentId } from "./run-reference.mjs";
 import { parseAgentRuntimeTransitionEnvelope } from "./contracts/agent-runtime.mjs";
 
 const REHOST_PUBLICATION_HELP =
@@ -57,8 +59,19 @@ export async function runManagedRehostPublication(opts, resolveBackend) {
   const recovery = report.error?.remoteCode === "agent_runtime_native_rehost_explicit_recovery_required"
     ? "Another failed replacement needs explicit runtime recovery; publication will not stop it."
     : "Inspect the Agent before retrying this same publish command.";
+  const registry = loadSessionClientProjection();
+  const listed = Array.isArray(registry?.agents)
+    ? registry.agents.find((agent) => agent.id === report.agentId)
+    : undefined;
+  const label = (listed ? agentDisplayName(listed) : undefined) || report.agentId;
+  const okLines = report.ok
+    ? [
+      `${label}: published ${report.operationId} (binding revision ${report.result.receipt.selectionRevision})`,
+      "No runtime execution or pane change was requested.",
+    ]
+    : [];
   const output = opts.json ? JSON.stringify(report) : report.ok
-    ? `${report.agentId}: published ${report.operationId} (binding revision ${report.result.receipt.selectionRevision})\nNo runtime execution or pane change was requested.`
+    ? (label !== report.agentId ? withAgentId(okLines, { agentId: report.agentId }) : okLines).join("\n")
     : `${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Publication is unconfirmed"}\nNative execution was not requested. ${recovery}\nInspect: ${inspect}`;
   (report.ok ? process.stdout : process.stderr).write(`${output}\n`);
   if (!report.ok) process.exitCode = 1;

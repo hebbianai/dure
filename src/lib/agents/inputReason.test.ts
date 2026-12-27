@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostWaitOf, parseInputReason } from "./inputReason";
+import { hostWaitOf, parseInputReason, waitsInTerminal } from "./inputReason";
 
 const HELD = { count: 3, sinceUnixMs: 1 };
 
@@ -17,6 +17,18 @@ describe("parseInputReason", () => {
 				HELD,
 			),
 		).toBe("held_prompts");
+		expect(
+			parseInputReason(
+				{ attention: "input_required", inputReason: "first_run_prompt" },
+				undefined,
+			),
+		).toBe("first_run_prompt");
+		expect(
+			parseInputReason(
+				{ attention: "input_required", inputReason: "start_held" },
+				undefined,
+			),
+		).toBe("start_held");
 	});
 
 	it("reads anything else as a plain input wait", () => {
@@ -42,6 +54,12 @@ describe("hostWaitOf", () => {
 			hostWaitOf({ lifecycle: "running", inputReason: "terminal_dialog" }),
 		).toEqual({ reason: "terminal_dialog" });
 		expect(
+			hostWaitOf({ lifecycle: "running", inputReason: "first_run_prompt" }),
+		).toEqual({ reason: "first_run_prompt" });
+		expect(
+			hostWaitOf({ lifecycle: "running", inputReason: "start_held" }),
+		).toEqual({ reason: "start_held" });
+		expect(
 			hostWaitOf({
 				lifecycle: "running",
 				inputReason: "held_prompts",
@@ -63,5 +81,19 @@ describe("hostWaitOf", () => {
 				heldPrompts: HELD,
 			}),
 		).toBeUndefined();
+	});
+});
+
+describe("waitsInTerminal", () => {
+	it("holds for what the terminal shows, not for messages unsent text holds", () => {
+		for (const reason of [
+			"terminal_dialog",
+			"first_run_prompt",
+			"start_held",
+		] as const) {
+			expect(waitsInTerminal({ reason })).toBe(true);
+		}
+		expect(waitsInTerminal({ reason: "held_prompts", count: 1 })).toBe(false);
+		expect(waitsInTerminal(undefined)).toBe(false);
 	});
 });

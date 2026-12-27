@@ -59,7 +59,7 @@ fn cut_short(prefix: &str) -> CutShort {
 /// Whether the backend refuses changes because it still switches.
 fn refuses_changes(root: &Path, backend: &Descriptor) -> bool {
     let body = json!({ "schemaVersion": 1 });
-    backend_request(root, backend, "agent_checkpoint.read", &[], body)["error"]["code"]
+    backend_request(root, backend, "agent_checkpoint.binding.ensure", &[], body)["error"]["code"]
         == "recovering"
 }
 
@@ -143,7 +143,8 @@ fn of_two_new_backends_the_newest_takes_over_and_the_other_ends_itself() {
     fs::create_dir_all(third_release.parent().unwrap()).unwrap();
     copy_fixture_executable(env!("CARGO_BIN_EXE_dure-control-plane"), &third_release);
 
-    let waits = home.activation(&third_release).output().unwrap();
+    shorten_takeover_wait(root);
+    let waits = output_past_slow_start(&mut home.activation(&third_release), || false);
     assert!(waits_for_an_older_backend(&waits), "{waits:?}");
     let third = read_descriptor(root);
     assert_ne!(third.generation, second.generation);

@@ -406,29 +406,38 @@ export async function resolveClaudeRuntimeArtifact(configuration) {
 	return capability(await loadDescriptor(normalized));
 }
 
+/** The folder that holds this version's program and its manifest, and nothing else. */
+export function claudeRuntimeFolder(configuration) {
+	return tuplePaths(configuration).tupleDirectory;
+}
+
 export function claudeRuntimeArtifactDescriptor(artifact) {
 	const descriptor = capabilities.get(artifact);
 	if (!descriptor) throw runtimeError("capability_invalid");
 	return descriptor;
 }
 
-export function attestClaudeRuntimeArtifact(artifact) {
-	const descriptor = claudeRuntimeArtifactDescriptor(artifact);
-	let metadata;
+/** Whether the program's file is untouched since it was hashed for `artifact`. A
+ * touched one can still be the same program: only hashing it again tells. */
+export function isClaudeRuntimeArtifactUntouched(artifact) {
+	const { executableIdentity, executablePath } = claudeRuntimeArtifactDescriptor(artifact);
 	try {
-		metadata = executableMetadata(fs.lstatSync(descriptor.executablePath, { bigint: true }), {
+		const metadata = executableMetadata(fs.lstatSync(executablePath, { bigint: true }), {
 			managed: true,
 			reason: "executable_replaced",
 		});
-	} catch (error) {
-		if (error?.code === "DURE_CLAUDE_RUNTIME_CONTRACT") throw error;
-		throw runtimeError("executable_replaced");
+		return sameFileIdentity(
+			fileIdentity(metadata, executableIdentity.sha256),
+			executableIdentity,
+		);
+	} catch {
+		return false;
 	}
-	const observed = fileIdentity(metadata, descriptor.executableIdentity.sha256);
-	if (!sameFileIdentity(observed, descriptor.executableIdentity)) {
-		throw runtimeError("executable_replaced");
-	}
-	return descriptor;
+}
+
+export function attestClaudeRuntimeArtifact(artifact) {
+	if (!isClaudeRuntimeArtifactUntouched(artifact)) throw runtimeError("executable_replaced");
+	return claudeRuntimeArtifactDescriptor(artifact);
 }
 
 /** Whether some version of the runtime is installed under `runtimeRoot`. */

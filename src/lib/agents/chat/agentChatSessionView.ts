@@ -1,15 +1,29 @@
 import { shallow } from "zustand/shallow";
+import type { CloudInputRefusal } from "./agentChatConnectionError";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatActiveTurnV1 } from "@/lib/agents/chat/agentChatProjection";
 import type {
 	AgentGoalUpdateV1,
 	AgentProviderRuntimeFenceV1,
 	AgentQueuedInputV1,
+	AgentTimelineItemBodyV1,
 	AgentTimelineLiveTextV1,
 	AgentTimelinePageV1,
 	AgentTimelineSettledPageV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import type { StructuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
+import type { BackendWait } from "@/lib/ipc/dureBackend";
+
+/** Puts retained input back into a draft. False leaves it retained. */
+export type RestoreRetainedInput = (
+	input: string,
+	clientMessageId: string,
+) => unknown;
+
+/** Puts input the session did not deliver back into a draft, with why. False
+ * says the draft did not take it. */
+export type RestoreUnsentInput = (input: string, error: unknown) => unknown;
 
 type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 
@@ -17,6 +31,12 @@ type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 export interface AgentChatRefusal {
 	readonly code: string;
 	readonly message: string;
+	/** The session's own login failure a Resume was refused for, one of
+	 * `AGENT_LOGIN_FAILURES` (#2662). */
+	readonly loginFailure?: string;
+	/** The check of the account's folder `message` names, with its fix: the
+	 * sentence says all a person needs, so the code isn't shown (#2662). */
+	readonly check?: string;
 }
 
 /** The person's Resume of the provider behind an exited conversation, for
@@ -35,12 +55,25 @@ export interface AgentChatSessionSnapshot {
 	page?: AgentTimelinePageV1;
 	activeTurn?: AgentChatActiveTurnV1;
 	error?: string;
-	actionError?: string;
+	actionError?: string | CloudInputRefusal;
 	reconnecting: boolean;
+	backendWait?: BackendWait;
+	backendServer?: string;
 	sending: boolean;
 	savingGoal: boolean;
 	goalError?: string;
 	retryTurnAvailable: boolean;
+	/** The failed turn (`latestFailure.itemId`) whose message was sent again.
+	 * A read from before that send still names the failure, and must not
+	 * invite a second one. */
+	resentFailureItemId?: string;
+	/** The runtime for which the backend last refused the composer's input, as
+	 * it does for a Chat its person stopped. A Resume starts another one. */
+	inputRefusedFor?: AgentProviderRuntimeFenceV1;
+	/** The backend said lately that it starts the conversation's provider again
+	 * for input it queued (`relaunching`). Whether it still does:
+	 * `exitResume`. */
+	startingForInput?: boolean;
 	answeringRequestId?: string;
 	interrupting: boolean;
 	loadingOlder: boolean;
@@ -79,6 +112,50 @@ export function settledAgentChatSnapshot(
 	return previous && shallow(previous, settled) ? previous : settled;
 }
 
+/** A hidden pane still acts on provider evidence, approvals, failures and
+ * lifecycle events. Only transcript content may wait. Compare retained rows
+ * as well as additions: trimming an approval off the tail matters too. */
+const transcriptContent = new Set<AgentTimelineItemBodyV1["type"]>([
+	"message",
+	"reasoning",
+	"tool",
+	"tool_input",
+]);
+
+function paneRows(page: AgentTimelineSettledPageV1) {
+	return page.rows.filter(({ item }) => !transcriptContent.has(item.body.type));
+}
+
+function onlyTranscriptChanged(
+	previous: AgentChatSettledSnapshot,
+	next: AgentChatSettledSnapshot,
+): boolean {
+	const { page: before, ...prior } = previous;
+	const { page: after, ...current } = next;
+	if (!before || !after || !shallow(prior, current)) return false;
+	const { rows: _oldRows, finalCursor: _oldCursor, ...oldFacts } = before;
+	const { rows: _newRows, finalCursor: _newCursor, ...newFacts } = after;
+	return (
+		shallow(oldFacts, newFacts) && shallow(paneRows(before), paneRows(after))
+	);
+}
+
+/** One reader per hidden view. The controller and its activity observer
+ * keep the full timeline. Revealing the view discards this reader and
+ * reads the controller directly on the very first render. */
+export function hiddenChatSnapshotReader(read: () => AgentChatSettledSnapshot) {
+	let lastRead: AgentChatSettledSnapshot;
+	let published: AgentChatSettledSnapshot;
+	return () => {
+		const next = read();
+		if (lastRead !== next) {
+			if (!lastRead || !onlyTranscriptChanged(lastRead, next)) published = next;
+			lastRead = next;
+		}
+		return published;
+	};
+}
+
 /** The text a running turn is still writing, for the one component that
  * shows it. */
 export interface AgentChatLiveText {
@@ -100,25 +177,34 @@ interface AgentChatSessionActions {
 	/** Into the running turn while one runs, a new turn otherwise, and the
 	 * conversation's queue at a turn boundary. A send the session cannot
 	 * confirm is retained, offered as Retry or Edit; input it neither
-	 * delivered nor retained goes back through `restore` with the error. */
+	 * delivered nor retained goes back through `restore` with the error, and
+	 * so does input the backend refused, retained where the draft can't take it.
+	 * `editOf` is the input ID of the Work message this one edits. */
 	send(
 		input: string,
-		restore?: (input: string, error: unknown) => void,
+		restore?: RestoreUnsentInput,
+		editOf?: string,
 	): Promise<void>;
-	/** Sends retained text again, such as the last message after an account
-	 * handoff, as `send` does; unlike typed input, it is not the person's new
-	 * message. */
-	resend(input: string): Promise<void>;
+	/** Sends the latest failed turn's own message again, at most once for
+	 * that failure (`canResendFailedTurn`). */
+	resendFailedTurn(): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,
 	): Promise<string>;
 	loadMoreQueued(): Promise<void>;
 	retryTurn(): Promise<void>;
-	editRetryableTurn(restore: (input: string) => void): Promise<void>;
+	/** Returns the send kept unconfirmed to its draft. `forExit` names the
+	 * provider's exit a composer returns it for with nobody asking: the
+	 * session does that once per exit, whichever of its composers asks. */
+	editRetryableTurn(
+		restore: RestoreRetainedInput,
+		forExit?: string,
+	): Promise<void>;
 	answerPending(requestId: string, answer: unknown): Promise<void>;
 	interrupt(): Promise<void>;
-	/** Restarts the exited provider on the same conversation. */
+	/** Restarts the exited provider on the same conversation, or the
+	 * runtime its queued prompt waits on (`runtimeWait`). */
 	resumeProvider(): Promise<void>;
 	dismissActionError(): void;
 }
@@ -128,4 +214,7 @@ export type AgentChatSessionView = AgentChatSettledSnapshot &
 	AgentChatSessionActions & {
 		readonly draftIdentity: AgentChatDraftIdentity;
 		readonly liveText: AgentChatLiveText;
+		/** What the conversation's queued prompt waits on, as its backend's
+		 * activity tier reads it (#3475); absent while it waits on nobody. */
+		readonly runtimeWait?: StructuredAgentWait;
 	};

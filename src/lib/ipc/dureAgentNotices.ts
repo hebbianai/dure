@@ -1,3 +1,4 @@
+import { type AccountLimit, validAccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
 import { t } from "@/lib/i18n";
 import {
 	DureBackendRequestError,
@@ -9,7 +10,8 @@ import {
 	type DureBackendFeedV1,
 	subscribeDureBackendFeed,
 } from "@/lib/ipc/dureBackendFeed";
-import { asRecord as record } from "@/lib/payloadGuards";
+import { asRecord as record, hasOnlyKeys, nonBlankString, nonNegativeInteger, positiveInteger } from "@/lib/payloadGuards";
+import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 
 /** The agent a notice is from, as the backend's records name it. */
 interface DureAgentNoticeSenderV1 {
@@ -21,14 +23,49 @@ interface DureAgentNoticeSenderV1 {
 	readonly project?: string;
 }
 
+export interface LimitNotice {
+	readonly count: number;
+	readonly account: string;
+	readonly window: AccountLimit["window"];
+	readonly scope?: { kind: "model" | "group"; name: string };
+	readonly resetsAtMs?: number;
+	readonly waiting?: number;
+}
+
+export function displayName(value: unknown): value is string {
+	return nonBlankString(value) && Array.from(value).length <= 80 &&
+		!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+/** A partial translation could change what the person expects at reset.
+ * Ignore the entire optional explanation if any part is out of shape. */
+export function validLimit(value: unknown, sender: { name: unknown; project?: unknown }): value is LimitNotice {
+	const limit = record(value);
+	if (!limit || !hasOnlyKeys(limit, ["count", "account", "window", "scope", "resetsAtMs", "waiting"])) return false;
+	const { count, window, account, resetsAtMs, waiting } = limit;
+	if (!positiveInteger(count) || count > 65535 || !displayName(account)) return false;
+	if (count === 1 && (!displayName(sender.name) ||
+		(sender.project !== undefined && !displayName(sender.project)))) return false;
+	if (resetsAtMs === undefined) return window === "usage" && limit.scope === undefined && waiting === undefined;
+	if (waiting !== undefined && (!nonNegativeInteger(waiting) || waiting > count)) return false;
+	const scope = record(limit.scope);
+	if (limit.scope !== undefined && (!scope || !hasOnlyKeys(scope, ["kind", "name"]) ||
+		(scope.kind !== "model" && scope.kind !== "group") || typeof scope.name !== "string")) return false;
+	return validAccountLimit({ window, resetsAtMs, scope: scope?.name });
+}
+
 /** One notice (`dure notify`) the backend admitted, as this app is told it.
  * `subscriber` is who this app is on the feed now: its answer goes under it. */
 export interface DureAgentNoticeV1 {
 	readonly kind: "notice";
 	readonly id: string;
 	readonly text: string;
+	readonly summaryCount?: number;
+	readonly limit?: LimitNotice;
 	readonly subscriber: string;
 	readonly sender: DureAgentNoticeSenderV1 | null;
+	/** The conversation an agent's notice is kept in as its message (#2651). */
+	readonly kept: ChatMessagePlace | null;
 }
 
 export type DureAgentNoticeEventV1 =
@@ -37,10 +74,20 @@ export type DureAgentNoticeEventV1 =
 	| { kind: "resync" }
 	| { kind: "error"; error: DureBackendRequestError };
 
-/** A notice's or a subscriber's id: the backend's push-id alphabet. */
-const TOKEN = /^[A-Za-z0-9._:+-]{1,64}$/;
-/** An agent's id or its phone key, as the backend's domain ids are. */
-const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+/** Whether `value` names a notice, its subscriber or a relayed sender's
+ * phone key: a push id of at most 64 bytes, as the hub's `is_notice_id`. */
+export function isNoticeId(value: unknown): value is string {
+	return typeof value === "string" && /^[A-Za-z0-9._:+-]{1,64}$/.test(value);
+}
+
+/** An agent's id, its phone key or a conversation's, as the backend's domain
+ * ids are. */
+function isDomainId(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value)
+	);
+}
 
 /** The sender as the backend names it. One out of shape is read as no sender:
  * the notice is still shown, as from a command. */
@@ -48,10 +95,8 @@ function sender(value: unknown): DureAgentNoticeSenderV1 | null {
 	const candidate = record(value);
 	if (
 		!candidate ||
-		typeof candidate.agentId !== "string" ||
-		!DOMAIN_ID.test(candidate.agentId) ||
-		typeof candidate.key !== "string" ||
-		!DOMAIN_ID.test(candidate.key) ||
+		!isDomainId(candidate.agentId) ||
+		!isDomainId(candidate.key) ||
 		typeof candidate.name !== "string" ||
 		(candidate.project !== undefined && typeof candidate.project !== "string")
 	) {
@@ -67,6 +112,15 @@ function sender(value: unknown): DureAgentNoticeSenderV1 | null {
 	};
 }
 
+/** Where the backend says a notice is kept; one out of shape reads as not
+ * kept, and the notice is still shown. */
+function kept(value: unknown): ChatMessagePlace | null {
+	const { organizationId: organization, conversation } = record(value) ?? {};
+	return isDomainId(organization) && isDomainId(conversation)
+		? { organization, conversation }
+		: null;
+}
+
 /** One event of the feed, or `undefined` when it breaks the feed's shape. */
 function parseDureAgentNoticeEvent(
 	event: Record<string, unknown>,
@@ -78,21 +132,28 @@ function parseDureAgentNoticeEvent(
 	if (
 		event.resync !== undefined ||
 		!notice ||
-		typeof notice.id !== "string" ||
-		!TOKEN.test(notice.id) ||
+		!isNoticeId(notice.id) ||
 		typeof notice.text !== "string" ||
-		typeof event.subscriber !== "string" ||
-		!TOKEN.test(event.subscriber)
+		!isNoticeId(event.subscriber)
 	) {
 		return undefined;
 	}
 	const from = sender(notice.sender);
+	const place = kept(notice.kept);
+	const count = notice.summaryCount;
 	return {
 		kind: "notice",
 		id: notice.id,
 		text: notice.text,
+		...(from && !place && count === undefined && validLimit(notice.limit, from)
+			? { limit: notice.limit }
+			: {}),
+		...(place && typeof count === "number" && Number.isSafeInteger(count) && count > 0
+			? { summaryCount: count }
+			: {}),
 		subscriber: event.subscriber,
 		sender: from,
+		kept: place,
 	};
 }
 

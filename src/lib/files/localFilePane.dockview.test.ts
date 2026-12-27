@@ -3,7 +3,6 @@ import { createDockview, type DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 import { openLocalFilePane } from "@/lib/files/localFilePane";
-import { fileDraftKey } from "@/lib/files/fileTarget";
 import { openFileViewerOn } from "@/lib/files/fileViewerPane";
 import {
 	registerDockview,
@@ -42,7 +41,6 @@ beforeEach(() => {
 			{ id: "other", name: "Other" },
 		],
 		activeSpaceId: "other",
-		fileDrafts: {},
 	});
 	useHiddenFilePanes.setState({ hidden: {} });
 	useRecentFileOpens.setState({ entries: [] });
@@ -60,9 +58,6 @@ describe("local file pane transaction", () => {
 		};
 		const pane = openFileViewerOn(api, target);
 		pane.api.updateParameters({ retainedView: "selection" });
-		useStore.setState({
-			fileDrafts: { [fileDraftKey(target)]: "unsaved draft" },
-		});
 		const result = await openLocalFilePane("review", target.path);
 		expect(result).toMatchObject({
 			panelId: pane.id,
@@ -74,9 +69,6 @@ describe("local file pane transaction", () => {
 		expect(api.panels).toHaveLength(1);
 		expect(api.activePanel?.id).toBe(pane.id);
 		expect(pane.params?.retainedView).toBe("selection");
-		expect(useStore.getState().fileDrafts[fileDraftKey(target)]).toBe(
-			"unsaved draft",
-		);
 		expect(useStore.getState().activeSpaceId).toBe("review");
 	});
 

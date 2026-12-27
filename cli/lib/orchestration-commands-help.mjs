@@ -20,7 +20,7 @@ export const ORCH_COMMANDS = Object.freeze({
     },
     {
       name: "tool",
-      usage: ["dure orchestration tool <tool-name> ['<arguments-json>'] [--provider claude|codex|antigravity] [--json]"],
+      usage: ["dure orchestration tool <tool-name> ['<arguments-json>'] [--provider claude|codex|antigravity|cursor] [--json]"],
       summary: ["Run a dure-orchestration MCP tool when the MCP server is unavailable"],
     },
     {
@@ -65,7 +65,7 @@ the same handler runs, so orchestration_context_get_current resolves this
 Session and orchestration_events_read
 '{"acknowledgement":{"through":N,"idempotencyKey":"K"}}' advances the local
 cursor checkpoint. The provider defaults to the one this shell runs under
-(Claude Code, or an agy session Dure started) or the only installed
+(Claude Code, or an Antigravity or Cursor session Dure started) or the only installed
 integration.`,
     },
     {

@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
-import { useAgentRelations } from "@/components/agents/useAgentRelations";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useStableRows } from "@/components/common/useStableRows";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import {
 	isAgentUnread,
@@ -8,11 +8,7 @@ import {
 } from "@/lib/agents/agentAttentionStore";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentRecoveryNote } from "@/lib/agents/agentRowModel";
-import {
-	shellNodeKey,
-	shellRelationNodeIndexOf,
-} from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedAgentDisplayState, restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
 import { needsPersonReason } from "@/lib/agents/needsPerson";
 import {
 	conversationActivityAt,
@@ -21,6 +17,7 @@ import {
 	conversationTitle,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
+import { pathLastFolders } from "@/lib/files/paths";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -31,8 +28,8 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import {
+	shellPaneMark,
 	shellPaneSession,
-	shellPaneState,
 	shellPaneTitle,
 } from "@/lib/spaces/shellRow";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
@@ -49,10 +46,9 @@ import {
 	agentRowActivityAt,
 	agentRowPrompt,
 } from "@/lib/spaces/unopenedAgentPresentation";
-import { reuseStableRows } from "@/lib/ui/stableRows";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { subscribeDockviewRegistration } from "@/lib/workspace/dock/dockviewRegistration";
+import { usePaneSubscription } from "./usePaneSubscription";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { paneShownInLayout } from "@/lib/workspace/pane/paneMaximize";
 import {
@@ -61,21 +57,14 @@ import {
 	resolveAgentPaneTitle,
 } from "@/lib/workspace/pane/paneTitle";
 import { excludeHiddenAgentPanes } from "@/lib/workspace/pane/paneVisibility";
+import { agentUsesBackendLogins } from "@/lib/agents/agentAccountChoices";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
 const REMOTE_SESSION_KINDS = new Set(["ssh"]);
 
-/** 열려 있는 패널을 데스크탑·프로젝트·에이전트 정보와 합쳐 한 줄짜리 스페이스로
- *  펼친다. 스페이스 목록의 표현이 갈라져도 이 파생은 하나만 유지한다. */
-/** Pinned repositories lead the repository-first list — the one place the
- *  Location Manager's pin shows outside the dialog (2026-09-03). */
-export function usePinnedProjectIds(): readonly string[] {
-	return useStore((state) => state.pinnedProjects);
-}
-
-export function useSpaces() {
+export function useSpaces(identity: "session" | "pane" = "session") {
 	// 기본 모드 간소화(2026-08-31): managed 승격은 pro 표면 — 프로젝션에서
 	// hidden으로 강등해 행 방패·메뉴 항목이 한 권위로 함께 접힌다.
 	const interfaceMode = useInterfaceMode();
@@ -101,22 +90,13 @@ export function useSpaces() {
 		() => new Map(agents.map((agent) => [agent.id, agent])),
 		[agents],
 	);
-	// Agents are appended as they start, so the store order is start order.
-	const agentStartOrder = useMemo(
-		() => new Map(agents.map((agent, index) => [agent.id, index])),
-		[agents],
-	);
-	// Spaces nest one level: a row's lead is its display manager, an Agent or
-	// a plain shell row.
-	const relations = useAgentRelations();
-	const shellNodes = useStore(shellRelationNodeIndexOf);
 	const desktopOrder = useMemo(
 		() => spaces.map((desktop) => desktop.id),
 		[spaces],
 	);
 
 	const hiddenPanes = useHiddenPanes((state) => state.hidden);
-	const projectPanes = useMemo(createSpacesPaneProjection, []);
+	const projectPanes = useMemo(() => createSpacesPaneProjection(identity), [identity]);
 	const activeSpaceId = useStore((state) => state.activeSpaceId);
 	const readPanes = useCallback(() => {
 		const state = useStore.getState();
@@ -131,30 +111,7 @@ export function useSpaces() {
 			})),
 		);
 	}, [activeSpaceId, desktopOrder, projectPanes]);
-	// A move commits the durable layouts before projecting into Dockview. Observe
-	// the subsequent Dockview publication too: a Zustand selector cannot observe
-	// mutable live pane objects without another store update.
-	const subscribePanes = useCallback(
-		(listener: () => void) => {
-			let layout: { dispose(): void } | undefined;
-			const attach = () => {
-				layout?.dispose();
-				layout = getDockview(activeSpaceId)?.onDidLayoutChange(listener);
-				listener();
-			};
-			const stopStore = useStore.subscribe(listener);
-			const stopRegistration = subscribeDockviewRegistration((id) => {
-				if (id === activeSpaceId) attach();
-			});
-			attach();
-			return () => {
-				stopStore();
-				stopRegistration();
-				layout?.dispose();
-			};
-		},
-		[activeSpaceId],
-	);
+	const subscribePanes = usePaneSubscription(activeSpaceId);
 	const openPanes = useSyncExternalStore(subscribePanes, readPanes, readPanes);
 
 	// All row runtime and watcher facts use the same open/hidden pane identity
@@ -207,6 +164,9 @@ export function useSpaces() {
 		recoveryHeld,
 		recoveryLimits,
 		switchingAccount,
+		restingSince,
+		restingAfterFailure,
+		waitsForLead,
 	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
 		);
@@ -267,6 +227,8 @@ export function useSpaces() {
 				? projectIndex.byId.get(agent.projectId)
 				: undefined;
 			const repositoryProject = space.kind === "agent" ? agentProject : project;
+			const repository =
+				repositoryProject && projectIndex.copiesOf(repositoryProject.id)[0];
 			const hostId =
 				space.hostId ??
 				(agent && REMOTE_SESSION_KINDS.has(agent.sessionKind)
@@ -278,35 +240,27 @@ export function useSpaces() {
 			// Where the pane sits inside its repository. The repository heading
 			// already names the folder, so the root is "" (nothing to add), a
 			// worktree or subfolder is its path below the root, and a cwd outside
-			// every registered repository keeps its last two segments.
+			// every registered repository keeps its last two segments. With
+			// another copy on the same computer the heading names neither folder,
+			// so the path starts with those two segments of its own.
 			const relativePath = project
-				? cwd === project.path
-					? ""
-					: cwd.startsWith(`${project.path}/`)
-						? cwd
-								.slice(project.path.length + 1)
-								.replace(/^\.worktrees\//, "worktree/")
-						: cwd.split("/").filter(Boolean).slice(-2).join("/")
-				: cwd.split("/").filter(Boolean).slice(-2).join("/");
+				? [
+						projectIndex.besideAnotherCopy(project.id)
+							? pathLastFolders(project.path)
+							: "",
+						cwd
+							.slice(project.path.length + 1)
+							.replace(/^\.worktrees\//, "worktree/"),
+					]
+						.filter(Boolean)
+						.join("/")
+				: pathLastFolders(cwd);
 			const runtimeTitle = agent
 				? (conversationTitle(agent.id) ??
 					observedTitle(sessionTitle[sessionId], agent.conversationId))
 				: undefined;
 			// Where a chosen title stands, the provider's moves to the info line.
 			const explicitAgentTitle = agent ? chosenAgentTitle(agent) : undefined;
-			// The row's node in the relation forest, and the node it nests under.
-			// A shell's node is the Hmux Session its pane shows, once the saved
-			// layout holds that pane.
-			const shellKey =
-				shell && space.hmuxIdentity
-					? shellNodeKey(space.hmuxIdentity)
-					: undefined;
-			const relationKey = agent
-				? agent.id
-				: shellKey && shellNodes.byKey.has(shellKey)
-					? shellKey
-					: undefined;
-			const leadKey = relationKey && relations.managerOf(relationKey);
 			const title = agent
 				? resolveAgentPaneTitle({
 						agent,
@@ -340,21 +294,29 @@ export function useSpaces() {
 				conversationTitle: explicitAgentTitle ? runtimeTitle : undefined,
 			});
 			const sessionRuntime = sessionAgentRuntimeState[sessionId];
-			const displayState = agent
-				? presentedAgentDisplayState(
-						displayStates[agent.id],
-						activity[agent.id],
-					)
+			const agentState =
+				agent &&
+				shownAgentState(
+					presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
+					restingAfterFailure[agent.id],
+				);
+			// One that rests carries the idle mark, or the failed one when its
+			// last turn failed;
+			// so is one whose request is still its lead's to answer.
+			const displayState = agent && agentState
+				? waitsForLead[agent.id] ? "waiting" : restingMarkState(agentState, restingSince[agent.id])
 				: provider
 					? sessionRuntimeDisplayState(sessionRuntime)
 					: undefined;
-			const programNotice = waitingProgramStatusNotice(
-				sessionRuntime,
-				hasSessionAgentRuntimeObservation(
-					sessionRuntime,
-					sessionAgentRuntimeObservers[sessionId],
-				),
-			);
+			const programNotice = agent && waitsForLead[agent.id]
+				? undefined
+				: waitingProgramStatusNotice(
+						sessionRuntime,
+						hasSessionAgentRuntimeObservation(
+							sessionRuntime,
+							sessionAgentRuntimeObservers[sessionId],
+						),
+					);
 			const metadataKey = space.hmuxIdentity
 				? hmuxSessionMetadataKey(
 						space.hmuxIdentity.workspaceId,
@@ -372,10 +334,19 @@ export function useSpaces() {
 								workspaceId: space.hmuxIdentity?.workspaceId,
 								provider,
 								displayState,
+								busy: sessionRuntime?.activity === "working",
 								cwd,
 							},
 							projects,
 						);
+
+			const shellMark = shell
+				? shellPaneMark(space, {
+						sessionAgent,
+						sessionAgentRuntimeState,
+						endedSessions: endedByMetadataKey,
+					})
+				: undefined;
 
 			return {
 				key: space.key,
@@ -397,7 +368,16 @@ export function useSpaces() {
 				),
 				/** 시안의 프로젝트 그룹 머리행에 쓰는 소속 프로젝트 */
 				projectId: repositoryProject?.id,
-				projectName: repositoryProject?.name ?? hostLabel,
+				repositoryId: repository?.id,
+				projectName: repository?.name ?? hostLabel,
+				/** The server's name, where the repository's heading stands for
+				 *  copies on several computers. */
+				computer:
+					hostId &&
+					repositoryProject &&
+					projectIndex.onSeveralComputers(repositoryProject.id)
+						? hostLabel
+						: undefined,
 				relativePath,
 				branch: agent?.branch,
 				hostLabel,
@@ -414,13 +394,8 @@ export function useSpaces() {
 					? sessionNameByMetadataKey[metadataKey]
 					: undefined,
 				/** A plain shell's mark, read as the rest watch reads it. */
-				shellState: shell
-					? shellPaneState(space, {
-							sessionAgent,
-							sessionAgentRuntimeState,
-							endedSessions: endedByMetadataKey,
-						})
-					: undefined,
+				shellState: shellMark?.state,
+				shellStateReported: shellMark?.reported,
 				managedPromotion,
 				/** hmux host 빌드(version+git12) — 다중 빌드 공존 가시화 (tooltip용) */
 				hostBuild: metadataKey
@@ -447,23 +422,25 @@ export function useSpaces() {
 							{
 								continuesAtMs: recoveryWaits[agent.id],
 								heldReason: recoveryHeld[agent.id],
-								heldAccount: agentAccountName(agent, accounts),
+								heldAccount: agentAccountName(
+									agent,
+									accounts,
+									agentUsesBackendLogins(
+										agent,
+										projectIndex.byId.get(agent.projectId),
+									),
+								),
 								switchingAccount: switchingAccount[agent.id],
 								limitResetsAtMs: recoveryLimits[agent.id],
+								restingSinceMs: restingSince[agent.id],
 							},
-							displayState,
+							agentState,
 							needsPerson.has(agent.id),
 						)
 					: {}),
 				unread: agent
 					? isAgentUnread({ turns, readMarks, watchedFinishes }, agent.id)
 					: false,
-				/** The row's relation node, the lead node it nests under, and
-				 *  its start order among that lead's workers. */
-				relationKey,
-				leadKey,
-				workerOrder:
-					leadKey && agent ? agentStartOrder.get(agent.id) : undefined,
 				...(space.hidden ? { hidden: true as const } : {}),
 				...(agent && agentNotificationsMuted(agent)
 					? { notificationsMuted: true as const }
@@ -478,9 +455,6 @@ export function useSpaces() {
 		desktopOrder,
 		titleRevision,
 		agentById,
-		agentStartOrder,
-		relations,
-		shellNodes,
 		sessionCwd,
 		sessionTitle,
 		sessionAgent,
@@ -500,21 +474,15 @@ export function useSpaces() {
 		recoveryLimits,
 		accounts,
 		switchingAccount,
+		restingSince,
+		restingAfterFailure,
+		waitsForLead,
 		hostBuildByMetadataKey,
 		sessionNameByMetadataKey,
 		endedByMetadataKey,
 	]);
 
-	// 재계산은 허용하되 내용이 같으면 이전 참조를 재사용 — 배열·행 정체성이
-	// 유지돼 하위 memo(행·그룹·locationsByDesktop)가 깨지지 않는다. 렌더 중
-	// ref 대입은 이전-값 캐시 용도라, 중단된 렌더가 값을 남겨도 다음 비교의
-	// 기준이 될 뿐 정확성에는 영향이 없다.
-	const previousRows = useRef<readonly (typeof rows)[number][]>(undefined);
-	const stableRows = reuseStableRows(previousRows.current, rows);
-	previousRows.current = stableRows;
-	// readonly 유지 — 소비자가 캐시된 배열을 제자리 정렬하면 재사용 기준이
-	// 오염된다.
-	return stableRows;
+	return useStableRows(rows);
 }
 
 /** 화면에 그릴 준비가 끝난 스페이스 한 줄 (내부 분류 타입 `Space`와 구분) */

@@ -20,13 +20,12 @@ import {
   LEAD_SKILL_NAME,
   leadRunPrompt,
 } from "../cli/lib/lead-run-prompt.mjs";
+import { MAX_RUN_PROMPT_BYTES } from "../cli/lib/run-prompt.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = join(repoRoot, "cli", "dure.mjs");
 const skillPath = join(repoRoot, "cli", "skills", LEAD_SKILL_NAME, "SKILL.md");
-// validPromptHint in cli/lib/agent-spawn-query.mjs.
-const RUN_PROMPT_LIMIT_BYTES = 16 * 1024;
 
 const roots = [];
 afterEach(() => {
@@ -36,7 +35,7 @@ afterEach(() => {
 /** Runs the CLI with a disposable home and no backend profiles, so any
  *  command that gets past argument validation fails loudly instead of
  *  touching the developer's real state. */
-function isolatedCli(args) {
+function isolatedCli(args, input) {
   const root = mkdtempSync(join(tmpdir(), "dure-lead-run-"));
   roots.push(root);
   const env = scriptTestEnvironment({
@@ -45,7 +44,7 @@ function isolatedCli(args) {
     HMUX_DISCOVERY_ROOT: join(root, "discovery"),
     DURE_APP_CHANNEL: "stable",
   });
-  return { ...spawnSync(process.execPath, [cliPath, ...args], { cwd: root, encoding: "utf8", env }), env };
+  return { ...spawnSync(process.execPath, [cliPath, ...args], { cwd: root, encoding: "utf8", env, input }), env };
 }
 
 describe("leadRunPrompt", () => {
@@ -54,6 +53,17 @@ describe("leadRunPrompt", () => {
     const prompt = leadRunPrompt(goal);
     expect(prompt.endsWith(`Goal:\n${goal}`)).toBe(true);
     expect(prompt.indexOf(goal)).toBeGreaterThan(0);
+  });
+
+  it("starts with the goal's first words, which name a Run nobody named", () => {
+    for (const [goal, title] of [
+      ["Close the open issues.\nCap: 2 workers.", "Close the open issues."],
+      ["\n/ship the release", "ship the release"],
+      ["g".repeat(200), "g".repeat(80)],
+    ]) {
+      expect(leadRunPrompt(goal).split("\n\n")[0]).toBe(title);
+    }
+    expect(leadRunPrompt("!!!")).toMatch(/^You are the lead agent/);
   });
 
   it("trims only the goal's surrounding whitespace", () => {
@@ -85,7 +95,7 @@ describe("leadRunPrompt", () => {
   it("leaves an ordinary goal room inside the run prompt limit", () => {
     const briefBytes = Buffer.byteLength(leadRunPrompt("x"), "utf8") - 1;
     expect(briefBytes).toBeLessThan(2048);
-    expect(Buffer.byteLength(leadRunPrompt("g".repeat(8 * 1024)), "utf8")).toBeLessThanOrEqual(RUN_PROMPT_LIMIT_BYTES);
+    expect(Buffer.byteLength(leadRunPrompt("g".repeat(8 * 1024)), "utf8")).toBeLessThanOrEqual(MAX_RUN_PROMPT_BYTES);
   });
 
   it.each(["", "   ", "\n\t", undefined, 42])("refuses a blank or non-string goal %j", (goal) => {
@@ -239,8 +249,37 @@ describe("dure run --lead", () => {
     const result = isolatedCli(["run", "--help"]);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("[--lead [--merge-policy auto|review]]");
+    expect(result.stdout).toContain("--prompt-file -");
     expect(result.stdout).toContain(`dure skills get ${LEAD_SKILL_NAME}`);
     expect(result.stdout).toContain(LEAD_APPROVED_LABEL);
+    expect(existsSync(result.env.DURE_HOME)).toBe(false);
+  });
+
+  it.each([
+    ["missing path", ["run", "--prompt-file"]],
+    ["missing file", ["run", "--prompt-file", "absent.txt"]],
+    ["directory", ["run", "--prompt-file", "."]],
+    ["empty goal", ["run", "--lead", "--prompt-file", "-"], "   \n"],
+    ["invalid UTF-8", ["run", "--prompt-file", "-"], Buffer.from([0xff])],
+    ["two sources", ["run", "--prompt-file", "-", "--prompt-file", "goal.md"]],
+    ["positional text", ["run", "brief", "--prompt-file", "-"]],
+    ["legacy prompt", ["spawn", "--prompt", "brief", "--prompt-file", "-"]],
+    ["status", ["spawn", "status", "--operation-id", "id", "--prompt-file", "-"]],
+  ])("refuses --prompt-file with %s before selecting a backend", (_, args, input) => {
+    const result = isolatedCli(args, input);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--prompt-file");
+    expect(result.stdout).toBe("");
+    expect(existsSync(result.env.DURE_HOME)).toBe(false);
+  });
+
+  it("reports unreadable prompt files as a CLI error in JSON mode", () => {
+    const result = isolatedCli(["run", "--json", "--prompt-file", "missing.md"]);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      kind: "dure.run.error", error: { code: "run_prompt_input_failed" },
+    });
+    expect(result.stdout).toBe("");
     expect(existsSync(result.env.DURE_HOME)).toBe(false);
   });
 
@@ -254,12 +293,10 @@ describe("dure run --lead", () => {
   });
 
   it.each([
-    [["run", "--merge-policy", "review", "close the open issues", "--json"]],
-    [["run", "--lead", "--merge-policy", "manual", "close the open issues", "--json"]],
-    [["run", "--lead", "--merge-policy", "", "close the open issues", "--json"]],
-    [["run", "--lead", "close the open issues", "--json", "--merge-policy"]],
-    [["spawn", "--lead", "--merge-policy", "review", "close the open issues"]],
-    [["spawn", "--reuse", "--project", "p", "--name", "a", "--merge-policy", "review"]],
+    [["run", "--merge-policy", "review", "--json", "close the open issues"]],
+    [["run", "--lead", "--merge-policy", "manual", "--json", "close the open issues"]],
+    [["run", "--lead", "--merge-policy", "", "--json", "close the open issues"]],
+    [["run", "--lead", "--json", "--merge-policy"]],
   ])("refuses a misplaced or unknown --merge-policy before selecting a backend: %j", (args) => {
     const result = isolatedCli(args);
     expect(result.status).toBe(1);
@@ -269,13 +306,15 @@ describe("dure run --lead", () => {
   });
 
   it.each([
-    ["spawn", "--lead", "close the open issues"],
-    ["spawn", "--lead", "--prompt", "close the open issues"],
-  ])("refuses --lead on the legacy spawn entry point: %s %s %s", (...args) => {
+    [["spawn", "--lead", "close the open issues"], "--lead"],
+    [["spawn", "--lead", "--prompt", "close the open issues"], "--lead"],
+    [["spawn", "--lead", "--merge-policy", "review", "close the open issues"], "--lead"],
+    [["spawn", "--reuse", "--project", "p", "--name", "a", "--merge-policy", "review"], "--merge-policy"],
+  ])("refuses lead options on the legacy spawn entry point: %j", (args, flag) => {
     const result = isolatedCli(args);
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("dure run");
+    expect(result.stderr).toContain(`${flag} is an option of dure run, not of dure spawn.`);
     expect(existsSync(join(result.env.DURE_HOME, "backend-profiles.json"))).toBe(false);
   });
 });

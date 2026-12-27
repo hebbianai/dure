@@ -19,7 +19,6 @@ import {
 } from "@/lib/workspace/layout/serializedLayoutJson";
 import type {
   Agent,
-  DetectedWorktree,
   Project,
   Provider,
   TerminalEnvironment,
@@ -69,7 +68,6 @@ export interface ResolveHmuxManagedAgentPromotionInput {
   preferredName?: string;
   terminalEnvironment: TerminalEnvironment;
   projects: readonly Project[];
-  detected: Readonly<Record<string, readonly DetectedWorktree[] | undefined>>;
   agents: readonly Agent[];
 }
 
@@ -219,16 +217,12 @@ export function resolveHmuxManagedAgentPromotion(
       `Agent identity ${reusable.id} is already named ${reusable.name}`,
     );
   }
-  const detectedBranch =
-    input.detected[project.id]?.find(
-      (worktree) => trimTrailingSlash(worktree.path) === trimTrailingSlash(input.cwd),
-    )?.branch ?? "";
   const agentId = reusable?.id ?? plannedAgentId;
   return {
     agentId,
     agentName: reusable?.name ?? agentName,
     projectId: project.id,
-    branch: reusable?.branch ?? detectedBranch,
+    branch: reusable?.branch ?? "",
     sourcePanelId: input.sourcePanelId,
     targetPanelId: input.sourcePanelId,
     conversionId: input.conversionId,

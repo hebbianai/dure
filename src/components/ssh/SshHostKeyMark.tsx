@@ -17,6 +17,7 @@ import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { SshHostKeyState } from "@/lib/ssh/sshKeyAsks";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
+import { closeWebViewMenu } from "@/lib/ui/webViewMenu";
 import { cn } from "@/lib/utils";
 
 const MARK =
@@ -171,7 +172,10 @@ function KeyMarkPopover({
 					// The popover renders inside the Host's row, which opens a
 					// terminal on click and its menu on a right click.
 					onClick={(event) => event.stopPropagation()}
-					onContextMenu={(event) => event.stopPropagation()}
+					onContextMenu={(event) => {
+						event.stopPropagation();
+						closeWebViewMenu(event.nativeEvent);
+					}}
 					className="z-50 flex w-80 max-w-[calc(100vw-16px)] origin-(--radix-popover-content-transform-origin) flex-col gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-menu inset-ring-1 inset-ring-border outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0"
 				>
 					<p className="text-xs font-medium">{title}</p>

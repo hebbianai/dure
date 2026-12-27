@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
-import { inspectSelectedControlPlane } from "./backend-status-control-plane.mjs";
+import { inspectSelectedControlPlane, logLine, openFilesLine } from "./backend-status-control-plane.mjs";
 import { appHome } from "./backend-profiles.mjs";
 
 export const BACKEND_STATUS_SCHEMA_VERSION = 1;
@@ -873,7 +873,8 @@ export function formatBackendStatus(report) {
       : []),
     `  sessions: ${sessions}`,
     `  computer load: ${computerLoad(report.resourcePressure)}`,
-    ...(report.backendLog ? [`  log: ${report.backendLog}`] : []),
+    ...openFilesLine(report.controlPlane),
+    ...logLine(report.controlPlane, report.backendLog),
     `  duration: ${report.durationMs}ms`,
     `  reasons: ${report.reasonCodes.join(",") || "none"}`,
   ].join("\n");

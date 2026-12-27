@@ -1,5 +1,6 @@
 use super::rejected_failure;
 use dure_app::{WorkflowSessionLaunchFailureV1, WorkflowSessionLaunchRequestV1};
+use dure_provider_adapter::ManagedInput;
 use hmux_client::{
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateRequest, ManagedRehostRecipe,
     PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
@@ -7,11 +8,23 @@ use hmux_client::{
 
 pub(super) fn managed_launch_command(
     request: &WorkflowSessionLaunchRequestV1,
+    private: Option<ManagedInput>,
 ) -> Result<Vec<String>, WorkflowSessionLaunchFailureV1> {
-    let mut provider_command = Vec::with_capacity(1 + request.provider_arguments.len());
+    let mut arguments = request.provider_arguments.clone();
+    let prefix = private
+        .map(|input| input.prepare(&mut arguments))
+        .transpose()
+        .map_err(|error| rejected_failure(error.as_str()))?
+        .unwrap_or_default();
+    let mut provider_command = Vec::with_capacity(1 + arguments.len() + prefix.len());
+    provider_command.extend(prefix.iter().copied().map(str::to_owned));
     provider_command.push(request.provider_executable.clone());
-    provider_command.extend(request.provider_arguments.iter().cloned());
-    if let Some(prompt) = &request.initial_prompt {
+    provider_command.extend(arguments);
+    if let Some(prompt) = request
+        .initial_prompt
+        .as_ref()
+        .filter(|_| private.is_none())
+    {
         provider_command = dure_provider_adapter::native_provider_command_with_initial_prompt(
             &request.provider_id,
             request.provider_conversation_ref.as_deref(),
@@ -26,7 +39,12 @@ pub(super) fn managed_launch_command(
     let mut command = vec![
         "/bin/sh".into(),
         "-c".into(),
-        "set -e; /bin/sh -c \"$1\"; shift; \"$@\"; status=$?; exit \"$status\"".into(),
+        if private.is_none() {
+            r#"set -e; /bin/sh -c "$1"; shift; "$@"; status=$?; exit "$status""#
+        } else {
+            r#"set -e; /bin/sh -c "$1" 3<&-; shift; exec "$@""#
+        }
+        .into(),
         "dure-agent-setup".into(),
         prelaunch_command.as_str().into(),
     ];
@@ -40,6 +58,20 @@ pub(crate) fn managed_create_request(
     request: &WorkflowSessionLaunchRequestV1,
     provider_state_environment: ProviderStateEnvironment,
     presentation_predecessor: Option<PresentationCheckpointPredecessor>,
+) -> Result<ManagedCreateRequest, WorkflowSessionLaunchFailureV1> {
+    prepare(
+        request,
+        provider_state_environment,
+        presentation_predecessor,
+        None,
+    )
+}
+
+pub(super) fn prepare(
+    request: &WorkflowSessionLaunchRequestV1,
+    provider_state_environment: ProviderStateEnvironment,
+    presentation_predecessor: Option<PresentationCheckpointPredecessor>,
+    runtime: Option<&crate::hmux_build_info::BuildInfo>,
 ) -> Result<ManagedCreateRequest, WorkflowSessionLaunchFailureV1> {
     let mut request = request.clone();
     if request.provider_id.as_str() == "claude" {
@@ -59,6 +91,18 @@ pub(crate) fn managed_create_request(
         }
     }
     let request = &request;
+    let private = match request.initial_prompt.as_ref().and_then(|prompt| {
+        Some((
+            ManagedInput::for_provider(request.provider_id.as_str())?,
+            prompt,
+        ))
+    }) {
+        Some((input, prompt)) => input
+            .negotiate(|capability| runtime.is_some_and(|info| info.lists(capability)))
+            .map_err(|_| super::failure("workflow_runtime_probe_failed"))?
+            .map(|route| (route, prompt)),
+        None => None,
+    };
     let managed = ManagedCreateRequest::new(
         &request.launch_idempotency_key,
         &request.session_id,
@@ -66,7 +110,7 @@ pub(crate) fn managed_create_request(
         request.provider_id.as_str(),
         crate::provider_permission::to_hmux(request.permission_mode.clone()),
         &request.working_directory,
-        managed_launch_command(request)?,
+        managed_launch_command(request, private.map(|(route, _)| route))?,
         24,
         80,
     )
@@ -121,5 +165,10 @@ pub(crate) fn managed_create_request(
             .with_provider_state_environment(provider_state_environment)
             .map_err(|_| rejected_failure("hmux_managed_create_request_invalid"))?
     };
+    if let Some((_, input)) = private {
+        return managed
+            .with_private_input(input.clone())
+            .map_err(|_| rejected_failure("hmux_managed_create_request_invalid"));
+    }
     Ok(managed)
 }

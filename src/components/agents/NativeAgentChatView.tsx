@@ -1,11 +1,13 @@
 import { AgentTeamLine } from "@/components/agents/AgentTeamLine";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { KeptClear } from "@/components/agents/chat/ChatComposerShell";
 import { NativeAgentBackgroundWork } from "@/components/agents/NativeAgentBackgroundWork";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
@@ -26,6 +28,7 @@ export function NativeAgentChatView({
 	chat,
 	shown,
 	paneId,
+	launchSelection,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -36,6 +39,8 @@ export function NativeAgentChatView({
 	shown?: boolean;
 	/** The pane that presents the agent in this window, if any. */
 	paneId?: string;
+	/** The launch pills the composer shows in the toolbar's place. */
+	launchSelection?: AgentLaunchSelectionSurface;
 	onContinueInTerminal(): void;
 }) {
 	// The desktop reads background work for its own managed sessions; for a
@@ -52,6 +57,7 @@ export function NativeAgentChatView({
 		terminalEpoch: record.terminalEpoch,
 		turnCompletedCount: runtime.turnCompletedCount,
 		working: record.working,
+		busy: runtime.activity === "working",
 		shown,
 		pending: livePending,
 	});
@@ -79,34 +85,37 @@ export function NativeAgentChatView({
 					{t("agents.nativeChat.transcriptUnavailable")}
 				</PanelStatus>
 			)}
-			{backgroundWorkTarget ? (
-				<NativeAgentBackgroundWork
-					workspaceId={backgroundWorkTarget.workspaceId}
-					sessionId={backgroundWorkTarget.sessionId}
-					active={
-						runtime.lifecycle === "running" && runtime.activity === "working"
+			<KeptClear className="flex flex-col">
+				{backgroundWorkTarget ? (
+					<NativeAgentBackgroundWork
+						workspaceId={backgroundWorkTarget.workspaceId}
+						sessionId={backgroundWorkTarget.sessionId}
+						active={
+							runtime.lifecycle === "running" && runtime.activity === "working"
+						}
+					/>
+				) : null}
+				<AgentTeamLine agentId={agent.id} />
+				<NativeAgentChatComposer
+					agent={agent}
+					runtime={runtime}
+					state={state}
+					chat={chat}
+					paneId={paneId}
+					launchSelection={launchSelection}
+					notices={
+						page &&
+						readFailure && (
+							<ChatAlert className="mb-2 items-center">
+								<span className="min-w-0 flex-1">
+									{t("agents.nativeChat.transcriptUnavailable")}
+								</span>
+							</ChatAlert>
+						)
 					}
+					onContinueInTerminal={onContinueInTerminal}
 				/>
-			) : null}
-			<AgentTeamLine agentId={agent.id} />
-			<NativeAgentChatComposer
-				agent={agent}
-				runtime={runtime}
-				state={state}
-				chat={chat}
-				paneId={paneId}
-				notices={
-					page &&
-					readFailure && (
-						<ChatAlert className="mb-2 items-center">
-							<span className="min-w-0 flex-1">
-								{t("agents.nativeChat.transcriptUnavailable")}
-							</span>
-						</ChatAlert>
-					)
-				}
-				onContinueInTerminal={onContinueInTerminal}
-			/>
+			</KeptClear>
 		</section>
 	);
 }

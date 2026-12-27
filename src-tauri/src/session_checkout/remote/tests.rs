@@ -94,7 +94,7 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
         body = shell_words::quote(&format!("touch {}; exit 91", shell_words::quote(&marker))),
         executable = shell_words::quote(&executable),
     );
-    assert_eq!(ssh::exec_on(&closed.session, &install).unwrap().code, 0);
+    assert_eq!(ssh::exec_once(&closed.options, &install).unwrap().code, 0);
     let installed = prepare().unwrap();
     assert_eq!(
         installed
@@ -107,8 +107,8 @@ fn ssh_registration_upload_and_cancel_without_a_runtime() {
     );
     installed.execute::<()>(cancel, timeout).unwrap();
     assert_eq!(
-        ssh::exec_on(
-            &installed.session,
+        ssh::exec_once(
+            &installed.options,
             &format!(
                 "test ! -e {} && rm -- {}",
                 shell_words::quote(&marker),
@@ -250,7 +250,7 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
                 "channel_epoch": active["channelEpoch"], "host_instance_id": active["hostInstanceId"],
                 "terminal_epoch": active["terminalEpoch"],
             });
-            let sent = ssh::exec_on(&host.session, &format!(
+            let sent = ssh::exec_once(&host.options, &format!(
                 "\"$HOME/.local/bin/hmux\" --json send-keys --target {} --workspace {} --expected-fence-json {} C-d",
                 shell_words::quote(active["sessionId"].as_str().unwrap()),
                 shell_words::quote(active["workspaceId"].as_str().unwrap()),
@@ -361,8 +361,8 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
             "removed"
         );
         assert_eq!(
-            ssh::exec_on(
-                &host.session,
+            ssh::exec_once(
+                &host.options,
                 &format!("test ! -e {}", shell_words::quote(&checkout))
             )
             .unwrap()
@@ -374,7 +374,7 @@ fn ssh_managed_lifecycle_owns_checkout_until_resource_removal() {
 }
 
 fn native_sessions(host: &RemoteCheckoutHost) -> Vec<hmux_client::SessionDescriptor> {
-    let result = ssh::exec_on(&host.session, "\"$HOME/.local/bin/hmux\" --json ls").unwrap();
+    let result = ssh::exec_once(&host.options, "\"$HOME/.local/bin/hmux\" --json ls").unwrap();
     assert_eq!(result.code, 0, "{}", result.stderr);
     serde_json::from_str(&result.stdout).unwrap()
 }
@@ -414,11 +414,14 @@ fn git_command(
     operation: &str,
     request: Value,
 ) -> Result<Value, HelperCallErrorV1> {
-    let result = ssh::exec_on_with_stdin_timeout(
-        &host.session,
+    let result = ssh::exec_once_within(
+        &host.options,
         &format!("{} {operation}", shell_words::quote(&host.helper)),
         Some(&request.to_string()),
-        Duration::from_secs(30),
+        ssh::ExecBudget {
+            timeout: Duration::from_secs(30),
+            ..ssh::DEFAULT_BUDGET
+        },
     )
     .map_err(HelperCallErrorV1::OutcomeUnknown)?;
     decode_helper_response(result.code, result.stdout.as_bytes())

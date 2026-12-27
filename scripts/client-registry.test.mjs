@@ -196,3 +196,33 @@ describe("the app's Agent list the CLI loads", () => {
     expect(projection.agents.map((found) => found.id)).toEqual(["agent-live"]);
   });
 });
+
+describe("the beginning of an Agent or Session ID (#2924)", () => {
+  const first = agent("agent-970661a0b1c2d3e4f5a6b7c8d9e0f1a2", "builder", "alpha",
+    "runtime-native-4ab3cdef00000000000000000000ff01");
+  const second = agent("agent-970661ffb1c2d3e4f5a6b7c8d9e0f1a2", "builder", "beta");
+  const lead = agent("agent-1ead0000000000000000000000000001", "lead", "alpha", "session-lead");
+  const ids = { agents: [first, second, lead] };
+
+  it("selects the one Agent whose ID or Session ID starts with it, with or without its kind", () => {
+    expect(matchingAgents(ids, "970661a0")).toEqual([first]);
+    expect(matchingAgents(ids, "agent-970661a0")).toEqual([first]);
+    expect(matchingAgents(ids, "4ab3cdef")).toEqual([first]);
+    expect(matchingAgents(ids, "runtime-native-4ab3cd")).toEqual([first]);
+  });
+
+  it("selects every Agent a beginning fits, never only the caller's project's", () => {
+    expect(matchingAgents(ids, "970661", { callerSessionId: "session-lead" })).toEqual([first, second]);
+  });
+
+  it("selects none for a beginning nothing fits, one shorter than 6, or one of another kind", () => {
+    expect(matchingAgents(ids, "abcdef12")).toEqual([]);
+    expect(matchingAgents(ids, "97066")).toEqual([]);
+    expect(matchingAgents(ids, "session-970661a0")).toEqual([]);
+  });
+
+  it("lets a name that looks like a beginning win", () => {
+    const named = agent("agent-12345678aaaaaaaaaaaaaaaaaaaaaaaa", "970661a0", "gamma");
+    expect(matchingAgents({ agents: [...ids.agents, named] }, "970661a0")).toEqual([named]);
+  });
+});

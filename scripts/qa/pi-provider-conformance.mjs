@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
-import { run, cargoArtifact } from "./managed-provider-fixture.mjs";
+import { controlPlanePrograms, providerProgram, run } from "./managed-provider-fixture.mjs";
+
+const VERSION = "0.85.1";
 
 assert(process.env.DURE_HMUX_TEST_STATE_ROOT, "run through scripts/run-hmux-tests.mjs");
 const root = path.join(fs.realpathSync(process.env.DURE_HMUX_TEST_STATE_ROOT), "pi");
@@ -11,7 +13,6 @@ const profile = path.join(home, "pi");
 fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
 fs.mkdirSync(path.join(profile, "extensions"), { mode: 0o700 });
 fs.copyFileSync(new URL("./fixtures/pi-provider-extension.ts", import.meta.url), path.join(profile, "extensions", "dure-fixture.ts"));
-const pi = fs.realpathSync(process.env.DURE_QA_PI_BIN);
 const hmux = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
 const observations = [];
 // More than one timeline item holds; pi_tests.rs checks the same size.
@@ -65,8 +66,8 @@ const server = http.createServer(async (request, response) => {
 });
 
 try {
-  const test = await cargoArtifact(["test", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane", "--lib", "--no-run"], "dure_control_plane");
-  const controlPlane = await cargoArtifact(["build", "--locked", "--manifest-path", "crates/dure-app/Cargo.toml", "--package", "dure-control-plane", "--bin", "dure-control-plane"], "dure-control-plane");
+  const { test, controlPlane } = await controlPlanePrograms();
+  const pi = await providerProgram("DURE_QA_PI_BIN", { release: `@earendil-works/pi-coding-agent@${VERSION}`, program: ".bin/pi", root });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
   fs.writeFileSync(path.join(profile, "models.json"), JSON.stringify({ providers: { fixture: { baseUrl: `${url}/v1`, api: "openai-completions", apiKey: "fixture-only", compat: { supportsReasoningEffort: true, supportsDeveloperRole: false }, models: ["model-a", "model-b"].map((id) => ({ id, name: id, reasoning: true, contextWindow: 8192, maxTokens: 1024 })) } } }), { mode: 0o600 });
@@ -76,13 +77,8 @@ try {
     HMUX_DISCOVERY_ROOT: path.join(root, "discovery"), DURE_QA_PI_RUNTIME_ROOT: root, DURE_QA_PI_BIN: pi,
     DURE_QA_CONTROL_PLANE_BIN: controlPlane, DURE_QA_HMUX_RUNTIME: hmux, DURE_QA_PI_FIXTURE_URL: url,
   };
-  assert.equal((await run(pi, ["--version"], { env })).trim(), "0.85.1", "qualify the exact public Pi protocol before changing its pin");
-  for (const name of [
-    "live_pi_preserves_conversation_across_settings_busy_turns_and_reconnect",
-    "live_pi_opens_a_long_terminal_conversation_in_chat",
-    "live_pi_opens_a_terminal_conversation_with_shell_commands_in_chat",
-    "live_pi_tells_only_a_turn_it_gave_up_on_as_a_failure",
-  ]) process.stdout.write(await run(test, ["--ignored", "--exact", `managed_structured_runtime::pi_tests::${name}`, "--nocapture"], { env }));
+  assert.equal((await run(pi, ["--version"], { env })).trim(), VERSION, "qualify the exact public Pi protocol before changing its pin");
+  process.stdout.write(await run(test, ["--ignored", "--nocapture", "--test-threads=1", "live_pi_"], { env }));
   for (const [model, effort] of [["model-a", "high"], ["model-b", "high"], ["model-b", "low"]]) {
     assert(observations.some((entry) => entry.model === model && entry.effort === effort));
   }
@@ -93,8 +89,8 @@ try {
   assert.deepEqual(observations.filter((entry) => entry.user.includes("DURE_PI_RETRIED")).map((entry) => entry.refused), [503, undefined], "Pi retries the overloaded request once by itself");
   assert.equal(observations.filter((entry) => entry.user.includes("DURE_PI_FINISHED")).length, 1, "the tool ends its turn without another answer");
   const evidence = process.env.DURE_QA_PI_EVIDENCE ?? `/tmp/dure-pi-conformance-${process.pid}.json`;
-  fs.writeFileSync(evidence, JSON.stringify({ version: "0.85.1", observations }, null, 2), { mode: 0o600 });
-  console.log(`Pi 0.85.1 conformance passed; evidence: ${evidence}`);
+  fs.writeFileSync(evidence, JSON.stringify({ version: VERSION, observations }, null, 2), { mode: 0o600 });
+  console.log(`Pi ${VERSION} conformance passed; evidence: ${evidence}`);
 } finally {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));

@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, expect, test } from "vitest";
 
-import { ensureGhosttyVtProof } from "./ensure-ghostty-vt-proof.mjs";
+import { ensureGhosttyVtProof, LINUX_PROOF_BYTES } from "./ensure-ghostty-vt-proof.mjs";
 
 const temporaryDirectories = [];
 
@@ -27,6 +29,9 @@ function copyBuildWrappers(scripts) {
     "build-hmux-product-runtime.sh",
     "with-hmux-build-environment.sh",
     "lib/native-build-slot.mjs",
+    "lib/build-storage-host.mjs",
+    "lib/disk-space.mjs",
+    "lib/dure-home.mjs",
     "lib/background-cpu-priority.mjs",
     "native/native-build-slot.py",
   ]) {
@@ -63,7 +68,7 @@ test("reuses a finished artifact only as its receipt describes it, and makes roo
     fs.writeFileSync(file, text);
   };
   const finish = () => {
-    const lines = [`target=${target}`, "zig_version=0.16.0", "headers=include/ghostty", "headers_sha256=checked by Cargo"];
+    const lines = ["schema=hmux-ghostty-vt-artifact-v3", `target=${target}`, "zig_version=0.16.0", "headers=include/ghostty", "headers_sha256=checked by Cargo"];
     for (const [name, file] of Object.entries(files)) {
       write(path.join(artifact, file), name);
       lines.push(`${name}=${file}`, `${name.replace("source_archive", "source")}_sha256=${hash(name)}`);
@@ -94,6 +99,141 @@ test("reuses a finished artifact only as its receipt describes it, and makes roo
       expect(fs.readdirSync(path.dirname(artifact)), file).toEqual([]);
     }
   }
+
+  // Cargo refuses a format the builder no longer writes, so it is not reused.
+  finish();
+  const receipt = path.join(artifact, "hmux-ghostty-vt-proof.receipt");
+  write(receipt, fs.readFileSync(receipt, "utf8").replace("artifact-v3", "artifact-v2"));
+  expect(prepare).toThrow("builds again");
+});
+
+test("builds that find the same damaged artifact at once all go on to build it again", async () => {
+  const target = "aarch64-apple-darwin";
+  const caches = Array.from({ length: 20 }, () => path.join(temporaryDirectory(), "cache"));
+  const recipe = (cache) => path.join(cache, "artifacts/recipe", target);
+  for (const cache of caches) {
+    const artifact = path.join(recipe(cache), "artifact");
+    fs.mkdirSync(path.join(artifact, "lib"), { recursive: true });
+    // Large enough that every build is still hashing it when the first one is done.
+    fs.writeFileSync(path.join(artifact, "lib/libghostty-vt.a"), Buffer.alloc(4 * 1024 * 1024));
+    fs.writeFileSync(path.join(artifact, "hmux-ghostty-vt-proof.receipt"), [
+      "schema=hmux-ghostty-vt-artifact-v3",
+      `target=${target}`,
+      "library=lib/libghostty-vt.a",
+      "library_sha256=not the hash of these bytes",
+      "",
+    ].join("\n"));
+  }
+  // Separate processes, as two builds are; all of them open each cache at once.
+  const build = `
+    const { ensureGhosttyVtProof } = await import(process.argv[1]);
+    const [startAt, target, ...caches] = process.argv.slice(2);
+    const messages = caches.map((cache, index) => {
+      while (Date.now() < Number(startAt) + index * 100);
+      try {
+        return ensureGhosttyVtProof({
+          arch: "arm64", platform: "darwin", target,
+          environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+          runCommand() { throw new Error("builds again"); },
+        });
+      } catch (error) {
+        return error.message;
+      }
+    });
+    process.stdout.write(JSON.stringify(messages));
+  `;
+  const script = pathToFileURL(path.resolve("scripts/ensure-ghostty-vt-proof.mjs")).href;
+  const startAt = String(Date.now() + 1000);
+  const builds = await Promise.all(Array.from({ length: 4 }, () =>
+    promisify(execFile)(process.execPath, ["--input-type=module", "-e", build, script, startAt, target, ...caches])));
+
+  for (const { stdout } of builds) expect(JSON.parse(stdout)).toEqual(caches.map(() => "builds again"));
+  for (const cache of caches) expect(fs.readdirSync(recipe(cache))).toEqual([]);
+});
+
+test("a Linux x86_64 computer builds both Linux musl proofs, and no other", () => {
+  const prepare = (target) => {
+    const requests = [];
+    const cache = path.join(temporaryDirectory(), "cache");
+    let message;
+    try {
+      ensureGhosttyVtProof({
+        arch: "x64",
+        platform: "linux",
+        target,
+        environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+        runCommand(program, arguments_) {
+          requests.push(arguments_.at(-1));
+          throw new Error("public download connection interrupted");
+        },
+      });
+    } catch (error) {
+      message = error.message;
+    }
+    return { requests, message };
+  };
+  for (const target of ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]) {
+    expect(prepare(target), target).toEqual({
+      requests: [expect.stringContaining("/hmux-ghostty-vt-provenance-v2.tar.gz")],
+      message: "public download connection interrupted",
+    });
+  }
+  for (const target of ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]) {
+    const { requests, message } = prepare(target);
+    expect(requests, target).toEqual([]);
+    expect(message, target).toMatch(new RegExp(`^Only a Mac with Apple silicon builds the Ghostty VT proof for ${target}, and this host is Linux x86_64\\.\\n`));
+  }
+});
+
+test("a Linux musl proof is used only with the bytes every host builds, and never built again for it", () => {
+  const cache = path.join(temporaryDirectory(), "cache");
+  const target = "aarch64-unknown-linux-musl";
+  const artifact = path.join(cache, "artifacts/recipe", target, "artifact");
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  fs.mkdirSync(path.join(artifact, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(artifact, "lib/libghostty-vt.a"), "library");
+  fs.writeFileSync(path.join(artifact, "hmux-ghostty-vt-proof.receipt"), [
+    "schema=hmux-ghostty-vt-artifact-v3",
+    `target=${target}`,
+    "headers=include/ghostty",
+    "headers_sha256=headers",
+    "library=lib/libghostty-vt.a",
+    `library_sha256=${hash("library")}`,
+    "",
+  ].join("\n"));
+  const prepare = (expectedBytes) =>
+    ensureGhosttyVtProof({
+      arch: "x64",
+      platform: "linux",
+      target,
+      environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+      expectedBytes,
+      runCommand() {
+        throw new Error("builds again");
+      },
+    });
+  expect(prepare({ [target]: { library: hash("library"), headers: "headers" } })).toBe(artifact);
+  for (const expected of [{ library: hash("other"), headers: "headers" }, { library: hash("library"), headers: "other" }]) {
+    expect(() => prepare({ [target]: expected })).toThrow(
+      `The Ghostty VT proof for ${target} in ${artifact} holds library ${hash("library")} and headers headers, ` +
+        `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins.`,
+    );
+  }
+  // A proof the pins don't name is used as its receipt describes it.
+  expect(prepare({})).toBe(artifact);
+  // The pins are the bytes a hosted Mac (run 50927106959) and Linux x86_64 built.
+  expect(Object.keys(LINUX_PROOF_BYTES).sort()).toEqual(["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]);
+  expect(LINUX_PROOF_BYTES["aarch64-unknown-linux-musl"].library).toMatch(/^50877a90cddf/);
+  expect(LINUX_PROOF_BYTES["x86_64-unknown-linux-musl"].library).toMatch(/^28548c021614/);
+});
+
+test("the proof script, the build wrapper and the core crate pin the same Zig for each host", () => {
+  const hashes = (file) =>
+    [...fs.readFileSync(path.resolve(file), "utf8").matchAll(/\b[0-9a-f]{64}\b/g)].map(([hash]) => hash);
+  const wrapper = hashes("scripts/with-hmux-build-environment.sh");
+  expect(new Set(wrapper).size).toBe(4);
+  expect(hashes("hmux/crates/terminal-core-ghostty/exact_pin_build.rs")).toEqual(wrapper);
+  expect(hashes("scripts/ensure-ghostty-vt-proof.mjs").filter((hash) => wrapper.includes(hash))).toEqual(wrapper);
 });
 
 test("downloads without GitHub authentication and rejects changed bytes before extraction", () => {
@@ -183,9 +323,9 @@ test("the public download retries transient server errors such as a 504", () => 
 });
 
 test.each([
-  ["build-hmux-product-runtime.sh", ["--features", "hmux-runtime/terminal-state-stream"]],
-  ["with-hmux-build-environment.sh", []],
-])("%s materializes the build environment without changing its consumer's features", (wrapper, features) => {
+  "build-hmux-product-runtime.sh",
+  "with-hmux-build-environment.sh",
+])("%s materializes the build environment without changing its consumer's arguments", (wrapper) => {
   const root = temporaryDirectory();
   const scripts = path.join(root, "scripts");
   const tools = path.join(root, "tools");
@@ -231,7 +371,7 @@ printf '%s\n' "$@" >>"$FIXTURE_CARGO_CAPTURE"
   );
 
   expect(fs.readFileSync(capture, "utf8").trim().split("\n")).toEqual([
-    proof, "check", ...features,
+    proof, "check",
   ]);
 });
 
@@ -308,13 +448,13 @@ test.each([
     // The Linux checkout helpers a Windows build stages ask for a Linux proof.
     host: { platform: "win32", arch: "x64" },
     target: "x86_64-unknown-linux-musl",
-    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-unknown-linux-musl, and this host is Windows x86_64.",
+    reason: "Only a Mac with Apple silicon or a Linux x86_64 computer builds the Ghostty VT proof for x86_64-unknown-linux-musl, and this host is Windows x86_64.",
     instead: /^On Windows, .*checkout-helper\.tar\.gz/,
   },
   {
     host: { platform: "linux", arch: "arm64" },
     target: "aarch64-unknown-linux-musl",
-    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for aarch64-unknown-linux-musl, and this host is Linux arm64.",
+    reason: "Only a Mac with Apple silicon or a Linux x86_64 computer builds the Ghostty VT proof for aarch64-unknown-linux-musl, and this host is Linux arm64.",
     instead: /^On Linux, .*linux-packages-<run>-supply.*the commit its receipt\.json names.*DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build\.$/,
   },
   {

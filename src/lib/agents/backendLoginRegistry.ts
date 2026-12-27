@@ -5,7 +5,7 @@ import {
 	createAccountRecoveryClient,
 	type RecoverySettingsSnapshot,
 } from "@/lib/ipc/dureAccountRecovery";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { type DureBackendRouteAuthorityV1, sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import type { Provider } from "@/types";
 
 /**
@@ -19,10 +19,12 @@ import type { Provider } from "@/types";
  */
 export type BackendLoginRegistry = Pick<
 	RecoverySettingsSnapshot,
-	"profiles" | "policy" | "logins"
+	"profiles" | "policy" | "logins" | "names"
 >;
 
 interface Entry {
+	readonly readAtMs?: number;
+	readonly authority?: DureBackendRouteAuthorityV1;
 	readonly registry?: BackendLoginRegistry;
 	readonly loading: boolean;
 	readonly failed: boolean;
@@ -52,14 +54,27 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 	return `${profileId}\u0000${provider}\u0000${route}`;
 }
 
-const EMPTY: Entry = { loading: false, failed: false, observing: false };
-
-/** Forgets every read, so a test starts with none. */
-export function resetBackendLoginsForTest(): void {
-	useEntries.setState({}, true);
-	latest.clear();
-	inFlight.clear();
+/** The picker's last read, for naming a start without holding up its receipt. */
+export function knownBackendLogins(profileId: string, provider: Provider) {
+	return useEntries.getState()[entryKey({ profileId, provider })]?.registry;
 }
+
+/** A failed start needs a fresh observation on its exact route. A failed
+ * refresh leaves the old picker data available, but cannot clear the row. */
+export async function observeBackendLogins(
+	authority: DureBackendRouteAuthorityV1,
+	provider: Provider,
+	sinceMs: number,
+) {
+	const place = { profileId: authority.profileId, provider, routeAuthority: authority };
+	await readBackendLogins(place, true);
+	const entry = useEntries.getState()[entryKey(place)];
+	if (!entry?.authority || entry.failed || entry.loading || entry.readAtMs === undefined ||
+		entry.readAtMs <= sinceMs || !sameDureBackendRouteAuthority(entry.authority, authority)) return;
+	return entry.registry;
+}
+
+const EMPTY: Entry = { loading: false, failed: false, observing: false };
 
 function patch(key: string, next: Partial<Entry>) {
 	useEntries.setState((entries) => ({
@@ -75,6 +90,7 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 	const running = inFlight.get(flight);
 	if (running) return running;
 	const read = ++reads;
+	const readAtMs = Date.now();
 	latest.set(key, read);
 	patch(key, { loading: true, failed: false, observing: observe });
 	const done = createAccountRecoveryClient(place.profileId)
@@ -83,10 +99,13 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 			(snapshot) => {
 				if (latest.get(key) !== read) return;
 				patch(key, {
+					readAtMs,
+					authority: snapshot.routeAuthority,
 					registry: {
 						profiles: snapshot.profiles,
 						policy: snapshot.policy,
 						logins: snapshot.logins,
+						names: snapshot.names,
 					},
 					loading: false,
 					observing: false,
@@ -100,6 +119,17 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 		.finally(() => inFlight.delete(flight));
 	inFlight.set(flight, done);
 	return done;
+}
+
+/** Reads one backend's logins anew after they changed there: a read already
+ * out may have been answered before the change. */
+export async function refreshBackendLogins(
+	profileId: string,
+	provider: Provider,
+): Promise<void> {
+	const place = { profileId, provider };
+	await inFlight.get(`${entryKey(place)}\u0000true`);
+	await readBackendLogins(place, true);
 }
 
 export interface BackendLogins {
@@ -152,6 +182,33 @@ export function useBackendLogins(
 		observing: known && (entry?.observing ?? false),
 		retry,
 	};
+}
+
+/**
+ * The same registry for a surface that only names logins (a list row, a
+ * hover card; #3901): what the window last read, and one read of its own
+ * where nothing has asked this backend for the provider yet. That read is
+ * the one every reader shares and is never observed. A read that failed is
+ * not asked again from here, so the name stays as it was; a menu that opens
+ * asks again. Nothing is read without a profile and a provider.
+ */
+export function useBackendLoginNames(
+	profileId: string | undefined,
+	provider: Provider | undefined,
+): BackendLoginRegistry | undefined {
+	const place = profileId && provider ? { profileId, provider } : undefined;
+	const key = place && entryKey(place);
+	const registry = useEntries((entries) =>
+		key ? entries[key]?.registry : undefined,
+	);
+	useEffect(() => {
+		if (!place || !key) return;
+		// An entry is there from the first read on, also while it is out and
+		// after it failed.
+		if (!useEntries.getState()[key]) void readBackendLogins(place, false);
+		// The place is in `key`.
+	}, [key]);
+	return registry;
 }
 
 /**

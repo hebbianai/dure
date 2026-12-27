@@ -5,8 +5,8 @@ import {
   persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
-import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
 import { DEFAULT_TERMINAL_LINE_HEIGHT } from "@/lib/terminal/renderer/terminalFont";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 describe("resource monitor preference", () => {
   it.each([
@@ -17,6 +17,29 @@ describe("resource monitor preference", () => {
     const restored = normalizePersistedState({ uiPrefs });
     expect(restored.uiPrefs.showResourceMonitor).toBe(expected);
     expect(persistedSlice(restored).uiPrefs.showResourceMonitor).toBe(expected);
+  });
+});
+
+describe("rail view marks (#2847)", () => {
+  it("start empty on a new install and stay empty once it saved", () => {
+    const fresh = normalizePersistedState(undefined);
+    expect(fresh.uiPrefs.railViews).toEqual({});
+    expect(normalizePersistedState(persistedSlice(fresh)).uiPrefs.railViews).toEqual({});
+  });
+
+  it("keep every icon of an install that saved before the rail had marks", () => {
+    const restored = normalizePersistedState({ uiPrefs: { theme: "light" } });
+    expect(restored.uiPrefs.railViews).toMatchObject({
+      recovery: "shown",
+      ssh: "shown",
+      automations: "shown",
+    });
+    // Saved once, the kept marks are the person's from then on.
+    const saved = persistedSlice({
+      ...restored,
+      uiPrefs: { ...restored.uiPrefs, railViews: { ssh: "hidden" } },
+    });
+    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({ ssh: "hidden" });
   });
 });
 
@@ -57,6 +80,35 @@ describe("saved language", () => {
     { language: { id: "pt" } },
   ])("reads %j, which holds no language of the app, as nothing chosen", (saved) => {
     expect(normalizePersistedState(saved).language).toBe("system");
+  });
+});
+
+describe("saved quick message shortcut (#3098)", () => {
+  it("keeps the key across a restart", () => {
+    const saved = persistedSlice(normalizePersistedState({ quickMessageShortcut: "Control+Alt+KeyK" }));
+    expect(saved.quickMessageShortcut).toBe("Control+Alt+KeyK");
+    expect(normalizePersistedState(saved).quickMessageShortcut).toBe("Control+Alt+KeyK");
+  });
+
+  it.each([
+    {},
+    { quickMessageShortcut: null },
+    { quickMessageShortcut: "" },
+    { quickMessageShortcut: "Shift+KeyK" },
+    { quickMessageShortcut: "Control+K" },
+    { quickMessageShortcut: 3 },
+    { quickMessageShortcut: ["Control+KeyK"] },
+  ])("reads %j, which holds no key the app writes, as none", (saved) => {
+    expect(normalizePersistedState(saved).quickMessageShortcut).toBeNull();
+  });
+
+  it("reads as none a key this desktop's recorder never writes", () => {
+    // Tests start on Linux, where X11 holds Quote as a keysym no key types.
+    expect(normalizePersistedState({ quickMessageShortcut: "Control+Quote" }).quickMessageShortcut).toBeNull();
+    expect(normalizePersistedState({ quickMessageShortcut: "Control+Numpad1" }).quickMessageShortcut).toBeNull();
+    setDesktopPlatform("macos");
+    expect(normalizePersistedState({ quickMessageShortcut: "Control+Quote" }).quickMessageShortcut).toBe("Control+Quote");
+    expect(normalizePersistedState({ quickMessageShortcut: "Super+Numpad1" }).quickMessageShortcut).toBeNull();
   });
 });
 
@@ -117,6 +169,18 @@ describe("migratePersistedState — v6 Space 저장 모델", () => {
 
     expect(runtime.spaces).toEqual([{ id: "space-canonical", name: "Canonical" }]);
     expect(runtime.spaceVisits).toEqual({ "space-canonical": 7 });
+  });
+
+  it("adds a Space for the main window when only popout Spaces were saved", () => {
+    const popout = {
+      id: "desk-popout",
+      name: "chat-a",
+      kind: "popout" as const,
+      originSpaceId: "desk-gone",
+    };
+    const runtime = normalizePersistedState({ spaces: [popout] });
+
+    expect(runtime.spaces).toEqual([popout, { id: "desk-1", name: "Main" }]);
   });
 
   it("손상된 canonical 키가 있으면 stale legacy authority로 되돌아가지 않는다", () => {
@@ -180,6 +244,10 @@ describe("legacy provider permission authority migration", () => {
 
 describe("migratePersistedState — v8 인터페이스 모드", () => {
   it("does not synthesize a new Pro preference for pre-v8 state", () => {
+    const ask = { sessionId: "s1", version: "0.2.150" };
+    const asked = { a: ask, b: "s1" };
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: asked } }).uiPrefs.agentUpdateAsks).toEqual({ a: ask });
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: {} } }).uiPrefs).not.toHaveProperty("agentUpdateAsks");
     const state = migratePersistedState({ uiPrefs: { tabOrder: "manual" } }, 7);
     expect(state.uiPrefs.interfaceMode).toBe("basic");
   });
@@ -389,11 +457,12 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     ).toBe(DEFAULT_TERMINAL_LINE_HEIGHT);
   });
 
-  it("discards the retired opacity slider while preserving pane spacing", () => {
+  it("discards the retired opacity slider and Dure Tag's team choice while preserving pane spacing", () => {
     const state = normalizePersistedState({
-      uiPrefs: { surfaceOpacity: 30, splitterSize: 7 },
+      uiPrefs: { surfaceOpacity: 30, slackTeamProfileId: "team", splitterSize: 7 },
     });
     expect(state.uiPrefs).not.toHaveProperty("surfaceOpacity");
+    expect(state.uiPrefs).not.toHaveProperty("slackTeamProfileId");
     expect(state.uiPrefs.splitterSize).toBe(7);
   });
 
@@ -410,65 +479,30 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     ).toEqual({ copyOnSelect: false, osc52: true });
   });
 
-	it("migrates the former Spaces grouping preference into view options", () => {
-		const legacySpaceFirst = normalizePersistedState({
-			uiPrefs: { spacesGroupBy: "space" },
-		});
-		expect(legacySpaceFirst.uiPrefs.spacesViewOptions).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "space",
-		});
-		expect("spacesGroupBy" in legacySpaceFirst.uiPrefs).toBe(false);
+	it("keeps a usage ring hidden that its former preference hid", () => {
+		const prefs = (uiPrefs: Record<string, unknown>) =>
+			normalizePersistedState({ uiPrefs }).uiPrefs;
+		const former = prefs({ showClaudeUsage: true, showCodexUsage: false });
+		expect(former.hiddenUsageProviders).toEqual(["codex"]);
+		expect("showClaudeUsage" in former || "showCodexUsage" in former).toBe(false);
+		expect(prefs({}).hiddenUsageProviders).toEqual([]);
+		// The list outranks a former preference an older window wrote back.
+		expect(
+			prefs({ hiddenUsageProviders: ["antigravity"], showCodexUsage: false })
+				.hiddenUsageProviders,
+		).toEqual(["antigravity"]);
+	});
 
-		expect(
-			normalizePersistedState({
-				uiPrefs: { spacesViewOptions: { groupBy: "machine" } },
-			}).uiPrefs.spacesViewOptions,
-		).toEqual(DEFAULT_SPACES_VIEW_OPTIONS);
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "space", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "space",
-			orderBy: "status",
-		});
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "updated", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "updated",
-			orderBy: "status",
-		});
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "location", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "location",
-			orderBy: "status",
-		});
-		expect(
-			normalizePersistedState({
-				uiPrefs: {
-					spacesViewOptions: { groupBy: "environment", orderBy: "status" },
-				},
-			}).uiPrefs.spacesViewOptions,
-		).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "environment",
-			orderBy: "status",
-		});
+	it("ignores legacy and unknown Spaces views without losing other preferences", () => {
+		for (const groupBy of ["space", "repository", "status", "updated", "environment", "location", "machine"]) {
+			const { uiPrefs } = normalizePersistedState({ uiPrefs: {
+				spacesGroupBy: groupBy, spacesViewOptions: { groupBy, orderBy: "status", filters: { status: ["input"] } },
+				confirmClosePinnedTab: false,
+			} });
+			expect(uiPrefs).not.toHaveProperty("spacesGroupBy");
+			expect(uiPrefs).not.toHaveProperty("spacesViewOptions");
+			expect(uiPrefs.confirmClosePinnedTab).toBe(false);
+		}
 	});
 
 	it("normalizes Sessions view options at the persistence boundary", () => {
@@ -536,6 +570,23 @@ describe("normalizePersistedState — 새 영속 필드", () => {
       .toBe("__none__");
     expect(normalizePersistedState({ notifyPrefs: { sound: 42 } }).notifyPrefs.sound)
       .toBe("__system__");
+  });
+
+  it("loads and saves a state an older build saved without its finished-turn switches, and keeps the rest (#3124)", () => {
+    const saved = {
+      notifyPrefs: { agentDone: false, managedAgentDone: true, approvalRequired: false, sound: "Ping" },
+    };
+    const loaded = normalizePersistedState(saved);
+    expect(loaded.notifyPrefs).not.toHaveProperty("agentDone");
+    expect(loaded.notifyPrefs).not.toHaveProperty("managedAgentDone");
+    expect(loaded.notifyPrefs).toMatchObject({ enabled: true, approvalRequired: false, sound: "Ping" });
+
+    const written = JSON.parse(JSON.stringify(persistedSlice(loaded)));
+    expect(written.notifyPrefs).not.toHaveProperty("agentDone");
+    expect(written.notifyPrefs).not.toHaveProperty("managedAgentDone");
+    expect(written.notifyPrefs).toMatchObject({ approvalRequired: false, sound: "Ping" });
+    // An older version's state takes the same road through its migration.
+    expect(migratePersistedState(saved, 0).notifyPrefs).not.toHaveProperty("agentDone");
   });
 
   it("pre-rename built-in theme ids를 읽은 즉시 canonical state로 바꾼다", () => {

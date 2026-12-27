@@ -12,10 +12,12 @@ use super::join::PendingJoinsPage;
 use super::notify::Chosen;
 use super::page::{Filling, page_limit};
 use super::read::Listed;
+use super::recent::{RecentCursor, RecentPage};
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
 use super::{Among, Caller, Host, Refusal};
-use crate::conversation::{Message, Range};
+use crate::conversation::{ConversationKind, Message, Range};
+use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
@@ -64,6 +66,15 @@ pub enum Query {
         conversation: ResourceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PrincipalId>,
+        limit: usize,
+    },
+    /// The conversations of `kinds` the caller is in, newest message first,
+    /// each with who else is in it ([`RecentPage`]). `after` is the `next`
+    /// of the page before.
+    Recent {
+        kinds: Vec<ConversationKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<RecentCursor>,
         limit: usize,
     },
     /// A conversation's top-level messages.
@@ -122,6 +133,9 @@ pub enum Query {
     /// The audit log after entry `after`, oldest first: at most `limit`
     /// entries at a time.
     Audit { after: u64, limit: usize },
+    /// What the person decided for `project`, oldest first (#2846): read by
+    /// the person and by their agents, before an agent asks.
+    Decisions { project: String },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
@@ -148,6 +162,7 @@ pub enum Answer {
     Members(MembersPage),
     PendingJoins(PendingJoinsPage),
     ChannelMembers(ChannelMembersPage),
+    Recent(RecentPage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -157,6 +172,7 @@ pub enum Answer {
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
+    Decisions(Vec<Decision>),
     /// An answer a newer host gave that this build does not know.
     #[serde(other)]
     Unknown,
@@ -181,6 +197,13 @@ impl<'de> Deserialize<'de> for Answer {
 #[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
+    /// Personal message progress, projected from existing delivery records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<MessageReceipt>,
+    /// Quiet interim progress for an unanswered direct conversation, projected
+    /// from explicit progress updates and verified active-turn activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ConversationProgress>,
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
     /// For the replies to a message: whether the caller follows that
@@ -188,6 +211,38 @@ pub struct MessagePage {
     /// agent, which follows nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
+}
+
+/// Quiet interim progress projected for an unanswered direct conversation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationProgress {
+    /// Newest complete person-facing interim finding linked to the open
+    /// request, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// When that finding was recorded (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
+    /// When the agent's active turn last recorded verified activity for this
+    /// request (Unix milliseconds), used as a quiet age fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MessageReceipt {
+    pub seq: u64,
+    pub status: MessageStatus,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    Read,
+    Answered,
+    #[serde(other)]
+    Sent,
 }
 
 /// The caller of a question, as if their device had confirmed it. A question
@@ -291,6 +346,16 @@ pub(super) fn answer_framed(
             host.channel_members(conversation, after.as_ref(), *limit, now_ms)
                 .map(Answer::ChannelMembers)
         }
+        Query::Recent {
+            kinds,
+            after,
+            limit,
+        } => Ok(Answer::Recent(host.recent(
+            &actor.principal,
+            kinds,
+            after.as_ref(),
+            *limit,
+        ))),
         Query::Timeline {
             conversation,
             range,
@@ -380,6 +445,18 @@ pub(super) fn answer_framed(
         Query::Audit { after, limit } => host
             .audit_page(&actor, &caller.context, *after, *limit)
             .map(Answer::Audit),
+        // Offered only in a person's own workspace, and read by the person:
+        // an agent learns what was decided for its own project when its
+        // question waits, from the backend that names that project, and
+        // never what was decided for another.
+        Query::Decisions { project } => {
+            if caller.acting.is_some() {
+                return Err(Refusal::PersonOnly);
+            }
+            check_project(project).map_err(|why| Refusal::InvalidDecision(why.into()))?;
+            let decisions = host.facts.decisions(project, MAX_DECISIONS);
+            Ok(Answer::Decisions(decisions))
+        }
         Query::Unsupported => Err(Refusal::Unsupported),
     }
 }
@@ -439,6 +516,8 @@ fn page(messages: Vec<Message>, range: Range, limit: usize) -> Result<MessagePag
     Ok(MessagePage {
         more: messages.len() < found,
         messages,
+        receipts: Vec::new(),
+        progress: None,
         following: None,
     })
 }

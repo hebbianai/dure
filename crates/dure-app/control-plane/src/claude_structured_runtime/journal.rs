@@ -303,6 +303,12 @@ impl ClaudeRuntimeLaunchJournalV1 {
             )
     }
 
+    /// Whether this runtime was recorded as attached, so that it had bound
+    /// Claude, however it ended.
+    pub(super) fn had_attached(&self) -> bool {
+        self.host_process_id.is_some()
+    }
+
     pub(super) fn is_legacy_v4(&self) -> bool {
         self.schema_version == 4
     }

@@ -9,6 +9,9 @@ const repo = path.join(home, "repo");
 fs.mkdirSync(repo);
 fs.mkdirSync(path.join(home, "plain"));
 execFileSync("git", ["init", "--quiet", repo]);
+execFileSync("git", ["-C", repo, "-c", "user.name=QA", "-c", "user.email=qa@example.invalid",
+  "commit", "--quiet", "--allow-empty", "-m", "qa"]);
+execFileSync("git", ["-C", repo, "worktree", "add", "--quiet", "-b", "qa/linked", path.join(home, "linked")]);
 // Working-tree status failure must not permanently disable repository actions.
 fs.writeFileSync(path.join(repo, ".git", "index"), "invalid index");
 assert.throws(() => execFileSync("git", ["-C", repo, "status", "--porcelain"], { stdio: "pipe" }));

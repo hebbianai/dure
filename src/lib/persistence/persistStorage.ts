@@ -55,6 +55,7 @@ interface DurableStorageTransaction<S, R> {
 export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 	extends PersistStorage<S, void> {
 	flush(): Promise<void>;
+	pendingProjectionId(): number | null;
 	reconcile(name: string): Promise<void>;
 	freezeProjectionAncestor(): () => void;
 	/**
@@ -85,6 +86,32 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 			current: StorageValue<S> | null,
 		) => DurableStorageTransaction<S, R>,
 	): Promise<R>;
+}
+
+/**
+ * Reads a store again from storage, after saving what this window changed and
+ * has not saved yet (merged with what is stored), so that the read does not
+ * drop it. A change made while that was being saved is saved too. A save that
+ * fails ends it without a read; a round that saved nothing lets the read go
+ * ahead all the same. `rehydrate` starts in the same step as the last look for
+ * a change, so none can come in between.
+ */
+export async function rehydrateFromDurableStorage(
+	storage: {
+		reconcile(name: string): Promise<void>;
+		pendingProjectionId?(): number | null;
+	},
+	name: string,
+	rehydrate: () => unknown,
+): Promise<void> {
+	let previousPendingId: number | null = null;
+	for (;;) {
+		await storage.reconcile(name);
+		const pendingId = storage.pendingProjectionId?.() ?? null;
+		if (pendingId === null || pendingId === previousPendingId) break;
+		previousPendingId = pendingId;
+	}
+	await rehydrate();
 }
 
 interface ReferenceAwareLocalStorageOptions<S extends Record<string, unknown>> {
@@ -158,6 +185,21 @@ function isSecondaryTauriWindow(): boolean {
 	}
 }
 
+/** The quick message box's window (#3098) keeps nothing: it reads what the
+ * app saved and writes none of it back, so no store it loads can commit over
+ * what a full window saved. */
+function isReadOnlyTauriWindow(): boolean {
+	try {
+		return (
+			typeof window !== "undefined" &&
+			"__TAURI_INTERNALS__" in window &&
+			currentWindowRole().kind === "quickMessage"
+		);
+	} catch {
+		return false;
+	}
+}
+
 function currentWindowLabel(): string {
 	if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
 		return "non-tauri";
@@ -224,6 +266,9 @@ export function createReferenceAwareLocalStorage<
 		}
 	};
 	const failureScope = {};
+	/** This window reads the stored values and writes none: no projection is
+	 * ever dirty, so reconcile and flush only read. */
+	const readOnly = isReadOnlyTauriWindow();
 	let lastObservedValue: StorageValue<S> | null = null;
 	let lastObservedSerialized: string | null = null;
 	let confirmedValue: StorageValue<S> | null = null;
@@ -466,7 +511,7 @@ export function createReferenceAwareLocalStorage<
 				return null;
 			}
 			const parsed = parseStoredValue<S>(raw);
-			if (parsed.corrupt) {
+			if (parsed.corrupt && !readOnly) {
 				const corruptRaw = raw;
 				void coordinator
 					.run(
@@ -506,6 +551,12 @@ export function createReferenceAwareLocalStorage<
 			) {
 				return;
 			}
+			if (readOnly) {
+				// Held in memory for this window only.
+				lastObservedValue = value;
+				lastObservedSerialized = null;
+				return;
+			}
 			if (hydrationQuarantined) {
 				// Other stores' saves replace the shared status, so report each
 				// refused durable change again rather than dropping it unseen.
@@ -536,6 +587,11 @@ export function createReferenceAwareLocalStorage<
 			void enqueueProjection(name, localProjection).catch(() => undefined);
 		},
 		removeItem: (name) => {
+			if (readOnly) {
+				lastObservedValue = null;
+				lastObservedSerialized = null;
+				return;
+			}
 			if (hydrationQuarantined) {
 				reportPersistenceStatus("error", hydrationQuarantineMessage);
 				return;
@@ -549,6 +605,10 @@ export function createReferenceAwareLocalStorage<
 			void enqueueProjection(name, localProjection).catch(() => undefined);
 		},
 		flush: () => coordinator.flush(failureScope),
+		pendingProjectionId: () =>
+			dirtyProjection !== null && dirtyProjectionStatus === "pending"
+				? dirtyProjection.id
+				: null,
 		reconcile: async (name) => {
 			const candidate = dirtyProjection;
 			await coordinator.run(
@@ -590,7 +650,7 @@ export function createReferenceAwareLocalStorage<
 				const raw = storage.getItem(name);
 				// Keep the first copy. A transaction may rewrite the stored value
 				// between failures, and a later copy must not replace the original.
-				if (raw && storage.getItem(backupName) === null) {
+				if (!readOnly && raw && storage.getItem(backupName) === null) {
 					storage.setItem(backupName, raw);
 				}
 			} catch {
@@ -651,6 +711,8 @@ export function createReferenceAwareLocalStorage<
 					const remote = readStoredValue(name);
 					const current = remote.value;
 					const transaction = mutation(current);
+					// A read-only window answers what was asked and commits nothing.
+					if (readOnly) return transaction.result;
 					const nextSerialized = transaction.value
 						? JSON.stringify(transaction.value)
 						: null;

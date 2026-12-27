@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parseHeldDraft, parseHeldPrompts } from "@/lib/agents/heldPrompts";
@@ -8,7 +9,9 @@ import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
 import {
+	HmuxStructuredTerminalAttachError,
 	isRetryDirective,
+	REMOTE_HMUX_HOST_ABSENT,
 	StructuredTerminalAttachRetiredError,
 } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { requireRemoteHmuxAttachGeneration } from "@/lib/hmux/remote/remoteHmuxAttachGeneration";
@@ -121,6 +124,18 @@ export async function attachStructuredTerminalRecords(
 				? request.binding.stopFence
 				: undefined,
 		);
+		if (
+			remote.session.sessionClass === "managed" &&
+			remote.session.hostLiveness === "absent"
+		) {
+			// Its Host process is gone, so no attach can work. The pane offers what
+			// it offers for an ended session; that asks the Host whether it ended.
+			throw new HmuxStructuredTerminalAttachError({
+				code: REMOTE_HMUX_HOST_ABSENT,
+				message: REMOTE_HMUX_HOST_ABSENT,
+				retryDirective: "never",
+			});
+		}
 		request.onNativeAttachStarted?.();
 		receipt = await hmux.attachRemoteStructuredTerminal({
 			observerId: request.observerId,
@@ -285,6 +300,9 @@ function createStructuredTerminalCarrierDecoder(): {
 						...(assembly.decodeDiagnostic ? { decodeDiagnostic: assembly.decodeDiagnostic } : {}),
 						encodedByteLength: 0,
 					};
+				}
+				if (assembly.decoded.record.body.case === "viewportFrame") {
+					pageWork.counts["event.terminalFrame"]++;
 				}
 				return {
 					kind: "terminal",
@@ -556,7 +574,12 @@ export function validateAgentRuntimeState(
 		activity: value.activity,
 		attention: value.attention,
 		...(typeof value.attentionId === "string"
-			? { attentionId: value.attentionId }
+			? {
+					attentionId: value.attentionId,
+					...(Number.isSafeInteger(value.attentionSinceUnixMs)
+						? { attentionSinceUnixMs: value.attentionSinceUnixMs as number }
+						: {}),
+				}
 			: {}),
 		source: value.source,
 		...(progress ? { progress } : {}),

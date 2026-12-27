@@ -174,6 +174,7 @@ impl BuildUpdate {
             .attach(ClaudeConversationAttachmentV1 {
                 binding: binding(index),
                 cwd: self.temporary.path().to_path_buf(),
+                launch_settings: Default::default(),
                 environment: BTreeMap::new(),
                 permission_mode: dure_app::ProviderPermissionModeV1::Default,
                 model: None,

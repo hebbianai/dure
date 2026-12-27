@@ -71,6 +71,7 @@
     { "hub_ssh_key_answer_version": 1, "outcome": "declined" },
     { "hub_ssh_key_answer_version": 1, "outcome": "stale" },
     { "hub_ssh_key_answer_version": 1, "outcome": "check_on_computer" },
+    { "hub_ssh_key_answer_version": 1, "outcome": "check_on_computer", "phone_not_allowed": true },
     {
       "hub_ssh_key_answer_version": 1,
       "outcome": "not_unknown",

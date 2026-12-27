@@ -78,6 +78,12 @@ describe("parseAgentRuntimeRecord", () => {
           ?.approvalRequest,
       ).not.toHaveProperty("alwaysRule");
     }
+    // Why the agent asks, as the Host read it from the dialog (#2704).
+    const reason = "Dangerous rm operation on '*'";
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: { ...request, reason } }))
+        ?.approvalRequest?.reason,
+    ).toBe(reason);
     // A Host that names no dialog leaves the answer to the terminal.
     const { dialog_name: _name, ...older } = request;
     expect(
@@ -98,6 +104,39 @@ describe("parseAgentRuntimeRecord", () => {
     const { attention_id: _id, ...rest } = FULL_PAYLOAD;
     expect(
       parseAgentRuntimeRecord(runtimeRecord({ ...rest, attention: "none", approval_request: request }))?.approvalRequest,
+    ).toBeUndefined();
+  });
+
+  it("reads what a pending question asks, and leaves malformed content out", () => {
+    const asks = { ...FULL_PAYLOAD, attention: "input_required", attention_id: "attention-4" };
+    const question = {
+      header: "Checks",
+      question: "Which checks run?",
+      options: [{ label: "Lint", description: "Seconds" }, { label: "Tests" }],
+      multi_select: true,
+      other_answer: true,
+    };
+    const request = { questions: [question], dialog_name: "answer: Which checks run?" };
+    expect(parseAgentRuntimeRecord(runtimeRecord({ ...asks, question_request: request }))?.questionRequest).toEqual({
+      questions: [
+        {
+          header: "Checks",
+          question: "Which checks run?",
+          options: [{ label: "Lint", description: "Seconds" }, { label: "Tests" }],
+          multiSelect: true,
+          otherAnswer: true,
+        },
+      ],
+      dialogName: "answer: Which checks run?",
+    });
+    for (const malformed of ["Which?", { questions: [] }, { questions: ["Which?"] }, { questions: [{ ...question, question: "" }] }]) {
+      const parsed = parseAgentRuntimeRecord(runtimeRecord({ ...asks, question_request: malformed }));
+      expect(parsed?.attention).toBe("input_required");
+      expect(parsed?.questionRequest).toBeUndefined();
+    }
+    // Only an input wait carries one.
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, question_request: request }))?.questionRequest,
     ).toBeUndefined();
   });
 

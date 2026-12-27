@@ -17,9 +17,9 @@ use super::super::keys::{test_key, verify};
 use super::super::management::SealedState;
 use super::super::record::tests::stopping_at;
 use super::super::record::Kept;
-use super::super::test_host::{
-    answered as answer_frame, client, member, opens, saves_fail, Member, TestHost,
-};
+#[cfg(unix)]
+use super::super::test_host::saves_fail;
+use super::super::test_host::{answered as answer_frame, client, member, opens, Member, TestHost};
 use super::*;
 use dure_team::host::{Answer, PendingJoinsPage, Query};
 

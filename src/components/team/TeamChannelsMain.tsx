@@ -4,6 +4,7 @@ import { activityLabel } from "@/components/agents/StatusBits";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useElementShown } from "@/components/common/useElementShown";
+import { PersonalChannelStart } from "@/components/team/PersonalChannelAgents";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamHostNotice } from "@/components/team/TeamHostNotice";
@@ -14,11 +15,13 @@ import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
-import { useChannelsSelection, useReadingMark } from "@/components/team/useChannelsSelection";
+import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useReadingMark } from "@/components/team/useReadingMark";
+import { useAgentState } from "@/components/team/usePersonalAgents";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { membersShown } from "@/lib/team/memberTree";
 import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
@@ -44,8 +47,12 @@ function ConversationHeader({
 	onToggleMembers(opener: HTMLElement): void;
 }) {
 	const { snapshot } = useTeamChannels();
+	const { organization } = useChannelsSelection();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
+	const partnerState = useAgentState(partner);
+	// In the person's own workspace a conversation of two is with an agent.
+	const unnamed = organization?.personal ? "agent" : "someone";
 	// The members the list shows, and "+" while there are more: "50+". No
 	// number until they and the people who say their names are read.
 	const shown = membersShown(snapshot, listed.key);
@@ -53,19 +60,19 @@ function ConversationHeader({
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"
-			? [teamPrincipalLine(snapshot, partner), activityLabel(agentDisplayState(partner.state))]
+			? [teamPrincipalLine(snapshot, partner, organization), activityLabel(agentDisplayState(partnerState))]
 					.filter(Boolean)
 					.join(" · ")
 			: undefined;
 	return (
 		<header className="flex h-10 shrink-0 items-center gap-1.5 pr-2 pl-4">
 			{conversation.kind === "dm" ? (
-				<TeamAvatar principal={partner} size={16} />
+				<TeamAvatar principal={partner} unnamed={unnamed} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
-				<TeamName name={conversationTitle(snapshot, conversation)} />
+				<TeamName name={conversationTitle(snapshot, conversation)} unnamed={unnamed} />
 			</h1>
 			{detail && <span className="min-w-0 truncate text-meta text-muted-foreground">{detail}</span>}
 			{conversation.kind === "channel" && (
@@ -82,9 +89,23 @@ function ConversationHeader({
 	);
 }
 
+/** What an empty channel of the personal workspace (#2651) says: how its
+ * agents post there, and that an agent gets what names it with @, while the
+ * rest stays in the channel for it to read. */
+function PersonalEmptyHint() {
+	const [before, after] = tAround("team.personal.conversation.emptyHintMention", "command");
+	return (
+		<>
+			{before}
+			<code className="font-mono">dure channel post</code>
+			{after}
+		</>
+	);
+}
+
 function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const { snapshot, actions } = useTeamChannels();
-	const { panel, openPanel } = useChannelsSelection();
+	const { organization, panel, openPanel } = useChannelsSelection();
 	// The control that opened the side panel, where focus returns when it
 	// closes: the conversation may have been hidden behind it meanwhile.
 	const opener = useRef<HTMLElement | null>(null);
@@ -107,7 +128,6 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	}, [panel]);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { conversation, key } = listed;
-	const readMark = useReadingMark(listed);
 	// Whether the newest message, and the open thread's newest reply, are on
 	// screen: a person scrolled up to older ones is not looking at a new one,
 	// nor is one whose side panel took the conversation's place.
@@ -116,11 +136,12 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const section = useRef<HTMLElement>(null);
 	const conversationShown = useElementShown(section);
 	const thread = panel?.kind === "thread" ? panel.root : undefined;
-	useTellChatView({
+	const told = useTellChatView({
 		...conversationOf(key),
 		latest: latest && conversationShown,
 		...(thread === undefined ? {} : { thread: { root: thread, latest: threadLatest } }),
 	});
+	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
 	const milestones = snapshot.milestones.get(key);
@@ -165,7 +186,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 				{rows.length === 0 ? (
 					<PaneEmptyState
 						title={t("team.conversation.empty", { name: shownTitle })}
-						description={t("team.conversation.emptyHint")}
+						description={organization?.personal ? <PersonalEmptyHint /> : t("team.conversation.emptyHint")}
 					/>
 				) : (
 					<TeamTimeline
@@ -245,6 +266,8 @@ export function TeamChannelsMain() {
 function ChannelsMainContent() {
 	const { organization, selected, setCreatingChannel } = useChannelsSelection();
 	const may = organizationControls(organization?.granted ?? []);
+	if (!selected && organization?.personal && may.createChannel)
+		return <PersonalChannelStart key={organization.id} organization={organization.id} />;
 	if (!selected) {
 		return (
 			<PaneEmptyState

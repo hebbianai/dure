@@ -1,0 +1,134 @@
+{
+  "$comment": "One answer of each kind a computer since #3522 sends with its new facts, and the same answers from a computer before it. Both sides read it; phone 0.1.16 was checked against `current` at its own tag.",
+  "current": {
+    "prompt": {
+      "hub_conversation_version": 1,
+      "state": "refused",
+      "code": "rate_limited",
+      "detail": "This phone has attached as many pictures as this computer takes for now. Try again in 10 seconds",
+      "retry_after_ms": 10000
+    },
+    "catalog": {
+      "hub_catalog_version": 5,
+      "sessions": [
+        {
+          "session_id": "session-1",
+          "session_name": "login-fix",
+          "display_title": "login-fix",
+          "presentation": {
+            "displayState": "error",
+            "limitResetsAtMs": 1700000900000
+          },
+          "workspace_id": "workspace-1",
+          "session_class": "agent",
+          "lifecycle": "ready",
+          "provider_id": "claude",
+          "runner_principal": "principal-1",
+          "runner_instance": "instance-1",
+          "channel_epoch": "epoch-1",
+          "host_instance_id": "host-1",
+          "terminal_epoch": "terminal-1",
+          "capabilities": [
+            "terminal_stream"
+          ],
+          "launch_program": "claude",
+          "box_id": "box-1",
+          "box_label": "MacBook"
+        }
+      ],
+      "unreachable": []
+    },
+    "timeline": {
+      "hub_agent_chat_version": 1,
+      "outcome": "timeline",
+      "timeline": {
+        "provider_id": "claude",
+        "items": [],
+        "history_complete": true,
+        "latest": 1,
+        "turn": {
+          "turn_id": "turn-1"
+        },
+        "pending": [],
+        "queued": [
+          {
+            "preview": "run the tests"
+          },
+          {
+            "preview": "Message from claude-3 on build-box.\n\n> The build is green.\n",
+            "notice": {
+              "kind": "remote_message",
+              "sender": {
+                "label": "claude-3 on build-box",
+                "remote": {
+                  "profile_id": "build-box",
+                  "agent_id": "agent-3",
+                  "name": "claude-3"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "older": {
+    "prompt": {
+      "hub_conversation_version": 1,
+      "state": "refused",
+      "code": "unavailable",
+      "detail": "The session is not available"
+    },
+    "catalog": {
+      "hub_catalog_version": 5,
+      "sessions": [
+        {
+          "session_id": "session-1",
+          "session_name": "login-fix",
+          "display_title": "login-fix",
+          "presentation": {
+            "displayState": "error"
+          },
+          "workspace_id": "workspace-1",
+          "session_class": "agent",
+          "lifecycle": "ready",
+          "provider_id": "claude",
+          "runner_principal": "principal-1",
+          "runner_instance": "instance-1",
+          "channel_epoch": "epoch-1",
+          "host_instance_id": "host-1",
+          "terminal_epoch": "terminal-1",
+          "capabilities": [
+            "terminal_stream"
+          ],
+          "launch_program": "claude",
+          "box_id": "box-1",
+          "box_label": "MacBook"
+        }
+      ],
+      "unreachable": []
+    },
+    "timeline": {
+      "hub_agent_chat_version": 1,
+      "outcome": "timeline",
+      "timeline": {
+        "provider_id": "claude",
+        "items": [],
+        "history_complete": true,
+        "latest": 1,
+        "turn": {
+          "turn_id": "turn-1"
+        },
+        "pending": [],
+        "queued": [
+          {
+            "preview": "run the tests"
+          },
+          {
+            "preview": "Message from claude-3 on build-box.\n\n> The build is green.\n"
+          }
+        ]
+      }
+    }
+  }
+}

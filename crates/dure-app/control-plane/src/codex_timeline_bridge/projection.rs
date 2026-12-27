@@ -5,7 +5,7 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1,
     AgentTimelineStreamIdV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, AgentTurnIdV1,
+    AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -132,10 +132,14 @@ pub(super) struct AssistantTextPlan {
     pub(super) suffix: String,
     pub(super) finish: bool,
     pub(super) final_text: String,
-    /// The snapshot no longer extends the live text, as after a reattach in
-    /// the middle of the answer stored part of it twice (#2467). The live
-    /// text is kept as it was shown: the timeline cannot rewrite it.
+    /// The snapshot doesn't extend the live text: a reattach in the middle
+    /// of the answer stored part of it twice (#2467), or a backend ended
+    /// before it stored a part of it (#3664). The live text stays as it was
+    /// shown while the answer goes on, and the finished answer is Codex's.
     pub(super) diverges: bool,
+    /// The answer finishes as Codex recorded it instead of as it was shown.
+    /// One too large for the timeline can't.
+    pub(super) replaces: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,8 +147,56 @@ pub(super) enum ProjectedText {
     Live(BTreeMap<String, AgentTimelineLiveTextV1>),
     Completed {
         kind: AgentTimelineTextKindV1,
-        text: String,
+        /// Byte length and SHA-256 of completed assistant text, kept in place
+        /// of the full body so long conversations do not hold finished answers
+        /// in RAM. Reasoning snapshots never compare completed text.
+        len: usize,
+        digest: [u8; 32],
     },
+}
+
+impl ProjectedText {
+    pub(super) fn completed(kind: AgentTimelineTextKindV1, text: &str) -> Self {
+        let (len, digest) = if kind == AgentTimelineTextKindV1::Assistant {
+            (text.len(), text_digest(text))
+        } else {
+            (0, [0; 32])
+        };
+        Self::Completed { kind, len, digest }
+    }
+}
+
+/// Compact representation of a projected tool item. Running tools retain their
+/// full body for approval inspection and running-input conflict checks;
+/// terminal tools keep only a SHA-256 digest of their serialized body so large
+/// completed tool inputs/outputs are not held in memory indefinitely.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ProjectedTool {
+    Running(AgentTimelineItemBodyV1),
+    Terminal { digest: [u8; 32] },
+}
+
+impl ProjectedTool {
+    pub(super) fn from_body(body: &AgentTimelineItemBodyV1) -> Self {
+        match body {
+            AgentTimelineItemBodyV1::Tool {
+                state: AgentTimelineToolStateV1::Running,
+                ..
+            } => Self::Running(body.clone()),
+            _ => Self::Terminal {
+                digest: tool_body_digest(body),
+            },
+        }
+    }
+}
+
+pub(super) fn text_digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+fn tool_body_digest(body: &AgentTimelineItemBodyV1) -> [u8; 32] {
+    let encoded = serde_json::to_vec(body).unwrap_or_default();
+    Sha256::digest(encoded).into()
 }
 
 #[derive(Default)]
@@ -152,8 +204,12 @@ pub(super) struct CodexTimelineProjection {
     pub(super) provider_items: BTreeSet<String>,
     pub(super) client_messages: BTreeSet<String>,
     pub(super) text: BTreeMap<String, ProjectedText>,
+    /// The answer that a page's running turn ended with. Its own end may
+    /// never be told: the backend before this one can have taken that message
+    /// without storing it (#3664). [`Self::take_ended_answer`] ends it.
+    pub(super) page_end: Option<(AgentProviderMessageIdV1, String)>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
-    pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
+    pub(super) tools: BTreeMap<String, ProjectedTool>,
     /// The files of the edits under way, by thread and item: also those of
     /// child agents, which never reach the timeline, and those of an edit too
     /// large for it.
@@ -188,6 +244,21 @@ impl CodexTimelineProjection {
             ProjectedText::Live(streams) => streams.contains_key(stream_id),
             ProjectedText::Completed { .. } => false,
         })
+    }
+
+    /// Takes [`Self::page_end`] once Codex tells of something else, or ends
+    /// the turn. More about the answer itself means that its end still comes.
+    pub(super) fn take_ended_answer(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> Option<(AgentProviderMessageIdV1, String)> {
+        if method == "turn/completed" {
+            return self.page_end.take();
+        }
+        let item = params.pointer("/item/id").or_else(|| params.get("itemId"));
+        let told = provider_message_id(item?.as_str()?).ok()?;
+        self.page_end.take().filter(|(answer, _)| *answer != told)
     }
 
     /// Keeps the files of an edit that starts, until it ends.
@@ -252,12 +323,12 @@ impl CodexTimelineProjection {
         let item_id = params.get("itemId")?.as_str()?;
         let provider_id = provider_message_id(item_id).ok()?;
         match self.tools.get(provider_id.as_str())? {
-            AgentTimelineItemBodyV1::Tool {
+            ProjectedTool::Running(AgentTimelineItemBodyV1::Tool {
                 name,
                 state: AgentTimelineToolStateV1::Running,
                 input,
                 ..
-            } if name == "fileChange" => input.as_ref(),
+            }) if name == "fileChange" => input.as_ref(),
             _ => None,
         }
     }
@@ -309,13 +380,31 @@ impl CodexTimelineProjection {
     }
 
     /// Records a turn lifecycle row, newest last, with the provider turn it
-    /// names ([`provider_turn_identity`]).
+    /// names ([`provider_turn_identity`]). Closing a turn also drops any
+    /// uncompleted live text fragments belonging to that turn so the in-memory
+    /// projection stays aligned with the timeline store.
     pub(super) fn observe_turn_lifecycle(
         &mut self,
         turn_id: &AgentTurnIdV1,
         state: AgentTimelineLifecycleStateV1,
         provider_turn: Option<&AgentProviderMessageIdV1>,
     ) {
+        if matches!(
+            state,
+            AgentTimelineLifecycleStateV1::TurnCompleted
+                | AgentTimelineLifecycleStateV1::TurnFailed
+                | AgentTimelineLifecycleStateV1::TurnCanceled
+        ) && let Some(providers) = self.text_provider_ids_by_turn.get(turn_id.as_str())
+        {
+            for provider_message_id in providers {
+                if matches!(
+                    self.text.get(provider_message_id.as_str()),
+                    Some(ProjectedText::Live(_))
+                ) {
+                    self.text.remove(provider_message_id.as_str());
+                }
+            }
+        }
         self.turn_lifecycle.insert(turn_id.as_str().into(), state);
         self.newest_provider_turn = provider_turn.cloned();
     }
@@ -396,34 +485,18 @@ impl CodexTimelineProjection {
             } => {
                 self.text.insert(
                     provider_key,
-                    ProjectedText::Completed {
-                        kind: AgentTimelineTextKindV1::Assistant,
-                        text: markdown.clone(),
-                    },
+                    ProjectedText::completed(AgentTimelineTextKindV1::Assistant, markdown),
                 );
             }
-            AgentTimelineItemBodyV1::Reasoning { text } => {
-                if let Some(ProjectedText::Completed {
-                    kind: AgentTimelineTextKindV1::Reasoning,
-                    text: existing,
-                }) = self.text.get_mut(&provider_key)
-                {
-                    if !existing.is_empty() && !text.is_empty() {
-                        existing.push_str("\n\n");
-                    }
-                    existing.push_str(text);
-                } else {
-                    self.text.insert(
-                        provider_key,
-                        ProjectedText::Completed {
-                            kind: AgentTimelineTextKindV1::Reasoning,
-                            text: text.clone(),
-                        },
-                    );
-                }
+            AgentTimelineItemBodyV1::Reasoning { .. } => {
+                self.text.insert(
+                    provider_key,
+                    ProjectedText::completed(AgentTimelineTextKindV1::Reasoning, ""),
+                );
             }
             body @ AgentTimelineItemBodyV1::Tool { .. } => {
-                self.tools.insert(provider_key, body.clone());
+                self.tools
+                    .insert(provider_key, ProjectedTool::from_body(body));
             }
             _ => {}
         }
@@ -598,10 +671,22 @@ pub(super) fn terminal_turn_state(turn: &Value) -> Option<AgentTimelineLifecycle
 /// turn-failure vocabulary. The enum is the provider's own contract (codex
 /// app-server protocol v2), so no text matching is involved. `None` means the
 /// error carried no classification at all.
+///
+/// Every limit of the signed-in account is a usage limit, so a move to
+/// another account goes at once (#3246): the plan's usage or quota
+/// (`usageLimitExceeded`, which Codex also sends for a plan without the
+/// model's usage) and the spend limit set on the account's API key, project,
+/// organization or gateway. A session budget is Codex's own limit on the
+/// conversation, checked before anything is sent, so another account would
+/// stop at it too: it stays a provider error.
 pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReasonV1> {
     match error.get("codexErrorInfo")? {
         Value::String(info) => Some(match info.as_str() {
-            "usageLimitExceeded" => AgentTurnFailureReasonV1::UsageLimit,
+            "usageLimitExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded"
+            | "gatewaySpendLimitExceeded" => AgentTurnFailureReasonV1::UsageLimit,
             "rateLimitExceeded" => AgentTurnFailureReasonV1::RateLimit,
             "unauthorized" => AgentTurnFailureReasonV1::AuthenticationFailed,
             "contextWindowExceeded" => AgentTurnFailureReasonV1::ContextWindowExceeded,
@@ -662,7 +747,7 @@ pub(super) fn text_delta_method(kind: &AgentTimelineTextKindV1) -> &'static str 
 }
 
 pub(super) fn should_append_tool_snapshot(
-    existing: Option<&AgentTimelineItemBodyV1>,
+    existing: Option<&ProjectedTool>,
     candidate: &AgentTimelineItemBodyV1,
 ) -> Result<bool, AgentProviderCommandErrorV1> {
     let AgentTimelineItemBodyV1::Tool {
@@ -675,32 +760,48 @@ pub(super) fn should_append_tool_snapshot(
     let Some(existing) = existing else {
         return Ok(true);
     };
-    let AgentTimelineItemBodyV1::Tool {
-        state: existing_state,
-        ..
-    } = existing
-    else {
-        return Err(history_conflict(
-            "provider item identity changed from a non-tool to a tool",
-        ));
-    };
-    if *existing_state != AgentTimelineToolStateV1::Running {
-        if *candidate_state == AgentTimelineToolStateV1::Running || existing == candidate {
-            return Ok(false);
+    match existing {
+        ProjectedTool::Terminal { digest } => {
+            if *candidate_state == AgentTimelineToolStateV1::Running
+                || *digest == tool_body_digest(candidate)
+            {
+                return Ok(false);
+            }
+            Err(history_conflict(
+                "terminal Codex tool snapshot changed after it was committed",
+            ))
         }
-        return Err(history_conflict(
-            "terminal Codex tool snapshot changed after it was committed",
-        ));
-    }
-    if *candidate_state == AgentTimelineToolStateV1::Running {
-        if existing == candidate {
-            return Ok(false);
+        ProjectedTool::Running(existing_body) => {
+            let AgentTimelineItemBodyV1::Tool {
+                state: existing_state,
+                ..
+            } = existing_body
+            else {
+                return Err(history_conflict(
+                    "provider item identity changed from a non-tool to a tool",
+                ));
+            };
+            if *existing_state != AgentTimelineToolStateV1::Running {
+                if *candidate_state == AgentTimelineToolStateV1::Running
+                    || existing_body == candidate
+                {
+                    return Ok(false);
+                }
+                return Err(history_conflict(
+                    "terminal Codex tool snapshot changed after it was committed",
+                ));
+            }
+            if *candidate_state == AgentTimelineToolStateV1::Running {
+                if existing_body == candidate {
+                    return Ok(false);
+                }
+                return Err(history_conflict(
+                    "running Codex tool input changed for the same item",
+                ));
+            }
+            Ok(true)
         }
-        return Err(history_conflict(
-            "running Codex tool input changed for the same item",
-        ));
     }
-    Ok(true)
 }
 
 pub(super) fn assistant_text_plan(
@@ -712,7 +813,8 @@ pub(super) fn assistant_text_plan(
         Some(suffix) => (suffix.to_owned(), false),
         None => (String::new(), !live_text.starts_with(snapshot_text)),
     };
-    let final_text = if suffix.is_empty() {
+    let replaces = diverges && terminal && snapshot_text.len() <= MAX_AGENT_TIMELINE_TEXT_BYTES_V1;
+    let final_text = if suffix.is_empty() && !replaces {
         live_text.to_owned()
     } else {
         snapshot_text.to_owned()
@@ -722,6 +824,7 @@ pub(super) fn assistant_text_plan(
         finish: terminal,
         final_text,
         diverges,
+        replaces,
     }
 }
 
@@ -894,11 +997,36 @@ mod turn_failure_reason_tests {
         json!({ "id": "turn-1", "status": "failed", "items": [], "error": error })
     }
 
+    /// Each `CodexErrorInfo` variant of codex app-server protocol v2
+    /// (`app-server-protocol/src/protocol/v2/shared.rs`) that a limit of the
+    /// account sends, and the ones that look like a limit but are not the
+    /// account's.
     #[test]
     fn maps_the_app_server_error_enum_onto_the_shared_vocabulary() {
         for (info, expected) in [
             ("usageLimitExceeded", AgentTurnFailureReasonV1::UsageLimit),
+            (
+                "apiKeySpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
+            (
+                "projectSpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
+            (
+                "organizationSpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
+            (
+                "gatewaySpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
             ("rateLimitExceeded", AgentTurnFailureReasonV1::RateLimit),
+            (
+                "sessionBudgetExceeded",
+                AgentTurnFailureReasonV1::ProviderError,
+            ),
+            ("serverOverloaded", AgentTurnFailureReasonV1::ProviderError),
             (
                 "unauthorized",
                 AgentTurnFailureReasonV1::AuthenticationFailed,
@@ -944,6 +1072,14 @@ mod turn_failure_reason_tests {
         assert_eq!(
             turn_failure_reason(&throttled),
             Some(AgentTurnFailureReasonV1::RateLimit)
+        );
+        let out_of_credits = failed(json!({
+            "message": "m",
+            "codexErrorInfo": { "responseTooManyFailedAttempts": { "httpStatusCode": 402 } }
+        }));
+        assert_eq!(
+            turn_failure_reason(&out_of_credits),
+            Some(AgentTurnFailureReasonV1::UsageLimit)
         );
         let dropped = failed(json!({
             "message": "m",
@@ -1018,5 +1154,73 @@ mod turn_failure_reason_tests {
             });
             assert_eq!(turn_failure_reason(&turn), None, "{status}");
         }
+    }
+
+    #[test]
+    fn terminal_turn_lifecycle_drops_abandoned_live_text_but_keeps_completed_entries() {
+        let mut projection = CodexTimelineProjection::default();
+        let turn_id = AgentTurnIdV1::new("turn-1").unwrap();
+        let live_provider = AgentProviderMessageIdV1::new("codex-message-live").unwrap();
+        let completed_provider = AgentProviderMessageIdV1::new("codex-message-done").unwrap();
+        projection.absorb_live_text(&AgentTimelineLiveTextV1 {
+            stream_id: AgentTimelineStreamIdV1::new("stream-live").unwrap(),
+            item_id: AgentTimelineItemIdV1::new("item-live").unwrap(),
+            kind: AgentTimelineTextKindV1::Assistant,
+            text: "partial draft".into(),
+            turn_id: Some(turn_id.clone()),
+            client_message_id: None,
+            provider_message_id: live_provider.clone(),
+            updated_at_ms: 100,
+        });
+        projection.remember_text_provider(Some(&turn_id), &completed_provider);
+        projection.text.insert(
+            completed_provider.as_str().into(),
+            ProjectedText::completed(AgentTimelineTextKindV1::Assistant, "final answer"),
+        );
+
+        projection.observe_turn_lifecycle(
+            &turn_id,
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+            None,
+        );
+        assert!(!projection.text.contains_key(live_provider.as_str()));
+        assert!(matches!(
+            projection.text.get(completed_provider.as_str()),
+            Some(ProjectedText::Completed { .. })
+        ));
+    }
+
+    #[test]
+    fn terminal_tool_projection_uses_digest_and_detects_conflicts() {
+        let running = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-1".into(),
+            name: "commandExecution".into(),
+            state: AgentTimelineToolStateV1::Running,
+            input: Some(json!({ "command": "echo hi" })),
+            output: None,
+        };
+        let completed = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-1".into(),
+            name: "commandExecution".into(),
+            state: AgentTimelineToolStateV1::Completed,
+            input: Some(json!({ "command": "echo hi" })),
+            output: Some(json!({ "aggregatedOutput": "hi\n" })),
+        };
+        let mutated = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-1".into(),
+            name: "commandExecution".into(),
+            state: AgentTimelineToolStateV1::Completed,
+            input: Some(json!({ "command": "echo hi" })),
+            output: Some(json!({ "aggregatedOutput": "different\n" })),
+        };
+        let running_entry = ProjectedTool::from_body(&running);
+        assert!(matches!(running_entry, ProjectedTool::Running(_)));
+        assert!(should_append_tool_snapshot(Some(&running_entry), &completed).unwrap());
+
+        let terminal_entry = ProjectedTool::from_body(&completed);
+        assert!(matches!(terminal_entry, ProjectedTool::Terminal { .. }));
+        assert!(!should_append_tool_snapshot(Some(&terminal_entry), &running).unwrap());
+        assert!(!should_append_tool_snapshot(Some(&terminal_entry), &completed).unwrap());
+        assert!(should_append_tool_snapshot(Some(&terminal_entry), &mutated).is_err());
     }
 }

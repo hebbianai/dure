@@ -175,9 +175,8 @@ const NOT_DONE = {
 	delete: "team.unsent.refusedDelete",
 } as const;
 
-/** What the host refused of the person's changes after they were kept: why,
- * with its words, until they take them back or close it. Nothing of it is
- * kept elsewhere. */
+/** What did not go out of the person's changes after they were kept: why,
+ * with its words, until they take them back or close it. */
 export function TeamRefusedChanges({
 	conversation,
 	refused,

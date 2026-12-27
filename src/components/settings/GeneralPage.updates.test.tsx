@@ -8,15 +8,17 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GeneralPage } from "@/components/settings/GeneralPage";
+import { AppUpdatesSection } from "@/components/settings/AppUpdatesSection";
 import { Toaster } from "@/components/Toaster";
 import { setLang } from "@/lib/i18n";
 import { startUpdateChecks } from "@/lib/platform/updater";
 import {
-	dismissUpdateNotice,
+	closeUpdateCard,
+	openUpdateCard,
 	resetUpdateNotices,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
+import { useStore } from "@/store";
 
 const mocks = vi.hoisted(() => ({
 	check: vi.fn(),
@@ -24,8 +26,17 @@ const mocks = vi.hoisted(() => ({
 	relaunch: vi.fn(),
 	backendCapabilities: vi.fn(),
 }));
-vi.mock("@tauri-apps/plugin-updater", () => ({ check: mocks.check }));
+// The app reads its feed through the Tauri adapter (#2865).
+vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/appUpdateFeed")>()),
+	checkAppUpdateFeed: mocks.check,
+}));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
+vi.mock("@/lib/workspace/window/appRestart", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/appRestart")>()),
+	withPreparedAppRestart: (commit: (verify: () => Promise<void>) => Promise<void>) =>
+		commit(async () => {}),
+}));
 vi.mock("@/lib/ipc/core", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/core")>()),
 	backendCapabilities: mocks.backendCapabilities,
@@ -51,6 +62,7 @@ describe("General app updates", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		useStore.getState().setUiPrefs({ appUpdateBeta: undefined });
 		resetUpdateNotices();
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
@@ -62,7 +74,7 @@ describe("General app updates", () => {
 		const pending = deferred<null>();
 		mocks.check.mockReturnValue(pending.promise);
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		const button = screen.getByRole("button", { name: "Check for updates" });
 		expect(screen.getByText("91.2.3")).toBeTruthy();
@@ -91,7 +103,7 @@ describe("General app updates", () => {
 	it("keeps a failed check local and retries without claiming the 404 feed is current", async () => {
 		mocks.check.mockRejectedValueOnce(new Error("HTTP 404 latest.json"));
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		await act(async () => {
 			fireEvent.click(
@@ -114,13 +126,13 @@ describe("General app updates", () => {
 	it("leaves an unavailable running version unknown instead of using the frontend version", async () => {
 		mocks.backendCapabilities.mockResolvedValue(null);
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		expect(screen.getByText("Version unavailable")).toBeTruthy();
 		expect(mocks.check).not.toHaveBeenCalled();
 	});
 
-	it("keeps the app action in General behind an earlier tooling card, including a dismissed app notice", async () => {
+	it("keeps the app action in Updates whether the update card is closed or open", async () => {
 		const toolingAction = vi.fn();
 		upsertUpdateNotice({
 			sourceRef: "tooling",
@@ -145,7 +157,7 @@ describe("General app updates", () => {
 		});
 		let page!: ReturnType<typeof render>;
 		await act(async () => {
-			page = render(<GeneralPage />);
+			page = render(<AppUpdatesSection />);
 			render(<Toaster />);
 		});
 		await act(async () => {
@@ -155,6 +167,9 @@ describe("General app updates", () => {
 				}),
 			);
 		});
+		// The new version shows in Settings while the card stays closed (#4105).
+		expect(screen.getAllByRole("heading", { name: "Update available" })).toHaveLength(1);
+		act(openUpdateCard);
 		expect(screen.getAllByRole("heading", { name: "Update available" })).toHaveLength(2);
 		expect(
 			within(page.container).getByText("Dure 91.2.4 is ready."),
@@ -164,10 +179,8 @@ describe("General app updates", () => {
 		).toBeNull();
 		expect(mocks.download).not.toHaveBeenCalled();
 		expect(mocks.relaunch).not.toHaveBeenCalled();
-		act(() => {
-			dismissUpdateNotice("dure.app");
-		});
-		expect(screen.getByRole("heading", { name: "Tooling update" })).toBeTruthy();
+		act(closeUpdateCard);
+		expect(screen.getAllByRole("heading", { name: "Update available" })).toHaveLength(1);
 		await act(async () => {
 			fireEvent.click(
 				within(page.container).getByRole("button", {
@@ -177,12 +190,12 @@ describe("General app updates", () => {
 		});
 		await act(async () => {
 			fireEvent.click(
-				within(page.container).getByRole("button", { name: "Download update" }),
+				within(page.container).getByRole("button", { name: "Install and restart" }),
 			);
 		});
 		expect(mocks.download).toHaveBeenCalledOnce();
-		expect(mocks.relaunch).not.toHaveBeenCalled();
-		expect(within(page.container).getByRole("button", { name: "Install and restart" })).toBeTruthy();
+		expect(mocks.relaunch).toHaveBeenCalledOnce();
+		expect(within(page.container).getByRole("button", { name: "Restart Dure" })).toBeTruthy();
 		expect(toolingAction).not.toHaveBeenCalled();
 	});
 
@@ -194,7 +207,7 @@ describe("General app updates", () => {
 		try {
 			let page!: ReturnType<typeof render>;
 			await act(async () => {
-				page = render(<GeneralPage />);
+				page = render(<AppUpdatesSection />);
 			});
 			await act(async () => {
 				fireEvent.click(
@@ -210,7 +223,7 @@ describe("General app updates", () => {
 				pending.resolve(null);
 			});
 			await act(async () => {
-				render(<GeneralPage />);
+				render(<AppUpdatesSection />);
 			});
 			expect(screen.getByRole("status").textContent).toBe(
 				"Dure is up to date.",
@@ -219,5 +232,35 @@ describe("General app updates", () => {
 		} finally {
 			stop();
 		}
+	});
+
+	// Last: the check status it leaves behind is module state.
+	it("turns Beta versions off and on and checks the chosen feed each time (#2865)", async () => {
+		await act(async () => {
+			render(<AppUpdatesSection />);
+		});
+		const beta = screen.getByRole("switch", { name: "Get Beta versions" });
+		expect(beta.getAttribute("aria-checked")).toBe("true");
+		// The version stands alone: the build can't know which feed it came from.
+		expect(screen.getByText("91.2.3")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"New versions as soon as they're built. Off: only versions proven on Beta; Dure keeps this version until Stable has a newer one.",
+			),
+		).toBeTruthy();
+
+		await act(async () => {
+			fireEvent.click(beta);
+		});
+		expect(useStore.getState().uiPrefs.appUpdateBeta).toBe(false);
+		expect(beta.getAttribute("aria-checked")).toBe("false");
+		expect(screen.getByText("91.2.3")).toBeTruthy();
+		expect(mocks.check).toHaveBeenLastCalledWith(false);
+
+		await act(async () => {
+			fireEvent.click(beta);
+		});
+		expect(useStore.getState().uiPrefs.appUpdateBeta).toBe(true);
+		expect(mocks.check).toHaveBeenLastCalledWith(true);
 	});
 });

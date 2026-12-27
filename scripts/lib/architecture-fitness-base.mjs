@@ -1,14 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { GOD_FILE_ROOTS, isGodFileSource } from "./architecture-fitness.mjs";
+import { resolveComparisonBase } from "./comparison-base.mjs";
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 import { upstreamForkPoint } from "./upstream-main.mjs";
 
 const BASE_VARIABLE = "DURE_ARCHITECTURE_BASE_SHA";
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const ZERO_SHA = /^0{40}$/;
-// A ref reaches Git after --end-of-options, and still may not look like an
-// option or carry whitespace or control characters.
-const UNSAFE_REF = /^-|[\0-\x20\x7f]/;
 const GOD_FILE_PATHSPECS = GOD_FILE_ROOTS.map((sourceRoot) => `${sourceRoot}/`);
 
 function isInsideGodFileRoot(filename) {
@@ -33,12 +31,9 @@ function requireGit(root, args, label, run) {
  * The commit a change is compared against for god-file growth:
  * `{ sha, from }` naming how it was chosen, or `{ sha: null, reason }`.
  *
- * Public CI sets DURE_ARCHITECTURE_BASE_SHA to the plan job's verified
- * comparison base, and an empty or all-zero value there means the plan has
- * none. Any other value is a commit SHA or a ref, such as `upstream/main`, and
- * must name a commit. Unset, as in a contributor's checkout, the base is where
- * HEAD forked from the upstream main, so a local run rejects the growth CI
- * rejects.
+ * Public CI sets DURE_ARCHITECTURE_BASE_SHA (lib/comparison-base.mjs). Unset,
+ * as in a contributor's checkout, the base is where HEAD forked from the
+ * upstream main, so a local run rejects the growth CI rejects.
  */
 export function resolveArchitectureFitnessBase(
   root,
@@ -52,27 +47,12 @@ export function resolveArchitectureFitnessBase(
       ? { sha: forkPoint.sha, from: `fork point of HEAD on ${forkPoint.ref}` }
       : { sha: null, reason: `${forkPoint.reason}; set ${BASE_VARIABLE} to compare` };
   }
-  if (value === "" || ZERO_SHA.test(value)) {
-    return { sha: null, reason: `${BASE_VARIABLE} names no base` };
-  }
-  if (UNSAFE_REF.test(value)) {
-    throw new Error(`${BASE_VARIABLE} is not a commit SHA or ref`);
-  }
-  const sha = requireGit(
-    root,
-    ["rev-parse", "--verify", "--end-of-options", `${value}^{commit}`],
-    `resolve ${BASE_VARIABLE}`,
+  return resolveComparisonBase(root, {
+    variable: BASE_VARIABLE,
+    value,
+    check: "architecture fitness",
     run,
-  )
-    .toString("utf8")
-    .trim();
-  if (!FULL_SHA.test(sha)) {
-    throw new Error(`${BASE_VARIABLE} did not resolve to a commit SHA`);
-  }
-  return {
-    sha: sha.toLowerCase(),
-    from: FULL_SHA.test(value) ? BASE_VARIABLE : `${BASE_VARIABLE}=${value}`,
-  };
+  });
 }
 
 function lineCount(source) {

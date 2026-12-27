@@ -778,7 +778,7 @@ fn a_watch_shows_nothing_of_what_the_watcher_may_not_see() {
         world.join("prn-zoe", "general");
         let dm = Command::OpenDm {
             with: principal("prn-zoe"),
-            via: conversation("general"),
+            via: Some(conversation("general")),
         };
         let Ok(Reply::Conversation { id: dm }) = world.run("prn-mina", dm) else {
             panic!("a conversation of two");

@@ -138,7 +138,7 @@ export async function runManagedRehostSyncProbe(): Promise<void> {
 			storedSkipPermissions: stored?.skipPermissions,
 			storedCredentialGeneration:
 				stored?.executionProfile?.credential_generation,
-			draft: useStore.getState().fileDrafts["local:local:/repo/draft.ts"],
+			draft: useStore.getState().diffComments["agent-draft"]?.[0]?.body,
 		};
 	};
 	const report = () => void emit(REPORT_EVENT, snapshot());
@@ -183,7 +183,19 @@ export async function runManagedRehostSyncProbe(): Promise<void> {
 			conversationReview = await probeConversationRegistrationReview();
 		}
 		useStore.setState({
-			fileDrafts: { "local:local:/repo/draft.ts": "unsaved work" },
+			// Only this window's memory has it.
+			diffComments: {
+				"agent-draft": [
+					{
+						id: "comment",
+						agentId: "agent-draft",
+						filePath: "draft.ts",
+						line: 1,
+						body: "unsaved work",
+						createdAt: 1,
+					},
+				],
+			},
 		});
 		await durableAppStorage.flush();
 		window.addEventListener(DURABLE_STORE_REHYDRATED_EVENT, onRehydrated);

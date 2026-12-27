@@ -6,10 +6,17 @@ mod app;
 mod keys;
 
 mod agents;
+mod asks;
+mod decisions;
 mod differential;
 mod file;
+mod files;
 mod flood;
+mod home;
+mod kept;
 mod members;
+mod old_stores;
 mod plans;
+mod steps;
 mod store;
 mod support;

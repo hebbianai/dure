@@ -3,6 +3,8 @@
 // what a draft's mentions will not reach. Each is one row of a table keyed
 // by the core's open names, so a new reason is a row, and a reason this
 // build does not know still says something true.
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
@@ -12,6 +14,7 @@ import type {
 
 /** The reason a request gets when its host could not be reached. */
 const UNAVAILABLE = "unavailable";
+
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** A delivery's reason (a limit name, or what became of it) → its words.
@@ -20,11 +23,16 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["agent.incoming", "team.notDelivered.agentIncoming"],
 	["agent.queued", "team.notDelivered.agentQueued"],
+	["agent.step", "team.notDelivered.agentStep"],
+	["agent.approval", "team.notDelivered.agentApproval"],
+	["agent.question", "team.notDelivered.agentQuestion"],
 	["conversation.agent_run", "team.notDelivered.agentRun"],
 	["member.mentions", "team.notDelivered.memberMentions"],
 	["agent.posts", "team.notDelivered.agentPosts"],
 	["delivery.refused", "team.notDelivered.refused"],
 	["delivery.expired", "team.notDelivered.expired"],
+	[DELIVERY_WAITING, "team.notDelivered.waiting"],
+	["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
 ]);
 
 export function notDeliveredKey(reason: string): string {
@@ -45,6 +53,17 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["name_taken", "team.notice.nameTaken"],
 	["invalid_name.invisible_character", "team.notice.nameInvisible"],
 	["invalid_name.too_long", "team.notice.nameLong"],
+	["invalid_file.no_bytes", "team.notice.fileEmpty"],
+	["invalid_file.too_large", "team.notice.fileTooLarge"],
+	["invalid_file.path", "team.notice.fileName"],
+	["invalid_file.hidden_character", "team.notice.fileName"],
+	["invalid_file.control_character", "team.notice.fileName"],
+	["invalid_file.not_one_line", "team.notice.fileName"],
+	["invalid_file.too_long", "team.notice.fileName"],
+	["unknown_attachment", "team.notice.fileGone"],
+	["too_many_attachments", "team.notice.tooManyFiles"],
+	["member.storage", "team.notice.noRoom"],
+	["disk_low", "team.notice.noRoom"],
 	[UNAVAILABLE, "team.notice.unavailable"],
 	// The workspace flows' reasons (`flows/flowsModel.ts` lists the app's own).
 	["presence.cancelled", "team.notice.presenceCancelled"],
@@ -76,6 +95,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["frozen", "team.notice.frozen"],
 	["memory_holds", "team.notice.memoryHolds"],
 	["not_sent", "team.notice.notSent"],
+	["not_confirmed", "team.notice.notConfirmed"],
 	["earlier_not_sent", "team.notice.earlierNotSent"],
 	["kept_edit_closed", "team.notice.keptEditClosed"],
 	["too_many_unsent", "team.notice.tooManyUnsent"],
@@ -97,6 +117,28 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.switch", "team.notice.hostingSwitch"],
 	["hosting.switch_off", "team.notice.hostingSwitchOff"],
 	["hosting.off", "team.notice.hostingOff"],
+	// This computer's personal workspace (#2651).
+	["secret.unsupported_lifetime", "team.secret.invalidTime"],
+	["secret.invalid_input", "team.secret.invalidLabel"],
+	["secret.settled_card", "team.secret.settled"],
+	["secret.label_matches", "team.secret.labelMatches"],
+	["secret.no_room", "team.secret.noRoom"],
+	["secret.target_unavailable", "team.secret.targetUnavailable"],
+	["secret.label_unavailable", "team.secret.labelUnavailable"],
+	["secret.unknown", "team.secret.sendUnknown"],
+	["hosting.secret_not_sent", "team.notice.secretNotSent"],
+	["hosting.personal_off", "team.notice.personalOff"],
+	["hosting.personal_switch_off", "team.notice.personalSwitchOff"],
+	// What a server of the person's could not do (#2825).
+	["hosting.server_storage", "team.notice.serverStorage"],
+	["hosting.server_update", "team.notice.serverUpdate"],
+	["hosting.server_agent_unknown", "team.notice.serverAgentUnknown"],
+	// A file on its way to either.
+	["hosting.upload_busy", "team.notice.uploadBusy"],
+	["hosting.upload_lost", "team.notice.uploadLost"],
+	// What this computer's backend, as the home of its agents, would not do.
+	["home.unknown_agent", "team.notice.agentUnknown"],
+	["hosting.agent_unknown", "team.notice.agentUnknown"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);
@@ -126,7 +168,8 @@ export const NOTICE_LINKS: ReadonlyMap<
 	],
 ]);
 
-export function noticeKey(reason: string): string {
+export function noticeKey(reason: string, profile?: string): string {
+	if (reason === UNAVAILABLE && profile === LOCAL_BACKEND_PROFILE) return "team.notice.localUnavailable";
 	return NOTICE.get(reason) ?? "team.notice.notDone";
 }
 

@@ -142,6 +142,8 @@ fn removed_form(message: Message) -> Message {
         edited_at_ms: None,
         not_delivered: Vec::new(),
         reactions: Vec::new(),
+        ask: None,
+        answers: None,
         sent_at_ms: None,
         ..message
     }
@@ -585,6 +587,8 @@ impl DeviceClient {
                 mentions,
                 attachments,
                 client_id,
+                ask: None,
+                answers: None,
                 signed: None,
             } if id == conversation.id
                 && attachments.is_empty()
@@ -607,6 +611,8 @@ impl DeviceClient {
                     mentions,
                     attachments,
                     client_id,
+                    ask: None,
+                    answers: None,
                     signed: Some(SignedPost {
                         sent_at_ms: now_ms,
                         log: head,

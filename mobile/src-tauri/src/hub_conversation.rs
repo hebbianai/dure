@@ -4,7 +4,8 @@
 //! session; `ConversationImageV1` reads one image a message of it names;
 //! `AgentPromptV1` types one prompt into it while it waits for input, and
 //! `AgentPromptV2` one with pictures;
-//! `AgentApprovalAnswerV1` answers the approval it waits on.
+//! `AgentApprovalAnswerV1` answers the approval it waits on, and
+//! `AgentQuestionAnswerV1` its question.
 //! Both ride a fresh TLS connection over the paired relay, the way the account
 //! sheet's questions do: the greeting carries the request, the ack comes back,
 //! then one answer document (`dure_hub_protocol::conversation`).
@@ -42,7 +43,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::background_work::{self, HubAgentBackgroundWorkResult};
 use dure_hub_protocol::conversation::{
-    self, ConversationCursor, ConversationError, ConversationRefusal, HubAgentPromptResult,
+    self, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
     HubConversationImageResult, HubConversationTranscriptResult,
 };
 use dure_hub_protocol::frame::FrameError;
@@ -50,6 +51,7 @@ use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::prompt_image::{
     self, PromptImageError, PromptImageHeader, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
 };
+use dure_hub_protocol::versioned::DocumentError;
 use serde::Deserialize;
 use std::io::{Read, Write};
 
@@ -71,7 +73,7 @@ pub const DESKTOP_OUTDATED: &str = "agent_chat_desktop_outdated";
 /// its TLS stream sends no `close_notify`, so rustls reports the silent close
 /// as an unexpected end of file, which the frame reader names `Truncated` just
 /// as it names a connection lost half-way through a frame.
-struct Counted<'a, R> {
+pub(crate) struct Counted<'a, R> {
     inner: &'a mut R,
     read: usize,
 }
@@ -111,15 +113,15 @@ fn lost(error: impl std::fmt::Display) -> String {
     format!("The computer's answer was lost: {error}")
 }
 
-fn answer_error(error: &ConversationError) -> CommandError {
+fn answer_error(error: &DocumentError) -> CommandError {
     match error {
-        ConversationError::UnsupportedVersion { .. } => {
+        DocumentError::UnsupportedVersion { .. } => {
             command_error(VERSION_UNSUPPORTED, error.to_string())
         }
-        ConversationError::Frame(FrameError::TimedOut) => client_error(
-            &HubClientError::Unreachable("The computer did not answer in time".to_string()),
-        ),
-        ConversationError::Frame(_) => command_error("hub_protocol", error.to_string()),
+        DocumentError::Frame(FrameError::TimedOut) => client_error(&HubClientError::Unreachable(
+            "The computer did not answer in time".to_string(),
+        )),
+        DocumentError::Frame(_) => command_error("hub_protocol", error.to_string()),
     }
 }
 
@@ -129,17 +131,26 @@ fn ask_on_stream<'s, S: Read + Write, T>(
     stream: &'s mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, ConversationError>,
-    error: impl FnOnce(&ConversationError) -> CommandError,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+    error: impl FnOnce(&DocumentError) -> CommandError,
 ) -> Result<T, CommandError> {
     hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
+    answer_on_stream(stream, read, error)
+}
+
+/// The answer to a question the computer already took. See [`ask_on_stream`].
+fn answer_on_stream<'s, S: Read, T>(
+    stream: &'s mut S,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+    error: impl FnOnce(&DocumentError) -> CommandError,
+) -> Result<T, CommandError> {
     let mut counted = Counted {
         inner: stream,
         read: 0,
     };
     match read(&mut counted) {
         Ok(result) => Ok(result),
-        Err(ConversationError::Frame(frame)) if closed_silently(&frame, counted.read) => {
+        Err(DocumentError::Frame(frame)) if closed_silently(&frame, counted.read) => {
             Err(no_answer())
         }
         Err(failure) => Err(error(&failure)),
@@ -156,7 +167,7 @@ fn write_on_stream<S: Read + Write, T>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
-    read: impl FnOnce(&mut S) -> Result<T, ConversationError>,
+    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
     unknown: impl FnOnce(String) -> T,
 ) -> Result<T, CommandError> {
     let framed = hello::encode_phone_hello_for(token, request)
@@ -169,6 +180,48 @@ fn write_on_stream<S: Read + Write, T>(
         return Ok(unknown(lost(error)));
     }
     Ok(read(stream).unwrap_or_else(|error| unknown(lost(error))))
+}
+
+/// One question on an open stream that says the rest of itself in a frame of
+/// its own after the greeting, as the greeting is small.
+pub(crate) fn framed_ask_on_stream<'s, S: Read + Write, T>(
+    stream: &'s mut S,
+    token: &str,
+    request: HubRequest,
+    framed: Result<Vec<u8>, FrameError>,
+    read: impl FnOnce(&mut Counted<'s, S>) -> Result<T, DocumentError>,
+) -> Result<T, CommandError> {
+    send_after_greeting(stream, token, request, framed)?;
+    answer_on_stream(stream, read, answer_error)
+}
+
+/// One write of that form. Until its frame is handed to the connection every
+/// failure is an error, as the computer does nothing on part of a frame. After
+/// it, a lost answer is `unknown`.
+pub(crate) fn framed_write_on_stream<S: Read + Write, T>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+    framed: Result<Vec<u8>, FrameError>,
+    read: impl FnOnce(&mut S) -> Result<T, DocumentError>,
+    unknown: impl FnOnce(String) -> T,
+) -> Result<T, CommandError> {
+    send_after_greeting(stream, token, request, framed)?;
+    Ok(read(stream).unwrap_or_else(|error| unknown(lost(error))))
+}
+
+fn send_after_greeting<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+    framed: Result<Vec<u8>, FrameError>,
+) -> Result<(), CommandError> {
+    let framed = framed.map_err(|error| command_error("hub_protocol", error.to_string()))?;
+    hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
+    stream
+        .write_all(&framed)
+        .and_then(|()| stream.flush())
+        .map_err(|error| client_error(&HubClientError::Unreachable(error.to_string())))
 }
 
 /// One transcript question on an open stream.
@@ -253,7 +306,7 @@ fn pictures_prompt_on_stream<S: Read + Write>(
 }
 
 /// The pinned TLS stream [`hub_client::dial_tls`] opens.
-pub(crate) type HubStream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
+pub(crate) use dure_hub_client::HubStream;
 
 /// Dial the computer behind `id` on a blocking thread and hand `run` the
 /// stream, with the device token to greet it with.
@@ -268,7 +321,7 @@ pub(crate) async fn with_stream<T: Send + 'static>(
             .relay_endpoint
             .as_deref()
             .zip(entry.server_id.as_deref());
-        let stream = hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+        let stream = hub_client::dial_tls(relay, &entry.fingerprint)
             .map_err(|error| client_error(&error))?;
         run(stream, &entry.token)
     })
@@ -277,7 +330,7 @@ pub(crate) async fn with_stream<T: Send + 'static>(
 }
 
 /// Dial the computer behind `id` and run one exchange on the stream.
-async fn exchange<T: Send + 'static>(
+pub(crate) async fn exchange<T: Send + 'static>(
     app: &tauri::AppHandle,
     id: &str,
     run: impl FnOnce(&mut HubStream, &str) -> Result<T, CommandError> + Send + 'static,
@@ -577,7 +630,7 @@ pub(crate) async fn send_prompt(
 /// is [`NO_ANSWER`], as for the transcript: the phone asks only about agents
 /// the catalog listed, which an older desktop never does. An answer in an
 /// older chat version names the computer as the side to update.
-fn agent_chat_timeline_on_stream<S: Read + Write>(
+pub(crate) fn agent_chat_timeline_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
@@ -588,7 +641,7 @@ fn agent_chat_timeline_on_stream<S: Read + Write>(
         request,
         agent_chat::read_timeline,
         |error| match error {
-            ConversationError::UnsupportedVersion { found }
+            DocumentError::UnsupportedVersion { found, .. }
                 if *found < agent_chat::HUB_AGENT_CHAT_VERSION =>
             {
                 command_error(
@@ -818,8 +871,48 @@ pub(crate) async fn answer_approval(
     .await
 }
 
+/// One option picked for the agent's pending question, as its chat card shows
+/// both.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswerInput {
+    box_id: String,
+    workspace_id: String,
+    session_id: String,
+    expected_terminal_epoch: String,
+    attention_id: String,
+    question: String,
+    option: String,
+}
+
+fn question_answer_request(input: QuestionAnswerInput) -> HubRequest {
+    HubRequest::AgentQuestionAnswerV1 {
+        box_id: input.box_id,
+        workspace_id: input.workspace_id,
+        session_id: input.session_id,
+        expected_terminal_epoch: input.expected_terminal_epoch,
+        attention_id: input.attention_id,
+        question: input.question,
+        option: input.option,
+    }
+}
+
+/// Deliver one question's answer, with the outcomes of an approval's.
+#[tauri::command]
+pub async fn hub_agent_question_answer(
+    app: tauri::AppHandle,
+    id: String,
+    input: QuestionAnswerInput,
+) -> Result<HubAgentPromptResult, CommandError> {
+    let request = question_answer_request(input);
+    exchange(&app, &id, move |stream, token| {
+        prompt_on_stream(stream, token, request)
+    })
+    .await
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use dure_hub_protocol::conversation::{
         AgentPromptState, ConversationEntry, ConversationRole, TranscriptOutcome, TranscriptParts,
@@ -827,14 +920,14 @@ mod tests {
     use std::io::Cursor;
 
     /// What the desktop says, then what the stream does after it runs out.
-    struct Duplex {
+    pub(crate) struct Duplex {
         incoming: Cursor<Vec<u8>>,
         end: End,
-        written: Vec<u8>,
+        pub(crate) written: Vec<u8>,
     }
 
     #[derive(Clone, Copy)]
-    enum End {
+    pub(crate) enum End {
         /// A clean end of stream, as `close_notify` reads.
         Closed,
         /// The end rustls reports when the peer drops without `close_notify`.
@@ -844,7 +937,7 @@ mod tests {
     }
 
     impl Duplex {
-        fn new(incoming: Vec<u8>, end: End) -> Self {
+        pub(crate) fn new(incoming: Vec<u8>, end: End) -> Self {
             Self {
                 incoming: Cursor::new(incoming),
                 end,
@@ -877,7 +970,7 @@ mod tests {
         }
     }
 
-    fn ack() -> Vec<u8> {
+    pub(crate) fn ack() -> Vec<u8> {
         hello::encode_ack("device-1", "phone").expect("ack encodes")
     }
 
@@ -1287,6 +1380,26 @@ mod tests {
         let partial = serde_json::json!({"scope": "once", "partial": true});
         assert_eq!(input(partial.clone()), partial);
         assert!(input(serde_json::Value::Null).is_null());
+    }
+
+    /// The shape the phone's screen sends (`ipc.hubAgentQuestionAnswer`).
+    #[test]
+    fn a_question_s_answer_carries_the_texts_the_card_showed() {
+        let input = serde_json::json!({
+            "boxId": "box-1", "workspaceId": "workspace-1", "sessionId": "session-1",
+            "expectedTerminalEpoch": "terminal-1", "attentionId": "attention-1",
+            "question": "Which database?", "option": "SQLite",
+        });
+        let request = question_answer_request(serde_json::from_value(input).expect("reads"));
+        assert_eq!(
+            serde_json::to_value(request).expect("to value"),
+            serde_json::json!({
+                "kind": "agent_question_answer_v1",
+                "box_id": "box-1", "workspace_id": "workspace-1", "session_id": "session-1",
+                "expected_terminal_epoch": "terminal-1", "attention_id": "attention-1",
+                "question": "Which database?", "option": "SQLite",
+            })
+        );
     }
 
     /// The shape the phone's screen sends.

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentRuntimeActionProjectionV1 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentRuntimeTransitionStatePatch } from "@/lib/agents/agentRuntimeStoreProjection";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentPinKey } from "@/lib/agents/agentPin";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { DeferredCredentialSwitchIntentV1 } from "@/types";
 
@@ -17,6 +18,58 @@ function transition(sessionId: string, selectionRevision: number) {
 }
 
 describe("agent runtime store projection", () => {
+	// The change a backend keeps for an agent's rest (#3902).
+	describe("the change that waits for the agent's rest", () => {
+		const kept = {
+			changeId: "change-1",
+			askedRevision: 4,
+			choice: { model: { id: "gpt-6-nova" } },
+			askedAtMs: 1_000,
+			deadlineMs: 2_000,
+		};
+		const read = (atRest?: typeof kept) =>
+			({
+				...transition("session-1", 4),
+				state: "stable",
+				...(atRest && { atRest }),
+			}) as AgentRuntimeActionProjectionV1;
+		const projectedAgent = (
+			current: ReturnType<typeof agentFixture>,
+			projection: AgentRuntimeActionProjectionV1,
+		) => {
+			const state = {
+				...useStore.getState(),
+				agents: [current],
+				agentRuntimeLaunchPresentation: {},
+			};
+			// What the projection makes of the agent names no change itself.
+			const { atRest: _, ...projected } = current;
+			return agentRuntimeTransitionStatePatch(
+				state,
+				current,
+				projected,
+				projection,
+			).agents?.[0];
+		};
+
+		it("is what a read of the backend's projection names", () => {
+			const agent = agentFixture({ sessionId: "session-1" });
+			expect(projectedAgent(agent, read(kept))?.atRest).toEqual(kept);
+		});
+
+		it("is gone when a read names none: it applied, or was removed", () => {
+			const agent = agentFixture({ sessionId: "session-1", atRest: kept });
+			expect(projectedAgent(agent, read())?.atRest).toBeUndefined();
+		});
+
+		it("stays over a receipt, which says nothing of it", () => {
+			const agent = agentFixture({ sessionId: "session-1", atRest: kept });
+			expect(
+				projectedAgent(agent, transition("session-1", 5))?.atRest,
+			).toEqual(kept);
+		});
+	});
+
 	it("keeps the whole Agent snapshot with the newer backend selection", () => {
 		const old = agentFixture({ sessionId: "session-old" });
 		const current = { ...old, sessionId: "session-new" };
@@ -41,6 +94,63 @@ describe("agent runtime store projection", () => {
 			transition("session-old", 3),
 		);
 		expect({ ...committed, ...late }).toEqual(committed);
+	});
+
+	it("takes the agent's pin along when another backend runs it now", () => {
+		const current = agentFixture({
+			id: "a",
+			sessionId: "session-old",
+			runtimeBinding: managedBindingFixture({ sessionId: "session-old" }),
+		});
+		const moved = {
+			...current,
+			sessionId: "session-new",
+			runtimeBinding: {
+				...managedBindingFixture({ sessionId: "session-new" }),
+				backendProfileId: "office",
+			},
+		};
+		const state = {
+			...useStore.getState(),
+			agents: [current],
+			agentRuntimeLaunchPresentation: {},
+			pinnedPanes: {
+				"desk:term:1": true,
+				[agentPinKey("local", "a")]: true,
+				[agentPinKey("local", "b")]: true,
+			},
+		};
+
+		const patch = agentRuntimeTransitionStatePatch(
+			state,
+			current,
+			moved,
+			transition("session-new", 4),
+		);
+		// In the place it had among the pins.
+		expect(Object.entries(patch.pinnedPanes ?? {})).toEqual([
+			["desk:term:1", true],
+			[agentPinKey("office", "a"), true],
+			[agentPinKey("local", "b"), true],
+		]);
+
+		// The same backend, or an agent that is not pinned: the pins stay as they are.
+		expect(
+			agentRuntimeTransitionStatePatch(
+				state,
+				current,
+				{ ...current, sessionId: "session-new" },
+				transition("session-new", 4),
+			),
+		).not.toHaveProperty("pinnedPanes");
+		expect(
+			agentRuntimeTransitionStatePatch(
+				{ ...state, pinnedPanes: { "desk:term:1": true } },
+				current,
+				moved,
+				transition("session-new", 4),
+			),
+		).not.toHaveProperty("pinnedPanes");
 	});
 
 	it("clears the change parked for repair when a runtime commits", () => {

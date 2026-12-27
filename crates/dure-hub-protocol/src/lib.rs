@@ -30,6 +30,7 @@
 
 pub mod agent_chat;
 pub mod agent_read;
+pub mod agent_remove;
 pub mod agent_setting;
 pub mod allow;
 pub mod background_work;
@@ -38,6 +39,7 @@ pub mod conversation;
 pub mod file_diff;
 pub mod fingerprint;
 pub mod folder_browser;
+pub mod folder_question;
 pub mod frame;
 pub mod git_status;
 pub mod held_hosts;
@@ -45,10 +47,13 @@ pub mod hello;
 pub mod launch_offer;
 pub mod notice;
 pub mod offer;
+pub mod personal;
 pub mod prompt_image;
 pub mod push;
+pub mod question;
 pub mod redemption;
 pub mod relay;
+pub mod secret;
 pub mod session_account;
 pub mod session_file;
 pub mod ssh_key_ask;
@@ -56,6 +61,7 @@ pub mod start_agent;
 pub mod team;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod versioned;
 pub mod watch;
 
 pub use catalog::{HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
@@ -68,3 +74,5 @@ pub use git_status::{
 };
 pub use hello::{HUB_HELLO_VERSION, HubHello, HubHelloAck, HubRequest};
 pub use offer::{HubOffer, OfferError, OfferGrant};
+
+pub mod agent_spawn;

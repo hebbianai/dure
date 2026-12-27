@@ -1,12 +1,11 @@
 //! A jump chain whose middle hop goes quiet, the way one does through a
 //! laptop's sleep or a NAT that forgot the connection: nothing is closed, and
-//! nothing gets through any more. libssh2 cannot tell that its keepalives go
-//! unanswered, and its stream is a socket pair to the route's `ssh -W`, which
-//! the OS puts no bound on. Only the hops' own keepalives can end the work
-//! (#2020).
+//! nothing gets through any more. A command over it ends by the connection's
+//! own keepalives, or by those of a hop that asks more often (#2020).
 
 use super::{aliased, current_username, Lab};
-use crate::ssh::{connect_from, exec_on_with_stdin_timeout};
+use crate::ssh::command::exec_from;
+use crate::ssh::{ExecBudget, DEFAULT_BUDGET};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Longer than a hop takes to give up on a server that stopped answering its
-/// keepalives, so the command ends because the hop noticed, not here.
+/// Longer than it takes to give up on a server that stopped answering
+/// keepalives, so the command ends because that was noticed, not here.
 const QUIET_COMMAND_DEADLINE: Duration = Duration::from_secs(150);
 
 /// A relay to the lab's server above TCP. Once quiet, a connection drops what
@@ -88,8 +87,8 @@ fn appears(path: &std::path::Path) -> bool {
 /// How long a command over `ProxyJump jump,middle,last` takes to fail once
 /// the link into `middle` goes quiet, and the error it fails with. The lab's
 /// server plays every hop and the endpoint. In the person's config `middle`
-/// has `middle_options`, and `last` turns keepalives off: only the `ssh -W` to
-/// `middle`, which reads a copy of the route's profile, can notice. The
+/// has `middle_options`, and `last` turns keepalives off: of the hops only the
+/// `ssh -W` to `middle`, which reads a copy of the route's profile, can notice. The
 /// machine's own ssh_config must set no keepalives, as stock ones don't.
 fn quiet_middle_hop(middle_options: &str) -> (Duration, String) {
     let lab = Lab::start();
@@ -113,7 +112,10 @@ fn quiet_middle_hop(middle_options: &str) -> (Duration, String) {
     );
     lab.trust(&[("db-trust", "host_key")]);
     let opts = aliased(&lab, "quiet.lab");
-    let session = connect_from(&opts, &lab.local()).unwrap();
+    let budget = ExecBudget {
+        timeout: QUIET_COMMAND_DEADLINE,
+        ..DEFAULT_BUDGET
+    };
 
     let started = lab.path("started");
     let (ran, ended, went_quiet) = thread::scope(|scope| {
@@ -125,15 +127,14 @@ fn quiet_middle_hop(middle_options: &str) -> (Duration, String) {
         });
         // It outlasts the window, and ends on its own after the test.
         let command = format!("touch '{}' && sleep 120", started.display());
-        let ran = exec_on_with_stdin_timeout(&session, &command, None, QUIET_COMMAND_DEADLINE)
-            .map(|output| output.code);
+        let ran = exec_from(&opts, &lab.local(), &command, budget).map(|output| output.code);
         (ran, Instant::now(), quiet.join().unwrap())
     });
     let went_quiet = went_quiet.unwrap_or_else(|| panic!("the command never started: {ran:?}"));
     let waited = ended.duration_since(went_quiet);
     eprintln!("middle hop {middle_options:?}: failed {waited:?} after going quiet: {ran:?}");
     // The next command connects again, through a link that gets through.
-    assert_eq!(lab.run(&opts).unwrap(), "routed");
+    assert_eq!(lab.run_shared(&opts).unwrap(), "routed");
     (waited, ran.unwrap_err())
 }
 
@@ -143,14 +144,14 @@ fn a_quiet_middle_hop_ends_a_command_in_about_a_minute_unless_the_hop_sets_its_o
     // Three keepalives 15 s apart go unanswered, and the fourth check ends
     // the hop.
     let (waited, error) = quiet_middle_hop("");
-    assert_ne!(error, "ssh_exec_timeout");
+    assert!(error.starts_with("ssh_exec_connection_lost: "), "{error}");
     assert!(
         (Duration::from_secs(45)..Duration::from_secs(75)).contains(&waited),
         "waited {waited:?}"
     );
     // The person's own interval for that hop holds: 5 s, and the same three.
     let (waited, error) = quiet_middle_hop("ServerAliveInterval 5");
-    assert_ne!(error, "ssh_exec_timeout");
+    assert!(error.starts_with("ssh_exec_connection_lost: "), "{error}");
     assert!(
         (Duration::from_secs(12)..Duration::from_secs(35)).contains(&waited),
         "waited {waited:?}"

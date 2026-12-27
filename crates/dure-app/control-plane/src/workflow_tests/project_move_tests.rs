@@ -14,10 +14,21 @@ async fn setup_provider(
     setup_provider_mode(outcomes, provider, AgentInteractionProfileV1::NativeCli).await
 }
 
-async fn setup_provider_mode(
+pub(super) async fn setup_provider_mode(
     outcomes: Vec<LaunchOutcome>,
     provider: &'static str,
     mode: AgentInteractionProfileV1,
+) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
+    setup_provider_running(outcomes, provider, mode, None, CONVERSATION).await
+}
+
+/// As `setup_provider_mode`, with the Agent selecting `model`.
+pub(super) async fn setup_provider_running(
+    outcomes: Vec<LaunchOutcome>,
+    provider: &'static str,
+    mode: AgentInteractionProfileV1,
+    model: Option<&str>,
+    conversation: &str,
 ) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
     let (root, mut state, launcher, _, _) = fixture_with_source_launch_authority(
         outcomes,
@@ -28,17 +39,19 @@ async fn setup_provider_mode(
         SourceLaunchAuthorityFixture {
             agent_provider_id: ProviderIdV1::new(provider).unwrap(),
             source_provider_id: provider,
-            conversation_id: Some(CONVERSATION.into()),
+            conversation_id: Some(conversation.into()),
             credential_reference_id: Some("move-account".into()),
             ..Default::default()
         },
     )
     .await;
-    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        provider,
-        root.path().join("codex-fixture").to_str().unwrap(),
-        false,
-    ));
+    let executable = root.path().join("codex-fixture");
+    let executable = executable.to_str().unwrap();
+    state.agent_providers = Arc::new(if provider == "antigravity" {
+        provider_extension::test_launcher_provider_registry(provider, executable)
+    } else {
+        provider_extension::test_bundled_provider_registry(provider, executable, false)
+    });
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
@@ -58,8 +71,8 @@ async fn setup_provider_mode(
             profile.join("projects"),
         )
         .unwrap();
-        fs::write(profile.join(format!("projects/original-project/{CONVERSATION}.jsonl")),
-            format!("{{\"type\":\"user\",\"sessionId\":\"{CONVERSATION}\",\"message\":{{\"content\":\"retained context\"}}}}\n")).unwrap();
+        fs::write(profile.join(format!("projects/original-project/{conversation}.jsonl")),
+            format!("{{\"type\":\"user\",\"sessionId\":\"{conversation}\",\"message\":{{\"content\":\"retained context\"}}}}\n")).unwrap();
     } else {
         let sessions = root.path().join(".codex/sessions");
         fs::create_dir_all(&sessions).unwrap();
@@ -69,8 +82,8 @@ async fn setup_provider_mode(
         )
         .unwrap();
         fs::write(
-            profile.join(format!("sessions/rollout-{CONVERSATION}.jsonl")),
-            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{CONVERSATION}\"}}}}\n"),
+            profile.join(format!("sessions/rollout-{conversation}.jsonl")),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{conversation}\"}}}}\n"),
         )
         .unwrap();
     }
@@ -111,7 +124,7 @@ async fn setup_provider_mode(
                 credential_generation: Some(registered.credential_generation),
             },
             permission_mode: ProviderPermissionModeV1::Default,
-            model: None,
+            model: model.map(|model| dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
             effort: None,
             revision: 1,
             selected_by_operation_id: None,
@@ -135,7 +148,7 @@ async fn setup_provider_mode(
                 agent_id: agent,
                 provider_id: ProviderIdV1::new(provider).unwrap(),
                 execution_profile: selection.execution_profile,
-                provider_conversation_ref: Some(CONVERSATION.into()),
+                provider_conversation_ref: Some(conversation.into()),
                 runtime: AgentProviderRuntimeFenceV1 {
                     runtime_generation: "move-source".into(),
                     provider_epoch: "source-epoch".into(),
@@ -166,7 +179,7 @@ async fn setup_provider_mode(
             .into(),
     )
     .unwrap();
-    write_provider_inspection(&state, provider, "exited", None, None);
+    write_provider_inspection(&state, provider, conversation, "exited", None, None);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,
@@ -186,12 +199,13 @@ fn write_observed_inspection(
     plan: Option<&Value>,
     observed: Option<Value>,
 ) {
-    write_provider_inspection(state, "codex", lifecycle, plan, observed);
+    write_provider_inspection(state, "codex", CONVERSATION, lifecycle, plan, observed);
 }
 
 fn write_provider_inspection(
     state: &ServiceState,
     provider: &str,
+    conversation: &str,
     lifecycle: &str,
     plan: Option<&Value>,
     observed: Option<Value>,
@@ -201,7 +215,7 @@ fn write_provider_inspection(
         let operation: OperationIdV1 = serde_json::from_value(plan["operationId"].clone()).unwrap();
         let identity = dure_app::agent_runtime_native_launch_identity_v1(&operation);
         let workspace = &plan["workspaceMove"]["targetWorkspace"];
-        let generation = json!({"session_id": identity.session_id, "workspace_id": workspace["workspaceId"], "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider, "conversation_id": CONVERSATION});
+        let generation = json!({"session_id": identity.session_id, "workspace_id": workspace["workspaceId"], "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2", "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider, "conversation_id": conversation});
         let mut target = generation.clone();
         target.as_object_mut().unwrap().extend(json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy", "output_seq": "0", "providerConversationIdentity": generation,
             "workingDirectory": {"path": workspace["rootPath"], "terminal_epoch": "worker-terminal", "observed_through_output_seq": "0", "source": "launch_fallback"}}).as_object().unwrap().clone());
@@ -231,14 +245,23 @@ fn write_session_inspections(state: &ServiceState, source: &Value, target: &Valu
     write_fixture_executable(
         &state.hmux_identity.executable_path,
         format!(
-            "#!/bin/sh\nif [ \"${{6:-}}\" = coordinator-session ]; then printf '%s' '{}'; else printf '%s' '{}'; fi\n",
-            source, target
+            "#!/bin/sh\nif [ -f \"{root}/session-${{6:-}}.json\" ]; then cat \"{root}/session-${{6:-}}.json\"; elif [ \"${{6:-}}\" = coordinator-session ]; then printf '%s' '{source}'; else printf '%s' '{target}'; fi\n",
+            root = state.hmux_identity.discovery_root.display(),
         ),
     );
 }
 
 async fn preview(state: &ServiceState, key: &str) -> Result<Value, BackendDispatchError> {
     project_move::preview(state, serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1", "projectId": "destination", "idempotencyKey": key})).unwrap()).await
+}
+async fn availability(state: &ServiceState) -> Value {
+    project_move::availability(
+        state,
+        serde_json::from_value(json!({"schemaVersion": 1, "agentId": "coordinator-1"})).unwrap(),
+    )
+    .await
+    .unwrap()["refusal"]
+        .clone()
 }
 async fn apply(state: &ServiceState, plan: Value) -> Result<Value, BackendDispatchError> {
     project_move::apply(
@@ -525,6 +548,7 @@ async fn project_move_failed_start_rolls_back_through_existing_runtime_repair() 
 async fn project_move_post_start_rejection_retains_target_before_uncertain_cleanup() {
     for boundary in ["registration", "source"] {
         let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
+        state.stop_patience = UNKNOWN_STOP_PATIENCE;
         let plan = preview(&state, "move-post-start").await.unwrap()["plan"].clone();
         write_inspection(&state, "exited", Some(&plan));
         state.hmux_identity = resolve_hmux_toolchain_identity(
@@ -711,7 +735,7 @@ async fn claude_project_move_keeps_exact_history_and_account_at_destination_afte
         plan["source"]["executionProfile"],
         plan["targetExecutionProfile"]
     );
-    write_provider_inspection(&state, "claude", "exited", Some(&plan), None);
+    write_provider_inspection(&state, "claude", CONVERSATION, "exited", Some(&plan), None);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,
@@ -767,26 +791,450 @@ async fn claude_project_move_refuses_old_cli_before_any_stop_or_launch() {
     assert!(launcher.requests().is_empty());
 }
 
-#[tokio::test]
-async fn claude_project_move_refuses_background_auto_attach_versions_before_stop() {
-    let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
+/// Claude Code 2.1.285 with `list` as what `claude agents` runs. The launch
+/// carries the managed settings, as every installed one does.
+fn background_claude(root: &Path, state: &mut ServiceState, list: &str) {
+    let fixture = root.join("codex-fixture");
     write_fixture_executable(
-        root.path().join("codex-fixture"),
-        "#!/bin/sh\nprintf '2.1.285 (Claude Code)\\n'\n",
+        &fixture,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.285 (Claude Code)'; exit; fi\n\
+             [ \"$*\" = 'agents --json --all' ] || exit 9\n\
+             printf '%s|' \"$PWD\" \"$CLAUDE_CONFIG_DIR\" \"$DURE_HOME\" >> '{calls}'\n\
+             printf x >> '{calls}.count'\n{list}\n",
+            calls = root.join("lists").display()
+        ),
     );
+    state.agent_providers = Arc::new(provider_extension::test_installed_provider_registry(
+        "claude",
+        fixture.to_str().unwrap(),
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: "/fixture/managed-claude-settings.json".into(),
+        },
+    ));
+}
+
+/// The process check sees other tests' short-lived fixture writers, whose
+/// arguments include their scripts. None may name this conversation (#4030).
+struct BackgroundConversation(String);
+
+impl BackgroundConversation {
+    fn new() -> Self {
+        let nonce = crate::agent_spawn_support::random_nonce().unwrap();
+        Self(format!("{}-0000-7000-8000-{}", &nonce[..8], &nonce[8..20]))
+    }
+
+    async fn setup(
+        &self,
+        outcomes: Vec<LaunchOutcome>,
+    ) -> (TempDir, TempDir, ServiceState, FakeLauncher) {
+        setup_provider_running(
+            outcomes,
+            "claude",
+            AgentInteractionProfileV1::NativeCli,
+            None,
+            &self.0,
+        )
+        .await
+    }
+
+    fn entry(&self, state: &str) -> String {
+        json!([{"kind": "background", "sessionId": self.0, "id": &self.0[..8], "state": state,
+            "cwd": "/private/folder", "name": "private words", "startedAt": 1}])
+        .to_string()
+    }
+}
+
+#[tokio::test]
+async fn project_move_logs_why_a_probe_failed_without_changing_the_refusal() {
+    let (root, _destination, mut state, _) = BackgroundConversation::new().setup(Vec::new()).await;
+    for (script, step, reason, code) in [
+        (
+            "#!/missing/interpreter",
+            "version",
+            "spawn",
+            Some(libc::ENOENT),
+        ),
+        ("#!/bin/sh\nsleep 10", "version", "timed_out", None),
+        (
+            "#!/bin/sh\necho private-output",
+            "version",
+            "unreadable",
+            None,
+        ),
+        (
+            "echo private-output; exit 7",
+            "session_list",
+            "exited",
+            Some(7),
+        ),
+        ("echo private-output", "session_list", "unreadable", None),
+        (
+            "echo private-error >&2; kill -TERM $$",
+            "session_list",
+            "signaled",
+            Some(libc::SIGTERM),
+        ),
+    ] {
+        if step == "version" {
+            write_fixture_executable(root.path().join("codex-fixture"), format!("{script}\n"));
+        } else {
+            background_claude(root.path(), &mut state, script);
+        }
+        let _ = crate::backend_log::take_recorded();
+        let refused = preview(&state, "probe-failed").await.unwrap_err();
+        assert_eq!(
+            refused.code,
+            "agent_project_move_provider_version_unavailable"
+        );
+        assert_eq!(refused.message, refused.code);
+        assert_eq!(refused.disposition, BackendFailureDispositionV1::RetrySame);
+        assert_eq!(refused.details, None);
+        let events = crate::backend_log::take_recorded();
+        let failed: Vec<_> = events
+            .iter()
+            .filter(|event| event.name() == "project_move_probe_failed")
+            .collect();
+        let [event] = failed[..] else {
+            panic!("the log must say once which probe failed: {failed:?}");
+        };
+        assert_eq!(event.field("step"), Some(&json!(step)));
+        assert_eq!(event.field("reason"), Some(&json!(reason)));
+        assert_eq!(event.field("code"), Some(&json!(code)));
+        let line = format!("{event:?}");
+        for private in [
+            "private-output",
+            "private-error",
+            "claude-move",
+            root.path().to_str().unwrap(),
+        ] {
+            assert!(!line.contains(private));
+        }
+    }
+}
+
+#[tokio::test]
+async fn background_previews_have_their_own_conversation_to_find_in_the_process_table() {
+    let mut seen = vec![CONVERSATION.to_owned()];
+    for _ in 0..2 {
+        let (root, _destination, mut state, _) =
+            BackgroundConversation::new().setup(Vec::new()).await;
+        background_claude(root.path(), &mut state, "echo '[]'");
+        let answer = preview(&state, "separate-conversation").await.unwrap();
+        let id = answer["plan"]["providerConversationRef"].as_str().unwrap();
+        assert!(!seen.iter().any(|other| other == id));
+        seen.push(id.to_owned());
+    }
+}
+
+/// From 2.1.285 `--resume` can open Claude's own background session in its old
+/// folder, so a move needs proof that none runs (#3893).
+#[tokio::test]
+async fn a_claude_terminal_moves_only_when_no_background_session_runs_its_conversation() {
+    let conversation = BackgroundConversation::new();
+    let running = conversation.entry("working");
+    for (list, refusal) in [
+        ("echo '[]'".to_owned(), None),
+        (format!("echo '{}'", conversation.entry("stopped")), None),
+        (
+            format!("echo '{running}'"),
+            Some(("agent_project_move_background_session", Some(json!({})))),
+        ),
+        // Agent view turned off, a changed answer and no answer prove nothing.
+        (
+            "echo disabled; exit 1".to_owned(),
+            Some(("agent_project_move_provider_version_unavailable", None)),
+        ),
+        (
+            r#"echo '[{"kind":"background"}]'"#.to_owned(),
+            Some(("agent_project_move_provider_version_unavailable", None)),
+        ),
+        (
+            "sleep 30".to_owned(),
+            Some(("agent_project_move_provider_version_unavailable", None)),
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
+        background_claude(root.path(), &mut state, &list);
+        let answer = preview(&state, "background-claude").await;
+        match refusal {
+            None => drop(answer.unwrap()),
+            Some((code, details)) => {
+                let refused = answer.unwrap_err();
+                // `claude stop` finds the session only in the account's folder.
+                let folder = root.path().join("accounts/claude-move");
+                let agent = state
+                    .store
+                    .agent(&AgentIdV1::new("coordinator-1").unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let source = state.store.workspace(&agent.workspace_id).await.unwrap();
+                let works_in = source.unwrap().root_path;
+                let details = details.map(|mut details: serde_json::Value| {
+                    details["accountFolder"] = json!(folder);
+                    details["agentFolder"] = json!(works_in.rsplit('/').next());
+                    details
+                });
+                assert_eq!(
+                    (refused.code.as_str(), refused.details),
+                    (code, details),
+                    "{list}"
+                );
+            }
+        }
+        let account = root.path().join("accounts/claude-move");
+        let called = fs::read_to_string(root.path().join("lists")).unwrap();
+        assert_eq!(
+            called,
+            format!("/|{}||", account.canonicalize().unwrap().display()),
+            "the list runs in the agent's account folder, without the backend's environment"
+        );
+        // It changes when the person stops that session, so no client hides
+        // the move for it.
+        assert_eq!(availability(&state).await, Value::Null, "{list}");
+        assert!(launcher.requests().is_empty());
+        assert!(
+            state
+                .store
+                .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// A session goes on in the account it began on after Dure switched the
+/// conversation to another one, and only that account's list shows it (#3893).
+#[tokio::test]
+async fn a_background_session_on_an_account_the_conversation_left_holds_the_move_back() {
+    let conversation = BackgroundConversation::new();
+    let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
+    let left = root.path().join("accounts/claude-left");
+    fs::create_dir(&left).unwrap();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o700)).unwrap();
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "left-account".into(),
+                profile_directory_name: "claude-left".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let answers = root.path().join("left-list");
+    fs::write(&answers, conversation.entry("working")).unwrap();
+    background_claude(
+        root.path(),
+        &mut state,
+        &format!(
+            "case \"$CLAUDE_CONFIG_DIR\" in */claude-left) cat '{}';; *) echo '[]';; esac",
+            answers.display()
+        ),
+    );
+    // Nothing is known of the other account until a switch left it. Which login
+    // it had then may be unrecorded, or another one than its folder has now.
+    let mut switch = preview(&state, "before-the-switch").await.unwrap()["plan"].clone();
+    switch["source"]["executionProfile"] = json!({"kind": "credential_reference",
+        "reference_id": registered.reference_id, "credential_generation": null});
+    let committed = json!({"schemaVersion": 1, "intent": switch, "state": "committed",
+        "targetAuthority": null, "journalRevision": 4, "createdAtMs": 1, "updatedAtMs": 1});
+    let _: dure_app::AgentRuntimeTransitionRecordV1 =
+        serde_json::from_value(committed.clone()).unwrap();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_runtime_transitions (operation_id, idempotency_key, agent_id, state, \
+         journal_revision, record_json, created_at_ms, updated_at_ms) \
+         VALUES ('left-switch', 'left-switch', 'coordinator-1', 'committed', 4, ?1, 1, 1)",
+    )
+    .bind(committed.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let refused = preview(&state, "left-account-runs").await.unwrap_err();
+    assert_eq!(refused.code, "agent_project_move_background_session");
+    // `claude stop` finds it only in that account's folder.
     assert_eq!(
-        preview(&state, "background-claude").await.unwrap_err().code,
-        "agent_project_move_provider_version_unsupported"
+        refused.details.unwrap()["accountFolder"],
+        json!(left.canonicalize().unwrap())
     );
+    fs::write(&answers, conversation.entry("stopped")).unwrap();
+    preview(&state, "left-account-stopped").await.unwrap();
+    // A folder that is gone lists nothing, and holds no later move back.
+    fs::write(&answers, conversation.entry("working")).unwrap();
+    fs::rename(&left, root.path().join("claude-left-gone")).unwrap();
+    preview(&state, "left-account-gone").await.unwrap();
     assert!(launcher.requests().is_empty());
+}
+
+/// The person can send the conversation to the background between the preview
+/// and the stop, which then keeps the running source.
+#[tokio::test]
+async fn a_background_session_that_starts_before_the_stop_keeps_the_source() {
+    let conversation = BackgroundConversation::new();
+    let (root, _destination, mut state, launcher) = conversation.setup(Vec::new()).await;
+    let count = root.path().join("lists.count");
+    background_claude(
+        root.path(),
+        &mut state,
+        &format!(
+            "if [ \"$(wc -c < '{}')\" -gt 2 ]; then echo '{}'; else echo '[]'; fi",
+            count.display(),
+            conversation.entry("working")
+        ),
+    );
+    // It runs, at rest.
+    source_busy::write_restart_inspection_for(
+        &mut state,
+        "claude",
+        json!({}),
+        false,
+        None,
+        &conversation.0,
+    );
+    let plan = preview(&state, "early-background-claude").await.unwrap()["plan"].clone();
+    // A replay of the kept move answers the same, and stops nothing either.
+    for _ in 0..2 {
+        assert_eq!(
+            apply(&state, plan.clone()).await.unwrap_err().code,
+            "agent_project_move_preview_stale"
+        );
+        assert_eq!(
+            fs::read_to_string(&count).unwrap(),
+            "xxx",
+            "preview, apply and stop"
+        );
+    }
+    let agent = AgentIdV1::new("coordinator-1").unwrap();
     assert!(
         state
             .store
-            .active_agent_runtime_transition(&AgentIdV1::new("coordinator-1").unwrap())
+            .active_agent_runtime_transition(&agent)
             .await
             .unwrap()
             .is_none()
     );
+    let selection = state.store.agent_runtime_selection(&agent).await.unwrap();
+    assert_eq!(json!(selection), plan["source"]);
+    assert!(launcher.requests().is_empty());
+}
+
+/// Or while it is stopped, before the launch.
+#[tokio::test]
+async fn a_background_session_that_starts_after_the_stop_keeps_the_target_from_starting() {
+    // A refusal is looked at again, as it may be the launch's own target.
+    for (clear_lists, launches, lists) in [(9, 1, "xxx"), (2, 0, "xxxxx")] {
+        let conversation = BackgroundConversation::new();
+        let (root, _destination, mut state, launcher) =
+            conversation.setup(vec![LaunchOutcome::Succeed]).await;
+        let count = root.path().join("lists.count");
+        background_claude(
+            root.path(),
+            &mut state,
+            &format!(
+                "if [ \"$(wc -c < '{}')\" -gt {clear_lists} ]; then echo '{}'; else echo '[]'; fi",
+                count.display(),
+                conversation.entry("working")
+            ),
+        );
+        let plan = preview(&state, "late-background-claude").await.unwrap()["plan"].clone();
+        write_provider_inspection(
+            &state,
+            "claude",
+            &conversation.0,
+            "exited",
+            Some(&plan),
+            None,
+        );
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+        let applied = apply(&state, plan).await;
+        assert_eq!(applied.is_ok(), launches == 1, "{:?}", applied.err());
+        assert_eq!(
+            fs::read_to_string(&count).unwrap(),
+            lists,
+            "preview, apply and launch"
+        );
+        assert_eq!(launcher.requests().len(), launches);
+    }
+}
+
+/// A client asks before it offers a move, and hears the preview's own refusal
+/// (#3893). A version that can't be read is no reason to withhold the move.
+#[tokio::test]
+async fn a_claude_terminal_says_before_a_preview_that_its_version_cannot_move() {
+    for (script, refusal) in [
+        ("printf '2.1.223 (Claude Code)\\n'", Value::Null),
+        ("printf '2.1.285 (Claude Code)\\n'", Value::Null),
+        (
+            "printf '2.1.222 (Claude Code)\\n'",
+            json!("agent_project_move_provider_version_unsupported"),
+        ),
+        ("sleep 10", Value::Null),
+        ("exit 1", Value::Null),
+        ("echo unknown", Value::Null),
+    ] {
+        let (root, _destination, state, launcher) = setup_provider(Vec::new(), "claude").await;
+        write_fixture_executable(
+            root.path().join("codex-fixture"),
+            format!("#!/bin/sh\n{script}\n"),
+        );
+        assert_eq!(availability(&state).await, refusal, "{script}");
+        assert!(launcher.requests().is_empty());
+    }
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        "#!/bin/sh\nprintf '2.1.222 (Claude Code)\\n'\n",
+    );
+    let changing = state
+        .agent_operations
+        .acquire(&AgentIdV1::new("coordinator-1").unwrap())
+        .await;
+    assert_eq!(availability(&state).await, Value::Null, "it is changing");
+    drop(changing);
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "codex").await;
+    write_fixture_executable(root.path().join("codex-fixture"), "#!/bin/sh\nexit 1\n");
+    assert_eq!(
+        availability(&state).await,
+        Value::Null,
+        "codex has no range"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_asks_whether_an_agent_can_move_share_one_version_probe() {
+    let (root, _destination, state, _) = setup_provider(Vec::new(), "claude").await;
+    let probes = root.path().join("probes");
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf x >> '{}'\nprintf '2.1.222 (Claude Code)\\n'\n",
+            probes.display()
+        ),
+    );
+    let refusal = json!("agent_project_move_provider_version_unsupported");
+    let answers = tokio::join!(
+        availability(&state),
+        availability(&state),
+        availability(&state)
+    );
+    assert_eq!(answers, (refusal.clone(), refusal.clone(), refusal));
+    assert_eq!(fs::read_to_string(probes).unwrap(), "x");
 }
 
 #[tokio::test]
@@ -819,7 +1267,7 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
             .await
             .unwrap()["plan"]
             .clone();
-        write_provider_inspection(&state, provider, "exited", Some(&plan), None);
+        write_provider_inspection(&state, provider, CONVERSATION, "exited", Some(&plan), None);
         state.hmux_identity = resolve_hmux_toolchain_identity(
             &state.hmux_identity.executable_path,
             &state.hmux_identity.runtime_executable_path,
@@ -853,5 +1301,6 @@ async fn installed_launch_wrappers_keep_the_project_move_in_the_provider_argv() 
     }
 }
 
+mod chat_move;
 mod source_busy;
 mod structured;

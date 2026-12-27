@@ -143,6 +143,11 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                             "existing conversation prompt cannot be held for its start",
                         ));
                     }
+                    if target.own_enter_wait_ms > MAX_AGENT_PROMPT_ADMISSION_WAIT_MS {
+                        return Err(ProtocolError::InvalidRecord(
+                            "existing conversation prompt's wait for the person's Enter is oversized",
+                        ));
+                    }
                     validate_text(
                         &target.expected_provider_id,
                         1,

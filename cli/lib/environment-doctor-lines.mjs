@@ -10,9 +10,12 @@ export function environmentDoctorLines(report) {
       : dep.state === "unknown"
         ? "\x1b[33m?\x1b[0m"
         : "\x1b[31m✗\x1b[0m";
-    lines.push(`${mark} ${dep.label}` + (dep.ok ? "" : ` — ${dep.fixCommand ?? dep.guidance}`));
-    // Nothing to fix, but not there yet either.
-    if (dep.ok && dep.id === "claude-chat-runtime" && dep.state !== "current") lines.push(`    ${dep.guidance}`);
+    const installed = dep.ok && dep.id === "orchestration-integration" ? " installed" : "";
+    lines.push(`${mark} ${dep.label}` + (dep.ok ? installed : ` — ${dep.fixCommand ?? dep.guidance}`));
+    // What the headline leaves out: why, when it names the fix, or what is still to come.
+    if (dep.id === "claude-chat-runtime" && dep.state !== "current" && (dep.ok || dep.fixCommand)) {
+      lines.push(`    ${dep.guidance}`);
+    }
     if (!dep.ok && dep.id === "terminal-launch-integration") {
       for (const detail of dep.details) {
         if (detail.status !== "current") {
@@ -27,6 +30,15 @@ export function environmentDoctorLines(report) {
     if (dep.id === "orchestration-integration") {
       for (const detail of dep.details) {
         for (const notice of detail.notices) lines.push(`    ${detail.provider} ${detail.version} — ${notice}`);
+        if (detail.hookTrust?.state === "not_verified") {
+          const { accounts, accountListAvailable, command } = detail.hookTrust;
+          const homes = accounts.length === 1 ? "1 home" : `${accounts.length} homes`;
+          lines.push(
+            `    ${detail.provider} — hook trust not verified for ${homes} (${accounts.join(", ")}). ` +
+              (accountListAvailable ? "" : "Account list unavailable. ") +
+              `Run once${accounts.length === 1 ? "" : " per account"} and review hooks in Codex — ${command}`,
+          );
+        }
       }
     }
     if (!dep.ok && dep.id === "backend-releases") {

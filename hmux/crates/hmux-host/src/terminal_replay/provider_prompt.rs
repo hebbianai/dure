@@ -29,7 +29,8 @@
 //!   beside it, such as a background agent's tool call. Only a turn that
 //!   failed or finished ends it before. It ends when the dialog closes or
 //!   shows something else, and the provider goes on with what it was doing
-//!   when it asked;
+//!   when it asked, or with the background work alone once its turn ended
+//!   beside the dialog, whichever order that end arrived in;
 //! - work its answer let go on can still be interrupted. The program coming
 //!   to `idle`, with no finished or failed turn to report, leaves a provider
 //!   at rest: it waits, or runs on what an earlier turn's end left (`at_rest`).
@@ -47,6 +48,7 @@
 //!
 //! A gate such as the sign-in is never left this way: only the provider's
 //! report that it moved past it ends it.
+use super::agent_runtime::ControllerDraftEdit;
 use super::approval_dialog;
 use super::line_reading::RowCell;
 use super::reported_prompt::{PromptRequest, ReportedPrompt};
@@ -68,8 +70,10 @@ use std::time::{Duration, Instant};
 const DIALOG_READ_DELAY: Duration = Duration::from_secs(1);
 
 /// How long after the program shows something its report may come: a request
-/// after its dialog opened, a turn's failure after the program's `error`. The
-/// program shows it as it runs the reporter, which gives up before this.
+/// after its dialog opened, a turn's failure after the program's `error`, a
+/// turn the answer to a dialog began after the program left that dialog
+/// (`turnless_submit`). The program shows it as it runs the reporter, which
+/// gives up before this.
 pub(super) const REPORT_DELAY: Duration = Duration::from_secs(3);
 
 /// More prompts than this at once drop the oldest, which then waits as any
@@ -262,6 +266,18 @@ impl ProviderPrompt {
         matches!(self.episode, PromptEpisode::Open { .. })
     }
 
+    /// What the raised prompt's answer lets go on: the background work the
+    /// turn it was asked in left as it ended, or that turn, which works on.
+    fn lets_go_on(&mut self, background_work: bool) {
+        if let PromptEpisode::Open {
+            over_background_work,
+            ..
+        } = &mut self.episode
+        {
+            *over_background_work = background_work;
+        }
+    }
+
     /// The raised prompt, if it is the one `dialog` shows.
     fn shown_by(&self, dialog: &ProgramStatusProjection) -> Option<&ReportedPrompt> {
         match &self.episode {
@@ -390,6 +406,31 @@ impl TerminalReplay {
         self.provider_prompt.is_open() && self.reported_prompt().is_some()
     }
 
+    /// Whether a question the provider asks as it starts takes the key folded
+    /// as `edit`: Codex's about hooks nobody approved, which takes an
+    /// option's number. The program reports no status the Host reads there,
+    /// so only the provider's report tells of the question. It takes the
+    /// digit as long as no key before that may have answered it
+    /// (`past_start_question`): after one, Codex may show its line already.
+    /// Codex 0.179 also shows a line while it starts, so a single digit typed
+    /// there between the report and the question counts as its answer too.
+    /// Any other key stays the line's: a letter is no option, and what reads
+    /// as an arrow may be an Enter the terminal encoded. A question of a
+    /// later turn can take text or stand beside another line, as Codex's
+    /// `/side` chat does, and a sign-in can stand beside the provider's own
+    /// prompt.
+    pub(super) fn start_question_takes(&self, edit: &ControllerDraftEdit) -> bool {
+        let ControllerDraftEdit::Inserted(text) = edit else {
+            return false;
+        };
+        text.single_character()
+            .is_some_and(|key| key.starts_with(|key: char| key.is_ascii_digit()))
+            && !self.past_start_question
+            && self.has_open_provider_prompt()
+            && self.agent_startup_gate().is_none()
+            && self.program_state().is_none()
+    }
+
     /// Whether `key` typed now answers the raised prompt: its dialog takes
     /// an answer (`answerable`), the key is one of its answers, and the
     /// screen is not in the middle of an update.
@@ -420,17 +461,27 @@ impl TerminalReplay {
     /// `ALWAYS_RULE_SETTLE` by `settled_by` (`AlwaysRule`). Its time starts
     /// again whenever the dialog shows another rule.
     pub(super) fn answerable_always(&self, settled_by: Instant) -> Option<AgentApprovalAlways> {
-        let Answerable::Approval { drawing, shown, .. } = self.answerable()? else {
+        self.always_of(&self.answerable()?, settled_by)
+    }
+
+    /// What "Always allow" saves beside `answerable` by `settled_by`, as
+    /// `answerable_always` says.
+    pub(super) fn always_of(
+        &self,
+        answerable: &Answerable<'_>,
+        settled_by: Instant,
+    ) -> Option<AgentApprovalAlways> {
+        let Answerable::Approval { drawing, shown, .. } = answerable else {
             return None;
         };
         let attention_id = self.raised_attention_id()?;
-        let shown = shown.always?;
+        let shown = shown.always.as_ref()?;
         let followed = self
             .always_rule
             .as_ref()
-            .filter(|followed| followed.attention_id == attention_id && followed.rule == shown)?;
+            .filter(|followed| followed.attention_id == attention_id && &followed.rule == shown)?;
         let always = AgentApprovalAlways {
-            rule: drawing.always.as_ref()?.saved(&shown),
+            rule: drawing.always.as_ref()?.saved(shown),
         };
         (settled_by.saturating_duration_since(followed.since) >= ALWAYS_RULE_SETTLE
             && always.is_valid())
@@ -469,7 +520,7 @@ impl TerminalReplay {
     /// again when it comes (`attention_response_admitted`).
     pub(super) fn answerable(&self) -> Option<Answerable<'_>> {
         let state = self.reported_prompt()?;
-        if self.keys_since_raised.any() || !self.program_status.named_dialog_unanswered() {
+        if self.keys_since_raised.any() || !self.program_status.dialog_unanswered() {
             return None;
         }
         let status = self
@@ -722,9 +773,11 @@ impl TerminalReplay {
 
     /// Folds a report that a later event overtook (`causal_report_matches`).
     /// It says nothing of the provider any more, except that a prompt it
-    /// asked may still wait, and work its turn's end left may still run:
-    /// hooks that overlap can arrive in either order. Such a prompt waits
-    /// for its dialog, and nothing it says ends that work (`at_rest`).
+    /// asked may still wait, and what its own turn did after the events
+    /// before it: hooks that overlap can arrive in either order. The turn
+    /// may have ended beside the work it left, which may still run, or
+    /// worked on (`follow_overtaken_turn`). Such a prompt waits for its
+    /// dialog, and nothing it says ends that work (`at_rest`).
     pub(super) fn fold_overtaken_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -735,27 +788,77 @@ impl TerminalReplay {
             .as_ref()
             .zip(self.report_causality.as_ref())
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
+        let mut published = None;
         if overtaken {
+            self.remember_own_turn_report(&report);
             self.remember_overtaken_turn_end(&report);
+            published = self.follow_overtaken_turn(&report, now)?;
             // Its turn ended all the same, and took the prompts queued into
             // it along (`queued_turn`).
             self.take_queued_prompts(&report);
         }
-        if !overtaken || !asks(report.attention) {
-            return Ok(AgentStateReportFold::NoOp);
+        if overtaken && asks(report.attention) {
+            if self.program_state().is_none() {
+                self.provider_prompt
+                    .forgotten
+                    .add(&ReportedPrompt::of(&report));
+            } else {
+                self.provider_prompt
+                    .wait(ReportedPrompt::of(&report), None, now);
+                published = self.follow_provider_prompt(false, now)?.or(published);
+            }
         }
-        if self.program_state().is_none() {
-            self.provider_prompt
-                .forgotten
-                .add(&ReportedPrompt::of(&report));
-            return Ok(AgentStateReportFold::NoOp);
-        }
-        self.provider_prompt
-            .wait(ReportedPrompt::of(&report), None, now);
-        let raised = self.follow_provider_prompt(false, now)?;
-        Ok(raised.map_or(AgentStateReportFold::NoOp, |projection| {
+        Ok(published.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
         }))
+    }
+
+    /// What `report` says of the provider's own turn though a later event
+    /// overtook it, unless a report since said otherwise
+    /// (`own_turn_reported_since`): the turn ended beside the work it left,
+    /// as when a background agent's tool call overtakes the turn's Stop, or
+    /// it works on, as one its Stop hook kept going does behind such a call.
+    /// The agent then reads as it would had the report arrived in order:
+    /// what a standing prompt's answer lets go on is that work or that turn
+    /// (`read_where_the_program_decides`), and with no prompt standing the
+    /// provider rests beside that work, its prompt ready, or works on its
+    /// turn, unless a later end still settles.
+    fn follow_overtaken_turn(
+        &mut self,
+        report: &AgentStateReportObservation,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let beside_work = if report.work_left_by_turn() == Some(true) {
+            true
+        } else if report.reports_own_turn_work() {
+            false
+        } else {
+            return Ok(None);
+        };
+        let still_says = report
+            .causality
+            .as_ref()
+            .is_some_and(|incoming| !self.own_turn_reported_since(incoming.sequence));
+        if !still_says {
+            return Ok(None);
+        }
+        if self.provider_prompt.is_open() {
+            self.provider_prompt.lets_go_on(beside_work);
+            return Ok(None);
+        }
+        // A later end that still settles says what is left once it does.
+        if self.pending_turn_completion.is_some() {
+            return Ok(None);
+        }
+        let reads_otherwise = self.running_agent().is_some_and(|state| {
+            state.activity == AgentRuntimeActivity::Working
+                && state.background_work != beside_work
+                && state.attention == AgentRuntimeAttention::None
+        });
+        if !reads_otherwise {
+            return Ok(None);
+        }
+        self.fold_asking_nothing(AgentRuntimeActivity::Working, beside_work, now)
     }
 
     /// Whether the current attention may be answered already, so the end of
@@ -801,7 +904,7 @@ impl TerminalReplay {
             {
                 let (activity, background_work) = self.at_rest();
                 published = self
-                    .fold_past_prompt(activity, background_work, now)?
+                    .fold_asking_nothing(activity, background_work, now)?
                     .or(published);
             }
         } else if dialog_closed
@@ -816,9 +919,10 @@ impl TerminalReplay {
         if self.provider_prompt.episode == PromptEpisode::Left
             && status.state == ProgramStatusState::Idle
         {
+            self.remember_own_turn_rest();
             let (activity, background_work) = self.at_rest();
             published = self
-                .fold_past_prompt(activity, background_work, now)?
+                .fold_asking_nothing(activity, background_work, now)?
                 .or(published);
             self.provider_prompt = ProviderPrompt::default();
             self.interrupt_requested = false;
@@ -862,7 +966,7 @@ impl TerminalReplay {
         if !stands && self.has_open_provider_prompt() {
             self.provider_prompt.episode = PromptEpisode::Left;
             published =
-                self.fold_past_prompt(AgentRuntimeActivity::Working, over_background_work, now)?;
+                self.fold_asking_nothing(AgentRuntimeActivity::Working, over_background_work, now)?;
         }
         // A dialog no waiting prompt is shown by needs the person as well.
         let Some(raised) = shown.clone().or_else(|| {
@@ -904,8 +1008,9 @@ impl TerminalReplay {
         )
     }
 
-    /// Folds the running provider past its prompt, into `activity`.
-    fn fold_past_prompt(
+    /// Folds the running provider, past its prompt or at none, into
+    /// `activity` with nothing asked.
+    pub(super) fn fold_asking_nothing(
         &mut self,
         activity: AgentRuntimeActivity,
         background_work: bool,
@@ -919,15 +1024,16 @@ impl TerminalReplay {
             attention: AgentRuntimeAttention::None,
             background_work,
             // Nothing proves that only scheduled prompts are left: what the
-            // answer let go on runs, and a turn cut short may have started
-            // work that no report named (`at_rest`).
+            // answer let go on runs, a turn cut short may have started work
+            // that no report named (`at_rest`), and a turn's end that a
+            // later event overtook says less than that event may have.
             scheduled_only: false,
             ..AgentRuntimeObservation::of(current)
         };
         self.fold_agent_runtime_observation(past, false, false, now)
     }
 
-    fn running_agent(&self) -> Option<&AgentRuntimeStateProjection> {
+    pub(super) fn running_agent(&self) -> Option<&AgentRuntimeStateProjection> {
         self.agent_runtime_state
             .as_ref()
             .filter(|state| state.lifecycle == AgentRuntimeLifecycle::Running)

@@ -261,6 +261,21 @@ describe("a recovery beside the pane's attachment", () => {
 		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
 	});
 
+	it("keeps why a session never started, whatever its attachment says of it", () => {
+		beginHmuxPaneRecovery(paneHealthId, "first_start").fail("no CLI", {
+			sessionNeverStarted: true,
+		});
+		for (const state of ["connecting", "recovering", "error", "ended"] as const) {
+			observe({ kind: "connection", state, reason: "session not found" });
+			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+				state: "error",
+				reason: "no CLI",
+			});
+		}
+		observe(frame);
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
+	});
+
 	it("runs on when the pane's view goes away, and still says how it ended", () => {
 		observe(frame);
 		const recovery = beginHmuxPaneRecovery(paneHealthId, "restore all");

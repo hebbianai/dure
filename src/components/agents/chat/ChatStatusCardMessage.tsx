@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { StatusCardMessage } from "@/components/common/StatusCardMessage";
+import { useChatRestingSince } from "@/components/agents/chat/useChatRestingSince";
 import { Button } from "@/components/ui/button";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatCardMessage } from "@/lib/agents/chat/chatCardMessage";
@@ -16,7 +17,7 @@ export function ChatStatusCardMessage({
 	locked: boolean;
 	fallback: ReactNode;
 }) {
-	const message = chatCardMessage(session);
+	const message = chatCardMessage(session, useChatRestingSince(session));
 	if (!message) return fallback;
 	const { text, action } = message;
 	return (

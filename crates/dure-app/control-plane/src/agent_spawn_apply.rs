@@ -7,17 +7,18 @@ use dure_app::{
     AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1,
     AgentDispatchStopStateV1, AgentDispatchStopStore, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
-    AgentProviderPromptTargetV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore,
-    AgentSpawnEffortSelectionV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1,
-    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1,
-    AgentSpawnPlanTokenV1, AgentSpawnRecoveryDirectiveV1, AgentSpawnStageDispositionV1,
-    AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1, AgentSpawnStageV1,
-    AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1,
-    AgentSpawnWorktreePolicyV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
-    DomainStore, OperationEventIdV1, OperationIdV1, ProviderIdV1, ProviderLaunchFeatureIdV1,
-    SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentLastStartV1,
+    AgentProviderConversationPlanV1, AgentProviderPromptTargetV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1,
+    AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
+    AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPlanTokenV1,
+    AgentSpawnRecoveryDirectiveV1, AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1,
+    AgentSpawnStageInputsV1, AgentSpawnStageV1, AgentSpawnStartupGateKindV1,
+    AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorktreePolicyV1,
+    AgentStartCauseV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
+    DomainStore, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1,
+    ProviderLaunchFeatureIdV1, SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
     WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
@@ -29,6 +30,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::agent_spawn_support::{random_nonce, store_error};
+use crate::asked_folders::{AskedFolder, MadeWorktree};
+use crate::folder_questions::FolderHold;
+use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::workflow_launch::{
@@ -55,34 +59,35 @@ pub(crate) struct AgentSpawnApplyBody {
     pub(crate) prompt: Option<String>,
 }
 
+pub(crate) type KeepFolder<'a> =
+    dyn Fn(&OperationIdV1, AskedFolder) -> Result<(), String> + Send + Sync + 'a;
+
 pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) project_root: PathBuf,
     pub(crate) project_display_name: String,
     pub(crate) workspace_acquirer: &'a dyn WorkspaceAcquirer,
+    /// Where a start whose provider doesn't trust the folder waits for the
+    /// person's answer in Dure instead of stopping at the provider's dialog.
+    pub(crate) hold_untrusted_folder: FolderHold,
+    /// Keeps what the folder of a start that waits is.
+    pub(crate) keep_folder: &'a KeepFolder<'a>,
+    /// What starts the Agent (#3249).
+    pub(crate) start_cause: Option<AgentStartCauseV1>,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
 pub(crate) type ProviderStatePreparationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ProviderStateEnvironment, String>> + Send + 'a>>;
 
-/// A refused launch preparation as a spawn's error: a check a person can do
-/// something about, with what to do, or else the credential error's code. Those
-/// are the login of an account that keeps it in its folder, settings files that
-/// can't be written, and a mistake in the provider's own.
-fn spawn_preparation_error(
+/// A refused launch preparation as a spawn's error: the check a person can do
+/// something about, with what to do, or else the credential error's code.
+pub(super) fn spawn_preparation_error(
     failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> String {
-    let detail = failure.detail.as_deref().unwrap_or_default();
-    const CHECKS: [&str; 3] = [
-        "provider_account_login_",
-        "credential_overlay_unwritable: ",
-        "credential_overlay_home_unreadable: ",
-    ];
-    CHECKS
-        .iter()
-        // The account may stand in front of the check.
-        .find_map(|check| detail.find(check).map(|at| detail[at..].to_string()))
-        .unwrap_or_else(|| failure.error.code().to_string())
+    failure
+        .public_check()
+        .unwrap_or_else(|| failure.error.code())
+        .to_string()
 }
 
 pub(crate) type WorkspaceTrustFuture<'a> =
@@ -106,6 +111,41 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         _workspace: &'a Path,
     ) -> WorkspaceTrustFuture<'a> {
         Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
+    }
+
+    /// Carries the person's trust in `folder` from their other accounts to the
+    /// one this launch uses, where the provider would ask again. Says whether
+    /// it recorded anything.
+    fn carry_account_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// Carries the provider's recorded trust in a repository to `worktree`,
+    /// which Dure made in it, where the provider would ask again. Says
+    /// whether it recorded anything.
+    fn carry_repository_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        _worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// The main folder of the repository `worktree` was made in for `project`,
+    /// when the person's trust there lets the provider start in `worktree`.
+    fn repository_to_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _project: &Path,
+        _worktree: &Path,
+    ) -> Option<PathBuf> {
+        None
     }
 }
 
@@ -136,12 +176,55 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             workspace,
         ))
     }
+
+    fn carry_repository_trust<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+        worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::carry_repository_trust(
+            self,
+            provider_id,
+            execution_profile,
+            worktree,
+        ))
+    }
+
+    fn carry_account_trust<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        execution_profile: &'a AgentExecutionProfileV1,
+        folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::carry_account_trust(
+            self,
+            provider_id,
+            execution_profile,
+            folder,
+        ))
+    }
+
+    fn repository_to_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        project: &Path,
+        worktree: &Path,
+    ) -> Option<PathBuf> {
+        ProviderCredentialProfileRegistry::repository_to_trust(
+            self,
+            provider_id,
+            project,
+            worktree,
+            &crate::owner_write_access::SystemAccounts,
+        )
+    }
 }
 
 /// The first-run prompt the provider will stop at before it reads any input,
-/// when the Hub can read that from provider state before launch. Claude Code
-/// and Antigravity show a folder-trust prompt for a workspace they have not
-/// trusted and run no hook until the person answers, so nothing downstream
+/// when the Hub can read that from provider state before launch. Claude Code,
+/// Codex and Antigravity show a folder-trust prompt for a workspace they have
+/// not trusted and run no hook until the person answers, so nothing downstream
 /// can report it; the Hub has to know up front. A trusted workspace, an
 /// unreadable decision or a provider that keeps none predicts no gate: the
 /// Hub never claims one it cannot see.
@@ -161,6 +244,102 @@ async fn startup_gate_before_launch(
         Ok(false) => Some(AgentSpawnStartupGateKindV1::WorkspaceTrust),
         Ok(true) | Err(_) => None,
     }
+}
+
+/// What the folder leaves of a launch.
+enum FolderTrust {
+    /// It waits for the person's answer.
+    Held(Box<AgentSpawnJournalReceiptV1>),
+    /// It goes on, to the prompt its provider stops at, if any.
+    Launch(Option<AgentSpawnStartupGateKindV1>),
+}
+
+/// Records the trust this launch may take on, and holds it where the provider
+/// still doesn't trust the folder and the person can be asked. A terminal and a
+/// Chat pass here alike: a provider that runs a Chat may ask nobody.
+async fn folder_trust_before_launch(
+    store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    attempt: u32,
+    body: &AgentSpawnApplyBody,
+    execution: &AgentSpawnExecution<'_>,
+    workspace_root: &str,
+) -> Result<FolderTrust, String> {
+    let preparer = execution.launch.provider_state_preparer();
+    let request = &receipt.plan.request;
+    let (provider, profile) = (&request.provider_id, &request.execution_profile);
+    let folder = Path::new(workspace_root);
+    let _ = preparer
+        .carry_account_trust(provider, profile, folder)
+        .await;
+    // Only a worktree Dure made takes on its repository's trust. When it
+    // cannot, the provider asks as before, which the gate names.
+    let made_worktree = matches!(
+        request.worktree,
+        AgentSpawnWorktreePolicyV1::Dedicated { .. }
+    );
+    if made_worktree {
+        let _ = preparer
+            .carry_repository_trust(provider, profile, folder)
+            .await;
+    }
+    let gate = startup_gate_before_launch(preparer, receipt, workspace_root).await;
+    if gate != Some(AgentSpawnStartupGateKindV1::WorkspaceTrust) {
+        return Ok(FolderTrust::Launch(gate));
+    }
+    let Some(own) = crate::folder_questions::whole_path(workspace_root) else {
+        return Ok(FolderTrust::Launch(gate));
+    };
+    if !execution.hold_untrusted_folder.holds(&own) {
+        return Ok(FolderTrust::Launch(gate));
+    }
+    // Each start has a new worktree, so the person is asked about its
+    // repository: trust there covers this one and the next. Where the provider
+    // trusts that already, asking about it again would change nothing.
+    let repository = made_worktree
+        .then(|| preparer.repository_to_trust(provider, &execution.project_root, folder))
+        .flatten()
+        .and_then(|repository| crate::folder_questions::whole_path(repository.to_str()?));
+    let (folder, worktree) = match repository {
+        Some(repository)
+            if startup_gate_before_launch(preparer, receipt, &repository)
+                .await
+                .is_some() =>
+        {
+            let worktree = MadeWorktree {
+                project: execution.project_root.clone(),
+                path: folder.into(),
+            };
+            (repository, Some(worktree))
+        }
+        _ => (own, None),
+    };
+    // One that is gone already can't be answered.
+    if let Some(asked) = AskedFolder::read(Path::new(&folder), worktree, &SystemAccounts) {
+        (execution.keep_folder)(&receipt.operation_id, asked)?;
+    }
+    store
+        .hold_agent_start(&dure_app::HeldAgentStartV1 {
+            operation_id: receipt.operation_id.clone(),
+            folder: folder.clone(),
+            prompt: body.prompt.clone(),
+            held_at_ms: clock_ms()?,
+        })
+        .await
+        .map_err(store_error)?;
+    let held = AgentSpawnJournalEventBodyV1::StageFailed {
+        stage: match receipt.plan.launch {
+            AgentSpawnLaunchPlanV1::NativeCli { .. } => AgentSpawnStageV1::RuntimeLaunch,
+            AgentSpawnLaunchPlanV1::StructuredProtocol => AgentSpawnStageV1::StructuredLaunch,
+        },
+        attempt,
+        error_code: crate::folder_questions::WAITING.into(),
+        error_detail: crate::folder_questions::waiting_detail(&folder),
+        may_have_written: None,
+    };
+    append(store, receipt, held)
+        .await
+        .map(|receipt| FolderTrust::Held(Box::new(receipt)))
 }
 
 /// How long Claude's first turn has to stand before the Hub believes it got
@@ -216,39 +395,51 @@ async fn stop_ahead_of_prompt(
                 launch_prompt_carried,
             }))
         }
-        // The Host's first-run wait stands only before the provider's own
-        // report, which a typed prompt needs, and no provider whose launch
-        // carries its prompt names a first-run question.
-        Some(LaunchPromptObservation::TakenUp | LaunchPromptObservation::FirstRunPrompt) | None => {
-            None
-        }
+        // The Host's own waits for a start stand only before the provider's
+        // own report, which a typed prompt needs, and it raises none for a
+        // provider whose launch carries its prompt.
+        Some(
+            LaunchPromptObservation::TakenUp
+            | LaunchPromptObservation::FirstRunPrompt
+            | LaunchPromptObservation::StartHeld,
+        )
+        | None => None,
     }
 }
 
 /// How long after the Host holds a brief the Hub waits for the Host's own
-/// first-run wait. The Host raises it 8 s after the agent starts (Hmux's
-/// `FIRST_RUN_PROMPT_GRACE`) and publishes it on its next process scans,
-/// while it holds a brief 10 s after the delivery began. A setup command
-/// that delays the agent's start by more than this leaves the receipt the
-/// plain hold, which is as safe and names no question.
-const FIRST_RUN_PROMPT_RAISE_WINDOW: Duration = Duration::from_secs(10);
+/// wait for the start. The Host raises one whose reason it knows 8 s after the
+/// agent starts (Hmux's `NAMED_OBSTACLE_GRACE`) and publishes it on its next
+/// process scans, while it holds a brief 10 s after the delivery began. A
+/// setup command that delays the agent's start by more than this, or a start
+/// nothing explains, leaves the receipt the plain hold, which is as safe and
+/// names no gate.
+const START_WAIT_RAISE_WINDOW: Duration = Duration::from_secs(10);
 
-/// The first-run question a brief the Host holds waits behind, when the
-/// Host's own wait names one the launch asked for. Nothing else the Host
-/// shows is read as this question.
-async fn first_run_prompt_holding_brief(
+/// The gate a brief the Host holds waits behind, when the Host's own wait for
+/// the start names one: the account's sign-in, or a first-run question the
+/// launch asked for.
+async fn gate_holding_brief(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     session: &WorkflowSessionGenerationV1,
     first_run_prompts: &[ProviderLaunchFeatureIdV1],
 ) -> Option<AgentSpawnStartupGateV1> {
-    let kind = first_run_gate(first_run_prompts)?;
     let observed = launcher
         .observe_launch_prompt(
             session.clone(),
-            LaunchPromptWatch::FirstRunPromptWithin(FIRST_RUN_PROMPT_RAISE_WINDOW),
+            LaunchPromptWatch::StartWaitWithin(START_WAIT_RAISE_WINDOW),
         )
-        .await;
-    (observed == Some(LaunchPromptObservation::FirstRunPrompt)).then_some(AgentSpawnStartupGateV1 {
+        .await?;
+    let kind = match observed {
+        LaunchPromptObservation::InputRequired(Some(hmux_client::AgentStartupGate::Login)) => {
+            AgentSpawnStartupGateKindV1::Login
+        }
+        LaunchPromptObservation::FirstRunPrompt => first_run_gate(first_run_prompts)?,
+        LaunchPromptObservation::TakenUp
+        | LaunchPromptObservation::InputRequired(None)
+        | LaunchPromptObservation::StartHeld => return None,
+    };
+    Some(AgentSpawnStartupGateV1 {
         kind,
         launch_prompt_carried: false,
     })
@@ -292,7 +483,23 @@ pub(crate) enum AgentSpawnLaunchExecution<'a> {
     },
     StructuredProtocol {
         launcher: &'a dyn StructuredAgentSessionLauncher,
+        provider_state_preparer: &'a dyn AgentSpawnProviderStatePreparer,
     },
+}
+
+impl<'a> AgentSpawnLaunchExecution<'a> {
+    fn provider_state_preparer(&self) -> &'a dyn AgentSpawnProviderStatePreparer {
+        match self {
+            Self::NativeCli {
+                provider_state_preparer,
+                ..
+            }
+            | Self::StructuredProtocol {
+                provider_state_preparer,
+                ..
+            } => *provider_state_preparer,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -344,6 +551,11 @@ pub(crate) trait StructuredAgentSessionLauncher: Send + Sync {
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_>;
 }
 
+/// The key Hmux's launch ledger holds a Run's terminal launch under.
+pub(crate) fn launch_key(operation_id: &OperationIdV1) -> String {
+    format!("spawn-runtime:{}", operation_id.as_str())
+}
+
 pub(crate) async fn authorize(
     store: &SqliteDomainStore,
     backend_id: &str,
@@ -369,6 +581,18 @@ pub(crate) async fn authorize(
     if receipt.plan.plan_token != body.plan_token || receipt.plan.authority.backend_id != backend_id
     {
         return Err("agent_spawn_apply_authority_mismatch".into());
+    }
+    if let AgentSpawnWorktreePolicyV1::Cloud { environment_id } = &receipt.plan.request.worktree {
+        crate::managed_structured_runtime::cloud::validate(
+            &receipt.plan.request.provider_id,
+            environment_id.as_deref(),
+        )?;
+        if !matches!(
+            receipt.plan.launch,
+            AgentSpawnLaunchPlanV1::StructuredProtocol
+        ) {
+            return Err("cloud_runtime_unsupported".into());
+        }
     }
     if receipt.last_sequence != body.expected_last_sequence
         && !(receipt.state == AgentSpawnJournalStateV1::Succeeded
@@ -422,10 +646,15 @@ pub(crate) async fn apply(
     store: &SqliteDomainStore,
     mut receipt: AgentSpawnJournalReceiptV1,
     body: &AgentSpawnApplyBody,
-    execution: Option<AgentSpawnExecution<'_>>,
+    mut execution: Option<AgentSpawnExecution<'_>>,
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
     let mut workspace_root = None;
     loop {
+        if launches_again(&receipt.recovery)
+            && let Some(execution) = &mut execution
+        {
+            execution.start_cause = None;
+        }
         match receipt.recovery.clone() {
             AgentSpawnRecoveryDirectiveV1::None => return Ok(receipt),
             AgentSpawnRecoveryDirectiveV1::Finish => {
@@ -491,6 +720,25 @@ pub(crate) async fn apply(
     }
 }
 
+/// Whether the next step repeats a launch. It can find the runtime that an
+/// earlier try started, at another time and maybe for another reason, so it
+/// says nothing of what started the Agent.
+fn launches_again(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
+    let (stage, again) = match recovery {
+        AgentSpawnRecoveryDirectiveV1::Continue {
+            stage,
+            next_attempt,
+        } => (*stage, *next_attempt > 1),
+        AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry { inputs, .. } => (inputs.stage(), true),
+        _ => return false,
+    };
+    again
+        && matches!(
+            stage,
+            AgentSpawnStageV1::RuntimeLaunch | AgentSpawnStageV1::StructuredLaunch
+        )
+}
+
 fn requires_client_action(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
     matches!(
         recovery,
@@ -500,7 +748,7 @@ fn requires_client_action(recovery: &AgentSpawnRecoveryDirectiveV1) -> bool {
     )
 }
 
-async fn prepare_stage(
+pub(crate) async fn prepare_stage(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     stage: AgentSpawnStageV1,
@@ -593,6 +841,24 @@ async fn execute_prepared_stage(
             execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
         let workspace_root =
             workspace_root.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+        // The records say where an earlier try ran. A retry somewhere else
+        // rewrites them only once it may launch there.
+        let recorded = store.workspace(&receipt.plan.workspace_id).await;
+        if recorded
+            .map_err(store_error)?
+            .is_some_and(|recorded| recorded.root_path != workspace_root)
+            && let FolderTrust::Held(held) = folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                execution,
+                workspace_root,
+            )
+            .await?
+        {
+            return Ok(*held);
+        }
         if let Err(error_code) = crate::agent_spawn_records::prepare(
             store,
             &receipt,
@@ -683,10 +949,7 @@ async fn execute_prepared_stage(
             let launch_prompt_carried = initial_prompt.is_some();
             let launch = WorkflowSessionLaunchRequestV1 {
                 runtime_kind_id: runtime.runtime_kind_id.clone(),
-                launch_idempotency_key: format!(
-                    "spawn-runtime:{}",
-                    receipt.plan.operation_id.as_str()
-                ),
+                launch_idempotency_key: launch_key(&receipt.plan.operation_id),
                 session_id: session_id.into(),
                 workspace_id: receipt.plan.workspace_id.as_str().into(),
                 provider_id: receipt.plan.request.provider_id.clone(),
@@ -721,22 +984,49 @@ async fn execute_prepared_stage(
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.
             let mut hook_review = false;
-            let mut startup_gate =
-                startup_gate_before_launch(*provider_state_preparer, &receipt, workspace_root)
-                    .await
-                    .map(|kind| AgentSpawnStartupGateV1 {
-                        kind,
-                        launch_prompt_carried,
-                    });
-            match launcher
-                .launch_with_provider_state(launch.clone(), provider_state_environment, None)
-                .await
+            let mut startup_gate = match folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                execution,
+                workspace_root,
+            )
+            .await?
             {
+                FolderTrust::Held(receipt) => return Ok(*receipt),
+                FolderTrust::Launch(gate) => gate.map(|kind| AgentSpawnStartupGateV1 {
+                    kind,
+                    launch_prompt_carried,
+                }),
+            };
+            let launched = if dure_provider_profile::amp_login::required(
+                launch.provider_id.as_str(),
+                body.prompt.as_deref(),
+            ) && !amp_login_confirmed(&launch, &provider_state_environment).await
+            {
+                use dure_provider_profile::amp_login;
+                Err(
+                    dure_app::WorkflowSessionLaunchFailureV1::rejected(amp_login::REFUSAL)
+                        .expect("static login refusal is valid")
+                        .with_detail(Some(amp_login::sign_in(
+                            receipt.plan.request.execution_profile.reference_id(),
+                        ))),
+                )
+            } else {
+                launcher
+                    .launch_with_provider_state(launch.clone(), provider_state_environment, None)
+                    .await
+            };
+            match launched {
                 Ok(launch_receipt) if launch_receipt.validate_for_request(&launch).is_ok() => {
                     let WorkflowSessionLaunchReceiptV1 {
                         launch_idempotency_key,
                         session,
                     } = launch_receipt;
+                    // The agent's own Host, for who may fetch what the
+                    // person gives its commands (#2843).
+                    launcher.give_started_host(receipt.plan.agent_id.as_str(), &session);
                     // The provider is already running. Its session-start hook
                     // opens the Session's durable inbox only once an Agent
                     // binds the Session, so the binding is recorded before
@@ -757,6 +1047,12 @@ async fn execute_prepared_stage(
                         )
                         .await;
                     }
+                    note_start(
+                        store,
+                        &receipt,
+                        execution,
+                        dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch),
+                    );
                     // A brief the Host types is the delivery's to watch, and
                     // nobody reports its gate: to the Host a report that
                     // input is required is the provider's own stop at
@@ -918,6 +1214,7 @@ async fn execute_prepared_stage(
                 session,
                 intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
                 handoff: prompt,
+                start_wait: None,
             };
             match prompt_deliverer.deliver(delivery).await {
                 Ok(evidence) => {
@@ -976,15 +1273,16 @@ async fn execute_prepared_stage(
                 Err(failure) => {
                     let held = failure.code == WORKFLOW_PROMPT_HELD_FOR_START;
                     // No gate was known at launch, yet the Host may hold the
-                    // brief behind a first-run question the launch asked for.
+                    // brief behind a missing sign-in or a first-run question
+                    // the launch asked for. Only a provider that reports its
+                    // start has one raised.
+                    let raises = dure_provider_hooks::start::provider_reports_start(
+                        receipt.plan.request.provider_id.as_str(),
+                    );
                     let startup_gate = match startup_gate {
-                        None if held => {
-                            first_run_prompt_holding_brief(
-                                *launcher,
-                                &delivery_session,
-                                first_run_prompts,
-                            )
-                            .await
+                        None if held && raises => {
+                            gate_holding_brief(*launcher, &delivery_session, first_run_prompts)
+                                .await
                         }
                         gate => gate,
                     };
@@ -1000,10 +1298,7 @@ async fn execute_prepared_stage(
                             .await;
                     }
                     let (error_code, error_detail) = if held {
-                        (
-                            "agent_spawn_prompt_held".to_string(),
-                            Some(held_prompt_detail()),
-                        )
+                        (PROMPT_HELD.to_string(), Some(held_prompt_detail()))
                     } else {
                         (failure.code, None)
                     };
@@ -1025,10 +1320,24 @@ async fn execute_prepared_stage(
         AgentSpawnStageV1::StructuredLaunch => {
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
-            let AgentSpawnLaunchExecution::StructuredProtocol { launcher } = &execution.launch
+            let AgentSpawnLaunchExecution::StructuredProtocol { launcher, .. } = &execution.launch
             else {
                 return Err("agent_spawn_execution_context_mismatch".into());
             };
+            let workspace_root = workspace_root
+                .ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+            if let FolderTrust::Held(receipt) = folder_trust_before_launch(
+                store,
+                &receipt,
+                attempt,
+                body,
+                execution,
+                workspace_root,
+            )
+            .await?
+            {
+                return Ok(*receipt);
+            }
             let request = StructuredAgentLaunchRequest {
                 agent_id: receipt.plan.agent_id.clone(),
                 execution_profile: receipt.plan.request.execution_profile.clone(),
@@ -1041,6 +1350,10 @@ async fn execute_prepared_stage(
                 Ok(binding) if exact_structured_identity(&receipt, &binding) => {
                     match persist_structured_runtime_selection(store, &receipt, &binding).await {
                         Ok(()) => {
+                            let started = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                                binding: binding.clone(),
+                            };
+                            note_start(store, &receipt, execution, started.runtime_ref());
                             append(
                                 store,
                                 &receipt,
@@ -1099,7 +1412,7 @@ async fn execute_prepared_stage(
         AgentSpawnStageV1::StructuredPromptDelivery => {
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
-            let AgentSpawnLaunchExecution::StructuredProtocol { launcher } = &execution.launch
+            let AgentSpawnLaunchExecution::StructuredProtocol { launcher, .. } = &execution.launch
             else {
                 return Err("agent_spawn_execution_context_mismatch".into());
             };
@@ -1181,6 +1494,26 @@ async fn execute_prepared_stage(
     }
 }
 
+/// Keeps what started the Agent, now that its runtime is recorded.
+fn note_start(
+    store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    execution: &AgentSpawnExecution<'_>,
+    runtime_ref: String,
+) {
+    if let (Some(cause), Ok(started_at_ms)) = (execution.start_cause, clock_ms()) {
+        crate::agent_last_start::note(
+            store,
+            AgentLastStartV1 {
+                agent_id: receipt.plan.agent_id.clone(),
+                runtime_ref,
+                cause,
+                started_at_ms,
+            },
+        );
+    }
+}
+
 /// The Host already runs this session, and a launch-argument prompt is already
 /// in the provider. A failure to record its Agent names the session and the
 /// cause, because the same request finishes the binding: its retry asks the
@@ -1213,8 +1546,7 @@ async fn persist_native_runtime_selection(
             Some(reference_id.clone())
         }
     };
-    let existing = store
-        .agent_checkpoint_binding_authority(&receipt.plan.agent_id)
+    let existing = read_existing_checkpoint_binding_authority(store, &receipt.plan.agent_id)
         .await
         .map_err(|error| binding_failed(error.to_string()))?;
     let exact = existing.as_ref().is_some_and(|authority| {
@@ -1290,6 +1622,69 @@ async fn persist_native_runtime_selection(
     Ok(())
 }
 
+const BINDING_READ_BUSY_RETRY_DELAY: Duration = Duration::from_millis(25);
+
+/// Reads the Agent's existing checkpoint binding after a native provider has
+/// already started. On a transient store `Busy` error, performs one bounded
+/// fresh read so the running session can still be bound without relaunching
+/// the provider or resending its prompt (#2884).
+async fn read_existing_checkpoint_binding_authority(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentCheckpointBindingAuthorityV1>, DomainStoreErrorV1> {
+    match read_checkpoint_binding_authority_once(store, agent_id).await {
+        Err(DomainStoreErrorV1::Busy { .. }) => {
+            tokio::time::sleep(BINDING_READ_BUSY_RETRY_DELAY).await;
+            read_checkpoint_binding_authority_once(store, agent_id).await
+        }
+        other => other,
+    }
+}
+
+async fn read_checkpoint_binding_authority_once(
+    store: &SqliteDomainStore,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentCheckpointBindingAuthorityV1>, DomainStoreErrorV1> {
+    #[cfg(test)]
+    if binding_read_fault::take_busy(agent_id.as_str()) {
+        return Err(DomainStoreErrorV1::Busy {
+            operation: "read_checkpoint_binding_authority",
+        });
+    }
+    store.agent_checkpoint_binding_authority(agent_id).await
+}
+
+#[cfg(test)]
+mod binding_read_fault {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static REMAINING_BUSY_READS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn inject_busy(agent_id: &str, count: usize) {
+        REMAINING_BUSY_READS
+            .lock()
+            .unwrap()
+            .insert(agent_id.to_owned(), count);
+    }
+
+    pub(super) fn take_busy(agent_id: &str) -> bool {
+        let mut map = REMAINING_BUSY_READS.lock().unwrap();
+        let Some(remaining) = map.get_mut(agent_id) else {
+            return false;
+        };
+        if *remaining == 0 {
+            map.remove(agent_id);
+            return false;
+        }
+        *remaining -= 1;
+        if *remaining == 0 {
+            map.remove(agent_id);
+        }
+        true
+    }
+}
+
 async fn persist_structured_runtime_selection(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
@@ -1357,6 +1752,35 @@ fn structured_binding(
             _ => None,
         })
         .ok_or_else(|| "agent_spawn_structured_receipt_missing".to_string())
+}
+
+const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
+/// The Host holds the prompt and types it once the agent takes one.
+const PROMPT_HELD: &str = "agent_spawn_prompt_held";
+
+/// Whether the agent of a terminal start has the start's prompt: the journal
+/// says so, or, where it couldn't tell, `first_prompt` is this prompt. That is
+/// the first one in the agent's own conversation, which proves it whatever
+/// happened to the write and whichever process goes on with the conversation.
+/// A person's own words before it spend the Host's only attempt. Claude
+/// records the turn that failed at sign-in and never tries it again.
+pub(crate) fn terminal_prompt_taken(
+    receipt: &AgentSpawnJournalReceiptV1,
+    first_prompt: Option<&dure_app::AgentSpawnPromptDigestV1>,
+) -> bool {
+    let recorded = receipt.completed.iter().any(|stage| {
+        matches!(
+            stage.evidence,
+            AgentSpawnStageEvidenceV1::PromptDelivery { .. }
+        )
+    });
+    let failed_at_sign_in = receipt.failure_code() == Some(PROMPT_BEHIND_LOGIN)
+        && receipt.plan.request.provider_id.as_str() == "claude";
+    recorded
+        || receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+            && !failed_at_sign_in
+            && first_prompt.is_some()
+            && first_prompt == receipt.plan.request.prompt_digest.as_ref()
 }
 
 fn runtime_session(
@@ -1476,9 +1900,12 @@ fn startup_gate_prompt_failure(
 ) -> (String, String) {
     // Claude read the prompt and failed its turn at sign-in. It does not
     // retry that turn after /login, so the prompt has to be sent again.
-    if gate.kind == AgentSpawnStartupGateKindV1::Login && provider_id == "claude" {
+    if gate.kind == AgentSpawnStartupGateKindV1::Login
+        && provider_id == "claude"
+        && !matches!(prompt, GatedPrompt::Held)
+    {
         return (
-            "agent_spawn_prompt_behind_login".into(),
+            PROMPT_BEHIND_LOGIN.into(),
             "Claude Code ended its first turn at sign-in because the selected account's \
              login is missing or expired; nothing ran and Claude does not retry that turn, \
              so sign in again with /login in the session, then send the prompt again"
@@ -1493,6 +1920,7 @@ fn startup_gate_prompt_failure(
             // person knows and the program that holds the prompt.
             let (label, program) = match provider_id {
                 "antigravity" => ("Antigravity", "agy"),
+                "codex" => ("Codex", "Codex"),
                 _ => ("Claude Code", "Claude"),
             };
             (
@@ -1524,8 +1952,21 @@ fn startup_gate_prompt_failure(
             "typing the prompt now would answer that question instead, so answer it in the \
              session and send the prompt there",
         ),
+        // Its onboarding, which Claude shows before it reads anything. For
+        // Claude `PROMPT_BEHIND_LOGIN` says that its turn failed at sign-in and
+        // the prompt has to be sent again, so a held one never carries it.
+        AgentSpawnStartupGateKindV1::Login if provider_id == "claude" => (
+            PROMPT_HELD,
+            "Claude Code is asking for a sign-in because the selected account was never signed \
+             in or was signed out"
+                .to_string(),
+            "Claude",
+            "someone signs in in the session",
+            "typing the prompt now would answer that screen instead, so sign in in the \
+             session and send the prompt there",
+        ),
         AgentSpawnStartupGateKindV1::Login => (
-            "agent_spawn_prompt_behind_login",
+            PROMPT_BEHIND_LOGIN,
             "Codex is showing its sign-in screen because the selected account's login is \
              missing or expired"
                 .to_string(),
@@ -1558,6 +1999,37 @@ fn held_prompt_detail() -> String {
      its terminal; Dure holds the prompt and types it once the agent is ready, so it must not \
      be sent again"
         .into()
+}
+
+async fn amp_login_confirmed(
+    launch: &WorkflowSessionLaunchRequestV1,
+    state: &ProviderStateEnvironment,
+) -> bool {
+    let command: Vec<_> = std::iter::once(&launch.provider_executable)
+        .chain(&launch.provider_arguments)
+        .cloned()
+        .collect();
+    let Some(executable) =
+        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+            .map(PathBuf::from)
+            .filter(|program| {
+                program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")
+            })
+    else {
+        return false;
+    };
+    let cwd = PathBuf::from(&launch.working_directory);
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        dure_provider_profile::amp_login::confirmed(
+            &executable,
+            &cwd,
+            crate::provider_executable::provider_environment(),
+            &state,
+        )
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Whether the launch command carries the prompt itself.
@@ -1627,7 +2099,7 @@ fn delivery_evidence_id(evidence: &dure_app::WorkflowPromptDeliveryEvidenceV1) -
     format!("delivery-{}", &digest[..32])
 }
 
-async fn append(
+pub(crate) async fn append(
     store: &SqliteDomainStore,
     receipt: &AgentSpawnJournalReceiptV1,
     body: AgentSpawnJournalEventBodyV1,

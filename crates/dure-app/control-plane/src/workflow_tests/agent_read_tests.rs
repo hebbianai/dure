@@ -313,6 +313,14 @@ async fn a_phone_raises_a_mark_through_the_hub_with_no_app() {
         read_through,
     };
 
+    // Nothing is marked for a phone that was removed as it asked.
+    state.phone_hub.permit_nothing(true).await;
+    let removed: HubAgentReadResult = phone.ask(mark(finished)).await;
+    assert_eq!(removed.code, Some(AgentReadRefusal::Unavailable));
+    let agent = [AgentIdV1::new(&listed[0].agent_id).unwrap()];
+    assert_eq!(state.store.agent_read_marks(&agent).await.unwrap(), []);
+    state.phone_hub.permit_nothing(false).await;
+
     // A phone whose count runs ahead is held to the turns finished.
     let raised: HubAgentReadResult = phone.ask(mark(finished + 3)).await;
     assert_eq!(raised, HubAgentReadResult::applied(finished));

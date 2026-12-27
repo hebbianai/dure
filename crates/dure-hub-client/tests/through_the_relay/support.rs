@@ -25,6 +25,11 @@ use std::time::Duration;
 
 pub const SERVER_ID: &str = "server-1";
 
+/// Allow twelve bytes to arrive before the deadline, fewer than even the
+/// relay's introduction. A single read still makes progress well within it.
+pub const DRIP: Duration = Duration::from_millis(125);
+pub const BUDGET: Duration = DRIP.saturating_mul(12);
+
 pub type Served = StreamOwned<ServerConnection, TcpStream>;
 
 /// A relay on a loopback port of its own.

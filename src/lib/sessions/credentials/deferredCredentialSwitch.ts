@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import {
 	compareCanonicalDecimalStrings,
 	isCanonicalDecimalString,
@@ -21,6 +22,16 @@ export type DeferredCredentialSwitchDecision =
 	| { kind: "checkpoint"; intent: DeferredCredentialSwitchIntentV1 }
 	| { kind: "rebaseline"; intent: DeferredCredentialSwitchIntentV1 }
 	| { kind: "stale"; reason: string };
+
+/** Whether this app saved `intent` for a backend-run agent, before backends
+ * kept a change for an agent's rest themselves (#3902). Nothing here applies
+ * one any more: it is handed to the agent's backend once and deleted
+ * (`agentRuntimeAtRestHandOver`). It goes in 0.3.72. */
+export function savedForBackend(
+	intent: Pick<DeferredCredentialSwitchIntentV1, "sourceSelectionRevision">,
+): boolean {
+	return intent.sourceSelectionRevision !== undefined;
+}
 
 /** Reject malformed durable data rather than letting a partial replacement
  * request cross the provider-stop boundary. */
@@ -72,6 +83,10 @@ export function normalizeDeferredCredentialSwitchIntent(
 			(typeof sourceCredentialGeneration === "number" &&
 				Number.isSafeInteger(sourceCredentialGeneration) &&
 				sourceCredentialGeneration >= 0)
+		) ||
+		!(
+			intent.shareConversations === undefined ||
+			intent.shareConversations === true
 		) ||
 		!nonEmptyString(intent.sourceTerminalEpoch) ||
 		!(
@@ -233,10 +248,11 @@ function targetFenceError(
 			? undefined
 			: "target_credential_changed";
 	}
-	const account = accounts.find(
-		(candidate) =>
-			candidate.id === intent.targetCredentialId &&
-			candidate.provider === agent.provider,
+	const account = loginAccount(
+		agent.provider,
+		intent.targetCredentialId,
+		accounts,
+		false,
 	);
 	return account?.dir === intent.targetCredentialDirectory
 		? undefined

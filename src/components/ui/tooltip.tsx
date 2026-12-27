@@ -55,6 +55,14 @@ function TooltipProvider({
   );
 }
 
+/**
+ * How far a tooltip keeps from its window's left and right edge, in px. The
+ * quick message box says the room around itself: its window is see-through
+ * there, and on Linux (WebKitGTK) what a see-through part draws again while a
+ * bubble moves in is drawn over what was there, which leaves a grey smear.
+ */
+const TooltipRoom = createContext(0);
+
 const TooltipInteraction = createContext<{
   begin: (trigger: HTMLElement) => void;
   leave: () => void;
@@ -151,6 +159,11 @@ function TooltipTrigger({
     <TooltipPrimitive.Trigger
       data-slot="tooltip-trigger"
       data-tooltip-trigger=""
+      // A child that blocks activation in capture also skips Radix's click
+      // dismissal. Retire its hint so Escape reaches the surrounding dialog.
+      onClickCapture={(event) => {
+        if (event.isPropagationStopped()) interaction?.dismiss();
+      }}
       onFocus={(event) => {
         onFocus?.(event);
         if (
@@ -208,10 +221,12 @@ function TooltipContent({
   container?: React.ComponentProps<typeof TooltipPrimitive.Portal>["container"];
 }) {
   const hasDescription = description !== undefined && description !== null;
+  const room = useContext(TooltipRoom);
   const content = (
     <TooltipPrimitive.Content
       data-slot="tooltip-content"
       sideOffset={sideOffset}
+      collisionPadding={{ left: room, right: room }}
       className={cn(
         // Unconditional entrance animation: tooltip content only mounts while
         // open, and its data-state is delayed-open/instant-open — never
@@ -227,7 +242,7 @@ function TooltipContent({
         // (owner report 2026-09-15, the rail's Sessions hint).
         // No shadow, as the comp (17103:809) draws none; the tail keeps the
         // bubble's shape.
-        "z-[100] w-fit max-w-96 origin-(--radix-tooltip-content-transform-origin) border border-primary-foreground/10 bg-primary/(--glass-tooltip-alpha) backdrop-blur-[15px] font-normal text-balance text-primary-foreground duration-100 animate-in fade-in-0 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none",
+        "z-[110] w-fit max-w-96 origin-(--radix-tooltip-content-transform-origin) border border-primary-foreground/10 bg-primary/(--glass-tooltip-alpha) backdrop-blur-[15px] font-normal text-balance text-primary-foreground duration-100 animate-in fade-in-0 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none",
         size === "sm"
           ? "rounded-sm px-2.5 py-1 text-meta leading-[18px]"
           : "rounded-md px-3 py-1.5 text-xs leading-[18px]",
@@ -310,4 +325,4 @@ function Titled({
   );
 }
 
-export { Titled, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger };
+export { Titled, Tooltip, TooltipContent, TooltipProvider, TooltipRoom, TooltipTrigger };

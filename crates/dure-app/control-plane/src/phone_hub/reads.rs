@@ -10,6 +10,7 @@ use crate::agent_read::{MAX_AGENTS, RaiseRefusal, raise};
 use dure_app::{AgentIdV1, AgentReadMarkV1};
 use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
 use dure_phone_hub::agent_read::{AgentReads, Marks};
+use dure_phone_hub::permission::PhonePermission;
 use std::time::Duration;
 
 impl AgentReads for BackendChats {
@@ -19,6 +20,7 @@ impl AgentReads for BackendChats {
         terminal_epoch: &str,
         read_through: u64,
         within: Duration,
+        permission: &PhonePermission,
     ) -> HubAgentReadResult {
         let Ok(agent_id) = AgentIdV1::new(agent_id) else {
             return HubAgentReadResult::refused(
@@ -34,6 +36,9 @@ impl AgentReads for BackendChats {
             terminal_epoch: terminal_epoch.to_owned(),
             read_through,
         };
+        if permission.to_write().is_err() {
+            return unavailable();
+        }
         match self.wait(within, raise(&backend, &mark)) {
             Some(Ok(written)) => HubAgentReadResult::applied(written.mark.read_through),
             Some(Err(RaiseRefusal::Invalid)) => HubAgentReadResult::refused(

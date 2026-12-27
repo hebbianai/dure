@@ -8,8 +8,109 @@ struct BodyCapability {
     capability: &'static str,
 }
 
+/// What only the backend on this computer is asked: what it alone knows of a
+/// server's agents (#2823). No backend over SSH is checked for it.
+const ONLY_HERE: &str = "agent_manager.servers.v1";
+const CLOUD_ENVIRONMENTS: &str = "agent_spawn.cloud_environments.v1";
+const CLOUD: &str = "agent_spawn.cloud.v1";
+const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
+/// The questions about folders (#3460). A server is asked for them only once it
+/// can take the person's answer, so one that can't isn't missing them.
+const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
+/// Tells before a project move is offered that none can work. Without it the
+/// move is offered and its preview says so (#3893).
+const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+/// Which agent holds a conversation chosen from a history (#4193). Without it
+/// the choice goes by the app's own records, as before.
+const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
+
+// A newer backend alone must not enable an unshipped writer. Keep the same
+// rule in the request gate and the list used to describe a profile's fit.
+fn enabled_in_build(capability: &str) -> bool {
+    static REMOTE_WRITER: LazyLock<bool> = LazyLock::new(|| {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../cli/lib/control-plane-build-identity.json"
+        ))
+        .expect("control-plane identity");
+        manifest["identity"]["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == REMOTE_CLOUD))
+    });
+    capability != REMOTE_CLOUD || *REMOTE_WRITER
+}
+
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| {
+            body.pointer("/sendFirst/deadlineMs").is_some()
+                || body.pointer("/offer/until").is_some()
+        },
+        capability: "agent_secret.send_first_until.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| {
+            body.pointer("/give/deadlineMs").is_some()
+                || body.pointer("/held/until").is_some()
+                || body.get("notices").is_some()
+                || body.get("told").is_some()
+        },
+        capability: "agent_secret.until.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| {
+            ["preview", "sendFirst", "offer"]
+                .iter()
+                .any(|key| body.get(*key).is_some())
+        },
+        capability: "agent_secret.send_first.v1",
+    },
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| body.pointer("/held/seq").is_some(),
+        capability: "agent_secret.release_once.v1",
+    },
+    BodyCapability {
+        operations: &["agent_spawn.cloud_environments"],
+        applies: |body| body.get("place").is_some(),
+        capability: CLOUD_ENVIRONMENTS,
+    },
+    BodyCapability {
+        operations: &["agent_spawn.start", "agent_spawn.preview"],
+        applies: |body| body["providerId"] == "antigravity" && body["worktree"]["kind"] == "cloud",
+        capability: REMOTE_CLOUD,
+    },
+    BodyCapability {
+        operations: &["agent_spawn.start", "agent_spawn.preview"],
+        applies: |body| body["providerId"] == "claude" && body["worktree"]["kind"] == "cloud",
+        capability: "agent_spawn.cloud_claude.v1",
+    },
+    BodyCapability {
+        operations: &["agent_spawn.start", "agent_spawn.preview"],
+        applies: |body| {
+            body.pointer("/worktree/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("cloud")
+        },
+        capability: CLOUD,
+    },
+    BodyCapability {
+        operations: &["agent_spawn.status"],
+        applies: |body| {
+            body.get("includeStart")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        },
+        capability: "agent_spawn.start.v1",
+    },
+    BodyCapability {
+        operations: &["agent_manager.links", "agent_manager.choose"],
+        applies: |body| body.get("profileId").is_some(),
+        capability: ONLY_HERE,
+    },
     BodyCapability {
         operations: &["browser.resource"],
         applies: |body| {
@@ -40,6 +141,69 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A restart of an agent whose session already ended, on the conversation
+    // the app recorded or on a new one (#4047); an older backend refuses the
+    // field. Before `wakeAfterStop`: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("endedConversation").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.ended_conversation.v1",
+    },
+    // A restart that waits for an agent's scheduled tasks, as the automatic
+    // "Update agents" run asks; an older backend refuses the field. Before
+    // `wakeAfterStop`, which the same body carries: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("scheduledWorkHolds").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+    },
+    // A restart that explicitly stops running background work left after an
+    // ended turn, as "Restart anyway" in Update agents asks; an older backend
+    // refuses the field. Before `wakeAfterStop`: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("stopBackgroundWork").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
+    },
+    // A restart once the stop is recorded, the one request "Update agents"
+    // sends per agent (#2694); an older backend would only stop the agent.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("wakeAfterStop").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.v1",
+    },
+    // A list that asks for some sessions first, as Update agents asks a
+    // backend for its agents' sessions (#2694); an older backend refuses the
+    // field.
+    BodyCapability {
+        operations: &["sessions.list"],
+        applies: |body| body.get("prioritized").is_some(),
+        capability: "sessions.list.bounded_catalog_v1",
+    },
+    // A change that waits for its agent's rest instead of being refused
+    // while the agent is busy (#3902); an older backend refuses the field.
+    // Before the two entries below, whose fields the same body may carry:
+    // the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("atRest").is_some(),
+        capability: "agent_runtime.transition.at_rest.v1",
+    },
+    // The login an agent still runs on, chosen while a switch to another
+    // waits, keeps it and ends that switch (#3836); an older backend refuses
+    // the field.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("expectedJournalRevision").is_some(),
+        capability: "agent_runtime.transition.keep_current_login.v1",
+    },
+    // A move to another provider's Chat, which stays the same agent (#2857);
+    // an older backend refuses the field.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.get("targetProviderId").is_some(),
+        capability: "agent_runtime.transition.provider_move.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -64,7 +228,10 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
     // Version 2 of the launch defaults carries launch features; an older
     // backend refuses it.
     BodyCapability {
-        operations: &["provider_launch_defaults.get", "provider_launch_defaults.put"],
+        operations: &[
+            "provider_launch_defaults.get",
+            "provider_launch_defaults.put",
+        ],
         applies: |body| {
             body.get("schemaVersion")
                 .and_then(serde_json::Value::as_u64)
@@ -92,6 +259,7 @@ pub(super) fn operation_body_capability(
         .find(|variant| variant.operations.contains(&operation) && (variant.applies)(body))
         .map(|variant| variant.capability)
         .or_else(|| operation_capability(operation))
+        .filter(|capability| enabled_in_build(capability))
 }
 
 /// The backend operations this app sends (`operations.json`), each with the
@@ -114,8 +282,9 @@ struct Operations {
     local: BTreeMap<String, String>,
     /// Sent by QA pages as well, in a development build alone.
     qa: BTreeMap<String, String>,
-    /// Sent by the app itself, for the phone hub and the phone's chat. No
-    /// window may send one that is only here.
+    /// Sent by the app itself: for the phone hub and the phone's chat, and
+    /// the usage refresh its usage check asks of the backend on this
+    /// computer (#3202). No window may send one that is only here.
     app: BTreeMap<String, String>,
 }
 
@@ -196,23 +365,86 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .screens
         .values()
         .map(String::as_str)
-        .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .chain(
+            BODY_CAPABILITIES
+                .iter()
+                .filter(|variant| {
+                    variant
+                        .operations
+                        .iter()
+                        .any(|name| OPERATIONS.screens.contains_key(*name))
+                })
+                .map(|variant| variant.capability),
+        )
+        .filter(|capability| {
+            !matches!(
+                *capability,
+                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY | CONVERSATION_HOLDER
+            ) && enabled_in_build(capability)
+        })
 }
+
+/// A schedule that sends its prompt to an agent that exists.
+const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
 /// answers an older one, which the app still reads: a conversation read
-/// without typed notices (#1795), or without a remote agent's message as a
-/// notice (#1799). A read of the conversation's queue has no capability of
-/// its own for them; it asks for the read's, which only a backend with typed
-/// queued notices declares.
+/// without typed notices (#1795), without a remote agent's message as a
+/// notice (#1799), or without notices' summaries (#2790). A read of the
+/// conversation's queue has no capability of its own for them; it asks for
+/// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
+    // The activity feed's records say what a prompt waiting on a person
+    // waits on (#3475) and when an open request began (#4149); the app's
+    // parser reads `wait` and `attentionSinceUnixMs`.
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.since.v1",
+    ),
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.wait.v1",
+    ),
+    ("agent_conversation.read.v7", "agent_conversation.read.v10"),
     ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
-    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
-    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
-    ("agent_conversation.read_queue", "agent_conversation.read.v9"),
-    ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+    (
+        "agent_conversation.subscribe.v7",
+        "agent_conversation.subscribe.v10",
+    ),
+    (
+        "agent_conversation.subscribe.v7",
+        "agent_conversation.subscribe.v9",
+    ),
+    (
+        "agent_conversation.subscribe.v7",
+        "agent_conversation.subscribe.v8",
+    ),
+    (
+        "agent_conversation.read_queue",
+        "agent_conversation.read.v10",
+    ),
+    (
+        "agent_conversation.read_queue",
+        "agent_conversation.read.v9",
+    ),
+    (
+        "agent_conversation.read_queue",
+        "agent_conversation.read.v8",
+    ),
+    // A backend that sends a schedule's prompt to an agent that exists is
+    // asked for such schedules and their runs with every schedule request,
+    // whatever else its body asks for (#3508): the app reads both kinds. One
+    // that predates them answers the schedules that start agents.
+    ("schedule.list", AGENT_TARGETS),
+    ("schedule.put", AGENT_TARGETS),
+    ("schedule.run_once", AGENT_TARGETS),
+    ("schedule.occurrences", AGENT_TARGETS),
+    ("schedule.inspect", AGENT_TARGETS),
+    ("schedule.runtime_observation_v1", AGENT_TARGETS),
+    ("schedule.interaction_preference_v1", AGENT_TARGETS),
+    ("schedule.worktree_project_root_v1", AGENT_TARGETS),
 ];
 
 /// The form of `capability` to ask a backend that declares `declared`.
@@ -234,25 +466,100 @@ pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_single_card_read_requires_release_once() {
+        let operation = "team.personal_secret";
+        for body in [
+            serde_json::json!({"sendFirst":{"deadlineMs":7}}),
+            serde_json::json!({"offer":{"seq":1,"until":true}}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.send_first_until.v1")
+            );
+        }
+        for key in ["preview", "sendFirst", "offer"] {
+            assert_eq!(
+                super::operation_body_capability(operation, &serde_json::json!({(key):{}})),
+                Some("agent_secret.send_first.v1")
+            );
+        }
+        for body in [
+            serde_json::json!({"give":{"deadlineMs":7}}),
+            serde_json::json!({"held":{"seq":1,"until":true}}),
+            serde_json::json!({"notices":true}),
+            serde_json::json!({"told":{"seq":1}}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.until.v1")
+            );
+        }
+        let mut body = serde_json::json!({"held": {"conversation": "dm"}});
+        assert_eq!(
+            super::operation_body_capability(operation, &body),
+            Some("team.personal_secret.v1")
+        );
+        body["held"]["seq"] = serde_json::json!(2);
+        assert_eq!(
+            super::operation_body_capability(operation, &body),
+            Some("agent_secret.release_once.v1")
+        );
+    }
+
     /// A backend that declares a conversation read's newer forms is asked for
     /// the newest it has; an older one keeps answering the form it has.
     #[test]
     fn a_conversation_read_asks_for_the_newest_form_the_backend_has() {
-        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
-        let newest = declared(&[
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let v9 = [
             "agent_conversation.read.v7",
             "agent_conversation.read.v8",
             "agent_conversation.read.v9",
             "agent_conversation.subscribe.v7",
             "agent_conversation.subscribe.v8",
             "agent_conversation.subscribe.v9",
-        ]);
+        ];
+        let newest = declared(
+            &[
+                &v9[..],
+                &[
+                    "agent_conversation.read.v10",
+                    "agent_conversation.subscribe.v10",
+                ],
+            ]
+            .concat(),
+        );
         for (capability, typed) in [
-            ("agent_conversation.read.v7", "agent_conversation.read.v9"),
-            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
-            ("agent_conversation.read_queue", "agent_conversation.read.v9"),
+            ("agent_conversation.read.v7", "agent_conversation.read.v10"),
+            (
+                "agent_conversation.subscribe.v7",
+                "agent_conversation.subscribe.v10",
+            ),
+            (
+                "agent_conversation.read_queue",
+                "agent_conversation.read.v10",
+            ),
         ] {
             assert_eq!(super::declared_form(capability, &newest), typed);
+        }
+        for (capability, typed) in [
+            ("agent_conversation.read.v7", "agent_conversation.read.v9"),
+            (
+                "agent_conversation.subscribe.v7",
+                "agent_conversation.subscribe.v9",
+            ),
+            (
+                "agent_conversation.read_queue",
+                "agent_conversation.read.v9",
+            ),
+        ] {
+            assert_eq!(super::declared_form(capability, &declared(&v9)), typed);
         }
     }
 
@@ -260,18 +567,32 @@ mod tests {
     /// it; an older one keeps answering the form it has.
     #[test]
     fn a_conversation_read_asks_for_typed_notices_only_where_the_backend_has_them() {
-        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let declared = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
         let newer = declared(&[
             "agent_conversation.read.v7",
             "agent_conversation.read.v8",
             "agent_conversation.subscribe.v7",
             "agent_conversation.subscribe.v8",
         ]);
-        let older = declared(&["agent_conversation.read.v7", "agent_conversation.subscribe.v7"]);
+        let older = declared(&[
+            "agent_conversation.read.v7",
+            "agent_conversation.subscribe.v7",
+        ]);
         for (capability, typed) in [
             ("agent_conversation.read.v7", "agent_conversation.read.v8"),
-            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
-            ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+            (
+                "agent_conversation.subscribe.v7",
+                "agent_conversation.subscribe.v8",
+            ),
+            (
+                "agent_conversation.read_queue",
+                "agent_conversation.read.v8",
+            ),
         ] {
             assert_eq!(super::declared_form(capability, &newer), typed);
             assert_eq!(super::declared_form(capability, &older), capability);
@@ -280,6 +601,54 @@ mod tests {
             super::declared_form("agent_conversation.inspect_input", &newer),
             "agent_conversation.inspect_input"
         );
+    }
+
+    /// A backend that sends a schedule's prompt to an agent that exists is
+    /// asked for such schedules with every schedule request a window sends,
+    /// whatever its body asks for; an older one is asked as before.
+    #[test]
+    fn a_schedule_request_asks_for_agent_targets_where_the_backend_has_them() {
+        let newer = [super::AGENT_TARGETS.to_owned()];
+        let bodies = [
+            serde_json::json!({}),
+            serde_json::json!({"includeRuntime": true}),
+            serde_json::json!({"runTemplate": {"interactionPreference": "native_cli"}}),
+            serde_json::json!({"runTemplate": {"worktree": {"kind": "project_root"}}}),
+        ];
+        let schedule_operations: Vec<&String> = super::OPERATIONS
+            .screens
+            .keys()
+            .filter(|name| name.starts_with("schedule."))
+            .collect();
+        assert_eq!(schedule_operations.len(), 5);
+        for operation in schedule_operations {
+            for body in &bodies {
+                let capability = super::operation_body_capability(operation, body)
+                    .unwrap_or_else(|| panic!("{operation} has a capability"));
+                assert_eq!(
+                    super::declared_form(capability, &newer),
+                    super::AGENT_TARGETS,
+                    "{operation} {body}"
+                );
+                assert_eq!(super::declared_form(capability, &[]), capability);
+            }
+        }
+        // Every capability a schedule request can be sent under has that
+        // form, so one added later is not sent without it.
+        let of_schedules = |variant: &&super::BodyCapability| {
+            variant
+                .operations
+                .iter()
+                .any(|name| name.starts_with("schedule."))
+        };
+        for variant in super::BODY_CAPABILITIES.iter().filter(of_schedules) {
+            assert_eq!(
+                super::declared_form(variant.capability, &newer),
+                super::AGENT_TARGETS,
+                "{}",
+                variant.capability
+            );
+        }
     }
 
     /// A QA page's operation is refused in a release, as any other name is.
@@ -308,6 +677,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",
@@ -316,7 +686,9 @@ mod tests {
                 "client_link.relay.ask",
                 "client_link.relay.put",
                 "client_link.relay.remove",
-                "client_link.runs",
+                "provider_credential_profile.clear_name",
+                "provider_credential_profile.forget",
+                "provider_credential_profile.rename",
                 "provider_credential_profile.servers.copy",
                 "provider_credential_profile.servers.list",
             ]
@@ -330,9 +702,23 @@ mod tests {
         }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
+            super::ONLY_HERE,
+            "agent_secret.release_once.v1",
+            "agent_secret.send_first.v1",
+            "agent_secret.until.v1",
+            "agent_secret.send_first_until.v1",
+            super::CLOUD,
+            super::CLOUD_ENVIRONMENTS,
+            super::REMOTE_CLOUD,
+            super::FOLDER_QUESTIONS,
+            super::MOVE_AVAILABILITY,
+            super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
+            "provider_credential_profile.clear_name.v1",
+            "provider_credential_profile.forget.v1",
+            "provider_credential_profile.rename.v1",
             "provider_credential_profile.servers.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
@@ -394,7 +780,6 @@ mod tests {
             "client_link.consents",
             "client_link.consent.remove",
             "client_link.relay.remove",
-            "client_link.runs",
         ] {
             assert_eq!(
                 window_may_send(operation, Some("local"), false, false),
@@ -436,6 +821,7 @@ mod tests {
             "phone_hub.alert",
             "phone_hub.alert_rules",
             "phone_hub.alert_told",
+            "phone_hub.phone_answers",
             "phone_hub.start_over",
             "phone_hub.team_create",
             "phone_hub.team_seal",
@@ -455,8 +841,183 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_waits_for_rest_needs_the_backend_that_keeps_it() {
+        let operation = "agent_runtime.transition";
+        // Whatever else the body carries: the first match decides.
+        for body in [
+            serde_json::json!({"agentId": "agent-1", "atRest": {}}),
+            serde_json::json!({"agentId": "agent-1", "atRest": {}, "targetProviderId": "codex"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_runtime.transition.at_rest.v1")
+            );
+        }
+        assert_eq!(
+            super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
+            super::operation_capability(operation)
+        );
+    }
+
+    #[test]
+    fn a_move_to_another_provider_needs_the_backend_that_makes_it() {
+        let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "targetProviderId": "codex"})
+            ),
+            Some("agent_runtime.transition.provider_move.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
+            super::operation_capability(operation)
+        );
+    }
+
+    #[test]
+    fn keeping_the_current_login_needs_the_backend_that_keeps_it() {
+        let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "expectedOperationId": "operation-1",
+                    "expectedJournalRevision": 2
+                })
+            ),
+            Some("agent_runtime.transition.keep_current_login.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "expectedOperationId": "operation-1"})
+            ),
+            super::operation_capability(operation)
+        );
+    }
+
+    #[test]
+    fn account_choice_adds_to_the_start_capability_on_the_wire() {
+        use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::{json, Value};
+
+        let v1 = "agent_spawn.account_choice.v1";
+        let v2 = "agent_spawn.account_choice.v2";
+        assert!(!super::requestable_capabilities().any(|name| name == v1 || name == v2));
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let start = "agent_spawn.start.v1";
+        selected.profile.expected.capabilities.push(start.into());
+        for choice in ["fixed", "app_selected"] {
+            let body = json!({"prepareOnly":true,"accountChoice":choice,
+                "executionProfile":{"kind":"credential_reference"}});
+            let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
+            let mut preview = selected.clone();
+            let error = operation.required(&preview, &body).unwrap_err();
+            assert_eq!(error.details, Some(json!({"capability":v1})));
+            preview.profile.expected.capabilities.push(v1.into());
+            let required = operation.required(&preview, &body).unwrap();
+            let wire =
+                serialize_request(&preview, "id", operation.name, &body, &required, None).unwrap();
+            let request: Value = serde_json::from_slice(&wire).unwrap();
+            let capabilities = request["expected"]["requiredCapabilities"]
+                .as_array()
+                .unwrap();
+            assert!(capabilities.contains(&json!(start)));
+            assert!(capabilities.contains(&json!(v1)));
+        }
+        let mut body = json!({"prepareOnly":true,"accountChoice":"app_selected",
+            "executionProfile":{"kind":"provider_default"}});
+        assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        body["executionProfile"]["kind"] = json!("credential_reference");
+        body["worktree"] = json!({"kind":"cloud"});
+        assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        let body = json!({"prepareOnly":true});
+        let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
+        assert!(operation
+            .required(&selected, &body)
+            .unwrap()
+            .contains(&start));
+    }
+
+    #[test]
+    fn cloud_environment_place_needs_the_project_reader() {
+        let operation = "agent_spawn.cloud_environments";
+        assert_eq!(
+            super::operation_body_capability(operation, &serde_json::json!({})),
+            Some(super::CLOUD)
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"place":{"kind":"no_project"}})
+            ),
+            Some("agent_spawn.cloud_environments.v1")
+        );
+    }
+
+    #[test]
+    fn cloud_destinations_require_a_writer_at_launch() {
+        use super::operation_body_capability;
+        for operation in ["agent_spawn.start", "agent_spawn.preview"] {
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"claude"})
+                ),
+                Some("agent_spawn.cloud_claude.v1")
+            );
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"antigravity"})
+                ),
+                None,
+                "this build cannot send a remote terminal start or preview"
+            );
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"worktree":{"kind":"cloud"}})
+                ),
+                Some("agent_spawn.cloud.v1")
+            );
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({})),
+                super::operation_capability(operation)
+            );
+        }
+    }
+
+    #[test]
+    fn a_servers_agents_need_the_backend_that_knows_their_managers_here() {
+        for operation in ["agent_manager.links", "agent_manager.choose"] {
+            for (body, capability) in [
+                (
+                    serde_json::json!({"profileId": "remote-a"}),
+                    super::ONLY_HERE,
+                ),
+                (serde_json::json!({}), "agent_manager.v1"),
+            ] {
+                assert_eq!(
+                    super::operation_body_capability(operation, &body),
+                    Some(capability)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn launch_defaults_with_features_need_the_backend_that_stores_them() {
-        for operation in ["provider_launch_defaults.get", "provider_launch_defaults.put"] {
+        for operation in [
+            "provider_launch_defaults.get",
+            "provider_launch_defaults.put",
+        ] {
             assert_eq!(
                 super::operation_body_capability(
                     operation,
@@ -532,6 +1093,77 @@ mod tests {
                 &serde_json::json!({"runTemplate": {"worktree": {"kind": "dedicated"}}})
             ),
             Some("schedule.put")
+        );
+    }
+
+    #[test]
+    fn a_restart_after_the_stop_needs_the_backend_that_restarts() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a", "wakeAfterStop": true})
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a"})
+            ),
+            Some("agent_runtime.hibernate")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({
+                    "agentId": "a", "wakeAfterStop": true, "scheduledWorkHolds": true
+                })
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({
+                    "agentId": "a", "wakeAfterStop": true, "stopBackgroundWork": true
+                })
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.stop_background.v1")
+        );
+        // Also with `null`, the choice to start a new conversation.
+        for id in [serde_json::json!("conversation-1"), serde_json::Value::Null] {
+            assert_eq!(
+                operation_body_capability(
+                    "agent_runtime.hibernate",
+                    &serde_json::json!({
+                        "agentId": "a", "wakeAfterStop": true, "endedConversation": {"id": id}
+                    })
+                ),
+                Some("agent_runtime.hibernate.wake_after_stop.ended_conversation.v1")
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_that_asks_for_sessions_first_needs_the_bounded_catalog() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "sessions.list",
+                &serde_json::json!({
+                    "schemaVersion": 1, "maxItems": 128,
+                    "prioritized": [{"sessionId": "s", "workspaceId": "w"}]
+                })
+            ),
+            Some("sessions.list.bounded_catalog_v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "sessions.list",
+                &serde_json::json!({"schemaVersion": 1, "maxItems": 128})
+            ),
+            Some("sessions.list")
         );
     }
 

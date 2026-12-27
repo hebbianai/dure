@@ -1,0 +1,247 @@
+// What the agent of a direct conversation asks its person, at the bottom of
+// the conversation (#3085): the card its Chat shows, answered the same way,
+// in place of the line that names the wait. Once the request is answered or
+// ends, anywhere, its card goes on every surface, as in Chat. With no
+// request, or one its backend does not say, the line of what the agent does
+// now stays (TeamAgentNow).
+import type { ReactNode } from "react";
+import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
+import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
+import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
+import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
+import {
+	NativeAgentRequestCards,
+	useNativeAgentRequests,
+} from "@/components/agents/NativeAgentRequestCards";
+import {
+	useAgentDisplayState,
+	useNativeAgentResponseState,
+} from "@/components/agents/useAgentDisplayState";
+import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
+import { FailedTurnBar } from "@/components/team/TeamAgentNow";
+import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
+import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { t } from "@/lib/i18n";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
+import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
+import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
+import type { Agent } from "@/types";
+
+export function WorkAgentAsks({
+	agent,
+	title,
+	line,
+	workBeside = false,
+	onOpenTerminal,
+}: {
+	/** The app's agent the conversation is with, while the card is the
+	 * conversation's to show; absent for one the app doesn't run, and while
+	 * its work beside shows the card, which keeps the line. */
+	agent?: Agent;
+	/** What the conversation calls the agent, for its terminal's window. */
+	title?: string;
+	/** The line of what the agent does now. */
+	line: ReactNode;
+	/** Its work shows beside, with the ways on after a failed turn: this
+	 * keeps the reason alone. */
+	workBeside?: boolean;
+	/** Opens this agent's terminal view in place when a request can only be
+	 * answered in the terminal; falls back to the agent's large window. Null
+	 * while that terminal shows already: the card offers no way there. */
+	onOpenTerminal?: (() => void) | null;
+}) {
+	const target = agent && agentSessionWindowTarget(agent);
+	if (!agent || !target) return line;
+	return target.kind === "chat" ? (
+		<ChatAgentAsks agent={agent} profile={target.profile} line={line} workBeside={workBeside} />
+	) : (
+		<TerminalAgentAsks
+			agent={agent}
+			title={title}
+			line={line}
+			onOpenTerminal={onOpenTerminal}
+		/>
+	);
+}
+
+/** A terminal agent's request, as the Host reports it beside its runtime. */
+function TerminalAgentAsks({
+	agent,
+	title,
+	line,
+	onOpenTerminal,
+}: {
+	agent: Agent;
+	title?: string;
+	line: ReactNode;
+	onOpenTerminal?: (() => void) | null;
+}) {
+	const { runtime } = useNativeAgentResponseState(agent);
+	// This conversation's one answer, kept for the agent's terminal
+	// generation as its Chat keeps its own.
+	const [requestAnswer, setRequestAnswer] =
+		useRuntimeOwnedValue<NativeAgentRequestAnswer>(
+			nativeAgentChatOwnerKey(agent),
+		);
+	const requests = useNativeAgentRequests(agent, runtime, {
+		requestAnswer,
+		setRequestAnswer,
+	});
+	if (requests.approval || requests.question) {
+		return (
+			<AsksPlace>
+				<NativeAgentRequestCards
+					requests={requests}
+					onContinueInTerminal={
+						onOpenTerminal === null
+							? undefined
+							: (onOpenTerminal ??
+								(() => void openAgentSessionWindow(agent.id, title)))
+					}
+				/>
+			</AsksPlace>
+		);
+	}
+	// Answered from here: the line would still name the wait until the agent
+	// takes the answer up.
+	const answered =
+		requestAnswer?.state === "sent" &&
+		runtime?.lifecycle === "running" &&
+		runtime.attention !== "none" &&
+		requestAnswer.attentionId === runtime.attentionId;
+	return answered ? null : line;
+}
+
+/** The waits a Chat Agent's session holds a request for. */
+const ASKS: ReadonlySet<AgentDisplayState> = new Set(["blocked", "input"]);
+
+/** A Chat Agent's request, as its session holds it. The session is read
+ * only while the agent waits on an approval or an answer, or its turn failed. */
+function ChatAgentAsks({
+	agent,
+	profile,
+	line,
+	workBeside,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	line: ReactNode;
+	workBeside: boolean;
+}) {
+	const { state } = useAgentDisplayState(agent);
+	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} workBeside={workBeside} />;
+	return ASKS.has(state) ? (
+		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
+	) : (
+		line
+	);
+}
+
+/** Why a Chat Agent's last turn failed and what helps, as its pane says it
+ * (#4284); the line where its session holds no reason. */
+function ChatAgentFailedTurn({
+	agent,
+	profile,
+	line,
+	workBeside,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	line: ReactNode;
+	workBeside: boolean;
+}) {
+	const session = useAgentChatSession(agent.id, profile);
+	const recovery = useWorkTurnRecovery(agent);
+	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
+	// No turn failed: the agent's runtime ended, or a message waits for it.
+	// The composer beside has that notice already.
+	const exit = currentProviderExit(session);
+	if (exit)
+		return workBeside ? null : (
+			<AsksPlace>
+				<ChatProviderExitNotice
+					exit={exit}
+					session={session}
+					sendRefused={false}
+					disabled={disabled || session.phase !== "ready" || session.reconnecting}
+				/>
+			</AsksPlace>
+		);
+	const failure = session.activeTurn
+		? undefined
+		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
+	if (!failure) return line;
+	const presentation = presentTurnFailure(failure.reason, failure.cause);
+	if (workBeside) return <FailedTurnBar failure={{ ...presentation, recoveries: [] }} />;
+	const closed = disabled || launchSelection?.presentation.switching === true;
+	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
+	return (
+		<ChatTurnFailureSurfaceProvider
+			recovery={recovery}
+			// About holds the agent's model, as it does its account.
+			openModelPicker={launchSelection && recovery.chooseAccount}
+			// Why a send did not go is said under the failure.
+			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+		>
+			<FailedTurnBar failure={presentation}>
+				{recovery.answered && (
+					<span className="mt-0.5 basis-full text-muted-foreground">{t("agents.row.switchingAccount")}</span>
+				)}
+				{session.actionError && (
+					<ActionErrorText
+						className="mt-0.5 basis-full"
+						presentation={presentActionError(session.actionError)}
+					/>
+				)}
+			</FailedTurnBar>
+		</ChatTurnFailureSurfaceProvider>
+	);
+}
+
+function ChatAgentSessionAsks({
+	agent,
+	profile,
+	line,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	line: ReactNode;
+}) {
+	const session = useAgentChatSession(agent.id, profile);
+	const pending = session.page?.pendingRequests ?? [];
+	if (pending.length === 0) return line;
+	return (
+		<AsksPlace>
+			<div className="flex flex-col gap-2">
+				{pending.map((request) => (
+					<AgentChatPendingAnswer
+						key={request.request.requestId}
+						session={session}
+						pending={request}
+					/>
+				))}
+			</div>
+		</AsksPlace>
+	);
+}
+
+/** Where the card sits: level with the box under it, as in a Chat. */
+function AsksPlace({ children }: { children: ReactNode }) {
+	return (
+		<div
+			data-slot="work-agent-asks"
+			className="shrink-0 px-2 pt-1 pb-1.5 @2xl/chat:px-3"
+		>
+			{children}
+		</div>
+	);
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import {
@@ -15,8 +16,20 @@ import {
 import { orphanModuleViolations } from "./lib/orphan-modules.mjs";
 import { productMediaBoundaryViolations } from "./lib/product-media-boundary.mjs";
 import { programLaunchBoundaryViolations } from "./lib/program-launch-boundary.mjs";
+import { refusalGrowthViolations, refusalInventory } from "./lib/refusal-inventory.mjs";
 
 const root = path.resolve(process.cwd());
+if (process.argv.includes("--print-refusals")) {
+  // An optional local ranking, one code per line or the final column of a
+  // counts table. Keep counts and unmatched input out of the source report.
+  const seen = process.argv.includes("--seen-first")
+    ? readFileSync(0, "utf8").split(/\r?\n/)
+        .flatMap((line) => line.match(/^(?:\d+\s+)*([a-z][a-z0-9_]*)\s*$/)?.[1] ?? [])
+    : [];
+  const report = JSON.stringify(refusalInventory(root, undefined, seen), null, 2);
+  await new Promise((done) => process.stdout.write(report + "\n", done));
+  process.exit(0);
+}
 if (process.argv.includes("--print-current")) {
   process.stdout.write(
     `${JSON.stringify({ schemaVersion: 1, ...scanArchitecture(root) }, null, 2)}\n`,
@@ -39,6 +52,7 @@ const baseGodFileLines = base.sha
     )
   : null;
 const violations = [
+  ...(base.sha ? refusalGrowthViolations(root, base.sha) : []),
   ...productMediaBoundaryViolations(root),
   ...programLaunchBoundaryViolations(root),
   ...orphanModuleViolations(root),

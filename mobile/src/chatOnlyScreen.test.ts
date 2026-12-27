@@ -1,0 +1,171 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RecentListRow } from "@/lib/team/recentConversations";
+import { RESTING, workFixture } from "../qa/workFixture";
+import { hubSessionOrigin } from "./allSessions";
+import { createChatOnlyScreens } from "./chatOnlyScreen";
+import type { agentWay } from "./homeListing";
+import type { TalkController } from "./talkView";
+
+const made = vi.hoisted(() => ({
+	views: [] as { row: string; view: TalkController; end: () => void; asks?: () => HTMLElement | undefined }[],
+	sends: false,
+	/** The card the conversation's agent asks with, as `talkAsk.ts` draws it. */
+	askCard: vi.fn(),
+}));
+vi.mock("./talkAsk", () => ({ talkAskCard: made.askCard }));
+vi.mock("./talkView", () => ({
+	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
+		let end = () => {};
+		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), needsListing: () => false, listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		made.views.push({ row: row.conversation, view, end: () => end(), asks });
+		return view;
+	},
+}));
+
+const talk = (conversation: string) => ({
+	talk: {
+		key: JSON.stringify(["hub-1", conversation]),
+		source: { id: "hub-1", label: "Laptop" },
+		row: {
+			conversation,
+			kind: "dm",
+			with: [{ principal: "prn-login", kind: "agent", agentId: "agent-login", name: "login" }],
+			unread: 0,
+			asking: 0,
+			lastReadSeq: 0,
+		},
+	} as unknown as RecentListRow,
+});
+
+describe("the conversation on screen", () => {
+	const open = (agent: () => ReturnType<typeof agentWay> = () => ({})) =>
+		createChatOnlyScreens({ copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent, talking: vi.fn(), approvalGate: vi.fn() });
+	const show = (screens: ReturnType<typeof open>, conversation: string) => {
+		screens.render(talk(conversation), vi.fn());
+		screens.sync(talk(conversation));
+	};
+
+	beforeEach(() => {
+		made.views = [];
+		made.sends = false;
+	});
+
+	it("offers writing on a transcript opened offline only while its computer is available", () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.some((row) => row.presentation?.restingSinceMs))!;
+		const session = { ...hub.sessions.find((row) => row.presentation?.restingSinceMs)!, last_conversation: true };
+		let reachable = false;
+		const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable, session });
+		const screen = { source, session };
+		const screens = createChatOnlyScreens({
+			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
+			talking: vi.fn(), approvalGate: vi.fn(), write: vi.fn(),
+			asks: {
+				listing: () => ({ ...listing, hubs: [{ ...hub, reachable }] }),
+				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
+			},
+		});
+		const page = screens.render(screen, vi.fn());
+		const button = () => page.querySelector(".chat__closed button");
+		expect(button()).toBeNull();
+		reachable = true;
+		screens.listed();
+		expect(button()).not.toBeNull();
+		reachable = false;
+		screens.listed();
+		expect(button()).toBeNull();
+		screens.dispose();
+	});
+
+	it("tells the conversation whether its agent works, each time it is drawn", () => {
+		let works = true;
+		const screens = open(() => (works ? { works: true } : {}));
+		show(screens, "cnv-1");
+		const [{ view }] = made.views;
+		expect(view.agentWorks).toHaveBeenLastCalledWith(true);
+		works = false;
+		screens.render(talk("cnv-1"), vi.fn());
+		expect(view.agentWorks).toHaveBeenLastCalledWith(false);
+	});
+
+	it("updates the open conversation when only the report changes", () => {
+		let programReport = "Building";
+		const screens = open(() => ({ works: { workingSinceMs: 42, programReport } }));
+		show(screens, "cnv-1");
+		const [{ view }] = made.views;
+		expect(view.agentWorks).toHaveBeenLastCalledWith({ workingSinceMs: 42, programReport });
+		programReport = "Testing";
+		screens.listed();
+		expect(view.agentWorks).toHaveBeenLastCalledWith({ workingSinceMs: 42, programReport });
+		screens.dispose();
+	});
+
+	it("is let go when it is left", () => {
+		const screens = open();
+		show(screens, "cnv-1");
+		screens.sync(undefined);
+		expect(made.views[0]!.view.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("goes on when it is left with an answer on its way, and is let go after that", async () => {
+		made.sends = true;
+		const screens = open();
+		show(screens, "cnv-1");
+		show(screens, "cnv-2");
+		const [first] = made.views;
+		expect(first!.view.setVisible).toHaveBeenLastCalledWith(false);
+		expect(first!.view.dispose).not.toHaveBeenCalled();
+		first!.end();
+		await vi.waitFor(() => expect(first!.view.dispose).toHaveBeenCalledOnce());
+	});
+
+	it("shows the same one when it is opened again meanwhile", async () => {
+		made.sends = true;
+		const screens = open();
+		show(screens, "cnv-1");
+		screens.sync(undefined);
+		show(screens, "cnv-1");
+		expect(made.views).toHaveLength(1);
+		const [only] = made.views;
+		expect(only!.view.setVisible).toHaveBeenLastCalledWith(true);
+		only!.end();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(only!.view.dispose).not.toHaveBeenCalled();
+	});
+
+	it("is made again for an answer put back into its field, and ends with the screens", () => {
+		made.sends = true;
+		const screens = open();
+		show(screens, "cnv-1");
+		screens.putBack("hub-1", "cnv-1", { text: "B." });
+		expect(made.views[0]!.view.dispose).toHaveBeenCalledOnce();
+		show(screens, "cnv-1");
+		expect(made.views).toHaveLength(2);
+		screens.sync(undefined);
+		screens.dispose();
+		expect(made.views[1]!.view.dispose).toHaveBeenCalledOnce();
+	});
+
+	it("draws again what its agent asks after each render, from the conversation it is (#3113)", () => {
+		const card = document.createElement("li");
+		made.askCard.mockReturnValue(card);
+		const asks = { listing: vi.fn(), answers: () => ({}), open: vi.fn(), answer: vi.fn() };
+		const screens = createChatOnlyScreens({
+			copyText: async () => true,
+			openLink: vi.fn(),
+			holdBack: vi.fn(),
+			agent: () => ({}),
+			talking: vi.fn(),
+			approvalGate: vi.fn(),
+			asks,
+		});
+		show(screens, "cnv-1");
+		const [made1] = made.views;
+		expect(made1!.view.asked).toHaveBeenCalledOnce();
+		screens.sync(talk("cnv-1"));
+		expect(made1!.view.asked).toHaveBeenCalledTimes(2);
+		expect(made1!.asks?.()).toBe(card);
+		expect(made.askCard).toHaveBeenCalledWith(asks, talk("cnv-1").talk);
+	});
+});

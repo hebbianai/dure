@@ -13,6 +13,7 @@ import {
 import { saveTempImage } from "@/lib/ipc/system";
 import type { MobileReportControls } from "@/lib/mobileSimulator/controlActions";
 import { usePaneAgentChoices } from "../usePaneAgentChoices";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 export function MobileSimulatorReport({
 	target,
@@ -35,6 +36,7 @@ export function MobileSimulatorReport({
 		text: string;
 		image: string;
 	}>();
+	useUnsentText(pending !== undefined);
 	const [working, setWorking] = useState(false);
 	const [error, setError] = useState("");
 	const [sent, setSent] = useState(false);

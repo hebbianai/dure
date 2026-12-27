@@ -1,6 +1,7 @@
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
@@ -44,7 +45,9 @@ export function readCliPaneDiagnostics(paneId: string) {
 				}
 			: null,
 		inputs: surfaces.map(({ surface, surfaceId }) => {
-			const input = surface.querySelector("textarea");
+			const input = surface.querySelector<HTMLTextAreaElement>(
+				`[${TERMINAL_INPUT_ATTRIBUTE}]`,
+			);
 			return {
 				surfaceId,
 				focused: input !== null && document.activeElement === input,

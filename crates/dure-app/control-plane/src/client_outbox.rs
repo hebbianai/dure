@@ -31,7 +31,7 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
     ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
     ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
-    ClientOutboxSettleRequestV1, DomainStore,
+    ClientOutboxSettleRequestV1, DomainStore, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -84,6 +84,11 @@ impl OutboxRuntime {
     /// The slots `client_outbox.read` is admitted from.
     pub(crate) fn read_slots(&self) -> &Arc<Semaphore> {
         &self.read_slots
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_waiting_read(&self) -> bool {
+        !self.held.lock().unwrap().is_empty()
     }
 
     /// Makes this read the one `client_id` has waiting. A read it already
@@ -166,7 +171,20 @@ struct SendBodyV1 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StatusBodyV1 {
     schema_version: u16,
+    /// The whole ID, or with `sender` its beginning, as text shows one.
     entry_id: String,
+    /// The agent that asks: a beginning is looked for among its own messages.
+    #[serde(default)]
+    sender: Option<CallerAgentClaimV1>,
+}
+
+/// Whether `text` is the beginning of an entry ID, 6 to 31 of its 32 hex
+/// digits.
+fn entry_beginning(text: &str) -> bool {
+    (6..32).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Deserialize)]
@@ -185,12 +203,29 @@ pub(crate) async fn invoke(
         STATUS => {
             let request: StatusBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
+            let not_found = || BackendDispatchError::terminal("client_outbox_entry_not_found");
+            let entry_id = match request.sender {
+                Some(claim) if entry_beginning(&request.entry_id) => {
+                    let sender = sender(state, claim).await?;
+                    let begun = state
+                        .store
+                        .client_outbox_messages_beginning(&request.entry_id, &sender.agent_id)
+                        .await
+                        .map_err(|error| WIRE.store_error(error))?;
+                    // One that fits several names none, as one that fits none.
+                    let [entry_id] = begun.as_slice() else {
+                        return Err(not_found());
+                    };
+                    entry_id.clone()
+                }
+                _ => request.entry_id,
+            };
             let status = state
                 .store
-                .client_outbox_status(&request.entry_id, clock()?)
+                .client_outbox_status(&entry_id, clock()?)
                 .await
                 .map_err(|error| WIRE.store_error(error))?
-                .ok_or_else(|| BackendDispatchError::terminal("client_outbox_entry_not_found"))?;
+                .ok_or_else(not_found)?;
             WIRE.encode(&status)
         }
         CLIENTS => {
@@ -328,9 +363,21 @@ pub(crate) async fn leave_child_result(
             state.client_outbox.changes.notify_waiters();
             Ok(())
         }
-        Err(ClientOutboxSendRefusalV1::Full) => Err(refused(ClientOutboxSendRefusalV1::Full)),
+        Err(full @ ClientOutboxSendRefusalV1::Full(_)) => Err(refused(full)),
         Err(_) => Ok(()),
     }
+}
+
+/// Whether a computer was ever left a result of this Run.
+pub(crate) async fn child_result_was_left(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+) -> Result<bool, BackendDispatchError> {
+    state
+        .store
+        .client_outbox_child_result_was_left(operation_id)
+        .await
+        .map_err(|error| WIRE.store_error(error))
 }
 
 /// The agent that sends: the one the sending process claims to run as, when
@@ -400,7 +447,8 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
         ClientOutboxSendRefusalV1::ClientUnknown => {
             error.with_message("no linked computer has that ID")
         }
-        ClientOutboxSendRefusalV1::Full => error
+        ClientOutboxSendRefusalV1::Full(full) => error
+            .with_details(json!({ "outboxFull": full }))
             .with_message(
                 "as many messages as may wait already wait: for that agent, for that computer, or from this agent",
             )

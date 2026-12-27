@@ -32,8 +32,13 @@ vi.mock("@/lib/ipc/notifications", () => ({
 vi.mock("@/lib/platform/tauriBridge", () => ({ listenWhenReady }));
 const openTeamConversation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/team/openTeamConversation", () => ({ openTeamConversation }));
+const openWorkConversation = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/work/openWorkConversation", () => ({ openWorkConversation }));
+const openWaitingAgent = vi.hoisted(() => vi.fn((_agentId: string) => false));
+vi.mock("@/lib/agents/nextUpNavigation", () => ({ openWaitingAgent }));
 
 import {
+	agentAlertTarget,
 	focusNotificationActivation,
 	installNotificationActivationHandler,
 } from "@/lib/settings/notificationActivation";
@@ -41,6 +46,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
 const windowPermissions = new Set(
@@ -177,6 +183,102 @@ describe("focusNotificationActivation", () => {
 		expect(navigateToPanel).not.toHaveBeenCalled();
 	});
 
+	describe("an agent's message kept in its Work conversation (#3105)", () => {
+		const work = { organization: "org-personal", conversation: "cnv-agent" };
+		const kept = {
+			kind: "pane" as const,
+			windowLabel: "main",
+			desktopId: "desktop-current",
+			panelId: "agent:codex",
+			work,
+		};
+
+		beforeEach(() => {
+			openWorkConversation.mockReset();
+			registerDockview("desktop-current", registeredApi);
+			useStore.setState({ activeSpaceId: "desktop-current", layouts: {} });
+		});
+
+		it("opens the conversation in Work instead of the pane", async () => {
+			await expect(
+				focusNotificationActivation({ activationId: "notify:1", target: kept }),
+			).resolves.toBe(true);
+			expect(openWorkConversation).toHaveBeenCalledWith(work);
+			expect(navigateToPanel).not.toHaveBeenCalled();
+		});
+
+		it("is left to the pane's own window", async () => {
+			await expect(
+				focusNotificationActivation({
+					activationId: "notify:3",
+					target: { ...kept, windowLabel: "win-1-0" },
+				}),
+			).resolves.toBe(false);
+			expect(openWorkConversation).not.toHaveBeenCalled();
+			expect(show).not.toHaveBeenCalled();
+		});
+
+		it("brings Work forward without choosing one agent for a group", async () => {
+			useWindowSidebarStore.setState({ tab: "channels", open: false });
+			await expect(focusNotificationActivation({
+				activationId: "notify:group", target: { kind: "work", windowLabel: "main" },
+			})).resolves.toBe(true);
+			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "work", open: true });
+			expect(show).toHaveBeenCalledOnce();
+			expect(openWorkConversation).not.toHaveBeenCalled();
+			expect(navigateToPanel).not.toHaveBeenCalled();
+		});
+
+		it("opens the conversation of an agent with no pane", async () => {
+			await expect(
+				focusNotificationActivation({
+					activationId: "notify:4",
+					target: { kind: "work", ...work },
+				}),
+			).resolves.toBe(true);
+			expect(openWorkConversation).toHaveBeenCalledWith(expect.objectContaining(work));
+		});
+	});
+
+	describe("an agent's request (#4173)", () => {
+		const asking = {
+			kind: "pane" as const,
+			windowLabel: "main",
+			desktopId: "desktop-current",
+			panelId: "agent:codex",
+			agent: "agent-codex",
+		};
+
+		beforeEach(() => {
+			openWaitingAgent.mockReset().mockReturnValue(true);
+			registerDockview("desktop-current", registeredApi);
+			useStore.setState({ activeSpaceId: "desktop-current", layouts: {} });
+		});
+
+		it.each([
+			["beside its pane", asking],
+			["without a pane", { kind: "work" as const, windowLabel: "main", agent: "agent-codex" }],
+		])("opens the agent where its request is answered, %s", async (_, target) => {
+			await expect(focusNotificationActivation({ activationId: "ask:1", target })).resolves.toBe(true);
+			expect(openWaitingAgent).toHaveBeenCalledExactlyOnceWith("agent-codex");
+			expect(setFocus).toHaveBeenCalledOnce();
+			expect(navigateToPanel).not.toHaveBeenCalled();
+		});
+
+		it("opens the pane of an agent this window doesn't list", async () => {
+			openWaitingAgent.mockReturnValue(false);
+			await expect(focusNotificationActivation({ activationId: "ask:2", target: asking })).resolves.toBe(true);
+			expect(navigateToPanel).toHaveBeenCalledWith("desktop-current", "agent:codex");
+		});
+
+		it("is left to the pane's own window", async () => {
+			await expect(
+				focusNotificationActivation({ activationId: "ask:3", target: { ...asking, windowLabel: "win-1-0" } }),
+			).resolves.toBe(false);
+			expect(openWaitingAgent).not.toHaveBeenCalled();
+		});
+	});
+
 	it("installs the wake listener before draining a cold-start activation", async () => {
 		registerDockview("desktop-current", registeredApi);
 		useStore.setState({ activeSpaceId: "desktop-other", layouts: {} });
@@ -222,5 +324,48 @@ describe("notification activation wiring", () => {
 		expect(app.match(/installNotificationActivationHandler\(/g)).toHaveLength(
 			1,
 		);
+	});
+});
+
+describe("agentAlertTarget", () => {
+	const pane = { desktopId: "space-1", panelId: "agent:codex" };
+	const kept = { organization: "org-personal", conversation: "cnv-agent", thread: 3 };
+
+	it("names the pane alone for what is not kept in a conversation", () => {
+		expect(agentAlertTarget({ pane, windowLabel: "main" })).toEqual({
+			kind: "pane",
+			...pane,
+			windowLabel: "main",
+		});
+		expect(agentAlertTarget({ windowLabel: "main" })).toBeUndefined();
+	});
+
+	it("names the agent that asks beside the pane, or alone with no pane", () => {
+		expect(agentAlertTarget({ pane, asking: "agent-a", windowLabel: "main" })).toEqual({
+			kind: "pane",
+			...pane,
+			windowLabel: "main",
+			agent: "agent-a",
+		});
+		expect(agentAlertTarget({ asking: "agent-a", windowLabel: "main" })).toEqual({
+			kind: "work",
+			windowLabel: "main",
+			agent: "agent-a",
+		});
+	});
+
+	it("puts the Work conversation beside the pane, or alone with no pane", () => {
+		const work = { organization: "org-personal", conversation: "cnv-agent" };
+		expect(agentAlertTarget({ pane, work: kept, windowLabel: "main" })).toEqual({
+			kind: "pane",
+			...pane,
+			windowLabel: "main",
+			work,
+		});
+		expect(agentAlertTarget({ work: kept, windowLabel: "win-1-0" })).toEqual({
+			kind: "work",
+			...work,
+			windowLabel: "win-1-0",
+		});
 	});
 });

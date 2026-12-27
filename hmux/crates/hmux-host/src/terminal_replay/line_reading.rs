@@ -52,10 +52,12 @@ pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
 
 /// How long the program's empty prompt must have shown after an Enter, with
-/// the program resting throughout, before that Enter counts as one that
-/// started no turn (`turnless_submit`). A program that takes up a prompt
-/// reports it within milliseconds, so this is time for a program slow to
-/// read its input; the Enter may have drawn nothing at all.
+/// the program resting throughout or the agent beside its background work,
+/// before that Enter counts as one that started no turn (`turnless_submit`).
+/// A program that takes up a prompt reports it within milliseconds, so this
+/// is time for a program slow to read its input; the Enter may have drawn
+/// nothing at all. Beside background work it is also the time the provider
+/// has to report a turn the Enter began (`REPORT_DELAY`).
 pub(super) const TURNLESS_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// One cell of a screen row, as the person sees it.
@@ -104,6 +106,10 @@ pub(super) struct LineAnchor {
     /// The rule right above a line that has no marker, as Pi draws its
     /// prompt: only between that and the rule below can such a line be told.
     rule_above: Option<RowCell>,
+    /// A full-width rule directly above a marked line, if one stood there
+    /// when the line began (as Codex draws its prompt above a blank row).
+    /// Used by `PromptFrame` when no rule closes the row below.
+    above_rule: Option<RowCell>,
     below: Option<Vec<RowCell>>,
 }
 
@@ -119,11 +125,17 @@ impl LineAnchor {
         } else {
             None
         };
+        let above_rule = if rule_above.is_none() {
+            screen.above.as_deref().and_then(drawn_rule).cloned()
+        } else {
+            None
+        };
         Some(Self {
             row: screen.row,
             column: screen.column,
             prefix,
             rule_above,
+            above_rule,
             below: screen.below.clone(),
         })
     }
@@ -139,40 +151,80 @@ impl LineAnchor {
     }
 }
 
+/// What bounds a prompt across rows so a single-line prompt can be told from
+/// a multi-line draft or a picker on another row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum FrameBoundary {
+    /// A full-width rule directly below the prompt (Claude Code, Antigravity, Pi).
+    RuleBelow(RowCell),
+    /// A full-width rule directly above a marked prompt, with nothing drawn on
+    /// the row below it (Codex).
+    RuleAboveEmptyBelow(RowCell),
+}
+
 /// How a program draws the prompt its lines are typed at, on whichever row:
 /// the marker left of the line, or a rule above it where there is none, and
-/// below it a rule, one character drawn across the whole row. A line's second
-/// row would stand where the rule does, so a row between the two is the whole
-/// line.
+/// either a rule drawn across the row below it or (for a marked prompt) a
+/// full-width rule above it and nothing drawn below it. A line's second row
+/// would stand where the rule or blank row does, so a matching row is the
+/// whole line.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PromptFrame {
     marker: Vec<RowCell>,
     rule_above: Option<RowCell>,
-    rule: RowCell,
+    boundary: FrameBoundary,
 }
 
 impl PromptFrame {
-    /// The frame around a line that started at `anchor`, if a rule closed it.
+    /// The frame around a line that started at `anchor`, if a rule bounds it.
     pub(super) fn around(anchor: &LineAnchor) -> Option<Self> {
-        let rule = drawn_rule(anchor.below.as_deref()?)?.clone();
-        Some(Self {
-            marker: anchor.prefix.clone(),
-            rule_above: anchor.rule_above.clone(),
-            rule,
-        })
+        if let Some(rule) = anchor.below.as_deref().and_then(drawn_rule) {
+            return Some(Self {
+                marker: anchor.prefix.clone(),
+                rule_above: anchor.rule_above.clone(),
+                boundary: FrameBoundary::RuleBelow(rule.clone()),
+            });
+        }
+        if !anchor.prefix.iter().all(RowCell::is_blank) && drawn(anchor.below.as_ref()).is_empty() {
+            let rule_above = anchor.above_rule.as_ref()?.clone();
+            return Some(Self {
+                marker: anchor.prefix.clone(),
+                rule_above: None,
+                boundary: FrameBoundary::RuleAboveEmptyBelow(rule_above),
+            });
+        }
+        None
     }
 
     /// Where the line starts on the cursor's row of `screen`, if this frame
     /// stands around that row. `CursorRow::line_from` checks the marker.
     fn anchor_on(&self, screen: &CursorRow) -> Option<LineAnchor> {
-        let below = screen.below.as_ref()?;
-        (drawn_rule(below)? == &self.rule).then(|| LineAnchor {
-            row: screen.row,
-            column: u16::try_from(self.marker.len()).unwrap_or(u16::MAX),
-            prefix: self.marker.clone(),
-            rule_above: self.rule_above.clone(),
-            below: Some(below.clone()),
-        })
+        match &self.boundary {
+            FrameBoundary::RuleBelow(rule) => {
+                let below = screen.below.as_ref()?;
+                (drawn_rule(below)? == rule).then(|| LineAnchor {
+                    row: screen.row,
+                    column: u16::try_from(self.marker.len()).unwrap_or(u16::MAX),
+                    prefix: self.marker.clone(),
+                    rule_above: self.rule_above.clone(),
+                    above_rule: None,
+                    below: Some(below.clone()),
+                })
+            }
+            FrameBoundary::RuleAboveEmptyBelow(rule_above) => {
+                let above = screen.above.as_deref()?;
+                (drawn_rule(above)? == rule_above && drawn(screen.below.as_ref()).is_empty()).then(
+                    || LineAnchor {
+                        row: screen.row,
+                        column: u16::try_from(self.marker.len()).unwrap_or(u16::MAX),
+                        prefix: self.marker.clone(),
+                        rule_above: None,
+                        above_rule: Some(rule_above.clone()),
+                        below: screen.below.clone(),
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -218,6 +270,39 @@ impl CursorRow {
             && rest
                 .iter()
                 .all(|cell| cell.is_blank() || cell.is_faint_text())
+    }
+
+    /// A marked editor between two rules, with its cursor on the first
+    /// blank before the placeholder. The placeholder itself is localized.
+    pub(super) fn at_framed_prompt_start(&self) -> bool {
+        self.column == 2
+            && matches!(self.cells.as_slice(),
+                [RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..]
+                    if matches!(text.as_str(), ">" | "*"))
+            && self.rule_above_line().is_some()
+    }
+
+    /// The first empty prompt after a startup panel, as Codex draws it.
+    /// Without a known frame, require its marker and a space, the cursor
+    /// immediately after them, a faint hint and blank rows or rules on
+    /// both sides. A search field in another panel can have a hint too.
+    pub(super) fn empty_prompt_with_placeholder(&self) -> Option<LineAnchor> {
+        let separated =
+            |row: &[RowCell]| row.iter().all(RowCell::is_blank) || drawn_rule(row).is_some();
+        let [RowCell::Text { text, faint: false }, RowCell::Blank] =
+            self.cells.get(..usize::from(self.column))?
+        else {
+            return None;
+        };
+        if text != "›"
+            || !self.after_cursor().first()?.is_faint_text()
+            || !self.suggestion_follows_cursor()
+            || !separated(self.above.as_ref()?)
+            || !separated(self.below.as_ref()?)
+        {
+            return None;
+        }
+        LineAnchor::at(self)
     }
 
     /// The person's line, read from `anchor` to the cursor, when this
@@ -298,6 +383,8 @@ pub(super) struct LineView {
     reading: Option<DraftText>,
     /// The program drew something after the last key.
     drew_since_key: bool,
+    /// The program drew something after the last Enter.
+    drew_since_submit: bool,
     /// Text was typed or submitted since the program last drew, so a line
     /// that reads empty may be from before it. Other keys, and an Enter on
     /// an empty line, may draw nothing at all.
@@ -334,6 +421,7 @@ impl LineView {
         *self = Self {
             prompt: std::mem::take(&mut self.prompt),
             text_undrawn: self.text_undrawn,
+            drew_since_submit: self.drew_since_submit,
             ..Self::default()
         };
     }
@@ -349,6 +437,7 @@ impl LineView {
     ) -> Option<LineAnchor> {
         self.prompt.submitted = start.or_else(|| self.anchor.take());
         self.text_undrawn |= !cleared;
+        self.drew_since_submit = false;
         self.empty_looks = SteadyLooks::default();
         self.prompt.submitted.clone()
     }
@@ -358,6 +447,7 @@ impl LineView {
     /// stopped following may stand before the cursor.
     pub(super) fn submitted_nothing(&mut self) {
         self.prompt.submitted = None;
+        self.drew_since_submit = false;
         self.empty_looks = SteadyLooks::default();
     }
 
@@ -412,6 +502,7 @@ impl LineView {
     /// The program changed its screen.
     pub(super) fn program_drew(&mut self) {
         self.drew_since_key = true;
+        self.drew_since_submit = true;
         self.text_undrawn = false;
     }
 
@@ -419,6 +510,13 @@ impl LineView {
     #[must_use]
     pub(super) fn drew_since_key(&self) -> bool {
         self.drew_since_key
+    }
+
+    /// Whether the last Enter submitted text the program has drawn nothing
+    /// since: the screen shows nothing yet that the Enter opened.
+    #[must_use]
+    pub(super) fn submitted_text_undrawn(&self) -> bool {
+        self.text_undrawn && !self.drew_since_submit
     }
 
     /// Forgets what was read. Returns whether there was a reading.
@@ -482,25 +580,31 @@ impl LineView {
         screen.line_from(&frame.anchor_on(screen)?)
     }
 
-    /// The line `screen` shows at the program's prompt after an Enter whose
-    /// line started at `pressed_at`: at the prompt a rule closes, or else
-    /// wherever what surrounded that start stands now. `None` too until the
-    /// screen shows all the text typed or submitted so far, as it may still be
-    /// from before it.
+    /// Where a line starts at the program's prompt on `screen` after an Enter
+    /// whose own line started at `pressed_at`: at the prompt a rule closes, or
+    /// else wherever what surrounded that start stands now, which
+    /// `CursorRow::line_from` checks. `None` too until the screen shows all
+    /// the text typed or submitted so far, as it may still be from before it.
     #[must_use]
-    pub(super) fn line_after_enter(
+    pub(super) fn line_start_after_enter(
         &self,
         screen: &CursorRow,
         pressed_at: Option<&LineAnchor>,
-    ) -> Option<DraftText> {
+    ) -> Option<LineAnchor> {
         if self.text_undrawn {
             return None;
         }
         let closed = pressed_at.and_then(PromptFrame::around);
-        if closed.is_some() || self.prompt.frame.is_some() {
-            return self.prompt_line_on(screen, closed.as_ref());
+        match self.prompt.frame.as_ref().or(closed.as_ref()) {
+            Some(frame) => frame.anchor_on(screen),
+            None => Some(pressed_at?.on_row_of(screen)),
         }
-        screen.line_from(&pressed_at?.on_row_of(screen))
+    }
+
+    /// The person's line stands at `start`: the keys since it was last empty
+    /// began in what their Enter had opened, where no line starts.
+    pub(super) fn line_starts_at(&mut self, start: LineAnchor) {
+        self.anchor = Some(start);
     }
 
     /// Looks at the line at `now` for text the Host counted there, or a key
@@ -525,12 +629,25 @@ impl LineView {
         pressed_at: Option<&PromptFrame>,
         now: Instant,
     ) -> bool {
-        let empty = !self.text_undrawn
-            && self
-                .prompt_line_on(row, pressed_at)
-                .is_some_and(|text| text.chars() == 0);
+        let empty = self.shows_empty_prompt(row, pressed_at);
         self.empty_looks
             .seen_for(empty, TURNLESS_SUBMIT_SETTLE, now)
+    }
+
+    /// Whether `row` shows the program's prompt after an Enter with nothing
+    /// typed there: the known one, or else the one that Enter was
+    /// `pressed_at`, on a screen that shows all the text typed or submitted
+    /// so far.
+    #[must_use]
+    pub(super) fn shows_empty_prompt(
+        &self,
+        row: &CursorRow,
+        pressed_at: Option<&PromptFrame>,
+    ) -> bool {
+        !self.text_undrawn
+            && self
+                .prompt_line_on(row, pressed_at)
+                .is_some_and(|text| text.chars() == 0)
     }
 
     /// The text the line showed once the program had drawn the last key, if
@@ -703,6 +820,74 @@ mod tests {
         // The second row of a longer line, and a list's last row.
         assert_eq!(read(between("then tag v1|", "ship it", &rule)), None);
         assert_eq!(read(between("then tag v1|", "ship it", "")), None);
+    }
+
+    #[test]
+    fn a_marked_prompt_below_a_rule_and_above_nothing_forms_a_frame() {
+        let with_rows = |drawn: &str, above: &str, below: Option<&str>, width: usize| CursorRow {
+            above: Some(cells(above, width).0),
+            below: below.map(|line| cells(line, width).0),
+            ..row(drawn, width)
+        };
+        let rule_40 = "─".repeat(40);
+        let rule_60 = "─".repeat(60);
+
+        // Codex-style prompt: full-width rule above, marker left of cursor, blank row below.
+        let codex = with_rows("› |~Ask Codex to do anything", &rule_40, Some(""), 40);
+        let anchor = LineAnchor::at(&codex).expect("marker anchors the line");
+        let frame = PromptFrame::around(&anchor).expect("top rule + empty below forms a frame");
+
+        // Recognizes the prompt at another width, another row, and at the bottom of the screen.
+        let wider = CursorRow {
+            row: 18,
+            ..with_rows("› |~Ask Codex to do anything", &rule_60, Some(""), 60)
+        };
+        let matched = frame
+            .anchor_on(&wider)
+            .expect("frame matches across terminal resize");
+        assert_eq!(wider.line_from(&matched).map(|text| text.chars()), Some(0));
+        let at_bottom = CursorRow {
+            row: 23,
+            ..with_rows("› ship|", &rule_60, None, 60)
+        };
+        let matched_bottom = frame
+            .anchor_on(&at_bottom)
+            .expect("frame matches with no row below");
+        assert_eq!(
+            at_bottom
+                .line_from(&matched_bottom)
+                .map(|text| text.preview()),
+            Some("ship".into())
+        );
+
+        // Rejects a multi-line draft, a picker with another row below, or a row without the rule.
+        assert_eq!(
+            frame.anchor_on(&with_rows(
+                "› first line|",
+                &rule_40,
+                Some("  second line"),
+                40
+            )),
+            None
+        );
+        assert_eq!(frame.anchor_on(&with_rows("› |", "", Some(""), 40)), None);
+        assert_eq!(
+            frame.anchor_on(&with_rows("  second line|", "› first line", Some(""), 40)),
+            None
+        );
+        let picker_under_rule = with_rows("> 1. Default|", &rule_40, Some("  2. Opus"), 40);
+        assert_eq!(frame.anchor_on(&picker_under_rule), None);
+        let wrong_marker = with_rows("> |", &rule_40, Some(""), 40);
+        assert_eq!(
+            frame
+                .anchor_on(&wrong_marker)
+                .and_then(|matched| wrong_marker.line_from(&matched)),
+            None
+        );
+
+        // Without a marker, a top rule alone is not a frame (Pi requires both rules).
+        let unmarked = with_rows("|", &rule_40, Some(""), 40);
+        assert_eq!(LineAnchor::at(&unmarked), None);
     }
 
     #[test]

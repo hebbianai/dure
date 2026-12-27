@@ -161,6 +161,23 @@ fn admitted_keys_at(
         .collect()
 }
 
+/// Why Claude says it asks in `recording`'s dialog, under the request: its
+/// safety check's finding, or else, for a command, the rule that says to ask,
+/// which every case but those without one (`savedRules`) has.
+fn reason_given(case: &str, recording: &Value) -> Option<&'static str> {
+    if case.starts_with("safety-check") {
+        return Some(
+            "Dangerous rm operation on '*': Claude Code can't follow the directory changes \
+             in this command, so it can't tell what that would remove",
+        );
+    }
+    if case == "lines" {
+        return Some("A variable in this command can't be checked before it runs");
+    }
+    (recording["event"]["tool_name"] == "Bash" && recording.get("savedRules").is_none())
+        .then_some("Rule Bash from user settings says to ask.")
+}
+
 #[test]
 fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
     let fresh = std::env::var_os("DURE_CLAUDE_DIALOG_RECORDINGS").map(PathBuf::from);
@@ -225,6 +242,17 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
                     recording["claude"], recording["savedRules"]
                 ));
             }
+            // Why Claude asks goes with the dialog's name (#2704).
+            let reason = replay
+                .agent_runtime_state()
+                .and_then(|state| state.approval_request.as_ref()?.reason.clone());
+            let given = reason_given(&case, &recording).filter(|_| takes);
+            if reason.as_deref() != given {
+                wrong.push(format!(
+                    "{case} of Claude Code {}: says {reason:?} asks, not {given:?}",
+                    recording["claude"]
+                ));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -241,6 +269,13 @@ fn a_dialog_takes_no_answer_for_another_command() {
     ];
     let cases = cases.iter().map(|(case, other)| (*case, &**other));
     for (case, other) in cases.chain([
+        // Under the same name: a line break where Claude wrapped the line,
+        // and another blank, above Claude's reason (#2704).
+        (
+            "safety-check-wrapped-agent-bypass",
+            "cd build && rm -f * && scp -q release-host:/srv/releases/latest/artifacts.tar.gz . && tar -xzf\nartifacts.tar.gz && ls -la",
+        ),
+        ("safety-check-bypass", "cd build &&  rm -f *"),
         ("lines", "set -e for n in 1 2; do echo \"$n\" done"),
         ("lines", "set -e\n\nfor n in 1 2; do\necho \"$n\"\ndone"),
         ("command", "npm run\nbuild"),

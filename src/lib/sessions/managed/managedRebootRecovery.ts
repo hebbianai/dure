@@ -7,6 +7,7 @@ import {
 	type NamedProviders,
 	sessionHasAgent,
 } from "@/lib/sessions/runtime/runningProvider";
+import type { PaneLocation } from "@/lib/sessions/managed/recoverPanesInTurn";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	type HmuxStandalonePaneBindingV1,
@@ -59,44 +60,22 @@ function findRebootStaleStandaloneSource(
 export interface AutomaticManagedRebootRecoveryCandidate {
 	identity: string;
 	agentId: string;
-	desktopId: string;
-	panelId: string;
 	conversationId: string;
+	/** Where the Agent shows, on-screen Spaces first. None is needed: an Agent
+	 * without a pane goes on in Work. */
+	panes: readonly PaneLocation[];
 	requireSocketOwnerAbsent?: true;
 }
 
-/** Why an Agent whose Host is gone cannot be restored without its pane. */
-export type ManagedRebootRecoverySkipReason =
-	| "runtime_generation_changed"
-	| "transition_in_progress"
-	| "no_conversation_id"
-	| "provider_without_exact_resume"
-	| "pane_missing"
-	| "pane_ambiguous";
-
-export type ManagedRebootRecoveryAssessment =
-	| {
-			outcome: "restorable";
-			candidate: AutomaticManagedRebootRecoveryCandidate;
-	  }
-	| {
-			outcome: "skipped";
-			identity: string;
-			agentId: string;
-			reason: ManagedRebootRecoverySkipReason;
-	  };
-
-interface ManagedRebootRecoverySnapshot {
+interface AutomaticManagedRebootRecoverySnapshot {
 	agents: readonly Agent[];
 	projects: readonly Project[];
 	layouts: Readonly<Record<string, unknown>>;
 	mounted?: Parameters<typeof agentPaneLocations>[1];
 	sessions: readonly HmuxSessionSummary[];
-}
-
-interface AutomaticManagedRebootRecoverySnapshot
-	extends ManagedRebootRecoverySnapshot {
 	visibleDesktopIds: ReadonlySet<string>;
+	/** Sessions lost before the app kept track (`earlierHostLosses`). */
+	earlierLosses?: ReadonlySet<string>;
 }
 
 /** The exact Host is absent, or socket-free; the latter needs a broker recheck. */
@@ -119,90 +98,78 @@ function findHostGoneManagedSource(
 	);
 }
 
-/** Assess every local native Agent whose exact Host is gone, in the panes of
- * `desktopIds` (every Space when omitted). Agents whose Host still runs, Chat
- * agents and remote agents are not part of the result. Provider identity, an
- * exact-resume provider, a matching durable stop fence and exactly one pane
- * are mandatory: ambiguous presentation never starts a provider. */
-export function assessManagedRebootRecovery(
-	snapshot: ManagedRebootRecoverySnapshot,
-	desktopIds?: ReadonlySet<string>,
-): ManagedRebootRecoveryAssessment[] {
-	const panes = agentPaneLocations(snapshot.layouts, snapshot.mounted).filter(
-		(pane) => !desktopIds || desktopIds.has(pane.desktopId),
+/** Every local native Agent whose Host is gone though its program had not
+ * ended, those on screen first. An exact conversation, an exact-resume
+ * provider and a matching durable stop fence are mandatory. Panes only say
+ * where to show the recovery: none, one or several start the same Agent. Only
+ * one lost before the app kept track has to be on screen. */
+export function automaticManagedRebootRecoveryCandidates(
+	snapshot: AutomaticManagedRebootRecoverySnapshot,
+): AutomaticManagedRebootRecoveryCandidate[] {
+	const { visibleDesktopIds } = snapshot;
+	const offScreen = (pane: PaneLocation | undefined) =>
+		pane && visibleDesktopIds.has(pane.desktopId) ? 0 : 1;
+	const locations = agentPaneLocations(snapshot.layouts, snapshot.mounted).sort(
+		(left, right) => offScreen(left) - offScreen(right),
 	);
-	return snapshot.agents.flatMap((agent): ManagedRebootRecoveryAssessment[] => {
-		const binding = agent.runtimeBinding;
-		const project = snapshot.projects.find(
-			(candidate) => candidate.id === agent.projectId,
-		);
-		if (
-			agent.interactionProfile !== undefined ||
-			project?.kind !== "local" ||
-			binding?.runtime !== "hmux_managed_v1" ||
-			binding.source !== "local" ||
-			binding.hostId !== "local" ||
-			binding.sessionId !== agent.sessionId
-		) {
-			return [];
-		}
-		const source = findHostGoneManagedSource(snapshot.sessions, binding);
-		if (!source) return [];
-		const identity = JSON.stringify([
-			binding.workspaceId,
-			binding.sessionId,
-			source.terminalEpoch,
-		]);
-		const skipped = (reason: ManagedRebootRecoverySkipReason) => [
-			{ outcome: "skipped" as const, identity, agentId: agent.id, reason },
-		];
-		if (
-			!binding.stopFence ||
-			!source.stopFence ||
-			!sameHmuxManagedGeneration(source.stopFence, binding.stopFence)
-		) {
-			return skipped("runtime_generation_changed");
-		}
-		if (agent.pendingCredentialSwitch !== undefined) {
-			return skipped("transition_in_progress");
-		}
-		const conversationId = managedConversationId(agent);
-		if (!conversationId) return skipped("no_conversation_id");
-		if (!providerSupportsExplicitResume(agent.provider)) {
-			return skipped("provider_without_exact_resume");
-		}
-		const agentPanes = panes.filter((pane) => pane.agentId === agent.id);
-		if (agentPanes.length === 0) return skipped("pane_missing");
-		if (agentPanes.length > 1) return skipped("pane_ambiguous");
-		return [
-			{
-				outcome: "restorable",
-				candidate: {
-					identity,
+	return snapshot.agents
+		.flatMap((agent): AutomaticManagedRebootRecoveryCandidate[] => {
+			const binding = agent.runtimeBinding;
+			const project = snapshot.projects.find(
+				(candidate) => candidate.id === agent.projectId,
+			);
+			if (
+				agent.interactionProfile !== undefined ||
+				agent.pendingCredentialSwitch !== undefined ||
+				project?.kind !== "local" ||
+				binding?.runtime !== "hmux_managed_v1" ||
+				binding.source !== "local" ||
+				binding.hostId !== "local" ||
+				binding.sessionId !== agent.sessionId ||
+				!providerSupportsExplicitResume(agent.provider)
+			) {
+				return [];
+			}
+			const source = findHostGoneManagedSource(snapshot.sessions, binding);
+			const conversationId = managedConversationId(agent);
+			if (
+				!conversationId ||
+				!binding.stopFence ||
+				!source?.stopFence ||
+				!sameHmuxManagedGeneration(source.stopFence, binding.stopFence)
+			) {
+				return [];
+			}
+			const panes = locations
+				.filter((pane) => pane.agentId === agent.id)
+				.map(({ desktopId, panelId }) => ({ desktopId, panelId }));
+			if (
+				snapshot.earlierLosses?.has(binding.sessionId) &&
+				offScreen(panes[0])
+			) {
+				return [];
+			}
+			return [
+				{
+					identity: JSON.stringify([
+						binding.workspaceId,
+						binding.sessionId,
+						source.terminalEpoch,
+					]),
 					agentId: agent.id,
-					desktopId: agentPanes[0].desktopId,
-					panelId: agentPanes[0].panelId,
 					conversationId,
+					panes,
 					...(source.hostProcessAlive !== false
 						? { requireSocketOwnerAbsent: true as const }
 						: {}),
 				},
-			},
-		];
-	});
-}
-
-/** Select visible native panes whose exact Host is absent or socket-free.
- * Background presentation waits for an explicit Restore all. */
-export function automaticManagedRebootRecoveryCandidates(
-	snapshot: AutomaticManagedRebootRecoverySnapshot,
-): AutomaticManagedRebootRecoveryCandidate[] {
-	return assessManagedRebootRecovery(
-		snapshot,
-		snapshot.visibleDesktopIds,
-	).flatMap((assessment) =>
-		assessment.outcome === "restorable" ? [assessment.candidate] : [],
-	);
+			];
+		})
+		.sort(
+			(left, right) =>
+				offScreen(left.panes[0]) - offScreen(right.panes[0]) ||
+				left.identity.localeCompare(right.identity),
+		);
 }
 
 export interface AutomaticStandaloneRebootRecoveryCandidate {

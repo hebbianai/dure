@@ -26,6 +26,14 @@ pub(crate) fn descriptor_records_installation(
 }
 
 impl LocalExecutableIdentity {
+    /// The running program must still be the very file recorded at startup.
+    pub(crate) fn file_identity(&self) -> Option<hmux_client::LocalFileIdentity> {
+        Some(hmux_client::LocalFileIdentity {
+            device: self.executable_device.parse().ok()?,
+            inode: self.executable_inode.parse().ok()?,
+        })
+    }
+
     fn without_mount_device(&self) -> Self {
         Self {
             executable_device: String::new(),

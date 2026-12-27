@@ -73,22 +73,18 @@ fn hooked_runtime(
     directory: &std::path::Path,
     hooks: &[(&str, &std::path::Path)],
 ) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let wrapper = directory.join("hooked-runtime");
     let exports = hooks
         .iter()
         .map(|(name, marker)| format!("export {name}='{}'\n", marker.display()))
         .collect::<String>();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n{exports}exec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_hmux-runtime")
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     wrapper
 }
 
@@ -382,9 +378,10 @@ fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
     fs::write(fixture.marker("open"), b"").unwrap();
     wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
 
-    // The client keeps a margin of its timeout for the receipt and gives the
-    // Host the rest as the brief's wait.
-    let timeout = Duration::from_millis(1500);
+    // The client keeps a margin of its timeout for the receipt, a second from
+    // a timeout of four seconds up, and gives the Host the rest as the
+    // brief's wait.
+    let timeout = Duration::from_secs(4);
     let budget = timeout - hmux_client::agent_prompt_receipt_margin(timeout);
     let mut surface = fixture.surface();
     let started = Instant::now();
@@ -392,12 +389,14 @@ fn a_fresh_brief_behind_a_dialog_that_never_closes_ends_at_its_budget() {
         .send_fresh_agent_prompt_confirmed("must not answer the dialog".into(), timeout)
         .expect_err("a dialog that never closes must refuse the brief");
     let elapsed = started.elapsed();
-    surface.detach().unwrap();
-    // The Host's own refusal, not the client giving up on its receipt.
+    // The Host's own refusal, not the client giving up on its receipt: a
+    // Host that held the brief past the client's timeout would leave the
+    // client to report its own timeout instead, on any runner.
     assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
     assert_eq!(refused.delivery_state(), "not_written");
+    surface.detach().unwrap();
     assert!(
-        elapsed >= budget && elapsed < timeout + Duration::from_millis(500),
+        elapsed >= budget,
         "refused after {elapsed:?} for a {budget:?} wait"
     );
     fs::write(fixture.marker("close"), b"").unwrap();
@@ -560,10 +559,10 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
     fs::write(pause.with_extension("release"), b"release").unwrap();
 
     let sent = send_finished
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(STATE_WAIT)
         .expect("the guarded send wedged behind the fenced stop");
     let stopped = stop_finished
-        .recv_timeout(Duration::from_secs(15))
+        .recv_timeout(STATE_WAIT)
         .expect("the fenced stop wedged behind the guarded send");
     sender.join().unwrap();
     stop.join().unwrap();
@@ -600,4 +599,77 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
         ),
         "{retirement}"
     );
+}
+
+/// The output reader holds the input frame while it applies what the provider
+/// wrote. A stop that needs an idle provider doesn't wait for that frame: the
+/// Host refuses it as a changed runtime, though a client that looks again
+/// reads the same state as before. Once the frame is free, the stop goes
+/// through at a fresh reading (#4040).
+#[test]
+fn an_idle_stop_is_refused_while_the_output_reader_holds_the_input_frame() {
+    let hooks = tempfile::tempdir().unwrap();
+    let pause = hooks.path().join("read.pause");
+    let runtime = hooked_runtime(
+        hooks.path(),
+        &[(
+            "HMUX_RUNTIME_TEST_PTY_READ_BEFORE_INGEST_PAUSE_MARKER",
+            &pause,
+        )],
+    );
+    let fixture = UnixAgentPromptFixture::with_runtime(
+        "held-frame-stop",
+        "stty -echo; while [ ! -e \"$1.go\" ]; do sleep 0.02; done; \
+         printf 'LATE_OUTPUT\\r\\n'; exec sleep 30",
+        &runtime,
+    );
+    fixture.report_waiting("conversation-held-frame-stop");
+    let descriptor = fixture.created.session().descriptor().clone();
+    let read = || {
+        let observer = LocalSessionObserver::connect(
+            &LocalSessionCatalog::new(&fixture.discovery_root),
+            &SessionSelector::new(
+                &descriptor.session_id,
+                Some(descriptor.workspace_id.clone()),
+            ),
+            ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let snapshot = observer.attachment().initial_snapshot.clone();
+        observer.detach().unwrap();
+        let state = snapshot.agent_runtime_state.unwrap();
+        ManagedStopQuiescenceFence::new(
+            state.terminal_epoch,
+            state.revision.parse().unwrap(),
+            snapshot.sequence_through.parse().unwrap(),
+        )
+        .unwrap()
+    };
+    let stop = |stop_id: &str, fence: ManagedStopQuiescenceFence| {
+        ManagedSessionStopper::new(&fixture.runtime, &fixture.cwd)
+            .with_discovery_root(&fixture.discovery_root)
+            .stop(
+                exact_managed_stop_request(stop_id, &descriptor)
+                    .with_expected_quiescence(fence)
+                    .unwrap(),
+            )
+    };
+
+    let idle = read();
+    fs::write(pause.with_extension("arm"), b"arm").unwrap();
+    fs::write(fixture.marker("go"), b"").unwrap();
+    wait_for_path(&pause);
+    let refused = stop("held-frame-refused", idle.clone()).unwrap_err();
+    assert_eq!(read(), idle, "nothing changed for whoever looks again");
+    assert!(refused.is_definitive_managed_stop_refusal(), "{refused}");
+    assert_eq!(
+        refused.managed_stop_refusal_reason(),
+        Some(hmux_client::ManagedStopRefusalReason::RuntimeChanged),
+        "{refused}"
+    );
+
+    fs::write(pause.with_extension("release"), b"release").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["LATE_OUTPUT"]);
+    let stopped = stop("held-frame-free", read()).unwrap();
+    assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }

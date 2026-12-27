@@ -5,6 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
     conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
     told_activity, told_failure, turn_boundaries, turn_ends,
@@ -17,6 +18,8 @@ const SESSION: &str = "ses_history";
 struct FakeOpenCode {
     messages: Arc<StdMutex<Vec<SerializedMessage>>>,
     requests: Arc<StdMutex<Vec<String>>>,
+    /// The session's `type` in `/session/status`; `idle` until a test sets it.
+    status: Arc<StdMutex<&'static str>>,
     port: u16,
     server: tokio::task::JoinHandle<()>,
 }
@@ -27,9 +30,11 @@ impl FakeOpenCode {
         let port = listener.local_addr().unwrap().port();
         let messages = Arc::new(StdMutex::new(serialized(messages)));
         let requests = Arc::new(StdMutex::new(Vec::new()));
+        let status = Arc::new(StdMutex::new("idle"));
         let server = tokio::spawn({
             let messages = Arc::clone(&messages);
             let requests = Arc::clone(&requests);
+            let status = Arc::clone(&status);
             async move {
                 loop {
                     let (mut socket, _) = listener.accept().await.unwrap();
@@ -42,18 +47,27 @@ impl FakeOpenCode {
                     }
                     let head = String::from_utf8(head).unwrap();
                     let target = head.split(' ').nth(1).unwrap().to_owned();
-                    let (status, headers, body) =
-                        answer(&target, &messages.lock().unwrap(), page_size);
+                    let (code, headers, body) = if target == "/session/status" {
+                        let status = *status.lock().unwrap();
+                        (
+                            200,
+                            String::new(),
+                            json!({SESSION: {"type": status}}).to_string(),
+                        )
+                    } else {
+                        answer(&target, &messages.lock().unwrap(), page_size)
+                    };
                     requests.lock().unwrap().push(target);
                     // A client that stops reading an oversized answer closes
                     // the connection before the whole body is written.
-                    let _ = socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).as_bytes()).await;
+                    let _ = socket.write_all(format!("HTTP/1.1 {code} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).as_bytes()).await;
                 }
             }
         });
         Self {
             messages,
             requests,
+            status,
             port,
             server,
         }
@@ -197,6 +211,57 @@ fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
     range.flat_map(|index| turn(index, false)).collect()
 }
 
+/// An OpenCode that takes a request and says nothing gets longer when it was
+/// already running than when it was just started (#2512). The clock jumps
+/// ahead once it has the request, so nothing before that runs out of time.
+#[tokio::test]
+async fn a_running_opencode_gets_longer_to_answer() {
+    let (temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+    for (running, waits) in [(false, 30), (true, 90)] {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let receipt = serde_json::to_vec(&crate::opencode_connection_driver::OpenCodeEndpoint {
+            version: 1,
+            port: server.local_addr().unwrap().port(),
+            password: "fixture-only".into(),
+        })
+        .unwrap();
+        let endpoint = temporary.path().join(format!("silent-{running}.sock"));
+        let driver = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let opencode = tokio::spawn(async move {
+            let (mut stream, _) = driver.accept().await.unwrap();
+            stream.write_all(&receipt).await.unwrap();
+            drop(stream);
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+            tokio::time::pause();
+            while matches!(socket.read(&mut request).await, Ok(size) if size > 0) {}
+        });
+        let asked = tokio::time::Instant::now();
+        let login = AttachLogin::Serves {
+            home: None,
+            running,
+        };
+
+        let attached = attach(
+            &binding,
+            &endpoint,
+            temporary.path(),
+            login,
+            &settings,
+            Arc::clone(&service),
+        )
+        .await;
+
+        assert!(attached.is_err());
+        let waited = asked.elapsed().as_secs();
+        assert!((waits..waits + 10).contains(&waited), "{running}: {waited}");
+        opencode.await.unwrap();
+        tokio::time::resume();
+    }
+}
+
 /// A bridge attached to the fake server, as `attach` builds one.
 async fn bridge(
     server: &FakeOpenCode,
@@ -308,6 +373,46 @@ fn small_window(messages: usize) -> HistoryWindowBounds {
         messages,
         bytes: HistoryWindowBounds::ATTACH.bytes,
     }
+}
+
+/// OpenCode is busy when its idle drain would refuse: a session OpenCode
+/// reports busy, or a turn Dure runs. A request the turn waits on names why;
+/// one left after it holds nothing back, and without a turn of Dure's a
+/// status it can't read says nothing (#2662).
+#[tokio::test]
+async fn activity_is_busy_when_the_idle_drain_would_refuse() {
+    let server = FakeOpenCode::start(Vec::new(), 10).await;
+    let (_temporary, service, binding) = conversation_fixture("opencode", SESSION).await;
+    let bridge = bridge(&server, &binding, &service).await;
+    let busy = || async {
+        bridge
+            .activity()
+            .await
+            .map(|activity| activity.busy_reason())
+    };
+
+    assert_eq!(busy().await, Some(None));
+    *server.status.lock().unwrap() = "busy";
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::Working)));
+    bridge.projection.lock().await.pending.insert(
+        "request-waiting".into(),
+        (PendingKind::Permission, json!({})),
+    );
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::AttentionRequired)));
+    *server.status.lock().unwrap() = "idle";
+    assert_eq!(busy().await, Some(None), "a request left after its turn");
+    *server.status.lock().unwrap() = "unreadable";
+    assert_eq!(busy().await, None);
+    // A turn Dure runs is busy whatever OpenCode's status says, as the drain.
+    bridge.projection.lock().await.turns.running = Some(projection::RunningTurn {
+        context: TurnContext {
+            turn_id: AgentTurnIdV1::new("turn-running").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("client-running").unwrap(),
+        },
+        started_at_ms: None,
+    });
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::AttentionRequired)));
+    assert!(!bridge.begin_idle_drain().await, "the drain agrees");
 }
 
 #[tokio::test]
@@ -1154,12 +1259,15 @@ fn outgrown(index: usize) -> Vec<Value> {
 
 /// A failed turn tells the person, with the reason OpenCode gives: the
 /// conversation's outcome is an error that names the failed turn's row. The
-/// session's error and then the message's record the same end.
+/// session's error and then the message's record the same end. OpenCode
+/// names no limit error of its own, so a provider's out-of-credits (402) and
+/// rate-limit (429) statuses are the account's limits (#3246).
 #[tokio::test]
 async fn a_failed_turn_is_the_conversations_error() {
     for (error, reason) in [
         (api_error(400), "provider_error"),
         (api_error(401), "authentication_failed"),
+        (api_error(402), "usage_limit"),
         (api_error(429), "rate_limit"),
         (
             json!({"name": "ProviderAuthError", "data": {"providerID": "fixture", "message": "No key"}}),

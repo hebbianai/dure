@@ -8,12 +8,16 @@
 //! running now. The answer has the shape a client records as `runParent`.
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1};
-use dure_app_sqlite::SqliteDomainStore;
+use dure_app::{
+    AgentIdV1, AgentSpawnJournalStore, AgentSpawnParentV1, ChildResultNotifyV1, OperationIdV1,
+};
+use dure_app_sqlite::{SqliteDomainStore, sole_lead};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_spawn_api::agent_name::agent_name_supplied;
 use crate::agent_spawn_support::store_error;
+use crate::run_links::LinkedParent;
 
 /// Gated by the `agent_spawn.parents.v1` capability the control-plane
 /// identity advertises.
@@ -66,6 +70,12 @@ pub(crate) struct RunParents {
     pub(crate) parents: Vec<(AgentIdV1, RunParent)>,
     /// The Agents whose Run record can't be read now.
     pub(crate) unread: Vec<AgentIdV1>,
+    /// The name each Agent's Run was given at its start, where one was.
+    pub(crate) names: BTreeMap<AgentIdV1, String>,
+    /// The operation of each Run whose made-up name says a schedule began it.
+    pub(crate) scheduled: Vec<(AgentIdV1, OperationIdV1)>,
+    /// The Agents whose Run tells its parent nothing (`dure run --notify none`).
+    pub(crate) leads_not_told: Vec<AgentIdV1>,
 }
 
 /// The parent of each requested Agent that has a Run record with one, once
@@ -78,6 +88,9 @@ pub(crate) async fn run_parents(
 ) -> Result<RunParents, String> {
     let mut recorded = Vec::new();
     let mut unread = Vec::new();
+    let mut names = BTreeMap::new();
+    let mut scheduled = Vec::new();
+    let mut leads_not_told = Vec::new();
     let mut asked = BTreeSet::new();
     for agent_id in agent_ids {
         if !asked.insert(agent_id.as_str().to_owned()) {
@@ -95,6 +108,20 @@ pub(crate) async fn run_parents(
         // delivery reads it; a Session recorded beside it is only where
         // that Agent ran when the Run started.
         let request = receipt.plan.request;
+        if LinkedParent::of(&request).is_some() {
+            match store.child_result_policy(&receipt.operation_id).await {
+                Ok(None) => {}
+                Ok(Some(policy)) if policy.notify != ChildResultNotifyV1::None => {}
+                // One that can't be read counts as not told, so the person is
+                // called at once; its other facts stand.
+                Ok(Some(_)) | Err(_) => leads_not_told.push(agent_id.clone()),
+            }
+        }
+        if agent_name_supplied(&request) {
+            names.insert(agent_id.clone(), request.agent_name.clone());
+        } else if request.agent_name.starts_with("scheduled-") {
+            scheduled.push((agent_id.clone(), receipt.operation_id));
+        }
         let parent = match (request.parent_agent, request.parent) {
             (Some(parent), _) => RunParent::Agent(parent.agent_id),
             (None, Some(session)) => RunParent::Session {
@@ -129,13 +156,16 @@ pub(crate) async fn run_parents(
         if let RunParent::Session { session, lead } = parent {
             *lead = owners
                 .get(&session_key(session))
-                .and_then(|owners| sole_lead(owners, agent_id))
+                .and_then(|owners| sole_lead(owners, Some(agent_id)))
                 .cloned();
         }
     }
     Ok(RunParents {
         parents: recorded,
         unread,
+        names,
+        scheduled,
+        leads_not_told,
     })
 }
 
@@ -150,8 +180,7 @@ pub(crate) async fn session_lead(
         .recorded_session_agents(std::slice::from_ref(session))
         .await
         .map_err(store_error)?;
-    let owners: Vec<_> = recorded.into_iter().map(|(_, agent_id)| agent_id).collect();
-    Ok(sole_lead(&owners, child).cloned())
+    Ok(sole_lead(recorded.iter().map(|(_, id)| id), Some(child)).cloned())
 }
 
 /// The one Agent recorded on a Session, which a caller that names only the
@@ -164,10 +193,7 @@ pub(crate) async fn session_agent(
         .recorded_session_agents(std::slice::from_ref(session))
         .await
         .map_err(store_error)?;
-    Ok(match <[_; 1]>::try_from(recorded) {
-        Ok([(_, agent_id)]) => Some(agent_id),
-        Err(_) => None,
-    })
+    Ok(sole_lead(recorded.iter().map(|(_, id)| id), None).cloned())
 }
 
 pub(crate) async fn read(
@@ -177,7 +203,9 @@ pub(crate) async fn read(
     if body.schema_version != 1 || body.agent_ids.is_empty() || body.agent_ids.len() > MAX_AGENTS {
         return Err("agent_spawn_parents_request_invalid".into());
     }
-    let RunParents { parents, unread } = run_parents(store, body.agent_ids).await?;
+    let RunParents {
+        parents, unread, ..
+    } = run_parents(store, body.agent_ids).await?;
     let run_parents: Vec<Value> = parents
         .iter()
         .map(|(agent_id, parent)| json!({ "agentId": agent_id, "runParent": parent.to_json() }))
@@ -187,15 +215,6 @@ pub(crate) async fn read(
 
 fn session_key(session: &AgentSpawnParentV1) -> (String, String) {
     (session.workspace_id.clone(), session.session_id.clone())
-}
-
-/// The one Agent other than the child recorded on its parent Session. When
-/// several Agents ran in it, which of them started the child is unknown, so
-/// there is no lead.
-fn sole_lead<'a>(owners: &'a [AgentIdV1], child: &AgentIdV1) -> Option<&'a AgentIdV1> {
-    let mut others = owners.iter().filter(|owner| *owner != child);
-    let lead = others.next()?;
-    others.next().is_none().then_some(lead)
 }
 
 #[cfg(test)]
@@ -210,15 +229,18 @@ mod tests {
     fn a_parent_session_names_its_lead_only_when_one_other_agent_ran_in_it() {
         let child = AgentIdV1::new("agent-child").unwrap();
         assert_eq!(
-            sole_lead(&agents(&["agent-lead"]), &child).map(AgentIdV1::as_str),
+            sole_lead(&agents(&["agent-lead"]), Some(&child)).map(AgentIdV1::as_str),
             Some("agent-lead")
         );
         assert_eq!(
-            sole_lead(&agents(&["agent-child", "agent-lead"]), &child).map(AgentIdV1::as_str),
+            sole_lead(&agents(&["agent-child", "agent-lead"]), Some(&child)).map(AgentIdV1::as_str),
             Some("agent-lead")
         );
-        assert_eq!(sole_lead(&agents(&["agent-a", "agent-b"]), &child), None);
-        assert_eq!(sole_lead(&agents(&["agent-child"]), &child), None);
-        assert_eq!(sole_lead(&[], &child), None);
+        assert_eq!(
+            sole_lead(&agents(&["agent-a", "agent-b"]), Some(&child)),
+            None
+        );
+        assert_eq!(sole_lead(&agents(&["agent-child"]), Some(&child)), None);
+        assert_eq!(sole_lead(&[], Some(&child)), None);
     }
 }

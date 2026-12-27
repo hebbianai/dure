@@ -145,7 +145,7 @@ export function resolveExactDureBackendSshHost(
 /** Binds one exact backend route to the Project transport that owns the work. */
 export function assertExactDureBackendProjectTarget(
 	authority: DureBackendRouteAuthorityV1,
-	project: Project,
+	project: Pick<Project, "kind" | "sshHostId">,
 	hosts: readonly SshHostConfig[],
 	fail: RouteFailure,
 ): void {

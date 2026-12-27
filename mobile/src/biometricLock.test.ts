@@ -27,17 +27,19 @@ describe("probeBiometry", () => {
     ).toBe("touch");
   });
 
-  it("is unavailable when the device says so, whatever the type", async () => {
-    expect(
-      await probeBiometry(
-        bridge({ checkStatus: () => Promise.resolve({ isAvailable: false, biometryType: 2 }) }),
-      ),
-    ).toBe("unavailable");
-    expect(
-      await probeBiometry(
-        bridge({ checkStatus: () => Promise.resolve({ isAvailable: true, biometryType: 0 }) }),
-      ),
-    ).toBe("unavailable");
+  /** The sheet asks such a phone for its passcode, so its setting can be turned off. */
+  it("is the passcode when no sensor is usable, whatever the type", async () => {
+    for (const status of [
+      { isAvailable: false, biometryType: 2, errorCode: "biometryNotEnrolled" },
+      { isAvailable: false, biometryType: 0, errorCode: "biometryNotAvailable" },
+      { isAvailable: true, biometryType: 0 },
+    ])
+      expect(await probeBiometry(bridge({ checkStatus: () => Promise.resolve(status) }))).toBe("passcode");
+  });
+
+  it("is unavailable when the phone has no passcode either", async () => {
+    const status = { isAvailable: false, biometryType: 2, errorCode: "passcodeNotSet" };
+    expect(await probeBiometry(bridge({ checkStatus: () => Promise.resolve(status) }))).toBe("unavailable");
   });
 
   it("is unavailable when the plugin is missing, without throwing", async () => {
@@ -87,6 +89,14 @@ describe("confirmOwner", () => {
         "왜",
       ),
     ).toBe("unavailable");
+  });
+
+  it("names a phone with no passcode apart from a sheet that could not be asked", async () => {
+    for (const refusal of [
+      { code: "passcodeNotSet", message: "Passcode not set." },
+      "passcodeNotSet: Biometry unavailable",
+    ])
+      expect(await confirmOwner(bridge({ authenticate: () => Promise.reject(refusal) }), "why")).toBe("no_passcode");
   });
 
   it("fails on any other refusal", async () => {

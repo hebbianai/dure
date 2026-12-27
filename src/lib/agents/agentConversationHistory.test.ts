@@ -77,6 +77,25 @@ describe("conversation history credential profile", () => {
 		).toThrow("credential_reference_unavailable");
 	});
 
+	it("reads the folder of a login registered under its folder's name, keeping its reference (#3930)", () => {
+		expect(
+			conversationHistoryCredentialProfile({
+				agent: {
+					...agent,
+					executionProfile: {
+						...agent.executionProfile,
+						reference_id: "codex-work",
+					},
+				},
+				accounts,
+				remote: false,
+			}),
+		).toEqual({
+			referenceId: "codex-work",
+			directory: "/private/accounts/codex-work",
+		});
+	});
+
 	it("uses provider default only when the runtime committed provider default", () => {
 		expect(
 			conversationHistoryCredentialProfile({

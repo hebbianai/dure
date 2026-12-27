@@ -20,7 +20,7 @@ import {
 	DialogDescription,
 	DialogTitle,
 } from "@/components/ui/dialog";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { listedDisplayStates, useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	openAgentPanelOnDesktop,
@@ -54,6 +54,9 @@ import {
 	searchNativeFiles,
 } from "@/lib/search/nativeSearchSources";
 import { appCommandSearchItems } from "@/lib/search/nativeSearchAppCommands";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { usePluginViewCatalog } from "@/components/plugins/usePluginViewCatalog";
+import { usePluginViewsShown } from "@/components/sidebar/useRailViews";
 import {
 	readAppCommandContext,
 	runAppCommand,
@@ -62,7 +65,11 @@ import type {
 	AppCommandContext,
 	AppCommandRequest,
 } from "@/lib/commands/appCommands";
-import { chordToLabels, shortcutChord } from "@/lib/settings/shortcutBindings";
+import {
+	chordToLabels,
+	formatShortcutLabels,
+	shortcutChord,
+} from "@/lib/settings/shortcutBindings";
 import { runWorkspaceCommand } from "@/lib/workspace/workspaceCommand";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -123,6 +130,8 @@ const NO_APP_COMMAND_CONTEXT: AppCommandContext = {
 	hasNextUp: false,
 	devBuild: false,
 	proInterface: false,
+	views: [],
+	shownView: null,
 };
 
 interface NativeSearchDialogRequest {
@@ -142,7 +151,6 @@ export function NativeSearchDialog({
 			layouts: current.layouts,
 			projects: current.projects,
 			agents: current.agents,
-			detected: current.detected,
 			sshHosts: current.sshHosts,
 			agentActivity: current.agentActivity,
 			sessionAgentRuntimeState: current.sessionAgentRuntimeState,
@@ -153,9 +161,9 @@ export function NativeSearchDialog({
 		})),
 	);
 	const shortcutOverrides = useStore((current) => current.shortcutOverrides);
-	const agentDisplayStates = useAgentAttention(
-		(current) => current.displayStates,
-	);
+	const teamSpace = useChannelsTabShown();
+	const pluginViews = usePluginViewsShown(usePluginViewCatalog().containers);
+	const agentDisplayStates = useAgentAttention(listedDisplayStates);
 	const [open, setOpen] = useState(Boolean(request));
 	const [query, setQuery] = useState(request?.initialQuery ?? "");
 	const [asyncItems, setAsyncItems] = useState<NativeSearchItem[]>([]);
@@ -189,7 +197,9 @@ export function NativeSearchDialog({
 	const catalog = useMemo(
 		() => [
 			...appCommandSearchItems(
-				open ? readAppCommandContext() : NO_APP_COMMAND_CONTEXT,
+				open
+					? readAppCommandContext({ teamSpace, pluginViews })
+					: NO_APP_COMMAND_CONTEXT,
 				shortcutOverrides,
 			),
 			...buildNativeSearchCatalog({
@@ -198,11 +208,11 @@ export function NativeSearchDialog({
 				livePanels: open ? snapshotLivePanels() : [],
 			}),
 		],
-		[agentDisplayStates, open, shortcutOverrides, state],
+		[agentDisplayStates, open, pluginViews, shortcutOverrides, state, teamSpace],
 	);
 	const fileContexts = useMemo(
 		() => nativeSearchFileContexts(state),
-		[state.projects, state.agents, state.detected],
+		[state.projects, state.agents],
 	);
 	const commandContexts = useMemo<NativeSearchCommandContext[]>(
 		() => [
@@ -385,7 +395,9 @@ export function NativeSearchDialog({
 						}}
 					/>
 					{paletteChord && (
-						<Kbd size="sm">{chordToLabels(paletteChord).join("")}</Kbd>
+						<Kbd size="sm">
+							{formatShortcutLabels(chordToLabels(paletteChord))}
+						</Kbd>
 					)}
 				</div>
 

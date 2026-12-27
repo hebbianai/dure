@@ -1,6 +1,9 @@
 use super::*;
 
-use crate::codex_app_server_protocol::{thread_turns_page_params, thread_turns_paged};
+use crate::codex_app_server_protocol::{
+    thread_items_page_params, thread_turns_page_params, thread_turns_paged, turn_items_left_out,
+};
+use crate::json_rpc_socket_client::JsonRpcSocketClientError;
 
 /// The turn data a resumed thread's history window holds before it stops
 /// paging back: the bound one `thread/resume` reply had while it carried the
@@ -135,12 +138,11 @@ where
                 .insert(client_message_id.as_str().into(), turn_id.clone());
             let mut assistant_ordinal = 0;
             let mut reasoning_ordinal = 0;
-            for item in turn
+            let items = turn
                 .get("items")
                 .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+                .map_or(&[][..], Vec::as_slice);
+            for (index, item) in items.iter().enumerate() {
                 let item_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
                 let kind_and_ordinal = match item_type {
                     "agentMessage" => {
@@ -167,15 +169,25 @@ where
                         ordinal,
                         &observed_provider,
                     );
+                    let text = completed_text(item).unwrap_or_default();
+                    // Codex goes on once it has ended an answer, so only the
+                    // last item can be half-written. One matched by its place
+                    // alone may be another answer.
+                    let own_answer = kind == AgentTimelineTextKindV1::Assistant
+                        && canonical_provider == observed_provider;
+                    let last = index + 1 == items.len();
+                    if running && paged && own_answer && last {
+                        projection.page_end = Some((observed_provider, text.clone()));
+                    }
                     mutations.extend(self.reconcile_text_snapshot_with_identity(
                         CodexTextIdentity {
                             item_id,
                             kind,
                             provider_message_id: canonical_provider,
                         },
-                        completed_text(item).unwrap_or_default(),
+                        text,
                         &turn_context,
-                        terminal_state.is_some(),
+                        !running || (own_answer && !last),
                         &mut projection,
                     )?);
                 } else {
@@ -249,7 +261,9 @@ where
     /// back from its newest turn until the thread's start, a turn the
     /// timeline already holds, or `max_window_bytes` of turn data. Whole pages
     /// are kept, so one page past the bound is the most a window holds beyond
-    /// it.
+    /// it. A page's turns come without their items, which are read in pieces
+    /// ([`Self::read_left_out_items`]); a server that doesn't list them is
+    /// asked for the page with them, as before.
     async fn paged_history_window(
         &self,
         projection: &CodexTimelineProjection,
@@ -261,23 +275,32 @@ where
         let mut reached_held_history = false;
         let mut incoming_before = None;
         loop {
-            let reply = self
-                .client
-                .request_ordered(
-                    "thread/turns/list",
-                    thread_turns_page_params(&self.thread_id, cursor.as_deref()),
-                )
-                .await
-                .map_err(provider_client_error)?;
+            let (mut page, mut turns, mut snapshot_before) =
+                self.turns_page(cursor.as_deref(), false).await?;
+            match self.read_left_out_items(&mut turns).await {
+                // The newest turn is as new as the last reply that read its
+                // items.
+                Ok(Some(newest_items_before)) => snapshot_before = newest_items_before,
+                Ok(None) => {}
+                // A timed-out or closed socket cannot fall back to another
+                // request; propagate the transport failure directly (#2977).
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "request_timeout" | "connection_closed" | "connection_detached"
+                    ) =>
+                {
+                    return Err(provider_client_error(error));
+                }
+                // A server that pages turns without listing their items:
+                // the page with them, as before.
+                Err(_) => {
+                    (page, turns, snapshot_before) =
+                        self.turns_page(cursor.as_deref(), true).await?
+                }
+            }
             // The first page holds the newest turn, which alone can still run.
-            incoming_before.get_or_insert(reply.incoming_before);
-            let mut page = reply.result;
-            let Some(Value::Array(turns)) = page.get_mut("data").map(Value::take) else {
-                return Err(AgentProviderCommandErrorV1::new(
-                    "event_invalid",
-                    "missing turns page",
-                ));
-            };
+            incoming_before.get_or_insert(snapshot_before);
             for turn in &turns {
                 reached_held_history |= projection.holds_turn(turn)?;
                 window_bytes = window_bytes.saturating_add(encoded_len(turn));
@@ -297,6 +320,99 @@ where
             omits_older: cursor.is_some() && !reached_held_history,
             incoming_before: incoming_before.unwrap_or_default(),
         })
+    }
+
+    /// The page of turns at `cursor`, `with_items` or without them, its turns
+    /// taken out, and how many incoming messages preceded its reply.
+    async fn turns_page(
+        &self,
+        cursor: Option<&str>,
+        with_items: bool,
+    ) -> Result<(Value, Vec<Value>, u64), AgentProviderCommandErrorV1> {
+        let reply = self
+            .client
+            .request_ordered(
+                "thread/turns/list",
+                thread_turns_page_params(&self.thread_id, cursor, with_items),
+            )
+            .await
+            .map_err(provider_client_error)?;
+        let mut page = reply.result;
+        let Some(Value::Array(turns)) = page.get_mut("data").map(Value::take) else {
+            return Err(AgentProviderCommandErrorV1::new(
+                "event_invalid",
+                "missing turns page",
+            ));
+        };
+        Ok((page, turns, reply.incoming_before))
+    }
+
+    /// Reads the items each of `turns` came without, a piece at a time, into
+    /// the turn as a page with them holds it. Returns how many incoming
+    /// messages preceded the last reply that read the first turn's, when it
+    /// came without them. An error is any reply that doesn't list them.
+    async fn read_left_out_items(
+        &self,
+        turns: &mut [Value],
+    ) -> Result<Option<u64>, JsonRpcSocketClientError> {
+        let unlisted = |detail: &str| JsonRpcSocketClientError {
+            code: "event_invalid".into(),
+            detail: detail.into(),
+        };
+        let mut first_before = None;
+        for (index, turn) in turns.iter_mut().enumerate() {
+            if !turn_items_left_out(turn) {
+                continue;
+            }
+            let turn_id = turn
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| unlisted("turn without id"))?
+                .to_owned();
+            let mut items = Vec::new();
+            let mut cursor = None::<String>;
+            let before = loop {
+                let reply = self
+                    .client
+                    .request_ordered(
+                        "thread/items/list",
+                        thread_items_page_params(&self.thread_id, &turn_id, cursor.as_deref()),
+                    )
+                    .await?;
+                let mut page = reply.result;
+                let Some(Value::Array(listed)) = page.get_mut("data").map(Value::take) else {
+                    return Err(unlisted("missing items page"));
+                };
+                for mut entry in listed {
+                    items.push(
+                        entry
+                            .get_mut("item")
+                            .map(Value::take)
+                            .ok_or_else(|| unlisted("listed entry without item"))?,
+                    );
+                }
+                let next = page
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if next.is_none() {
+                    break reply.incoming_before;
+                }
+                if next == cursor {
+                    return Err(unlisted("items page that does not go on"));
+                }
+                cursor = next;
+            };
+            let turn = turn
+                .as_object_mut()
+                .ok_or_else(|| unlisted("turn that is not an object"))?;
+            turn.insert("items".into(), Value::Array(items));
+            turn.insert("itemsView".into(), "full".into());
+            if index == 0 {
+                first_before = Some(before);
+            }
+        }
+        Ok(first_before)
     }
 
     /// Where `turn` starts in the thread's rollout, which the backend pages
@@ -558,7 +674,7 @@ where
                 projection.provider_items.insert(provider_key.clone());
                 projection
                     .tools
-                    .insert(provider_key, candidate.body.clone());
+                    .insert(provider_key, ProjectedTool::from_body(&candidate.body));
                 Ok(vec![AgentTimelineMutationV1::Append { item: candidate }])
             }
             _ => Ok(Vec::new()),
@@ -614,7 +730,8 @@ where
         match existing {
             Some(ProjectedText::Completed {
                 kind: existing_kind,
-                text: existing_text,
+                len: existing_len,
+                digest: existing_digest,
             }) => {
                 if kind == AgentTimelineTextKindV1::Assistant && existing_kind != kind {
                     return Err(history_conflict(
@@ -624,39 +741,32 @@ where
                 // The timeline cannot rewrite a finished answer, and refusing
                 // the snapshot would refuse every later launch of the
                 // conversation (#2467). The answer stays as it was shown.
-                if kind == AgentTimelineTextKindV1::Assistant && existing_text != snapshot_text {
-                    self.report_kept_answer(
-                        &provider_message_id,
-                        item_id,
-                        &existing_text,
-                        &snapshot_text,
-                    );
+                if kind == AgentTimelineTextKindV1::Assistant
+                    && (existing_len != snapshot_text.len()
+                        || existing_digest != text_digest(&snapshot_text))
+                {
+                    self.report_kept_answer_len(existing_len, snapshot_text.len());
                 }
                 projection.text.insert(
                     provider_key,
                     ProjectedText::Completed {
                         kind: existing_kind,
-                        text: existing_text,
+                        len: existing_len,
+                        digest: existing_digest,
                     },
                 );
             }
             Some(ProjectedText::Live(mut streams)) => {
                 if kind == AgentTimelineTextKindV1::Reasoning {
                     if terminal {
-                        let text = streams
-                            .values()
-                            .filter(|stream| stream.kind == kind)
-                            .map(|stream| stream.text.as_str())
-                            .filter(|text| !text.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
                         mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                             provider_message_id,
                             finished_at_ms: context.observed_at_ms,
+                            recorded_answer: None,
                         });
                         projection
                             .text
-                            .insert(provider_key, ProjectedText::Completed { kind, text });
+                            .insert(provider_key, ProjectedText::completed(kind, ""));
                     } else {
                         projection
                             .text
@@ -679,13 +789,8 @@ where
                     .next()
                     .expect("one matching stream was proven");
                 let plan = assistant_text_plan(&live.text, &snapshot_text, terminal);
-                if plan.diverges {
-                    self.report_kept_answer(
-                        &provider_message_id,
-                        item_id,
-                        &live.text,
-                        &snapshot_text,
-                    );
+                if plan.diverges && !plan.replaces {
+                    self.report_kept_answer(&live.text, &snapshot_text);
                 }
                 if !plan.suffix.is_empty() {
                     mutations.push(AgentTimelineMutationV1::AppendText {
@@ -708,13 +813,11 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
+                        recorded_answer: plan.replaces.then(|| plan.final_text.clone()),
                     });
                     projection.text.insert(
                         provider_key,
-                        ProjectedText::Completed {
-                            kind,
-                            text: plan.final_text,
-                        },
+                        ProjectedText::completed(kind, &plan.final_text),
                     );
                 } else {
                     projection
@@ -742,14 +845,11 @@ where
                     mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                         provider_message_id,
                         finished_at_ms: context.observed_at_ms,
+                        recorded_answer: None,
                     });
-                    projection.text.insert(
-                        provider_key,
-                        ProjectedText::Completed {
-                            kind,
-                            text: snapshot_text,
-                        },
-                    );
+                    projection
+                        .text
+                        .insert(provider_key, ProjectedText::completed(kind, &snapshot_text));
                 } else {
                     projection.text.insert(
                         provider_key,
@@ -773,22 +873,49 @@ where
         Ok(mutations)
     }
 
-    /// Logs an answer the timeline keeps although Codex's snapshot of it
-    /// differs (#2467): its ids and both lengths, never its text.
-    fn report_kept_answer(
+    /// Finishes the answer that the page ended with once `method` tells of
+    /// something else, before what `method` itself adds, so that the answer
+    /// keeps its place in the turn (#3664).
+    pub(super) async fn finish_ended_answer(
         &self,
-        provider_message_id: &AgentProviderMessageIdV1,
-        item_id: &str,
-        kept: &str,
-        snapshot: &str,
-    ) {
-        eprintln!(
-            "dure-control-plane: Codex thread {} keeps answer {} ({} bytes) as shown; \
-             its snapshot of item {item_id:?} differs ({} bytes)",
-            self.thread_id,
-            provider_message_id.as_str(),
-            kept.len(),
-            snapshot.len(),
-        );
+        method: &str,
+        params: &Value,
+        context: &CodexTurnContext,
+        projection: &mut CodexTimelineProjection,
+    ) -> Result<(), AgentProviderCommandErrorV1> {
+        let Some((provider_message_id, text)) = projection.take_ended_answer(method, params) else {
+            return Ok(());
+        };
+        let source = json!({ "threadId": self.thread_id, "answer": provider_message_id });
+        let mutations = self.reconcile_text_snapshot_with_identity(
+            CodexTextIdentity {
+                item_id: provider_message_id.clone().as_str(),
+                kind: AgentTimelineTextKindV1::Assistant,
+                provider_message_id,
+            },
+            text,
+            context,
+            true,
+            projection,
+        )?;
+        if mutations.is_empty() {
+            return Ok(());
+        }
+        self.commit("thread/history/answer", &source, mutations)
+            .await
+    }
+
+    /// Logs an answer the timeline keeps although Codex's snapshot of it
+    /// differs (#2467): both lengths, never its text.
+    fn report_kept_answer(&self, kept: &str, snapshot: &str) {
+        self.report_kept_answer_len(kept.len(), snapshot.len());
+    }
+
+    fn report_kept_answer_len(&self, kept_len: usize, snapshot_len: usize) {
+        crate::backend_log::record(crate::backend_log::event::answer_kept_as_shown(
+            crate::backend_log::event::ConversationId::of(&self.binding.interaction_session_id),
+            crate::backend_log::event::Count::of(kept_len),
+            crate::backend_log::event::Count::of(snapshot_len),
+        ));
     }
 }

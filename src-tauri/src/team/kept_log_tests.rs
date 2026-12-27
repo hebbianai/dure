@@ -739,6 +739,8 @@ fn after_a_restart_a_host_that_went_back_is_read_from_its_first_entry_and_signed
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: dure_team::id::ClientId::new("c-1").unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let signed = again.sign(

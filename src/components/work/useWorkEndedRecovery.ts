@@ -1,17 +1,28 @@
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
+import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
+import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
-/** The way on from an ended Agent in a Work column. The column shows the
- * composer by itself once it runs. */
+/** The way on from an ended Agent in Work. The view shows the composer by
+ * itself once it runs. Its sign-in runs beside the conversation, or in its
+ * pane where Work can't. */
 export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
-	const select = useWorkViewStore((state) => state.select);
-	const closeColumn = useWorkViewStore((state) => state.closeColumn);
-	return useEndedSessionRecovery(agent, {
+	const select = useWorkConversationStore((state) => state.select);
+	const closeSide = useWorkSideStore((state) => state.close);
+	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+	const signIn = useWorkAgentSignIn(agent);
+	const { signIn: signInRequired } = useWorkNeedsSignIn(agent);
+	const { recovery } = useEndedSessionRecovery(agent, {
 		...(paneId ? { paneId } : {}),
-		showAgent: select,
-		signIn: () => void revealAgent(agent.id),
-		close: () => closeColumn(agent.id),
+		showAgent: (nextId) => select(agentKey(profile, nextId)),
+		signIn: () => void (signIn ? signIn.open() : revealAgent(agent.id)),
+		close: () => closeSide(agentKey(profile, agent.id)),
 	});
+	return { recovery, signInRequired };
 }

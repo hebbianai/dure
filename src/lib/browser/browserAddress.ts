@@ -18,6 +18,25 @@ function httpHostname(address: string): string | undefined {
 	}
 }
 
+/** An http(s) address: one a person's own browser can open. */
+export function isWebAddress(address: string): boolean {
+	return httpHostname(address) !== undefined;
+}
+
+/** The SSH Host a machine-local `address` names when it was seen on that
+ * Host: this computer's browser can't reach it under the same address.
+ * Undefined when the address means the same page on this computer. */
+export function sshHostOfLocalAddress(
+	address: string,
+	backend:
+		| { readonly source: "local" }
+		| { readonly source: "ssh"; readonly hostId: string },
+): string | undefined {
+	return backend.source === "ssh" && isMachineLocalUrl(address)
+		? backend.hostId
+		: undefined;
+}
+
 /** An http(s) address on the loopback interface of the machine that opens
  * it. The same hosts the native design mode injects its picker into. */
 export function isLoopbackUrl(address: string): boolean {

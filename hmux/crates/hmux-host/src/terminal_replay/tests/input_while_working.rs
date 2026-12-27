@@ -1,14 +1,5 @@
 use super::*;
 
-fn while_working_prompt_target() -> AgentPromptTarget {
-    AgentPromptTarget::ExistingConversation {
-        expected_provider_id: "codex".into(),
-        expected_conversation_id: "conversation-1".into(),
-        accepts_input_while_working: true,
-        limit_hold_until_unix_ms: None,
-    }
-}
-
 fn working_report() -> AgentStateReportObservation {
     let mut report = state_report(
         AgentRuntimeActivity::Working,

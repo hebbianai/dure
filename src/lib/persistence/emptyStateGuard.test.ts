@@ -16,6 +16,7 @@ const minimalEmptyState: PersistedAppState = {
 	spaceVisits: {},
 	pinnedPanes: {},
 	shortcutOverrides: {},
+	quickMessageShortcut: null,
 	layouts: {},
 	fileTreeSelected: {},
 	terminalFontSize: 14,
@@ -29,6 +30,7 @@ const minimalEmptyState: PersistedAppState = {
 	sshHosts: [],
 	accounts: [],
 	activeAccounts: {},
+	accountsToForget: [],
 	customThemes: [],
 	language: "system",
 };

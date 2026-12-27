@@ -34,7 +34,17 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 /// 2. Phone 0.1.13: notice rows, inbox wakes and tool runs in Chat, an ended
 ///    agent's last conversation, a server's exit summary, and background
 ///    work timed on the computer's clock.
-pub const NEWEST_PHONE_FEATURE: u16 = 2;
+/// 3. Phone 0.2.0: Work as the home with search, starting a conversation
+///    (New), pictures and files both ways, Sent, Read and Answered, answers
+///    from a notification, an agent still working, servers and their agents,
+///    the question card, where an agent's password, key or code is given, a
+///    reached usage limit, and a computer that has been quiet for days.
+/// 4. Phone 0.2.2: a terminal agent's question with its options, the answer
+///    about trusting a folder, removing an agent, giving an agent a password
+///    once and for how long, a command's message from a server, an agent that
+///    rests, a message that waits for its session to run again, and quotes in
+///    Chat.
+pub const NEWEST_PHONE_FEATURE: u16 = 4;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.
@@ -257,6 +267,10 @@ pub enum HubRequest {
     /// 이 값으로 할 수 있는 일은 켜져 있는 노트북에게 부탁하는 것뿐이라, 꺼진
     /// 노트북의 폴더 목록은 누를 수 없는 화면 하나로만 남는다.
     LaunchOffer,
+    /// Note-only New, with a bounded request after acknowledgement.
+    AgentSpawnOfferV1,
+    AgentSpawnStartV1,
+    AgentSpawnStatusV1,
     /// Read one folder and its immediate child directories on the hub.
     BrowseFolder {
         /// Absence starts at the home directory.
@@ -616,6 +630,34 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shown: Option<crate::allow::AllowShown>,
     },
+    /// Answer the agent's pending question by picking one of its options, as
+    /// the chat card shows them (#2011).
+    ///
+    /// The option goes by its label, never by a key: the Host finds it in the
+    /// question it holds under `attention_id`, and types that option's key
+    /// only while exactly that question is pending, takes one option, stands
+    /// whole and untouched on the terminal, and no one has typed since it was
+    /// raised. Otherwise nothing is written and the answer is refused
+    /// `attention_changed`. Answered with a
+    /// `conversation::HubAgentPromptResult`. Only this hub's own paired phones
+    /// may send it, and only where the catalog entry carries
+    /// `question_answer`. A desktop that predates it reads it as
+    /// [`Self::Unsupported`].
+    AgentQuestionAnswerV1 {
+        /// The catalog entry's box, as `Attach` names it.
+        box_id: String,
+        /// The catalog entry's workspace, as for `ConversationTranscriptV1`.
+        workspace_id: String,
+        session_id: String,
+        /// The provider process the person was looking at.
+        expected_terminal_epoch: String,
+        /// The Host's identity of the question the card shows.
+        attention_id: String,
+        /// The question's text, as the card shows it.
+        question: String,
+        /// The picked option's label, as the card shows it.
+        option: String,
+    },
     /// Accept or decline a server key that waits on the person
     /// (`ssh_key_ask.rs`). Only this hub's own paired phones may send it, and
     /// only where the catalog says `ssh_key_answer`. Answered with an
@@ -624,6 +666,15 @@ pub enum HubRequest {
     SshKeyAnswerV1 {
         #[serde(flatten)]
         answer: crate::ssh_key_ask::SshKeyAnswer,
+    },
+    /// Trust the folder an agent waits to start in, or end that start
+    /// (`folder_question.rs`). Only this hub's own paired phones may send it,
+    /// and only where the catalog says `folder_answer`. Answered with a
+    /// `folder_question::HubFolderAnswerResult`. A desktop that predates it
+    /// reads it as [`Self::Unsupported`].
+    FolderAnswerV1 {
+        #[serde(flatten)]
+        answer: crate::folder_question::FolderAnswer,
     },
     /// Change one setting of the desktop's Agent, such as muting its
     /// notifications (`agent_setting.rs`).
@@ -637,6 +688,20 @@ pub enum HubRequest {
         /// Hmux session, so the setting survives the agent's next session.
         agent_id: String,
         setting: crate::agent_setting::AgentSetting,
+    },
+    /// Stop and remove one Agent on this computer while preserving its
+    /// workspace and conversation history (`agent_remove.rs`).
+    ///
+    /// A write, so a variant of its own. Answered with an
+    /// `agent_remove::HubAgentRemoveResult`. The phone sends it only for rows
+    /// where `presentation.removable` is true, and for a conversation whose
+    /// agent's start failed (`personal::FailedStart`), whose time the
+    /// `action_id` then carries (`agent_remove::RemovePress`). An older
+    /// computer sets neither and reads this request as [`Self::Unsupported`].
+    RemoveAgentV1 {
+        agent_id: String,
+        /// Per-press idempotency key so retries converge on the same removal.
+        action_id: String,
     },
     /// The person read the results of one of the hub's own agents on the
     /// phone: its read mark in the turn count `terminal_epoch` rises to
@@ -728,6 +793,30 @@ pub enum HubRequest {
     /// owner.
     TeamJoinV1 {
         organization_id: String,
+    },
+    /// Only on a fresh paired connection. Wait for the local holder's
+    /// ready frame before sending one padded request (see [`crate::secret`]).
+    SecretV1,
+    /// Read what this computer's agents said to the person (`personal.rs`,
+    /// #2824): one `PersonalQuery` follows the acknowledgement, and one
+    /// `HubPersonalAnswer` answers it.
+    ///
+    /// The phone sends the three personal kinds only where the catalog says
+    /// `personal`. A hub that predates them reads each as
+    /// [`Self::Unsupported`].
+    PersonalQueryV1 {
+        box_id: String,
+    },
+    /// Answer an agent, or mark what it said as read: one `PersonalCommand`
+    /// follows the acknowledgement. A kind of its own, for the reason
+    /// `CreatePullRequest` gives: a retried read must never become a write.
+    PersonalCommandV1 {
+        box_id: String,
+    },
+    /// Be told when something is said. The connection stays open, with one
+    /// `HubPersonalWatchEvent` per signal and no text.
+    PersonalWatchV1 {
+        box_id: String,
     },
     /// Read the text of a notice (`dure notify`) a `message` alert named, by
     /// its id. Answered with one `notice::HubNoticeAnswer` frame: the text,
@@ -938,14 +1027,14 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
 ) -> Result<T, HelloError> {
     let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
     let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| HelloError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
+        .map_err(|_| HelloError::Frame(FrameError::Malformed("Missing version")))?;
     if probe.hub_hello_version != HUB_HELLO_VERSION {
         return Err(HelloError::UnsupportedVersion {
             found: probe.hub_hello_version,
         });
     }
     serde_json::from_slice(&payload)
-        .map_err(|_| HelloError::Frame(FrameError::Malformed("이 판의 JSON 이 아닙니다")))
+        .map_err(|_| HelloError::Frame(FrameError::Malformed("Could not read the greeting")))
 }
 
 /// 허브 쪽: 받아들였다고 답한다.
@@ -1234,6 +1323,19 @@ mod tests {
             workspace_id: "workspace-1".to_string(),
             session_id: "session-1".to_string(),
         };
+        let pick = HubRequest::AgentQuestionAnswerV1 {
+            box_id: "this-laptop".to_string(),
+            workspace_id: "workspace-1".to_string(),
+            session_id: "session-1".to_string(),
+            expected_terminal_epoch: "terminal-1".to_string(),
+            attention_id: "attention-8".to_string(),
+            question: "Which database?".to_string(),
+            option: "SQLite".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&pick).expect("to value")["kind"],
+            "agent_question_answer_v1"
+        );
         assert_eq!(
             serde_json::to_value(&answer).expect("to value")["kind"],
             "agent_approval_answer_v1"
@@ -1242,7 +1344,7 @@ mod tests {
             serde_json::to_value(&watch).expect("to value")["kind"],
             "conversation_watch_v1"
         );
-        for request in [read, prompt, answer, watch] {
+        for request in [read, prompt, answer, pick, watch] {
             let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
             assert_eq!(
                 read_hello(&mut framed.as_slice()).expect("reads").request,
@@ -1667,6 +1769,7 @@ mod tests {
         }
 
         for request in [
+            HubRequest::SecretV1,
             HubRequest::ConversationTranscriptV1 {
                 box_id: "this-laptop".to_string(),
                 workspace_id: "workspace-1".to_string(),
@@ -1995,5 +2098,18 @@ mod tests {
                 request
             );
         }
+    }
+
+    #[test]
+    fn remove_agent_round_trips_within_the_greeting_bound() {
+        let request = HubRequest::RemoveAgentV1 {
+            agent_id: "agent-dead-1".to_string(),
+            action_id: "remove-1".to_string(),
+        };
+        let framed = encode_phone_hello_for("token-1", request.clone()).expect("fits the bound");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
     }
 }

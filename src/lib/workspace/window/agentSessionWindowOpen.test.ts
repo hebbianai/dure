@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	type MockInstance,
+	vi,
+} from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	created: [] as Array<{ label: string; options: Record<string, unknown> }>,
@@ -10,8 +18,11 @@ const mocks = vi.hoisted(() => ({
 	show: vi.fn(),
 	unminimize: vi.fn(),
 	windowLabel: "main",
+	/** What this window's page reads as its own label; nothing outside the app. */
+	thisWindow: undefined as string | undefined,
 	webviewStorageOptions: vi.fn(),
 	openNativeDesktopWindow: vi.fn(),
+	waitForMountedWorkspaceWindow: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/core", async (importOriginal) => ({
@@ -20,6 +31,14 @@ vi.mock("@/lib/ipc/core", async (importOriginal) => ({
 	openNativeDesktopWindow: mocks.openNativeDesktopWindow,
 }));
 vi.mock("@/lib/ipc", () => ({ setShellGlass: vi.fn() }));
+vi.mock("@/lib/platform/windowBroadcast", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/windowBroadcast")>()),
+	currentWindowLabel: () => mocks.thisWindow,
+}));
+vi.mock("@/lib/workspace/window/mountedWorkspaceWindow", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/window/mountedWorkspaceWindow")>()),
+	waitForMountedWorkspaceWindow: mocks.waitForMountedWorkspaceWindow,
+}));
 vi.mock("@tauri-apps/api/event", () => ({
 	emitTo: mocks.emitTo,
 	listen: vi.fn(),
@@ -41,25 +60,32 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 import {
+	closePopoutWindow,
 	isMainWindow,
 	openAgentSessionWindow,
 	openDesktopWindow,
 	openAgentDiffWindow,
+	openingSpaceId,
 	openPopoutWindow,
+	rememberMainDesktopId,
 	restoreWindowAfterSecondaryClose,
+	startSpaceWindowRequests,
 } from "@/lib/workspace/window/windows";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
 	followedSessionWindowLabel,
 	followSessionWindow,
 } from "@/lib/workspace/window/agentSessionWindowSource";
-import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
-import { currentWindowRole } from "@/lib/workspace/window/windowRole";
+import { LOADING_WINDOW_WAIT_MS } from "@/lib/workspace/window/mountedWorkspaceWindow";
 import {
-	SECONDARY_WINDOW_EVENT_TIMEOUT_MS,
-	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
-} from "@/lib/workspace/window/secondaryWindowOperation";
+	requestSpaceWindow,
+	SPACE_WINDOW_ACTION_EVENT,
+} from "@/lib/workspace/window/spaceWindow";
+import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
+import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
+import { currentWindowRole } from "@/lib/workspace/window/windowRole";
+import { SECONDARY_WINDOW_OPEN_TIMEOUT_MS } from "@/lib/workspace/window/secondaryWindowOperation";
 import { useStore } from "@/store";
 
 beforeEach(() => {
@@ -74,8 +100,10 @@ beforeEach(() => {
 	mocks.show.mockReset().mockResolvedValue(undefined);
 	mocks.unminimize.mockReset().mockResolvedValue(undefined);
 	mocks.windowLabel = "main";
+	mocks.thisWindow = undefined;
 	mocks.webviewStorageOptions.mockReset().mockResolvedValue({});
 	mocks.openNativeDesktopWindow.mockReset().mockResolvedValue(undefined);
+	mocks.waitForMountedWorkspaceWindow.mockReset().mockResolvedValue({});
 	localStorage.clear();
 	window.history.replaceState({}, "", "/");
 });
@@ -212,6 +240,433 @@ describe("popout creation acknowledgement", () => {
 	});
 });
 
+describe("an opening on a busy machine", () => {
+	const answerIn = <T>(ms: number, value: T) =>
+		new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+	let log: MockInstance;
+	beforeEach(() => {
+		log = vi.spyOn(console, "error").mockImplementation(() => {});
+	});
+	afterEach(() => {
+		log.mockRestore();
+		vi.useRealTimers();
+	});
+
+	it("opens a popout window when looking for it and showing it take seconds", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => answerIn(3_000, null));
+		mocks.show.mockImplementation(() => answerIn(2_000, undefined));
+		const opened = openPopoutWindow("busy-popout");
+		await vi.advanceTimersByTimeAsync(6_000);
+
+		expect(await opened).toBe(true);
+		expect(log).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+
+	it("brings forward a popout window that is there, as slowly", async () => {
+		vi.useFakeTimers();
+		const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+		mocks.getByLabel.mockImplementation(() => answerIn(3_000, existing));
+		mocks.show.mockImplementation(() => answerIn(2_000, undefined));
+		const opened = openPopoutWindow("busy-existing-popout");
+		await vi.advanceTimersByTimeAsync(6_000);
+
+		expect(await opened).toBe(true);
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+
+	it("opens a large window when looking for it and showing it take seconds", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => answerIn(3_000, null));
+		mocks.show.mockImplementation(() => answerIn(2_000, undefined));
+		const opened = openAgentSessionWindow("busy-agent");
+		await vi.advanceTimersByTimeAsync(6_000);
+		await opened;
+
+		expect(log).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+
+	it("opens a popout window that is created seconds after its event was missed", async () => {
+		vi.useFakeTimers();
+		mocks.once.mockReset().mockResolvedValue(() => {});
+		const late = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+		let there = false;
+		setTimeout(() => {
+			there = true;
+		}, 4_000);
+		mocks.getByLabel.mockImplementation(async () => (there ? late : null));
+		const opened = openPopoutWindow("late-popout");
+		await vi.advanceTimersByTimeAsync(4_200);
+
+		expect(await opened).toBe(true);
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+
+	it("opens a large window that is created seconds after its event was missed", async () => {
+		vi.useFakeTimers();
+		mocks.once.mockReset().mockResolvedValue(() => {});
+		const late = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+		let there = false;
+		setTimeout(() => {
+			there = true;
+		}, 4_000);
+		mocks.getByLabel.mockImplementation(async () => (there ? late : null));
+		const opened = openAgentSessionWindow("late-agent");
+		await vi.advanceTimersByTimeAsync(4_200);
+		await opened;
+
+		expect(log).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+
+	it("brings forward a large window that is there, as slowly", async () => {
+		vi.useFakeTimers();
+		const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+		mocks.getByLabel.mockImplementation(() => answerIn(3_000, existing));
+		mocks.show.mockImplementation(() => answerIn(2_000, undefined));
+		const opened = openAgentSessionWindow("busy-existing-agent");
+		await vi.advanceTimersByTimeAsync(6_000);
+		await opened;
+
+		expect(log).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+
+	it("gives the steps of an opening ten seconds together", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => answerIn(6_000, null));
+		mocks.show.mockImplementation(() => answerIn(6_000, undefined));
+		let opened: boolean | undefined;
+		void openPopoutWindow("slower-popout").then((value) => {
+			opened = value;
+		});
+		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_OPEN_TIMEOUT_MS - 100);
+		expect(opened).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(200);
+
+		expect(opened).toBe(false);
+	});
+
+	it("gives the wait for a window's creation what the look for it left", async () => {
+		vi.useFakeTimers();
+		mocks.once.mockReset().mockResolvedValue(() => {});
+		mocks.getByLabel.mockImplementation(() => answerIn(6_000, null));
+		let opened: boolean | undefined;
+		void openPopoutWindow("never-created-popout").then((value) => {
+			opened = value;
+		});
+		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_OPEN_TIMEOUT_MS - 100);
+		expect(opened).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(200);
+
+		expect(opened).toBe(false);
+		expect(mocks.created).toHaveLength(1);
+	});
+
+	it("gives up an opening that got no answer in ten seconds, and not before", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => new Promise(() => {}));
+		let opened: boolean | undefined;
+		void openPopoutWindow("silent-popout").then((value) => {
+			opened = value;
+		});
+		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_OPEN_TIMEOUT_MS - 100);
+		expect(opened).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(200);
+
+		expect(opened).toBe(false);
+		expect(mocks.created).toHaveLength(0);
+	});
+});
+
+describe("a popout window and the keyboard", () => {
+	it("takes the keyboard when a person opens it", async () => {
+		expect(await openPopoutWindow("asked-popout", "chat-a")).toBe(true);
+		expect(mocks.created[0].options).toMatchObject({ focus: true });
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+	});
+	it("leaves the keyboard where it is when it comes back by itself", async () => {
+		expect(
+			await openPopoutWindow("restored-popout", "chat-a", { focus: false }),
+		).toBe(true);
+		expect(mocks.created[0].options).toMatchObject({ focus: false });
+		// Showing a window makes it the key window on macOS, so it is not shown
+		// again: it was created visible.
+		expect(mocks.show).not.toHaveBeenCalled();
+		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+	it("leaves one that is there as it is when it is not to take the keyboard", async () => {
+		const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+		mocks.getByLabel.mockResolvedValue(existing);
+		expect(
+			await openPopoutWindow("existing-popout", "chat-a", { focus: false }),
+		).toBe(true);
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.show).not.toHaveBeenCalled();
+		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+});
+
+describe("a popout Space a person goes to from another window", () => {
+	let stop = () => {};
+	let spaces = useStore.getState().spaces;
+	const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+
+	beforeEach(() => {
+		spaces = useStore.getState().spaces;
+		useStore.setState({
+			spaces: [
+				{ id: "home", name: "Home" },
+				{ id: "held", name: "chat-a", kind: "popout", originSpaceId: "home" },
+			],
+		});
+		stop = startSpaceWindowRequests();
+	});
+	afterEach(() => {
+		stop();
+		useStore.setState({ spaces });
+	});
+
+	it("opens its window, which takes the keyboard", async () => {
+		requestSpaceWindow("held");
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.created[0]).toMatchObject({
+			label: popoutWindowLabel("held"),
+			options: { title: "chat-a", focus: true },
+		});
+	});
+
+	it("brings its window forward when it is there", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		requestSpaceWindow("held");
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		expect(mocks.getByLabel).toHaveBeenCalledWith(popoutWindowLabel("held"));
+		expect(mocks.show).toHaveBeenCalledOnce();
+		expect(mocks.created).toHaveLength(0);
+	});
+
+	it("opens nothing for a Space without a window of its own, or once stopped", async () => {
+		requestSpaceWindow("home", { kind: "open-mobile-simulator" });
+		requestSpaceWindow("gone");
+		stop();
+		requestSpaceWindow("held");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mocks.getByLabel).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.emitTo).not.toHaveBeenCalled();
+	});
+
+	const action = { kind: "focus-pane", panelId: "pane-1" } as const;
+	const sent = () =>
+		(mocks.emitTo.mock.calls as unknown[][]).filter(
+			(call) => call[1] === SPACE_WINDOW_ACTION_EVENT,
+		);
+
+	it("tells its window what to do there, once that window shows the Space", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		let shown = () => {};
+		mocks.waitForMountedWorkspaceWindow.mockReturnValue(
+			new Promise<void>((resolve) => {
+				shown = resolve;
+			}),
+		);
+
+		requestSpaceWindow("held", action);
+		// A window that is still loading its page would hear nothing.
+		await vi.waitFor(() =>
+			expect(mocks.waitForMountedWorkspaceWindow).toHaveBeenCalledExactlyOnceWith(
+				"held",
+				popoutWindowLabel("held"),
+				LOADING_WINDOW_WAIT_MS,
+			),
+		);
+		expect(mocks.setFocus).toHaveBeenCalledOnce();
+		expect(sent()).toEqual([]);
+
+		shown();
+		await vi.waitFor(() =>
+			expect(sent()).toEqual([
+				[
+					{ kind: "WebviewWindow", label: popoutWindowLabel("held") },
+					SPACE_WINDOW_ACTION_EVENT,
+					{ spaceId: "held", action },
+				],
+			]),
+		);
+	});
+
+	it("waits for a window that is already being opened, brings it forward and tells it", async () => {
+		let created = () => {};
+		mocks.once.mockImplementation(async (event, handler) => {
+			if (event === "tauri://created") created = handler;
+			return () => {};
+		});
+		// As the app brings the window back when it starts: without the keyboard.
+		void openPopoutWindow("held", "chat-a", { focus: false });
+		await vi.waitFor(() => expect(mocks.created).toHaveLength(1));
+
+		// That opening is still under way: this one opens no second window.
+		requestSpaceWindow("held", action);
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+		expect(sent()).toEqual([]);
+
+		mocks.getByLabel.mockResolvedValue(existing);
+		created();
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		await vi.waitFor(() =>
+			expect(sent()).toEqual([
+				[
+					{ kind: "WebviewWindow", label: popoutWindowLabel("held") },
+					SPACE_WINDOW_ACTION_EVENT,
+					{ spaceId: "held", action },
+				],
+			]),
+		);
+		expect(mocks.created).toHaveLength(1);
+	});
+
+	it("brings a window that is being opened forward when showing it takes seconds", async () => {
+		vi.useFakeTimers();
+		try {
+			let created = () => {};
+			mocks.once.mockImplementation(async (event, handler) => {
+				if (event === "tauri://created") created = handler;
+				return () => {};
+			});
+			void openPopoutWindow("held", "chat-a", { focus: false });
+			await vi.waitFor(() => expect(mocks.created).toHaveLength(1));
+			requestSpaceWindow("held", action);
+			await vi.advanceTimersByTimeAsync(100);
+
+			mocks.getByLabel.mockResolvedValue(existing);
+			mocks.show.mockImplementation(
+				() => new Promise((resolve) => setTimeout(resolve, 3_000)),
+			);
+			created();
+			await vi.advanceTimersByTimeAsync(3_500);
+
+			expect(mocks.setFocus).toHaveBeenCalledOnce();
+			expect(sent()).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("tells its window nothing more when a person only goes there", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		requestSpaceWindow("held");
+		await vi.waitFor(() => expect(mocks.setFocus).toHaveBeenCalledOnce());
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+		expect(sent()).toEqual([]);
+	});
+
+	it("tells its window nothing when that window never shows the Space", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const never = new Error("A destination window has not reported its mounted workspace.");
+		mocks.waitForMountedWorkspaceWindow.mockRejectedValue(never);
+		try {
+			requestSpaceWindow("held", action);
+			await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.any(String), never));
+			expect(sent()).toEqual([]);
+		} finally {
+			log.mockRestore();
+		}
+	});
+});
+
+describe("the Space a window opens on", () => {
+	const spaces = [
+		{ id: "one" },
+		{ id: "two" },
+		{ id: "held", kind: "popout" as const },
+	];
+	beforeEach(() => {
+		mocks.thisWindow = "main";
+	});
+
+	it("is the one the main window last showed", () => {
+		rememberMainDesktopId("two");
+		expect(openingSpaceId(spaces)).toBe("two");
+	});
+
+	it("is the first one when the last one shown is gone, or there was none", () => {
+		expect(openingSpaceId(spaces)).toBe("one");
+		rememberMainDesktopId("gone");
+		expect(openingSpaceId(spaces)).toBe("one");
+		expect(openingSpaceId([])).toBeUndefined();
+	});
+
+	it("is never a popout Space, which its own window shows", () => {
+		rememberMainDesktopId("held");
+		expect(openingSpaceId(spaces)).toBe("one");
+		expect(openingSpaceId([spaces[2], spaces[1]])).toBe("two");
+	});
+
+	it("is the one a full window's address names", () => {
+		mocks.thisWindow = "win-1751234567890-0";
+		window.history.replaceState({}, "", "/?desktop=two");
+		rememberMainDesktopId("one");
+		expect(openingSpaceId(spaces)).toBe("two");
+	});
+});
+
+describe("popout window close after a failed move", () => {
+	afterEach(() => vi.useRealTimers());
+
+	it("closes the window of the Space", async () => {
+		const close = vi.fn(async () => {});
+		mocks.getByLabel.mockImplementation(async (label: string) =>
+			label === popoutWindowLabel("gone-space") ? { close } : null,
+		);
+		await closePopoutWindow("gone-space");
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("closes a window that appears after its creation was given up on", async () => {
+		vi.useFakeTimers();
+		const close = vi.fn(async () => {});
+		const closing = closePopoutWindow("late-space");
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(close).not.toHaveBeenCalled();
+		mocks.getByLabel.mockResolvedValue({ close });
+		await vi.advanceTimersByTimeAsync(600);
+		await closing;
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("keeps looking after a lookup fails", async () => {
+		vi.useFakeTimers();
+		const close = vi.fn(async () => {});
+		mocks.getByLabel
+			.mockRejectedValueOnce(new Error("lookup failed"))
+			.mockResolvedValue({ close });
+		const closing = closePopoutWindow("busy-space");
+		await vi.advanceTimersByTimeAsync(600);
+		await closing;
+		expect(close).toHaveBeenCalledOnce();
+	});
+
+	it("stops looking for a window that never appears", async () => {
+		vi.useFakeTimers();
+		const closing = closePopoutWindow("no-space");
+		await vi.advanceTimersByTimeAsync(10_600);
+		await expect(closing).resolves.toBeUndefined();
+		expect(mocks.getByLabel.mock.calls.length).toBeLessThan(30);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
 describe("agent session secondary window", () => {
 	it("classifies the URL as a secondary window", () => {
 		window.history.replaceState({}, "", "/?sessionWindow=agent-1");
@@ -293,11 +748,11 @@ describe("agent session secondary window", () => {
 	it("opens and reveals it from the Work view without moving the main window", async () => {
 		useStore.setState({ activeSpaceId: "desktop-1" });
 		useWindowSidebarStore.getState().setTab("work");
-		useWorkViewStore.getState().select("agent-1");
+		useWorkConversationStore.getState().select("local\nagent-1");
 		const place = () => ({
 			tab: useWindowSidebarStore.getState().tab,
 			activeSpaceId: useStore.getState().activeSpaceId,
-			selected: useWorkViewStore.getState().selected,
+			selected: useWorkConversationStore.getState().selected,
 		});
 		try {
 			await openAgentSessionWindow(
@@ -320,7 +775,7 @@ describe("agent session secondary window", () => {
 			expect(place()).toEqual({
 				tab: "work",
 				activeSpaceId: "desktop-1",
-				selected: "agent-1",
+				selected: "local\nagent-1",
 			});
 		} finally {
 			useWindowSidebarStore.getState().setTab("spaces");
@@ -350,6 +805,32 @@ describe("agent session secondary window", () => {
 				"dure://agent-session/source-window-changed",
 				expect.objectContaining({ agentId: "agent-2" }),
 			);
+		});
+
+		it("comes forward as slowly as the look for it is answered", async () => {
+			vi.useFakeTimers();
+			try {
+				const following = nativeWindow();
+				mocks.getByLabel.mockImplementation(
+					(label) =>
+						new Promise((resolve) =>
+							setTimeout(
+								() =>
+									resolve(label === "win-session-agent-1" ? following : null),
+								3_000,
+							),
+						),
+				);
+				followSessionWindow("win-session-agent-1", "agent-2");
+				const opened = openAgentSessionWindow("agent-2", "UI polish");
+				await vi.advanceTimersByTimeAsync(3_100);
+				await opened;
+
+				expect(mocks.created).toEqual([]);
+				expect(following.setFocus).toHaveBeenCalledOnce();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("is forgotten when it is gone", async () => {
@@ -440,11 +921,7 @@ describe("agent session secondary window", () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		mocks.once.mockReset().mockResolvedValue(() => {});
 		const stalled = openAgentSessionWindow("agent-1");
-		await vi.advanceTimersByTimeAsync(
-			SECONDARY_WINDOW_EVENT_TIMEOUT_MS +
-				SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS +
-				50,
-		);
+		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_OPEN_TIMEOUT_MS + 50);
 		await stalled;
 
 		const existing = {
@@ -461,13 +938,59 @@ describe("agent session secondary window", () => {
 		vi.useRealTimers();
 	});
 
+	describe("a large window whose opening was given up", () => {
+		let log: MockInstance;
+		beforeEach(async () => {
+			vi.useFakeTimers();
+			log = vi.spyOn(console, "error").mockImplementation(() => {});
+			mocks.once.mockReset().mockResolvedValue(() => {});
+			const stalled = openAgentSessionWindow("agent-late");
+			await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_OPEN_TIMEOUT_MS + 50);
+			await stalled;
+		});
+		afterEach(() => {
+			log.mockRestore();
+			vi.useRealTimers();
+		});
+
+		it("is taken when it came after all, and no second one is opened", async () => {
+			// Not there when the next opening first looks, there soon after, and
+			// slow to show.
+			const late = {
+				show: vi.fn(
+					() => new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+				),
+				unminimize: vi.fn(async () => {}),
+				setFocus: vi.fn(async () => {}),
+			};
+			setTimeout(() => mocks.getByLabel.mockResolvedValue(late), 1_500);
+			const again = openAgentSessionWindow("agent-late");
+			await vi.advanceTimersByTimeAsync(5_000);
+			await again;
+
+			expect(mocks.created).toHaveLength(1);
+			expect(late.setFocus).toHaveBeenCalledOnce();
+		});
+
+		it("is looked for only briefly by the next opening", async () => {
+			let ended = false;
+			void openAgentSessionWindow("agent-late").then(() => {
+				ended = true;
+			});
+			await vi.advanceTimersByTimeAsync(2_100);
+
+			expect(ended).toBe(true);
+			expect(mocks.created).toHaveLength(1);
+		});
+	});
+
 	it("does not create when the initial stable-label lookup is unresolved", async () => {
 		vi.useFakeTimers();
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		mocks.getByLabel.mockImplementation(() => new Promise(() => {}));
 		const pending = openAgentSessionWindow("agent-lookup-timeout");
 
-		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS);
+		await vi.advanceTimersByTimeAsync(SECONDARY_WINDOW_OPEN_TIMEOUT_MS);
 		await pending;
 
 		expect(mocks.created).toHaveLength(0);

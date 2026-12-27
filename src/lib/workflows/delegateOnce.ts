@@ -628,9 +628,8 @@ export const completeDelegateOnceIntent = inDurableTurn(STORAGE_KEY, (
 	storage: DelegateOnceIntentStorage | undefined = browserStorage(),
 ): void => {
 	const intents = loadIntents(storage);
-	if (!intents.some((intent) => intent.idempotencyKey === idempotencyKey)) {
-		throw new Error(t("workflows.delegation.completeRequestNotFound"));
-	}
+	// Another window that sent the same request can have completed it already.
+	if (!intents.some((intent) => intent.idempotencyKey === idempotencyKey)) return;
 	saveIntents(
 		intents.filter((intent) => intent.idempotencyKey !== idempotencyKey),
 		storage,
@@ -719,6 +718,7 @@ export function projectDelegateOnceWorker(
 			},
 		},
 		started: true,
+		startedAtMs: intent.createdAtMs,
 		// The coordinator started this worker from its Session: the Run
 		// parent every relation surface reads (agentRunParent.ts), with the
 		// coordinator as its lead so the link survives a rehost.

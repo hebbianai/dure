@@ -55,7 +55,6 @@ try {
       await page.locator('[data-session-id="s-term"]').click();
       await expect(terminal.locator(".terminal-viewport-row").first()).toBeVisible();
       await expect(page.locator(".session__back")).toBeHidden();
-      await expect(page.locator(".session__icon--sessions")).toBeHidden();
       await expect(page.locator('[data-session-id="s-term"]')).toHaveAttribute("aria-current", "true");
       const node = await terminal.elementHandle();
       const field = await box.elementHandle();
@@ -121,7 +120,6 @@ try {
       console.log(`${name}: census, hardware keys and scrollback verified`);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(page.locator(".session__back")).toBeVisible();
-      await expect(page.locator(".session__icon--sessions")).toBeVisible();
       await shot("terminal-narrow");
       await page.setViewportSize({ width: 1024, height: 900 });
 

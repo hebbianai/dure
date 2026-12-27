@@ -10,8 +10,12 @@
  */
 
 import type { HubSessions } from "./allSessions";
+import { turnClock } from "./computerClock";
+import { quietNotice, quietSince } from "./hubQuiet";
 import type { HubProbe, HubRow } from "./ipc";
+import type { FolderQuestionWire } from "./folderQuestionWire";
 import type { KeyAskWire } from "./keyAskWire";
+import type { PersonalWire } from "./personalCommands";
 import { t } from "./i18n";
 
 /**
@@ -29,18 +33,30 @@ export function hubTitle(hub: HubRow): string {
  * What a computer that has just answered lists, as Home keeps it: the one
  * shape every read of a paired computer leaves behind.
  */
-export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire): HubSessions {
+export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & FolderQuestionWire & PersonalWire): HubSessions {
   return {
     hubId: hub.id,
     hubLabel: hubTitle(hub),
     reachable: true,
     sessions: probe.sessions,
+    // Only functions travel with the listing. A clock sample is never part
+    // of the census comparison, including when a computer omits its clock.
+    ...(probe.sessions.some(row => row.presentation?.workingSinceMs !== undefined)
+      ? { turnClock: turnClock(probe.now_unix_ms) } : {}),
     newerPhoneFeature: probe.newer_phone_feature,
+    ...(probe.agent_spawn ? { agentSpawn: probe.agent_spawn } : {}),
     // Only where the computer takes an answer: an ask the phone can't answer
     // is the computer's own card.
     ...(probe.ssh_key_answer && probe.ssh_key_asks?.length
       ? { keyAsks: probe.ssh_key_asks }
       : {}),
+    ...(probe.folder_answer && probe.folder_questions?.length
+      ? { folderQuestions: probe.folder_questions }
+      : {}),
+    ...(probe.personal ? { personal: true as const } : {}),
+    ...(probe.secret_v1 && probe.secret_until_v1 ? { secretUntilV1: true as const } : {}),
+    ...(probe.secret_v1 ? { secretV1: true as const } : {}),
+    ...(probe.personal_answers ? { personalAnswers: true as const } : {}),
     ...(hub.account ? { account: hub.account } : {}),
     ...(probe.boxes?.length ? { boxes: probe.boxes } : {}),
   };
@@ -133,6 +149,11 @@ export interface UnreadHubs {
    * or not (`phoneUpdate.ts`).
    */
   readonly outdated: readonly { readonly hubId: string; readonly hubLabel: string }[];
+  /**
+   * Set only when every computer in `awaiting` has gone quiet (#2537):
+   * their titles and the earliest `offline_since_unix_ms` among them.
+   */
+  readonly quiet?: { readonly computers: readonly string[]; readonly sinceMs: number };
 }
 
 /**
@@ -145,30 +166,59 @@ export function unreadHubs(
   hubs: readonly HubRow[],
   answered: Readonly<Record<string, unknown>>,
   errors: Readonly<Record<string, string>>,
+  nowMs: number = Date.now(),
 ): UnreadHubs {
   const sorted = sortHubs(hubs);
   const unread = sorted.filter((hub) => !(hub.id in answered));
+  const awaitingHubs = unread.filter((hub) => !LOST.has(errors[hub.id]) && errors[hub.id] !== PHONE_OUTDATED);
+  const quietTimes = awaitingHubs.map((hub) => quietSince(hub, errors[hub.id], nowMs));
+  const quiet =
+    awaitingHubs.length > 0 && quietTimes.every((since): since is number => since !== undefined)
+      ? { computers: awaitingHubs.map(hubTitle), sinceMs: Math.min(...quietTimes) }
+      : undefined;
   return {
-    awaiting: unread
-      .filter((hub) => !LOST.has(errors[hub.id]) && errors[hub.id] !== PHONE_OUTDATED)
-      .map(hubTitle),
+    awaiting: awaitingHubs.map(hubTitle),
     lost: unread.some((hub) => LOST.has(errors[hub.id])),
     outdated: sorted
       .filter((hub) => errors[hub.id] === PHONE_OUTDATED)
       .map((hub) => ({ hubId: hub.id, hubLabel: hubTitle(hub) })),
+    ...(quiet ? { quiet } : {}),
   };
 }
 
+/** Rows for Settings › Computers, replacing the reach line for any quiet hub (#2537). */
+export function computerListItems(
+  hubs: readonly HubRow[],
+  hubErrors: Readonly<Record<string, string>>,
+  nowMs: number = Date.now(),
+): {
+  readonly id: string;
+  readonly label: string;
+  readonly endpoint?: string;
+  readonly reach: string;
+  readonly quiet?: string;
+}[] {
+  return sortHubs(hubs).map((hub) => {
+    const since = quietSince(hub, hubErrors[hub.id], nowMs);
+    return {
+      id: hub.id,
+      label: hubListLabel(hub),
+      endpoint: shownEndpoint(hub),
+      reach: hubReach(hub),
+      ...(since === undefined ? {} : { quiet: quietNotice(since, nowMs) }),
+    };
+  });
+}
+
 /**
- * 이 컴퓨터에 어디서 닿을 수 있는지, 한 줄로.
+ * Where this computer can be reached from, in one line.
  *
- * 이 문장이 목록에 있는 이유: 릴레이가 없는 컴퓨터는 집을 나서는 순간 조용히
- * 안 붙는데, 그 실패는 앱이 고장난 것과 구별되지 않는다. 나가기 전에 읽을 수
- * 있는 자리는 목록뿐이다.
+ * The list says it because a computer with no relay quietly stops connecting
+ * the moment the person leaves home, and that failure looks like a broken
+ * app. The list is the one place to read it before going out.
  *
- * `t()`를 여기서 부르지 않고 한국어 원문(=번역 키)을 돌려준다. 화면이 번역하고,
- * 이 함수는 로케일과 무관하게 같은 값을 돌려주는 순수 함수로 남는다 —
- * `sessionListView`의 `FILTER_LABEL`이 같은 규칙이다.
+ * It returns the copy key, not `t()`'s words: the screen translates, and this
+ * stays a pure function that gives the same value in every locale.
  */
 export function hubReach(hub: HubRow): string {
   return reachOf(hub.relay_offered);

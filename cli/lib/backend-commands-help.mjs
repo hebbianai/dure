@@ -2,7 +2,7 @@
 // in the command-help.mjs shape.
 
 import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
-import { BACKEND_REPLACEMENT_EFFECT } from "./backend-release-record.mjs";
+import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
 
 /** The `dure backend` subcommands; `dure server` is the same group. */
 export const BACKEND_COMMANDS = Object.freeze({
@@ -116,7 +116,10 @@ export const BACKEND_COMMANDS = Object.freeze({
   notes: [
     {
       about: ["activate", "install", "update"],
-      text: `When activate, install or update replaces a running backend, ${BACKEND_REPLACEMENT_EFFECT}.`,
+      text: [
+        `When activate, install or update replaces a running backend, ${BACKEND_REPLACEMENT_EFFECT}.`,
+        ...backendReplacementLimits(),
+      ].join(" "),
     },
     { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
     { about: ["install"], text: providerSignInNext() },

@@ -456,6 +456,16 @@ export async function reapHmuxTestState(
       processSnapshot,
       retireProcessGroup,
     });
+  const gone = new Set();
+  // A process generation that is gone never comes back, so it is asked about
+  // once: a large run leaves hundreds, and each question starts a program.
+  const probeGeneration = (discoveryRoot, processProof) => {
+    const identity = observedIdentity(discoveryRoot, processProof);
+    if (gone.has(identity)) return "absent";
+    const status = probeProcess(cli, discoveryRoot, processProof);
+    if (status === "absent") gone.add(identity);
+    return status;
+  };
   const observed = new Map();
   const terminatedReady = new Set();
   const terminatedStarting = new Set();
@@ -493,17 +503,13 @@ export async function reapHmuxTestState(
         target.host_instance_id,
         target.terminal_epoch ?? "starting",
       ].join("\0");
-      const hostStatus = probeProcess(
-        cli,
-        discoveryRoot,
-        target.hostProcess,
-      );
+      const hostStatus = probeGeneration(discoveryRoot, target.hostProcess);
       if (
         target.lifecycle === "ready" &&
         hostStatus === "live" &&
         !terminatedReady.has(identity)
       ) {
-        if (probeProcess(cli, discoveryRoot, target.providerProcess) !== "live") {
+        if (probeGeneration(discoveryRoot, target.providerProcess) !== "live") {
           throw cleanupError("ready provider generation is not live");
         }
         const ownedHost = processSnapshot.ledger.find(
@@ -543,10 +549,7 @@ export async function reapHmuxTestState(
 
     const live = [];
     for (const entry of observed.values()) {
-      if (
-        probeProcess(cli, entry.discoveryRoot, entry.processProof) ===
-        "live"
-      ) {
+      if (probeGeneration(entry.discoveryRoot, entry.processProof) === "live") {
         live.push(entry);
       }
     }

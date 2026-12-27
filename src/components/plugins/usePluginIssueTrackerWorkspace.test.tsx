@@ -8,7 +8,7 @@ import {
 	resetPluginIssueTrackerWorkspaceResourcesForTests,
 	usePluginIssueTrackerWorkspace,
 } from "@/components/plugins/usePluginIssueTrackerWorkspace";
-import { refreshPluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
+import { refreshPluginPermissionWorkspace } from "@/lib/plugins/usePluginPermissionWorkspace";
 import type {
 	DureIssueTrackerActivationEvent,
 	DurePluginPermissionSnapshot,

@@ -28,6 +28,7 @@ import type { HubSessionAccountDispatch } from "@/lib/hub/sessionAccountWire";
 import { usageRecent } from "@/lib/ipc";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
+import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { refreshWhenBehind } from "@/lib/usage/accountReadingsBehind";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -63,6 +64,8 @@ export function useHubSessionAccount(): void {
 				),
 			switchAccount: (agentId, targetCredentialId) =>
 				agentCredentialPort(agentId).switch(targetCredentialId),
+			keepAccount: (agentId) => agentCredentialPort(agentId).cancelPending(),
+			switching: getManagedCredentialSwitchTransition,
 			report: hubSessionAccountResult,
 		});
 		let disposed = false;

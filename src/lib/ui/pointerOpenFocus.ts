@@ -1,4 +1,5 @@
 import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
+import { takesText } from "@/lib/ui/textEntry";
 
 // Where focus goes when a dialog or popover opens.
 //
@@ -9,28 +10,6 @@ import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 // by pointer they focus the menu, opened by keyboard the first item. Surfaces
 // follow it, except where the first control takes text — a form opened by
 // mouse should still be ready to type into.
-
-const NON_TEXT_INPUT_TYPES = new Set([
-	"button",
-	"checkbox",
-	"color",
-	"file",
-	"image",
-	"radio",
-	"range",
-	"reset",
-	"submit",
-]);
-
-function takesText(element: HTMLElement) {
-	const editable = element.getAttribute("contenteditable");
-	if (editable !== null && editable !== "false") return true;
-	if (element.tagName === "TEXTAREA") return true;
-	return (
-		element.tagName === "INPUT" &&
-		!NON_TEXT_INPUT_TYPES.has((element as HTMLInputElement).type)
-	);
-}
 
 function isRendered(element: HTMLElement, surface: HTMLElement) {
 	const view = element.ownerDocument.defaultView;

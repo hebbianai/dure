@@ -39,12 +39,18 @@ vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
 import { emit } from "@tauri-apps/api/event";
 import { startCliServerObservers } from "@/lib/cli/cliServerObservers";
 import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
+import { applyProjectedConversationIdentity } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	MANAGED_AGENT_REHOSTED_EVENT,
 	parseManagedAgentRehostSyncPayload,
 } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import { startWindowSync } from "@/lib/workspace/window/windows";
-import { DURABLE_APP_STORE_NAME, durableAppStorage, useStore } from "@/store";
+import {
+	DURABLE_APP_STORE_NAME,
+	durableAppStorage,
+	rehydrateAppStoreFromDurableStorage,
+	useStore,
+} from "@/store";
 import {
 	managedRehostAgentFixture as agent,
 	managedRehostNotificationFixture as notification,
@@ -72,7 +78,19 @@ beforeEach(async () => {
 		],
 		agents: [agent(0)],
 		layouts: {},
-		fileDrafts: { "local:local:/repo/draft.ts": "unsaved work" },
+		// Only this window's memory has it.
+		diffComments: {
+			"agent-draft": [
+				{
+					id: "comment",
+					agentId: "agent-draft",
+					filePath: "draft.ts",
+					line: 1,
+					body: "unsaved work",
+					createdAt: 1,
+				},
+			],
+		},
 		activeSpaceId: "window-local-space",
 	});
 	await durableAppStorage.flush();
@@ -136,9 +154,9 @@ describe("managed rehost window synchronization", () => {
 		await notifyAndRehydrate(MANAGED_AGENT_REHOSTED_EVENT, notification(1));
 		expect(useStore.getState().agents[0]).toEqual(agent(2));
 		expect(durableAgent()).toEqual(agent(2));
-		expect(useStore.getState().fileDrafts).toEqual({
-			"local:local:/repo/draft.ts": "unsaved work",
-		});
+		expect(useStore.getState().diffComments["agent-draft"][0].body).toBe(
+			"unsaved work",
+		);
 		expect(useStore.getState().activeSpaceId).toBe("window-local-space");
 		expect(native.invoke).not.toHaveBeenCalled();
 	});
@@ -204,5 +222,86 @@ describe("managed rehost window synchronization", () => {
 		expect(useStore.getState().agents[0]).toEqual(agent(2));
 		expect(durableAgent()).toEqual(agent(2));
 		expect(native.invoke).not.toHaveBeenCalled();
+	});
+
+	it("keeps Host conversationIdentity when Refresh triggers self-rehydration while ancestor is frozen on the predecessor (#3459)", async () => {
+		const successor = agent(1);
+		const successorBinding = successor.runtimeBinding;
+		if (
+			successorBinding?.runtime !== "hmux_managed_v1" ||
+			!successorBinding.stopFence
+		) {
+			throw new Error("expected managed successor binding");
+		}
+		const projectedIdentity = {
+			sessionId: successorBinding.sessionId,
+			workspaceId: successorBinding.workspaceId,
+			...successorBinding.stopFence,
+			revision: "1",
+			observedThroughOutputSeq: "0",
+			providerId: "codex" as const,
+			conversationId: "conversation-1",
+			source: "launch_request" as const,
+		};
+
+		// Refresh writes the successor without conversationIdentity (P1) and
+		// emits MANAGED_AGENT_REHOSTED_EVENT while P1 is still committing.
+		// Self-rehydration freezes the ancestor on predecessor generation 0, then
+		// P1 commits generation 1 without conversationIdentity, and the semantic
+		// observer delivers generation 1's conversationIdentity (P2) while the
+		// ancestor is still frozen on generation 0 (right before rehydrate reads).
+		const originalReconcile = durableAppStorage.reconcile.bind(durableAppStorage);
+		const reconcileSpy = vi
+			.spyOn(durableAppStorage, "reconcile")
+			.mockImplementationOnce(async (name) => {
+				await originalReconcile(name);
+				// P1 has now committed generation 1 (no conversationIdentity) to
+				// localStorage while freezeProjectionAncestor still holds generation 0.
+				// Now the semantic observer delivers conversationIdentity for generation 1.
+				useStore.setState((state) => ({
+					agents: [
+						...applyProjectedConversationIdentity(
+							state.agents,
+							projectedIdentity,
+							successorBinding.stopFence?.terminalEpoch,
+						),
+					],
+				}));
+			});
+		try {
+			useStore.setState({ agents: [successor] });
+			const before = rehydrated.mock.calls.length;
+			await emit(MANAGED_AGENT_REHOSTED_EVENT, notification(1));
+			await vi.waitFor(() =>
+				expect(rehydrated.mock.calls.length).toBeGreaterThan(before),
+			);
+			await durableAppStorage.flush();
+		} finally {
+			reconcileSpy.mockRestore();
+		}
+
+		const inStore = useStore.getState().agents[0]?.runtimeBinding;
+		expect(inStore?.runtime).toBe("hmux_managed_v1");
+		if (inStore?.runtime === "hmux_managed_v1") {
+			expect(inStore.conversationIdentity).toEqual({
+				schemaVersion: 1,
+				...projectedIdentity,
+			});
+		}
+		expect(durableAgent().runtimeBinding.conversationIdentity).toEqual({
+			schemaVersion: 1,
+			...projectedIdentity,
+		});
+
+		// A later unrelated rehydration (e.g. another agent's Refresh) must keep it.
+		await rehydrateAppStoreFromDurableStorage();
+		const afterLaterRehydrate = useStore.getState().agents[0]?.runtimeBinding;
+		expect(afterLaterRehydrate?.runtime).toBe("hmux_managed_v1");
+		if (afterLaterRehydrate?.runtime === "hmux_managed_v1") {
+			expect(afterLaterRehydrate.conversationIdentity).toEqual({
+				schemaVersion: 1,
+				...projectedIdentity,
+			});
+		}
 	});
 });

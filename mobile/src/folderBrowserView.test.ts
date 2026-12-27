@@ -57,7 +57,7 @@ describe("renderFolderBrowserScreen", () => {
 			),
 		).toEqual(["~", "dev", "HebbianIDE"]);
 		expect(screen.querySelector(".folder-browser__choose")?.textContent).toBe(
-			t("{folder} 폴더에서 시작", { folder: "dev" }),
+			t("new.chooseThisFolder", { folder: "dev" }),
 		);
 	});
 

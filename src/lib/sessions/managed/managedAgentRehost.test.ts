@@ -112,7 +112,8 @@ vi.mock("@/lib/ipc/dureWorkflow", () => ({
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.registerCredential,
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	resolveSelectedDureBackendRouteAuthority: mocks.resolveRouteAuthority,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRehostCommit", () => ({
@@ -1813,15 +1814,15 @@ describe("managed Agent one-shot rehost", () => {
 		expect(useStore.getState().agents[0].sessionId).toBe("session-new");
 	});
 
-	it("runs an async automatic race fence before entering the backend transaction", async () => {
+	it("runs the async beforeStop fence before entering the backend transaction", async () => {
 		const inspection = await inspectManagedAgentRehost("hebbian-frontend");
 		const beforeStop = vi
 			.fn()
-			.mockRejectedValue(new Error("automatic_managed_rehost_no_longer_idle"));
+			.mockRejectedValue(new Error("managed_rehost_source_changed"));
 
 		await expect(
 			executeManagedAgentRehost(inspection, { beforeStop }),
-		).rejects.toThrow("automatic_managed_rehost_no_longer_idle");
+		).rejects.toThrow("managed_rehost_source_changed");
 
 		expect(beforeStop).toHaveBeenCalledOnce();
 		expect(mocks.preflightRecovery).toHaveBeenCalledOnce();
@@ -2292,6 +2293,26 @@ describe("managed Agent one-shot rehost", () => {
 		});
 		expect(mocks.planRecovery).toHaveBeenCalledOnce();
 		expect(mocks.executeRecovery).not.toHaveBeenCalled();
+	});
+
+	it("looks for no pane, and mounts no Space, when the caller needs none (#4090)", async () => {
+		seedDisconnectedSource("unavailable");
+		const inspection = await inspectDisconnectedManagedAgentRecovery(
+			"agent-managed",
+			conversationId,
+			null,
+		);
+		expect(inspection.sourcePaneState).toBe("absent");
+		const execution = await executeUnavailableManagedAgentRecovery(inspection);
+		await expect(
+			commitManagedAgentRehostReceipt(
+				managedAgentRehostSyncPayload(inspection, execution),
+				{ activate: false },
+			),
+		).resolves.toMatchObject({ projection: "applied", pane: null });
+		expect(useStore.getState().agents[0].sessionId).toBe("session-new");
+		expect(mocks.resolvePaneById).not.toHaveBeenCalled();
+		expect(mocks.resolvePaneReference).not.toHaveBeenCalled();
 	});
 
 	it("continues past a drifted fenced conversation instead of dying", async () => {
@@ -2775,6 +2796,20 @@ describe("managed Agent one-shot rehost", () => {
 		).toBeUndefined();
 		expect(updateParameters).not.toHaveBeenCalled();
 		expect(setActive).not.toHaveBeenCalled();
+	});
+
+	it("switches to a login that goes by its folder's name under that name", async () => {
+		seedAgentWithAccounts({}, [codexAccount("crispy")]);
+
+		const inspection = await inspectManagedAgentCredentialSwitch(
+			"agent-managed",
+			"codex-crispy",
+		);
+
+		expect(inspection).toMatchObject({
+			targetCredentialId: "codex-crispy",
+			targetAccount: codexAccount("crispy"),
+		});
 	});
 
 	it("switches credentials from the stored exact conversation without reinspection", async () => {

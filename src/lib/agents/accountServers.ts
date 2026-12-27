@@ -77,19 +77,14 @@ export async function copyChosenServers(
 	chosen: readonly AccountServer[],
 ): Promise<ServersNotCopied[]> {
 	if (chosen.length === 0) return [];
-	const { id, name, dir } = to;
+	const { id, dir } = to;
 	try {
 		// An account nothing ran on yet is new to the backend, as before a switch.
 		if (dir)
 			await registerDureProviderCredentialProfile({
 				providerId: provider,
 				referenceId: id,
-				profileDirectoryName: providerAccountDirectoryName({
-					id,
-					provider,
-					name,
-					dir,
-				}),
+				profileDirectoryName: providerAccountDirectoryName({ provider, dir }),
 			});
 		const copied = await copyAccountServers({ provider, from, to: id }, chosen);
 		return Object.entries(WHY).flatMap(([outcome, why]) => {

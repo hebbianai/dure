@@ -107,14 +107,35 @@
       ]
     },
     {
-      "name": "the owner's delivery waits while a teammate's turn runs",
+      "name": "the owner's delivery waits for no turn, and a teammate's turn it joins stays that teammate's",
       "agents": {"lead": {}},
       "steps": [
         {"deliver": {"id": "d1", "to": "lead", "from": "theo", "thread": 10}, "expect": "taken"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"},
         {"started": {"agent": "lead", "cause": "unattributed"}},
-        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 10}, "expect": "held"},
+        {"deliver": {"id": "d3", "to": "lead", "from": "mina", "thread": 11}, "expect": "taken"},
+        {"holds": {"agent": "lead", "count": 0}},
         {"acts": "lead", "onBehalfOf": "theo"},
-        {"ended": "lead", "released": ["d2"]},
+        {"startChild": {"agent": "lead", "child": "worker"}, "expect": "start_needs_owner"},
+        {"ended": "lead", "released": []},
+        {"actingFor": {"agent": "lead", "requester": "theo"}},
+        {"clear": "lead", "expect": "cleared"},
+        {"actingFor": {"agent": "lead", "requester": null}}
+      ]
+    },
+    {
+      "name": "another request of the owner's waits for no turn, also one their own agents pass on",
+      "agents": {"lead": {}},
+      "steps": [
+        {"started": {"agent": "lead", "cause": "owner"}},
+        {"deliver": {"id": "d1", "to": "lead", "from": "mina", "thread": 10}, "expect": "taken"},
+        {"deliver": {"id": "d2", "to": "lead", "from": "mina", "thread": 11, "through": ["mina"]}, "expect": "taken"},
+        {"acts": "lead", "onBehalfOf": null},
+        {"ended": "lead", "released": []},
+        {"deliver": {"id": "d3", "to": "lead", "from": "mina", "thread": 12}, "expect": "taken"},
+        {"deliver": {"id": "d4", "to": "lead", "from": "mina", "thread": 13}, "expect": "taken"},
+        {"deliver": {"id": "d5", "to": "lead", "from": "theo", "thread": 13}, "expect": "held"},
+        {"holds": {"agent": "lead", "count": 1}},
         {"acts": "lead", "onBehalfOf": "mina"}
       ]
     },

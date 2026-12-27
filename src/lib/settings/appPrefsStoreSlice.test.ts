@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
 import {
 	type ThemeDefinition,
 	ThemeIdCollisionError,
@@ -55,6 +54,18 @@ describe("appPrefsStoreSlice", () => {
 		expect("cmd.save" in host.state.shortcutOverrides).toBe(false);
 	});
 
+	it("keeps the quick message shortcut, none by default, and writes nothing for the same key", () => {
+		const host = harness();
+		expect(host.state.quickMessageShortcut).toBeNull();
+		host.state.setQuickMessageShortcut("Control+Alt+KeyK");
+		expect(host.state.quickMessageShortcut).toBe("Control+Alt+KeyK");
+		host.state.setQuickMessageShortcut("Control+Alt+KeyK");
+		expect(host.noops).toBe(1);
+		host.state.setQuickMessageShortcut(null);
+		expect(host.state.quickMessageShortcut).toBeNull();
+		expect(host.noops).toBe(1);
+	});
+
 	it("addCustomTheme는 id 충돌이면 던지고 목록을 바꾸지 않는다", () => {
 		const host = harness();
 		host.state.addCustomTheme(theme("my-theme"));
@@ -74,39 +85,11 @@ describe("appPrefsStoreSlice", () => {
 		expect(host.state.uiPrefs.themeScheme?.dark).toBeUndefined();
 	});
 
-	it("normalizes Spaces view options without replacing them on unrelated updates", () => {
+	it("discards stale Spaces options on writes", () => {
 		const host = harness();
-		const before = host.state.uiPrefs.spacesViewOptions;
-		host.state.setUiPrefs({ theme: "light" });
-		expect(host.state.uiPrefs.spacesViewOptions).toBe(before);
-
-		host.state.setUiPrefs({
-			spacesViewOptions: { groupBy: "machine" } as never,
-		});
-		expect(host.state.uiPrefs.spacesViewOptions).toEqual(
-			DEFAULT_SPACES_VIEW_OPTIONS,
-		);
-
-		host.state.setUiPrefs({
-			spacesViewOptions: {
-				...DEFAULT_SPACES_VIEW_OPTIONS,
-				groupBy: "status",
-				orderBy: "updated",
-			},
-		});
-		expect(host.state.uiPrefs.spacesViewOptions).toEqual({
-			...DEFAULT_SPACES_VIEW_OPTIONS,
-			groupBy: "status",
-			orderBy: "updated",
-		});
-
-		host.state.setUiPrefs({
-			spacesViewOptions: {
-				...host.state.uiPrefs.spacesViewOptions,
-				groupBy: "environment",
-			},
-		});
-		expect(host.state.uiPrefs.spacesViewOptions.groupBy).toBe("environment");
+		host.state.setUiPrefs({ theme: "light", spacesViewOptions: { groupBy: "status" } } as never);
+		expect(host.state.uiPrefs.theme).toBe("light");
+		expect(host.state.uiPrefs).not.toHaveProperty("spacesViewOptions");
 	});
 
 	it("normalizes Sessions view options without replacing them on unrelated updates", () => {

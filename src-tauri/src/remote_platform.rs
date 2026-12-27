@@ -22,19 +22,11 @@ pub(crate) fn select_remote_triple(
     }
 }
 
-#[cfg(not(windows))]
 pub(crate) fn detect_remote_triple(
     opts: &crate::ssh::SshOptions,
 ) -> Result<&'static str, RemotePlatformError> {
-    let session = crate::ssh::acquire(opts).map_err(RemotePlatformError::Probe)?;
-    detect_remote_triple_on(&session)
-}
-
-pub(crate) fn detect_remote_triple_on(
-    session: &ssh2::Session,
-) -> Result<&'static str, RemotePlatformError> {
-    let result = crate::ssh::exec_on(
-        session,
+    let result = crate::ssh::exec_once(
+        opts,
         "printf 'dure_remote_platform=1\\nsystem=%s\\nmachine=%s\\n' \"$(uname -s)\" \"$(uname -m)\"",
     )
     .map_err(RemotePlatformError::Probe)?;

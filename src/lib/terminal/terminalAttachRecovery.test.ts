@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { terminalReconnectAction } from "@/lib/terminal/terminalAttachRecovery";
+import {
+	terminalReconnectAction,
+	terminalReconnectRecovery,
+} from "@/lib/terminal/terminalAttachRecovery";
 
 describe("a pane's Reconnect", () => {
 	it("attaches again when its pane has no session to start", () => {
@@ -42,5 +45,24 @@ describe("a pane's Reconnect", () => {
 			)(),
 		).rejects.toBe(missingCli);
 		expect(reattach).not.toHaveBeenCalled();
+	});
+
+	it("preserves startSession on the reconnect recovery contract", () => {
+		const startSession = vi.fn(async () => true);
+		const reattach = vi.fn(async () => "reattached");
+		const reconnect = terminalReconnectRecovery(
+			{
+				intent: "start_fresh",
+				ownerKey: "agent-1",
+				context: "agent=agent-1",
+				resume: reattach,
+				startSession,
+			},
+			"att-1",
+			"session=s1",
+			reattach,
+		);
+		expect(reconnect.intent).toBe("reconnect");
+		expect(reconnect.startSession).toBe(startSession);
 	});
 });

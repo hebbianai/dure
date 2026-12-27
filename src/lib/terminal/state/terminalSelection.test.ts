@@ -5,8 +5,8 @@ import {
 	GraphemeSchema,
 	RowTermination,
 	TerminalCellSchema,
-	TerminalRowSchema,
 	type TerminalRow,
+	TerminalRowSchema,
 	TerminalTablesSchema,
 } from "@/contracts/terminalStateProtocol";
 import {

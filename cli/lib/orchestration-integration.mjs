@@ -73,35 +73,14 @@ function readReceipt(target, expected, payload) {
   }
   try {
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
-    const sharedDevelopmentGlobal =
-      expected.scope === "global" && expected.channel !== "stable";
     const checks = {
       schema: receipt.schemaVersion === 1,
       provider: receipt.provider === target.provider,
       installRoot: receipt.installRoot === fs.realpathSync(target.installRoot),
-      version: sharedDevelopmentGlobal || receipt.version === expected.version,
-      cliDigest: sharedDevelopmentGlobal || receipt.cliDigest === expected.cliDigest,
-      digest:
-        SHA256.test(receipt.digest) &&
-        (sharedDevelopmentGlobal || receipt.digest === expected.digest),
-      apiVersion: receipt.apiVersion === ORCHESTRATION_API_VERSION,
-      channel: sharedDevelopmentGlobal || receipt.channel === expected.channel,
-      transport:
-        expected.transportRef === undefined ||
-        receipt.transportRef === expected.transportRef,
-      scope: receipt.scope === expected.scope,
-      approval:
-        receipt.globalConfigurationApproved ===
-        expected.globalConfigurationApproved,
-      capabilities: isDeepStrictEqual(
-        receipt.capabilities,
-        ORCHESTRATION_CLIENT_CAPABILITIES,
-      ),
+      install: receiptMatchesInstall(receipt, expected),
       idleWorker:
         !expected.mcpIdleWorkerAvailable || receipt.mcpIdleWorker?.schemaVersion === 1,
-      payload:
-        payloadDigest(target.installRoot) ===
-        (sharedDevelopmentGlobal ? receipt.digest : expected.digest),
+      payload: payloadDigest(target.installRoot) === receipt.digest,
       skill:
         fs.existsSync(path.join(target.skillRoot, "SKILL.md")) &&
         fs.readFileSync(path.join(target.skillRoot, "SKILL.md")).equals(
@@ -226,24 +205,60 @@ function payloadDigest(root) {
   return digest.digest("hex");
 }
 
+const INSTALL_IDENTITY_KEYS = Object.freeze(["version", "cliDigest", "digest", "channel", "transportRef"]);
+
+/**
+ * What a status reads an installed integration against. A local status
+ * expects this CLI's own install: its build, CLI digest and payload. A remote
+ * status (`byContent`) reads a server's integration, which that server's own
+ * Dure CLI may have installed with its own build, CLI digest and transport
+ * (#3093). There only the content counts: the payload, API version,
+ * capabilities and channel, so the same release's payload reads current
+ * whichever build put it there. A global integration on a development
+ * channel is shared by every build of that channel, so neither its payload
+ * nor its channel counts.
+ */
+export function integrationStatusExpectation({ identity, digest, channel, transportRef, global, byContent = false }) {
+  const sharedDevelopmentGlobal = Boolean(global) && channel !== "stable";
+  const anyBuild = byContent || sharedDevelopmentGlobal;
+  return {
+    scope: global ? "global" : "workspace",
+    globalConfigurationApproved: Boolean(global),
+    version: anyBuild ? undefined : identity.version,
+    cliDigest: anyBuild ? undefined : identity.cliDigest,
+    digest: sharedDevelopmentGlobal ? undefined : digest,
+    channel: sharedDevelopmentGlobal ? undefined : channel,
+    transportRef: byContent ? undefined : transportRef,
+    mcpIdleWorkerAvailable: Boolean(identity.mcpIdleWorkerAvailable),
+  };
+}
+
+/** Whether a receipt is the install `expected` names: what `expected` leaves
+ * undefined of its version, CLI digest, payload digest, channel and transport
+ * may be anything. */
+export function receiptMatchesInstall(receipt, expected) {
+  return (
+    receipt.scope === expected.scope &&
+    receipt.globalConfigurationApproved === expected.globalConfigurationApproved &&
+    receipt.apiVersion === ORCHESTRATION_API_VERSION &&
+    isDeepStrictEqual(receipt.capabilities, ORCHESTRATION_CLIENT_CAPABILITIES) &&
+    SHA256.test(receipt.digest) &&
+    INSTALL_IDENTITY_KEYS.every((key) => expected[key] === undefined || receipt[key] === expected[key])
+  );
+}
+
 export function inspectOrchestrationIntegrations(options) {
   const payload = loadBundledOrchestrationPayload(options.cliScriptPath);
-  const identity = readDureCliIdentity(options.cliScriptPath);
-  return selectedProviders(options.provider).map(([provider, adapter]) => {
-    const target = targetFor({ ...options, provider, adapter });
-    return readReceipt(
-      target,
-      {
-        ...identity,
-        channel: options.channel,
-        digest: payload.digest,
-        transportRef: options.transportRef,
-        scope: options.global ? "global" : "workspace",
-        globalConfigurationApproved: Boolean(options.global),
-      },
-      payload,
-    );
+  const expected = integrationStatusExpectation({
+    identity: readDureCliIdentity(options.cliScriptPath),
+    digest: payload.digest,
+    channel: options.channel,
+    transportRef: options.transportRef,
+    global: options.global,
+    byContent: options.byContent,
   });
+  return selectedProviders(options.provider).map(([provider, adapter]) =>
+    readReceipt(targetFor({ ...options, provider, adapter }), expected, payload));
 }
 
 function previouslyApprovedRefreshIsSafe(target, expected, payload) {

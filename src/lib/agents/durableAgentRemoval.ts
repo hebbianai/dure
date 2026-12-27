@@ -11,6 +11,7 @@ import {
 	removePanelIdsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
+import { withoutPinsOfAgents } from "@/lib/agents/agentPin";
 import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { terminalSessionFromPanel } from "@/lib/workspace/layout/terminalSessionRefs";
 import {
@@ -109,7 +110,6 @@ interface DurableProjectionRemovalResult {
 	readonly applied: boolean;
 	readonly affectedSpaceIds: readonly string[];
 	readonly agentIds: readonly string[];
-	readonly projectIds: readonly string[];
 	readonly sessionIds: readonly string[];
 	readonly retiredCredentialClaims: readonly SshCredentialClaimV1[];
 }
@@ -162,6 +162,7 @@ function removePanePins(
 	legacyPanelIds: ReadonlySet<string>,
 	layouts: Readonly<Record<string, unknown>>,
 	occurrences: readonly RemovedPaneOccurrence[],
+	removedAgentIds: ReadonlySet<string>,
 ): Record<string, boolean> {
 	const retained = new Set(
 		Object.entries(layouts).flatMap(([spaceId, layout]) =>
@@ -178,11 +179,13 @@ function removePanePins(
 	for (const occurrence of occurrences) {
 		removed.add(panePinKey(occurrence.spaceId, occurrence.panelId));
 	}
+	// The agent's own pin goes with it.
+	const kept = withoutPinsOfAgents(pinnedPanes, removedAgentIds);
 	if (removed.size === 0) {
-		return { ...pinnedPanes };
+		return { ...kept };
 	}
 	return Object.fromEntries(
-		Object.entries(pinnedPanes).filter(([key]) => !removed.has(key)),
+		Object.entries(kept).filter(([key]) => !removed.has(key)),
 	);
 }
 
@@ -195,7 +198,6 @@ async function projectDurableRemovalResult(
 			: {};
 	const additionalDepartures = {
 		agentIds: new Set(result.agentIds),
-		projectIds: new Set(result.projectIds),
 		sessionIds: new Set(result.sessionIds),
 	};
 	await recoverCurrentDurableStoreProjection(options, additionalDepartures);
@@ -234,7 +236,6 @@ async function removeAgentProjectionDurablyUnlocked(
 				applied: false,
 				affectedSpaceIds,
 				agentIds: [],
-				projectIds: [],
 				sessionIds: [],
 				retiredCredentialClaims: [],
 			});
@@ -301,6 +302,9 @@ async function removeAgentProjectionDurablyUnlocked(
 			const removedProjectIds = new Set(
 				removedProjects.map((project) => project.id),
 			);
+			const projects = state.projects.filter(
+				(project) => !removedProjectIds.has(project.id),
+			);
 			const preservedProjectIds = new Set(
 				state.projects
 					.filter(
@@ -330,9 +334,6 @@ async function removeAgentProjectionDurablyUnlocked(
 			const removedOrAbsentAgentIds = request.agents
 				.filter((target) => !preservedAgentIds.has(target.agentId))
 				.map((target) => target.agentId);
-			const removedOrAbsentProjectIds = (request.projects ?? [])
-				.filter((target) => !preservedProjectIds.has(target.projectId))
-				.map((target) => target.projectId);
 			const panes: RemovablePane[] = (request.panes ?? []).flatMap((pane) =>
 					pane.ownerHostId && preservedHostIds.has(pane.ownerHostId)
 						? []
@@ -378,9 +379,7 @@ async function removeAgentProjectionDurablyUnlocked(
 						agents: state.agents.filter(
 							(agent) => !removedAgentIds.has(agent.id),
 						),
-						projects: state.projects.filter(
-							(project) => !removedProjectIds.has(project.id),
-						),
+						projects,
 						pinnedProjects: state.pinnedProjects.filter(
 							(projectId) => !removedProjectIds.has(projectId),
 						),
@@ -406,6 +405,7 @@ async function removeAgentProjectionDurablyUnlocked(
 							]),
 							layouts,
 							paneOccurrences,
+							new Set(removedOrAbsentAgentIds),
 						),
 					}),
 				},
@@ -413,7 +413,6 @@ async function removeAgentProjectionDurablyUnlocked(
 					applied: true,
 					affectedSpaceIds,
 					agentIds: removedOrAbsentAgentIds,
-					projectIds: removedOrAbsentProjectIds,
 					sessionIds,
 					retiredCredentialClaims,
 				},

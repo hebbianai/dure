@@ -48,10 +48,6 @@ fn failed<E>(_error: E) -> BackendDispatchError {
     BackendDispatchError::from("agent_runtime_conversation_resolve_failed")
 }
 
-/// Each Agent that has the conversation now and wasn't removed, with the
-/// terminal Session it is bound to and whether that was stopped. A session
-/// that exited by itself, or that went on in another conversation since, is
-/// not known here: only Hmux says so, and the caller asks it before acting.
 pub(super) async fn resolve(
     state: &ServiceState,
     body: &Value,
@@ -62,10 +58,44 @@ pub(super) async fn resolve(
     if body.schema_version != 1 || !valid_token(&body.provider_conversation_ref) {
         return Err(invalid());
     }
+    let mut agents: Vec<Value> =
+        agents_on(state, &body.provider_id, &body.provider_conversation_ref)
+            .await?
+            .into_iter()
+            .map(|holder| {
+                json!({ "agentId": holder.agent_id, "session": holder.session, "ended": holder.ended })
+            })
+            .collect();
+    let complete = agents.len() <= MAX_AGENTS;
+    agents.truncate(MAX_AGENTS);
+    let mut answer = json!({ "schemaVersion": 1, "agents": agents, "complete": complete });
+    if let Some(folder) = &body.folder {
+        answer["unrecorded"] = unrecorded(state, &body.provider_id, folder).await?;
+    }
+    Ok(answer)
+}
+
+/// An Agent that has a conversation as its current one.
+pub(super) struct ConversationHolder {
+    pub(super) agent_id: AgentIdV1,
+    /// The terminal Session it is bound to.
+    session: Option<AgentSpawnParentV1>,
+    /// Whether that Session was stopped.
+    ended: bool,
+}
+
+/// Each Agent that has the conversation now and wasn't removed. A session
+/// that exited by itself, or that went on in another conversation since, is
+/// not known here: only Hmux says so, and the caller asks it before acting.
+pub(super) async fn agents_on(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    provider_conversation_ref: &str,
+) -> Result<Vec<ConversationHolder>, BackendDispatchError> {
     let mut agents = Vec::new();
     for agent_id in state
         .store
-        .agents_recorded_on_conversation(&body.provider_id, &body.provider_conversation_ref)
+        .agents_recorded_on_conversation(provider_id, provider_conversation_ref)
         .await
         .map_err(failed)?
     {
@@ -103,20 +133,18 @@ pub(super) async fn resolve(
                 // can't restart it: the caller says so instead of starting
                 // another Agent unasked.
                 AgentRuntimeObservedV1::Unmanaged => {
-                    (Some(body.provider_conversation_ref.clone()), None, false)
+                    (Some(provider_conversation_ref.to_owned()), None, false)
                 }
             };
-        if conversation.as_deref() == Some(body.provider_conversation_ref.as_str()) {
-            agents.push(json!({ "agentId": agent_id, "session": session, "ended": ended }));
+        if conversation.as_deref() == Some(provider_conversation_ref) {
+            agents.push(ConversationHolder {
+                agent_id,
+                session,
+                ended,
+            });
         }
     }
-    let complete = agents.len() <= MAX_AGENTS;
-    agents.truncate(MAX_AGENTS);
-    let mut answer = json!({ "schemaVersion": 1, "agents": agents, "complete": complete });
-    if let Some(folder) = &body.folder {
-        answer["unrecorded"] = unrecorded(state, &body.provider_id, folder).await?;
-    }
-    Ok(answer)
+    Ok(agents)
 }
 
 fn terminal_session(authority: &AgentRuntimeBindingAuthorityV1) -> Option<AgentSpawnParentV1> {

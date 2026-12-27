@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
@@ -15,8 +16,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_with_config};
 
-use crate::codex_connection_driver_protocol::{THREAD_ATTACH_METHOD, advertise_thread_attach};
+use crate::codex_connection_driver_protocol::{
+    THREAD_ATTACH_METHOD, UPSTREAM_REFUSED_METHOD, advertise_thread_attach,
+};
 
+// A program of its own, beside the backend and without its log.
+#[allow(clippy::print_stderr)]
 pub mod native;
 mod state;
 #[cfg(test)]
@@ -24,13 +29,23 @@ mod tests;
 
 use state::*;
 
+/// The largest message the driver builds or passes on: what a client reads.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// The largest message a Chat's driver reads from its Codex. One over
+/// [`MAX_MESSAGE_BYTES`] up to this size is refused in its place, and the
+/// driver runs on; past it the driver ends with its Codex, as every larger
+/// message once ended it, cutting the turn in it (#3099: a whole history of
+/// 200 MB, read in one reply).
+const MAX_UPSTREAM_MESSAGE_BYTES: usize = 1024 * 1024 * 1024;
 /// A first app-server start can index the whole rollout history under Codex's
 /// 15-minute backfill lease before it listens. Stopping it earlier leaves the
 /// lease held and every Codex session sharing that home fails until it lapses.
 /// A server that exits is still reported as soon as it exits.
 const UPSTREAM_READY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const UPSTREAM_READY_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Starts every error code of this driver, as launch details carry it.
+pub(crate) const ERROR_PREFIX: &str = "dure_codex_connection_driver_";
 
 #[derive(Debug)]
 pub struct CodexConnectionDriverError {
@@ -41,11 +56,53 @@ impl CodexConnectionDriverError {
     fn new(reason: &'static str) -> Self {
         Self { reason }
     }
+
+    // Hmux keeps this with the exact failed session, visible to `dure sessions
+    // show`. Only the driver's fixed reason goes there, never Codex's stderr.
+    fn report_exit(&self) {
+        let diagnostic =
+            ProviderExitDiagnostic::from_stderr_tail(None, None, self.reason, false, str::to_owned);
+        let _ = hmux_runtime_contract::leave_provider_exit_diagnostic(&diagnostic);
+    }
+
+    // The recorded diagnostic is untrusted. Reconstruct only a known startup
+    // error, even if another program supplied the diagnostic.
+    pub(crate) fn launch_detail(diagnostic: &ProviderExitDiagnostic) -> Option<String> {
+        if diagnostic.stderr_truncated {
+            return None;
+        }
+        [
+            "arguments_invalid",
+            "socket_target_invalid",
+            "socket_parent_invalid",
+            "socket_parent_unsafe",
+            "upstream_launch_failed",
+            "upstream_socket_unsafe",
+            "upstream_readiness_failed",
+            "upstream_exited",
+            "upstream_connect_failed",
+            "upstream_handshake_failed",
+            "upstream_closed",
+            "upstream_read_failed",
+            "upstream_write_failed",
+            "upstream_initialize_invalid",
+            "upstream_initialize_failed",
+            "message_type_invalid",
+            "message_too_large",
+            "message_json_invalid",
+            "endpoint_bind_failed",
+            "endpoint_permissions_failed",
+            "endpoint_accept_failed",
+        ]
+        .into_iter()
+        .find(|reason| *reason == diagnostic.stderr_tail)
+        .map(|reason| Self::new(reason).to_string())
+    }
 }
 
 impl std::fmt::Display for CodexConnectionDriverError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "dure_codex_connection_driver_{}", self.reason)
+        write!(formatter, "{ERROR_PREFIX}{}", self.reason)
     }
 }
 
@@ -111,11 +168,20 @@ type Socket = WebSocketStream<UnixStream>;
 pub async fn run_from_arguments(
     arguments: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
+    run_chat(arguments)
+        .await
+        .inspect_err(CodexConnectionDriverError::report_exit)
+}
+
+async fn run_chat(
+    arguments: impl Iterator<Item = OsString>,
+) -> Result<(), CodexConnectionDriverError> {
     let options = DriverOptions::parse(arguments)?;
     validate_socket_target(&options.endpoint)?;
     validate_socket_target(&options.upstream)?;
     let mut child = Command::new(&options.executable)
         .args(&options.arguments)
+        .env_remove(hmux_runtime_contract::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .spawn()
@@ -130,7 +196,8 @@ async fn run_driver(
     options: &DriverOptions,
     child: &mut Child,
 ) -> Result<(), CodexConnectionDriverError> {
-    let mut upstream = connect_upstream(&options.upstream, child).await?;
+    let mut upstream =
+        connect_upstream(&options.upstream, child, MAX_UPSTREAM_MESSAGE_BYTES).await?;
     let mut initialize_result = initialize_upstream(&mut upstream).await?;
     if !advertise_thread_attach(&mut initialize_result) {
         return Err(CodexConnectionDriverError::new(
@@ -159,8 +226,10 @@ async fn run_driver(
                     .map_err(|_| CodexConnectionDriverError::new("endpoint_accept_failed"))?,
             }
         };
+        let (stream, _) = accepted;
+        enlarge_send_buffer(&stream);
         let Ok(downstream) =
-            accept_async_with_config(accepted.0, Some(websocket_configuration())).await
+            accept_async_with_config(stream, Some(websocket_configuration())).await
         else {
             // An uninitialized client owns no provider work. Reject only this
             // connection, including queued peers that closed while the UI ran.
@@ -374,7 +443,7 @@ async fn handle_thread_attach(
             )
             .await;
         }
-        let refresh = attached.refresh_params();
+        let (refresh, paged) = attached.refresh_params(&intent);
         let base_result = attached.result.clone();
         let request = message
             .as_object_mut()
@@ -384,7 +453,7 @@ async fn handle_thread_attach(
         state.route_client_request(
             connection_id,
             &mut message,
-            ClientRequestKind::ThreadRefresh { base_result },
+            ClientRequestKind::ThreadRefresh { base_result, paged },
         )?;
         send_upstream(upstream, &message).await?;
         return Ok(true);
@@ -395,7 +464,7 @@ async fn handle_thread_attach(
         let ClientRequestKind::ThreadLaunch(pending) = &route.kind else {
             continue;
         };
-        if pending == &intent {
+        if intent.joins(pending) {
             route.connection_id = connection_id;
             route.downstream_id = downstream_id;
             return Ok(true);
@@ -433,7 +502,13 @@ async fn capture_upstream_message(
         Message::Pong(_) => Ok(()),
         Message::Close(_) => Err(CodexConnectionDriverError::new("upstream_closed")),
         Message::Text(_) | Message::Binary(_) => {
-            let message = message_json(message)?;
+            let (message, refused) = read_upstream(upstream, message).await?;
+            if let Some(refused) = refused {
+                retain_upstream_event(&mut state.retained, refused)?;
+            }
+            let Some(message) = message else {
+                return Ok(());
+            };
             observe_thread_materialized(state, &message);
             if complete_client_request(state, &message)?.is_some() {
                 return Ok(());
@@ -462,7 +537,18 @@ async fn handle_upstream_for_downstream(
         }
         Message::Pong(_) => return Ok(true),
         Message::Close(_) => return Err(CodexConnectionDriverError::new("upstream_closed")),
-        Message::Text(_) | Message::Binary(_) => message_json(message)?,
+        Message::Text(_) | Message::Binary(_) => {
+            let (message, refused) = read_upstream(upstream, message).await?;
+            if let Some(refused) = refused
+                && !(ready && send_json(downstream, &refused).await?)
+            {
+                state.retained.retain_notification(refused)?;
+            }
+            match message {
+                Some(message) => message,
+                None => return Ok(true),
+            }
+        }
         Message::Frame(_) => {
             return Err(CodexConnectionDriverError::new("upstream_message_invalid"));
         }
@@ -622,14 +708,17 @@ async fn initialize_upstream(upstream: &mut Socket) -> Result<Value, CodexConnec
     Ok(result)
 }
 
+/// The connection to the app-server `child` serves at `path`, reading
+/// messages of up to `limit` bytes.
 async fn connect_upstream(
     path: &Path,
     child: &mut Child,
+    limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
     let daemon_directory = fs::canonicalize("/tmp")
         .map(|root| root.join(format!("codex-daemon-{}", unsafe { libc::geteuid() })))
         .map_err(|_| CodexConnectionDriverError::new("upstream_socket_unsafe"))?;
-    connect_upstream_in(path, child, &daemon_directory).await
+    connect_upstream_in(path, child, &daemon_directory, limit).await
 }
 
 /// Codex 0.156+ binds inside its per-user daemon directory and publishes the
@@ -677,44 +766,63 @@ async fn connect_upstream_in(
     path: &Path,
     child: &mut Child,
     daemon_directory: &Path,
+    limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+
     let deadline = Instant::now() + UPSTREAM_READY_TIMEOUT;
-    loop {
-        match fs::symlink_metadata(path) {
+    while Instant::now() < deadline {
+        let connected = match fs::symlink_metadata(path) {
             Ok(metadata)
                 if metadata.file_type().is_socket()
                     && metadata.uid() == unsafe { libc::geteuid() } =>
             {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o600))
                     .map_err(|_| CodexConnectionDriverError::new("upstream_socket_unsafe"))?;
-                return open_upstream(path).await;
+                UnixStream::connect(path).await
             }
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 let socket = codex_rendezvous_socket(path, daemon_directory)?;
-                return open_upstream(&socket).await;
+                UnixStream::connect(socket).await
             }
-            Ok(_) => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
-        }
-        if Instant::now() >= deadline {
-            return Err(CodexConnectionDriverError::new("upstream_readiness_failed"));
+            Err(error) if error.kind() == NotFound => Err(error),
+            _ => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
+        };
+        // bind publishes a path before listen. It may also disappear between
+        // validation and connect. Recheck ownership on every attempt.
+        match connected {
+            Ok(stream) => return handshake_upstream(stream, limit).await,
+            Err(error) if matches!(error.kind(), ConnectionRefused | NotFound) => {}
+            Err(_) => return Err(CodexConnectionDriverError::new("upstream_connect_failed")),
         }
         tokio::select! {
+            biased;
             status = child.wait() => return child_exited(status),
-            _ = tokio::time::sleep(UPSTREAM_READY_INTERVAL) => {}
+            _ = tokio::time::sleep_until(deadline.min(Instant::now() + UPSTREAM_READY_INTERVAL)) => {}
         }
     }
+    Err(CodexConnectionDriverError::new("upstream_readiness_failed"))
 }
 
 async fn open_upstream(path: &Path) -> Result<Socket, CodexConnectionDriverError> {
     let stream = UnixStream::connect(path)
         .await
         .map_err(|_| CodexConnectionDriverError::new("upstream_connect_failed"))?;
+    handshake_upstream(stream, MAX_MESSAGE_BYTES).await
+}
+
+async fn handshake_upstream(
+    stream: UnixStream,
+    limit: usize,
+) -> Result<Socket, CodexConnectionDriverError> {
+    enlarge_send_buffer(&stream);
     let request = "ws://localhost/"
         .into_client_request()
         .map_err(|_| CodexConnectionDriverError::new("upstream_handshake_failed"))?;
-    client_async_with_config(request, stream, Some(websocket_configuration()))
+    let configuration = WebSocketConfig::default()
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
+    client_async_with_config(request, stream, Some(configuration))
         .await
         .map(|(socket, _)| socket)
         .map_err(|_| CodexConnectionDriverError::new("upstream_handshake_failed"))
@@ -729,7 +837,7 @@ fn bind_endpoint(path: &Path) -> Result<UnixListener, CodexConnectionDriverError
     crate::private_driver_socket::bind_endpoint(path).map_err(CodexConnectionDriverError::new)
 }
 
-use crate::private_driver_socket::cleanup_socket;
+use crate::private_driver_socket::{cleanup_socket, enlarge_send_buffer};
 
 fn websocket_configuration() -> WebSocketConfig {
     WebSocketConfig::default()
@@ -748,6 +856,70 @@ fn message_json(message: Message) -> Result<Value, CodexConnectionDriverError> {
     }
     serde_json::from_slice(&bytes)
         .map_err(|_| CodexConnectionDriverError::new("message_json_invalid"))
+}
+
+/// The answer in place of a message from Codex larger than the driver builds.
+const TOO_LARGE: &str = "Dure could not read this message: it is larger than 64 MiB";
+
+/// A message from Codex as the driver passes it on. One larger than
+/// [`MAX_MESSAGE_BYTES`] is read only for what it answers or asks: a reply
+/// becomes an error answer to its request, a request Codex made is refused
+/// to Codex, and a notification is dropped (`None`). Either ended the driver
+/// and its Codex before, and the turn running in it. The second value tells
+/// the backend what was refused ([`UPSTREAM_REFUSED_METHOD`]), never what
+/// it held.
+async fn read_upstream(
+    upstream: &mut Socket,
+    message: Message,
+) -> Result<(Option<Value>, Option<Value>), CodexConnectionDriverError> {
+    let size = match &message {
+        Message::Text(source) => source.len(),
+        Message::Binary(source) => source.len(),
+        _ => return Err(CodexConnectionDriverError::new("message_type_invalid")),
+    };
+    if size <= MAX_MESSAGE_BYTES {
+        return message_json(message).map(|message| (Some(message), None));
+    }
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        id: Option<Value>,
+        method: Option<String>,
+    }
+    let bytes = match &message {
+        Message::Text(source) => source.as_bytes(),
+        Message::Binary(source) => source,
+        _ => return Err(CodexConnectionDriverError::new("message_type_invalid")),
+    };
+    let envelope: Envelope = serde_json::from_slice(bytes)
+        .map_err(|_| CodexConnectionDriverError::new("message_json_invalid"))?;
+    let refused = |id| json!({ "id": id, "error": { "code": -32603, "message": TOO_LARGE } });
+    let kind = match (&envelope.id, &envelope.method) {
+        (Some(_), None) => "reply",
+        (Some(_), Some(_)) => "request",
+        (None, _) => "notification",
+    };
+    let told = json!({
+        "method": UPSTREAM_REFUSED_METHOD,
+        "params": {
+            "kind": kind,
+            "method": envelope.method,
+            "id": envelope.id,
+            "bytes": size,
+        },
+    });
+    match envelope {
+        Envelope {
+            id: Some(id),
+            method: None,
+        } => Ok((Some(refused(id)), Some(told))),
+        Envelope {
+            id: Some(id),
+            method: Some(_),
+        } => send_upstream(upstream, &refused(id))
+            .await
+            .map(|()| (None, Some(told))),
+        Envelope { id: None, .. } => Ok((None, Some(told))),
+    }
 }
 
 async fn send_json(socket: &mut Socket, value: &Value) -> Result<bool, CodexConnectionDriverError> {

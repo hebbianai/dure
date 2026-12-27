@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { requireIndependentProviderConversationInputForAgent } from "@/lib/agents/providerConversationInputAuthority";
 import {
@@ -75,10 +76,11 @@ function warnWhenAgentDriftedFromInspection(
 	const state = useStore.getState();
 	const targetAccount =
 		"targetCredentialId" in inspection && inspection.targetCredentialId
-			? state.accounts.find(
-					(account) =>
-						account.id === inspection.targetCredentialId &&
-						account.provider === inspection.providerId,
+			? loginAccount(
+					inspection.providerId,
+					inspection.targetCredentialId,
+					state.accounts,
+					false,
 				)
 			: undefined;
 	if (

@@ -1,7 +1,16 @@
-import { permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { inputTakenAgain } from "./contracts/agent-input-shown-once.mjs";
+import { bodyAsGiven } from "./contracts/agent-notice-words.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
-import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
+import {
+  cloudContactLost,
+  parkedLaunchReason,
+  sessionExitCopy,
+  sessionExitEnglish,
+  sessionExitReason,
+} from "./contracts/agent-session-exit.mjs";
+import { splitPromptAttachments } from "./contracts/prompt-attachments.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
@@ -103,12 +112,15 @@ function markHeldPrompts(entries, rows, turn, epoch) {
   return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
 }
 
-/** `entries` without the prompts compactions stand for, each shown as its
- * summary instead (`summarizedPrompt`). `rows` are every row read. */
-function withoutSummarizedPrompts(entries, rows, epoch) {
+/** `entries` without the prompts another entry stands for: those a
+ * compaction's summary does (`summarizedPrompt`), and input Dure queued
+ * again once a turn took its copy (`inputTakenAgain`), each of which prints
+ * once, where it ran. `rows` are every row read. */
+function withoutReplacedPrompts(entries, rows, epoch) {
   const summarized = summarizedPrompt(rows);
+  const again = inputTakenAgain(rows);
   const prompts = new Set(
-    rows.flatMap(({ cursor, item }) => (summarized(item) ? [entryId(epoch, cursor.sequence)] : [])),
+    rows.flatMap((row) => (summarized(row.item) || again.has(row) ? [entryId(epoch, row.cursor.sequence)] : [])),
   );
   return prompts.size === 0 ? entries : entries.filter((entry) => !prompts.has(entry.id));
 }
@@ -153,7 +165,7 @@ function transcriptEntry(row, epoch) {
         },
       };
     case "goal_continuation":
-      if (typeof body.objective !== "string" || !Number.isSafeInteger(body.goal_revision) || body.goal_revision < 1) {
+      if (typeof body.objective !== "string" || ![body.goalRevision, body.goal_revision].some((value) => Number.isSafeInteger(value) && value >= 1)) {
         fail("agent_transcript_response_invalid", "A goal continuation row is invalid.");
       }
       return { ...base, kind: "goal_continuation", text: body.objective };
@@ -164,7 +176,7 @@ function transcriptEntry(row, epoch) {
       }
       const presentation = presentPendingAnswer(request, body.answer);
       const files = presentation.permission?.files;
-      const text = [presentation.decision, presentation.permission?.title, presentation.permission?.description,
+      const text = [presentation.decision, presentation.reconnect && `Reconnect ${presentation.reconnect}`, presentation.permission?.title, presentation.permission?.description,
         files && permissionFilesText(files),
         ...presentation.questions.map(({ question, answer }) => `${question}\n${answer ?? "[hidden]"}`),
       ].filter(Boolean).join("\n\n");
@@ -219,6 +231,9 @@ function transcriptEntry(row, epoch) {
       if (typeof body.state !== "string" || (body.detail != null && typeof body.detail !== "string")) {
         fail("agent_transcript_response_invalid", "A lifecycle row is invalid.");
       }
+      // The chat goes on: only Dure's view of one cloud turn ended.
+      const lost = cloudContactLost(body);
+      if (lost) return { ...base, kind: "error", code: "cloud_client_lost", text: lost.reason };
       // Only a session that did not end cleanly says something to act on, as
       // in the desktop chat. Other state markers carry no conversation text.
       const reason = body.state === "session_exited" ? sessionExitReason(body.detail) : null;
@@ -263,6 +278,30 @@ function liveEntry(value, completedItemIds) {
   return { ...base, kind: value.kind, text: value.text };
 }
 
+/** How a request that waits for a person is headed, by its kind. */
+const PENDING_REQUESTS = new Map([
+  ["permission", "Waiting for approval"],
+  ["question", "Waiting for an answer"],
+  ["unknown", "Waiting for an answer"],
+]);
+
+/** A request the agent waits on now. It is no row of the timeline until it is
+ * answered (`pending_answer`). One this reader can't show, as from a newer
+ * backend, still says that it waits, and the rest of the transcript stays. */
+function pendingRequestEntry(pending, index) {
+  const request = record(pending) && record(pending.request) ? pending.request : {};
+  const kind = PENDING_REQUESTS.has(request.kind) ? request.kind : "unknown";
+  return {
+    id: `pending:${isDureDomainIdV1(request.requestId) ? request.requestId : `unreadable-${index}`}`,
+    createdAtMs: Number.isSafeInteger(request.createdAtMs) && request.createdAtMs >= 0 ? request.createdAtMs : 0,
+    kind: "pending_request",
+    request: kind,
+    text: kind !== "unknown" && record(request.payload)
+      ? pendingRequestText(pendingPresentation(request))
+      : "Dure could not display this request.",
+  };
+}
+
 function parsePage(read, request, expectedBinding, expectedIdentity) {
   if (record(read) && read.type === "reset") {
     fail(
@@ -291,6 +330,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     !Array.isArray(page.rows) ||
     page.rows.length > PAGE_ROWS ||
     !Array.isArray(page.liveText) ||
+    !Array.isArray(page.pendingRequests) ||
     typeof page.hasMore !== "boolean" ||
     !cursor(page.finalCursor, parsedBinding.timelineEpoch)
   ) {
@@ -345,7 +385,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
   );
   // A compaction's evidence reads as its summary (`readConversationSummary`).
   const rows = page.rows.map((row) =>
-    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(row.item.body) } } : row,
+    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(bodyAsGiven(row.item.body)) } } : row,
   );
   const entries = rows
     .map((row) => transcriptEntry(row, parsedBinding.timelineEpoch))
@@ -358,7 +398,8 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     rows,
     activeTurn: activeTurn(page.activeTurn),
     entries,
-    liveEntries,
+    // What the agent does now, then what it waits for.
+    currentEntries: [...liveEntries, ...page.pendingRequests.map(pendingRequestEntry)],
     hasMore: page.hasMore,
     beforeCursor:
       sequences.length === 0
@@ -395,7 +436,7 @@ function transcriptResult(bindingValue, entries, entryLimit) {
 
 /** The providers whose native CLI transcript this module reads: the ones the
  * shared provider transcript reader (`dure-provider-transcript`) reads. */
-const NATIVE_TRANSCRIPT_PROVIDERS = Object.freeze(["claude", "codex", "pi"]);
+const NATIVE_TRANSCRIPT_PROVIDERS = Object.freeze(["claude", "codex", "pi", "antigravity"]);
 
 /** Whether `provider` keeps a native CLI transcript this module reads. */
 function nativeTranscriptProvider(provider) {
@@ -646,7 +687,7 @@ export async function collectAgentTranscript({
   };
   let transcriptBinding;
   let turn = null;
-  let liveEntries = [];
+  let currentEntries = [];
   let entries = [];
   let rows = [];
 
@@ -657,26 +698,26 @@ export async function collectAgentTranscript({
     });
     transcriptBinding ??= page.binding;
     if (request.direction === "tail") {
-      liveEntries = page.liveEntries;
+      currentEntries = page.currentEntries;
       turn = page.activeTurn;
     }
     rows = [...page.rows, ...rows];
-    entries = withoutSummarizedPrompts(
+    entries = withoutReplacedPrompts(
       [...page.entries, ...entries],
       rows,
       page.binding.timelineEpoch,
     );
-    if (entryLimit === null && entries.length + liveEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
+    if (entryLimit === null && entries.length + currentEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
       fail(
         "agent_transcript_entry_limit",
         `The transcript exceeds ${AGENT_TRANSCRIPT_MAX_ENTRIES} entries.`,
       );
     }
-    const selectedCount = entries.length + liveEntries.length;
+    const selectedCount = entries.length + currentEntries.length;
     if (!page.hasMore || (entryLimit !== null && selectedCount >= entryLimit)) {
       const selected = [
         ...markHeldPrompts(entries, rows, turn, transcriptBinding.timelineEpoch),
-        ...liveEntries,
+        ...currentEntries,
       ];
       return transcriptResult(
         { ...transcriptBinding, source: { kind: "canonical_timeline" } },
@@ -728,6 +769,33 @@ function messageAuthor(entry) {
   );
 }
 
+function formatMessageText(entry) {
+  if (entry.role !== "user") return entry.text;
+  const { body, attachments } = splitPromptAttachments(entry.text);
+  if (attachments.length === 0) return body;
+  const files = attachments.map(({ fileName }) => `    ${fileName}`).join("\n");
+  return [body, `### Attached files\n\n${files}`].filter(Boolean).join("\n\n");
+}
+
+/** A historical exit has no live restart countdown. Keep the exact reason
+ * as an indented code block, even when a provider's words contain backticks. */
+function formatSessionExit(reason) {
+  const copy = sessionExitCopy(reason);
+  let sentence;
+  if (copy) {
+    sentence = sessionExitEnglish[copy];
+  } else if (reason === "runtime_start_failed") {
+    sentence = "This session couldn't start several times in a row.";
+  } else {
+    const restart = parkedLaunchReason(reason);
+    if (!restart) return reason;
+    sentence = restart.detail
+      ? `${restart.provider} couldn't restart the session and reported “${restart.detail}”.`
+      : `${restart.provider} couldn't restart the session.`;
+  }
+  return `${sentence}\n\n    ${reason.replaceAll("\n", "\n    ")}`;
+}
+
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
@@ -736,7 +804,7 @@ function formatEntry(entry) {
           entry.held ? " (queued: the agent has not taken it up yet)" : ""
         }`,
         ENTRY_ORIGINS.get(entry.origin?.kind)?.lead?.(entry.origin),
-        entry.text,
+        formatMessageText(entry),
       ]
         .filter((part) => part !== undefined)
         .join("\n\n");
@@ -744,6 +812,8 @@ function formatEntry(entry) {
       return `## Goal continuation\n\n${entry.text}`;
     case "pending_answer":
       return `## Confirmed answer\n\n${entry.text}`;
+    case "pending_request":
+      return `## ${PENDING_REQUESTS.get(entry.request)} (a person answers it in the Dure app)\n\n${entry.text}`;
     case "reasoning":
       return `## Reasoning\n\n${entry.text}`;
     case "tool": {
@@ -765,7 +835,7 @@ function formatEntry(entry) {
     case "history_boundary":
       return `## History boundary\n\n> ${entry.text.replaceAll("\n", "\n> ")}`;
     case "session_exited":
-      return `## Session ended\n\n${entry.text}`;
+      return `## Session ended\n\n${formatSessionExit(entry.text)}`;
     default:
       fail(
         "agent_transcript_serialization_failed",

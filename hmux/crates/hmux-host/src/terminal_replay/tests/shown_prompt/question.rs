@@ -25,7 +25,7 @@ fn asked() -> Vec<AgentQuestion> {
 }
 
 /// The provider asks `asked()` in event `sequence`, by a dialog named `NAME`.
-fn ask_question(replay: &mut TerminalReplay, sequence: u64) {
+pub(super) fn ask_question(replay: &mut TerminalReplay, sequence: u64) {
     ask_question_drawn_as(replay, sequence, None);
 }
 
@@ -90,7 +90,7 @@ fn question_dialog_pointed_at(pointed: usize) -> Vec<u8> {
 }
 
 /// The question drawn whole, its pointer on the first option.
-fn question_dialog() -> Vec<u8> {
+pub(super) fn question_dialog() -> Vec<u8> {
     question_dialog_pointed_at(1)
 }
 

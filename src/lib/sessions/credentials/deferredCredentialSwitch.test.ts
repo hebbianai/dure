@@ -434,6 +434,24 @@ describe("deferred managed credential switch decision", () => {
 		).toEqual({ kind: "stale", reason: "target_credential_changed" });
 	});
 
+	it("goes on with a target login that goes by its folder's name", () => {
+		const pending = createDeferredCredentialSwitchIntent(
+			{ ...inspection(), targetCredentialId: "codex-crispy" },
+			runtime(),
+			"folder-name",
+			1,
+		);
+		if (!pending) throw new Error("expected pending intent");
+		expect(
+			evaluateDeferredCredentialSwitchIntent(
+				pending,
+				managedAgent(),
+				[account],
+				runtime(),
+			),
+		).toEqual({ kind: "waiting" });
+	});
+
 	it("replays a checkpointed replacement when reload observes an exited source", () => {
 		const pending = createDeferredCredentialSwitchIntent(
 			inspection(),

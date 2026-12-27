@@ -49,7 +49,9 @@ export interface HmuxAgentProgress {
 /** What the running program reported about itself through OSC 7501.
  * Presentation beside Host semantics, never a semantic fact; prompt
  * admission reads it only to refuse (`blocked`, or a turn not reported as
- * `working`), and the composer mirrors that. */
+ * `working`), and the composer mirrors that. Update agents reads `idle` or
+ * `done` as the program's own word that its prompt is up, when its hooks'
+ * start report after a restart was lost. */
 export interface HmuxProgramStatus {
 	state: "idle" | "working" | "blocked" | "done" | "error";
 	blocked_kind?: "permission" | "question" | "auth";
@@ -67,6 +69,9 @@ export interface HmuxAgentRuntimeState {
 	activity: "working" | "waiting";
 	attention: "none" | "input_required" | "approval_required" | "error";
 	attentionId?: string;
+	/** When that attention began, on the Host's clock (Unix ms). Older Hosts
+	 * omit it. */
+	attentionSinceUnixMs?: number;
 	source:
 		| "provider_event"
 		| "orchestration_event"
@@ -97,20 +102,24 @@ export interface HmuxAgentRuntimeState {
 	 * older Hosts omit it. */
 	startupGate?: AgentStartupGate;
 	/** Why the Host reports `input_required` itself: a dialog the program
-	 * shows in its terminal that its provider never asked about, or prompts
-	 * the person's unsent text has held long enough (beside `heldPrompts`).
-	 * Only beside `input_required`; a reason this client does not know is
+	 * shows in its terminal that its provider never asked about, Claude's
+	 * one-time question at its start, or prompts the person's unsent text has
+	 * held long enough (beside `heldPrompts`). Only beside `input_required`; a reason this client does not know is
 	 * omitted, a plain input wait. Older Hosts omit it. */
 	inputReason?: AgentInputReason;
 }
 
-/** How many distinct messages unsent input at the prompt holds back, and
- * when the first of them was refused (Unix ms). The Host counts a prompt
+/** How many distinct messages the person's input holds back, and when the
+ * first of them was refused (Unix ms). The Host counts a prompt
  * once however often it is retried, and an inbox wake's sender counts a
  * repeated or replaced message once. */
 export interface HmuxHeldPrompts {
 	count: number;
 	sinceUnixMs: number;
+	/** What the person's Enter opened in the terminal holds them, such as a
+	 * status panel, not unsent text: they close it there. Older Hosts count
+	 * only what unsent text holds. */
+	openedByEnter?: true;
 	/** Who sent them, most first, at most five, when an inbox wake's sender
 	 * counted them; the rest of `count` came from others. Older Hosts and
 	 * older backends omit it. */
@@ -302,20 +311,13 @@ export type HmuxManagedRehostResolution =
 			source: { sessionId: string; workspaceId: string };
 	  };
 
-/** Host-validated final fence for an unattended managed replacement. The
- * source stop fence owns the terminal generation; these fields prove that the
- * provider remained idle and fully observed inside that generation. */
-export interface HmuxManagedIdleReplacementGuardV1 {
-	runtimeRevision: string;
-	outputSequence: string;
-	providerId: Provider;
-	conversationId: string;
-}
-
 /** The session that holds a conversation's one writer claim in Hmux. */
 export interface HmuxConversationWriter {
 	readonly sessionId: string;
 	readonly workspaceId: string;
+	/** False when a create holds its pre-start claim and has not completed
+	 * yet. Omitted by older fixtures, which represent a running writer. */
+	readonly running?: boolean;
 }
 
 export interface HmuxManagedConversationIdentity {
@@ -667,11 +669,14 @@ export interface ProviderPreflight {
 	command: string;
 	ready: boolean;
 	status: ProviderPreflightStatus;
-	/** The native side's English diagnostic, its credentials redacted where
-	 *  it is serialized. Settings › Agent CLI leads with `status` in the app's
-	 *  language and shows this beneath it (preflightDisplay); a launch refusal
-	 *  (ProviderPreflightError) still carries it as its error text. */
+	/** The native side's English diagnostic, its credentials redacted and its
+	 *  length bounded where it is serialized. Settings › Agent CLI and desktop
+	 *  launch refusals lead with `status` in the app's language and show this
+	 *  beneath it (preflightDisplay). */
 	message: string;
+	/** Set on Unix when the command was not runnable on the login PATH and the
+	 *  interactive shell probe timed out or failed, so absence is unverified. */
+	interactiveEnvironment?: "timeout" | "failed";
 	shell: string;
 	cwd: string;
 	/** When the login PATH could not run the command, what was appended after

@@ -3,35 +3,41 @@
 // Claude collector install. The badge popover and Settings → Stats & Usage
 // both render this one view, so the two screens cannot drift apart again.
 import { type Lang, t } from "@/lib/i18n";
-import type {
-	ClaudeCollectorState,
-	ClaudeUsageSnapshot,
-	CodexUsageSnapshot,
-	UsageRecentReport,
-} from "@/lib/ipc";
+import type { ClaudeCollectorState, UsageRecentReport } from "@/lib/ipc";
 import {
-	accountSnapshotForCredential,
-	applyClaudeSnapshot,
-	applyCodexSnapshot,
-	claudeCheckIsNewer,
-	claudeResetWindows,
-	claudeSeparateMeters,
+	loginGeneralLimits,
+	loginResetWindows,
+	loginSeparateMeters,
+	providerAccountMeter,
+	withCodexCheck,
+} from "@/lib/usage/accountUsageMeter";
+import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
+import {
+	type AccountUsageCheck,
+	accountLoginUsage,
+	accountUsageCheck,
+	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
 	uncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
+import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import {
-	claudeUsageForAccount,
 	codexUnattributedUsage,
 	codexUsageForAccount,
+	NO_RATE_LIMIT,
 } from "@/lib/usage/usageAccounts";
 import {
+	codexCreditsLabel,
+	codexResetCreditsLabel,
 	resetWindowView,
 	separateLimitTipLines,
 	separateLimitView,
 	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
+	withInlineReset,
 } from "@/lib/usage/usageLabels";
 import {
 	type CodexMeter,
@@ -66,7 +72,6 @@ export interface UsageLimitRow {
 export interface UsageMetricRow {
 	label: string;
 	value?: string | null;
-	mutedValue?: boolean;
 }
 
 export interface ProviderUsageView {
@@ -81,19 +86,21 @@ export interface ProviderUsageView {
 	offerCollectorInstall: boolean;
 }
 
-interface UsageViewInput {
+export interface UsageViewInput {
 	u5: UsageRecentReport;
 	u24: UsageRecentReport | null;
 	/** Agents of this provider working now. */
 	working: number;
 	nowSec: number;
+	/** The active credential; undefined is the default login. */
+	account: { id?: string; dir?: string } | undefined;
+	collector: ClaudeCollectorState | null;
+	/** The language `t()` renders in, for the weekday and time of a reset. */
+	language: Lang;
 }
 
 const resetIn = (duration: string | null) =>
 	usageResetLabel(usageDurationLabel(duration));
-
-const withInlineReset = (line: string, reset: string | null) =>
-	reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
 
 const presentNotices = (notices: readonly (string | null)[]) =>
 	notices.filter((notice): notice is string => notice != null);
@@ -160,12 +167,27 @@ function separateLimitRows(
 	});
 }
 
+/** How the account usage check's last success came about; null without one. */
+function accountCheckSource(
+	check: AccountUsageCheck | undefined,
+	nowSec: number,
+): string | null {
+	if (!check?.capturedAt) return null;
+	const ago = usageDurationLabel(fmtAgo(check.capturedAt, nowSec)) ?? "—";
+	return check.error
+		? t("usage.source.accountCheckFailedKeepLast", { ago })
+		: t("usage.source.checkedAgo", { ago });
+}
+
 // ── Claude ────────────────────────────────────────────────────────────────
 
 interface ClaudeFacts {
-	/** Per-account readings exist, so a missing one is this account's own. */
+	/** Some account's limits were read, so a missing reading is this
+	 * account's own. A check's attempt alone reads none. */
 	scoped: boolean;
-	snapshot: ClaudeUsageSnapshot | undefined;
+	check: AccountUsageCheck | undefined;
+	/** When the account's limits were read, in epoch seconds. */
+	capturedAt: number | null;
 	/** The limits came from the account usage check, not the statusLine. */
 	fromCheck: boolean;
 	/** The check reads the account again only once its login is renewed. */
@@ -174,6 +196,8 @@ interface ClaudeFacts {
 	usedTokens: number;
 	meter: CodexMeter;
 	separateMeters: NamedLimitMeter[];
+	/** The last reading's windows that reset since. */
+	resetWindows: ResetWindow[];
 	/** When the meter's window resets, else the first reset known. */
 	reset: string | null;
 }
@@ -183,30 +207,33 @@ function claudeFacts(
 	account: { id?: string; dir?: string } | undefined,
 	nowSec: number,
 ): ClaudeFacts {
-	// Limits are the active account's; tokens are the shared store's total.
-	const resolved = claudeUsageForAccount(
-		u5.claude,
-		u5.claudeAccounts,
-		account?.dir,
-	);
-	const snapshot = accountSnapshotForCredential(
-		u5.claudeAccountSnapshots,
-		account?.id,
-	);
-	const usage = applyClaudeSnapshot(resolved.usage, snapshot, nowSec);
+	// Limits are the active account's, as the backend reads them; tokens are
+	// the shared store's total.
+	const login = accountLoginUsage(u5.claudeLogins, account?.id);
+	const scoped =
+		u5.claudeLogins?.some(
+			(entry) => parseLoginUsage(entry.usage)?.capturedAtMs != null,
+		) ?? false;
+	const check = accountUsageCheck(login);
+	const usage: ProviderUsage = {
+		...u5.claude,
+		...NO_RATE_LIMIT,
+		...(login && loginGeneralLimits(login, nowSec)),
+	};
+	const capturedAt =
+		login?.capturedAtMs == null ? null : login.capturedAtMs / 1000;
 	const meter = claudeMeter(usage, nowSec);
 	return {
-		scoped: resolved.scoped,
-		snapshot,
-		fromCheck: claudeCheckIsNewer(
-			snapshot,
-			resolved.usage.usedPercentCapturedAt,
-		),
-		unchecked: uncheckedUsage(snapshot, usage.usedPercentCapturedAt),
+		scoped,
+		check,
+		capturedAt,
+		fromCheck: login?.source === "check",
+		unchecked: uncheckedUsage(check, capturedAt),
 		usage,
 		usedTokens: claudeUsedTokens(usage),
 		meter,
-		separateMeters: claudeSeparateMeters(snapshot, nowSec),
+		separateMeters: login ? loginSeparateMeters(login, nowSec) : [],
+		resetWindows: login ? loginResetWindows(login) : [],
 		reset:
 			meter.resetLabel ??
 			fmtReset(usage.resetsAt ?? usage.weeklyResetsAt, nowSec),
@@ -268,12 +295,7 @@ function claudeResetRows(
 	language: Lang,
 ): UsageLimitRow[] {
 	const { usage } = facts;
-	const resets = claudeResetWindows(
-		facts.snapshot,
-		nowSec,
-		usage.usedPercentCapturedAt,
-	);
-	return shownResetWindows(resets, {
+	return shownResetWindows(facts.resetWindows, {
 		fiveHour: usage.usedPercent != null,
 		weekly: usage.usedPercentWeekly != null,
 	}).map((reset) => {
@@ -307,7 +329,7 @@ function claudeLimits(
 }
 
 /** Before any limit is measured, tokens are all there is, so the rows stay
- * short and carry the reset; beside limits, they break the tokens down. */
+ * short; beside limits, they break the tokens down. */
 function claudeMetrics(
 	facts: ClaudeFacts,
 	limitsShown: boolean,
@@ -321,7 +343,6 @@ function claudeMetrics(
 	};
 	const dailyTotal = fmtTokens(u24?.claude.total ?? 0);
 	if (!limitsShown) {
-		const reset = usageDurationLabel(facts.reset);
 		return [
 			fiveHour,
 			{
@@ -329,8 +350,6 @@ function claudeMetrics(
 					total: dailyTotal,
 					n: working,
 				}),
-				value: reset ? t("usage.reset.rowValue", { reset }) : null,
-				mutedValue: true,
 			},
 		];
 	}
@@ -368,16 +387,14 @@ function claudeSourceSentence(
 	collector: ClaudeCollectorState | null,
 	nowSec: number,
 ): string {
-	const { snapshot, meter } = facts;
-	if (facts.fromCheck && snapshot?.capturedAt) {
-		const ago = usageDurationLabel(fmtAgo(snapshot.capturedAt, nowSec)) ?? "—";
-		return snapshot.error
-			? t("usage.source.accountCheckFailedKeepLast", { ago })
-			: t("usage.source.accountCheckCaptured", { ago });
-	}
+	const { meter } = facts;
+	const checked = facts.fromCheck
+		? accountCheckSource(facts.check, nowSec)
+		: null;
+	if (checked) return checked;
 	if (meter.pct != null) {
 		const ago = usageDurationLabel(
-			fmtAgo(facts.usage.usedPercentCapturedAt, nowSec),
+			fmtAgo(facts.capturedAt, nowSec),
 		);
 		return ago
 			? t("usage.source.statusLineCapturedDetail", { ago })
@@ -390,7 +407,7 @@ function claudeSourceSentence(
 		: t("usage.collector.missingPct");
 }
 
-export function claudeUsageView({
+function claudeUsageView({
 	u5,
 	u24,
 	working,
@@ -398,13 +415,7 @@ export function claudeUsageView({
 	account,
 	collector,
 	language,
-}: UsageViewInput & {
-	/** The active credential; undefined is the default login. */
-	account: { id?: string; dir?: string } | undefined;
-	collector: ClaudeCollectorState | null;
-	/** The language `t()` renders in, for the weekday and time of a reset. */
-	language: Lang;
-}): ProviderUsageView {
+}: UsageViewInput): ProviderUsageView {
 	const facts = claudeFacts(u5, account, nowSec);
 	const limits = claudeLimits(facts, nowSec, language);
 	const limitsShown = limits.length > 0;
@@ -416,7 +427,7 @@ export function claudeUsageView({
 		notices: presentNotices([
 			...claudeSource(facts, collector, nowSec, language),
 			// The check failed and the limits shown are not its own.
-			facts.snapshot?.error && !facts.fromCheck && !facts.unchecked
+			facts.check?.error && !facts.fromCheck && !facts.unchecked
 				? t("usage.status.checkFailed")
 				: null,
 			limitsShown
@@ -436,7 +447,7 @@ interface CodexFacts {
 	scoped: boolean;
 	/** This account is known only from reattach observations. */
 	observedOnly: boolean;
-	snapshot: CodexUsageSnapshot | undefined;
+	check: AccountUsageCheck | undefined;
 	usage: ProviderUsage;
 	dailyTotal: number;
 	unattributedTotal: number;
@@ -456,15 +467,12 @@ function codexFacts(
 		u5.codexAccounts,
 		credentialId,
 	);
-	const snapshot = accountSnapshotForCredential(
-		u5.codexAccountSnapshots,
-		credentialId,
-	);
-	const usage = applyCodexSnapshot(resolved.usage, snapshot);
+	const login = accountLoginUsage(u5.codexLogins, credentialId);
+	const usage = withCodexCheck(resolved.usage, login, nowSec);
 	return {
 		scoped: resolved.scoped,
 		observedOnly: Boolean(resolved.observedOnly),
-		snapshot,
+		check: accountUsageCheck(login),
 		usage,
 		dailyTotal: u24
 			? codexUsageForAccount(u24.codex, u24.codexAccounts, credentialId).usage
@@ -509,13 +517,13 @@ function codexTip(facts: CodexFacts, working: number): string {
 }
 
 function codexNotices(facts: CodexFacts, nowSec: number): string[] {
-	const { snapshot } = facts;
-	const ago = fmtAgo(snapshot?.capturedAt, nowSec) ?? "—";
-	const source = snapshot?.capturedAt
-		? snapshot.error
+	const { check } = facts;
+	const ago = usageDurationLabel(fmtAgo(check?.capturedAt, nowSec)) ?? "—";
+	const source = check?.capturedAt
+		? check.error
 			? t("usage.source.appServerFailedKeepLast", { ago })
 			: t("usage.source.appServerCaptured", { ago })
-		: snapshot?.error
+		: check?.error
 			? t("usage.status.checkFailed")
 			: facts.meter.pct == null && facts.modelMeters.length === 0
 				? t("usage.status.noneObserved")
@@ -537,16 +545,14 @@ function codexNotices(facts: CodexFacts, nowSec: number): string[] {
 	]);
 }
 
-export function codexUsageView({
+function codexUsageView({
 	u5,
 	u24,
 	working,
 	nowSec,
-	credentialId,
-}: UsageViewInput & {
-	credentialId: string | undefined;
-}): ProviderUsageView {
-	const facts = codexFacts(u5, u24, credentialId, nowSec);
+	account,
+}: UsageViewInput): ProviderUsageView {
+	const facts = codexFacts(u5, u24, account?.id, nowSec);
 	return {
 		pct: highestPct([facts.meter, ...facts.modelMeters]),
 		tip: codexTip(facts, working),
@@ -569,4 +575,88 @@ export function codexUsageView({
 		notices: codexNotices(facts, nowSec),
 		offerCollectorInstall: false,
 	};
+}
+
+// ── Antigravity ───────────────────────────────────────────────────────────
+
+/** Antigravity limits each group of its models and nothing over all of them,
+ * and reports no tokens: its quotas are all there is to show. */
+function antigravityUsageView({
+	u5,
+	working,
+	nowSec,
+	account,
+}: UsageViewInput): ProviderUsageView {
+	const quotas =
+		providerAccountMeter("antigravity", u5, account?.id, account?.dir, nowSec)
+			?.separate ?? [];
+	const check = accountUsageCheck(
+		accountLoginUsage(u5.antigravityLogins, account?.id),
+	);
+	const source = account
+		? (accountCheckSource(check, nowSec) ??
+			t(check?.error ? "usage.status.checkFailed" : "usage.status.noneObserved"))
+		: t("usage.source.defaultLoginNotRead", {
+				provider: usageProviderName("antigravity"),
+			});
+	const fallbackName = t("usage.limit.another");
+	return {
+		pct: highestPct(quotas),
+		tip:
+			quotas.length > 0
+				? separateLimitTipLines(quotas, fallbackName).join("\n")
+				: source,
+		limits: separateLimitRows(quotas, fallbackName),
+		metrics: [{ label: t("usage.agents.working"), value: String(working) }],
+		notices: [source],
+		offerCollectorInstall: false,
+	};
+}
+
+// ── Every provider ────────────────────────────────────────────────────────
+
+/** What differs between the providers' usage surfaces. */
+interface UsageSurface {
+	view: (input: UsageViewInput) => ProviderUsageView;
+	/** Names a separate limit the provider gave no name. */
+	separateLimitName: () => string;
+	/** What an account has left to run on beside its limits, where the
+	 * provider reports it. */
+	credits?: (
+		u5: UsageRecentReport,
+		id: string | undefined,
+		nowSec: number,
+		limitReached: boolean,
+	) => string[];
+}
+
+const USAGE_SURFACES: Record<UsageRefreshProvider, UsageSurface> = {
+	claude: {
+		view: claudeUsageView,
+		separateLimitName: () => t("usage.limit.another"),
+	},
+	codex: {
+		view: codexUsageView,
+		separateLimitName: () => t("usage.codex.separateModel"),
+		credits: (u5, id, nowSec, reached) => {
+			const login = accountLoginUsage(u5.codexLogins, id);
+			const check = accountUsageCheck(login);
+			return [
+				codexResetCreditsLabel(
+					check,
+					login?.usageResetsAvailable ?? null,
+					nowSec,
+				),
+				codexCreditsLabel(check, login?.credits ?? null, nowSec, reached),
+			];
+		},
+	},
+	antigravity: {
+		view: antigravityUsageView,
+		separateLimitName: () => t("usage.limit.another"),
+	},
+};
+
+export function usageSurface(provider: UsageRefreshProvider): UsageSurface {
+	return USAGE_SURFACES[provider];
 }

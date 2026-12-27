@@ -129,8 +129,10 @@ async fn wake(state: &ServiceState, observer: &mut PullRequestObserver) -> Durat
                 Ok(next_at_ms) => next_at_ms
                     .map_or(MAX_SLEEP_MS, |at| at - now_ms)
                     .clamp(MIN_SLEEP_MS, MAX_SLEEP_MS),
-                Err(error) => {
-                    eprintln!("dure-control-plane: pull requests were not observed: {error}");
+                Err(_) => {
+                    crate::backend_log::record(crate::backend_log::event::pull_requests_not_read(
+                        crate::backend_log::event::PullRequestStep::Look,
+                    ));
                     STORE_RETRY_MS
                 }
             }
@@ -408,8 +410,10 @@ pub(crate) async fn attach_to_runs(
         .collect();
     let events = match store.pull_request_events_of_runs(&ids).await {
         Ok(events) => events,
-        Err(error) => {
-            eprintln!("dure-control-plane: observed pull requests were not read: {error}");
+        Err(_) => {
+            crate::backend_log::record(crate::backend_log::event::pull_requests_not_read(
+                crate::backend_log::event::PullRequestStep::List,
+            ));
             return;
         }
     };

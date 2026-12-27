@@ -190,31 +190,31 @@ async fn exercise_reconnection(mode: Reconnection) {
             0,
             "failed to crash the exact shared Claude SDK Host"
         );
-        wait_for_process_exit_state(crashed_host_process_id).await;
+        wait_for_child_end(crashed_host_process_id).await;
     } else {
         drop(api);
         drop(manager);
         drop(host);
         drop(registry);
-        tokio::time::sleep(Duration::from_millis(100)).await;
         (registry, host, manager) = controller("backend-managed-crash-2");
         api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
     }
-    let recovered = manager
-        .launch(ClaudeStructuredLaunchRequestV1 {
+    let recovered = once_the_host_can_be_asked(|| {
+        manager.launch(ClaudeStructuredLaunchRequestV1 {
             interaction_session_id: opened.binding.interaction_session_id.clone(),
         })
-        .await
-        .unwrap_or_else(|error| {
-            let failures = fs::read_dir(&relay_state_root)
-                .unwrap()
-                .flatten()
-                .filter_map(|entry| fs::read(entry.path().join("launch.json")).ok())
-                .filter_map(|source| serde_json::from_slice::<serde_json::Value>(&source).ok())
-                .filter_map(|journal| journal.get("failure").cloned())
-                .collect::<Vec<_>>();
-            panic!("reconnection failed: {error:?}; {failures:?}");
-        });
+    })
+    .await
+    .unwrap_or_else(|error| {
+        let failures = fs::read_dir(&relay_state_root)
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| fs::read(entry.path().join("launch.json")).ok())
+            .filter_map(|source| serde_json::from_slice::<serde_json::Value>(&source).ok())
+            .filter_map(|journal| journal.get("failure").cloned())
+            .collect::<Vec<_>>();
+        panic!("reconnection failed: {error:?}; {failures:?}");
+    });
     assert_eq!(
         host.host_launch_count().unwrap(),
         if crash_host { 2 } else { 0 },

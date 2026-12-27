@@ -1,6 +1,6 @@
 import { MessageSquareText, SquareTerminal } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { useState } from "react";
+import { useContext, useId, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	Dialog,
@@ -10,6 +10,9 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
+import { ToolbarNotice, ToolbarNoticeLine } from "@/components/ui/toolbar-notice";
+import { cn } from "@/lib/utils";
 import { ErrorText } from "@/components/ui/error-text";
 import { t } from "@/lib/i18n";
 import {
@@ -26,6 +29,7 @@ export function AgentRuntimeProfileSwitch({
 	onSwitchingChange,
 	sourceRevision,
 	target = "chat",
+	reveal = 4,
 }: {
 	disabled?: boolean;
 	disabledTitle?: string;
@@ -36,8 +40,10 @@ export function AgentRuntimeProfileSwitch({
 	onSwitchingChange?(switching: boolean): void;
 	sourceRevision?: number;
 	target?: "chat" | "terminal";
+	reveal?: ToolbarControlReveal;
 }) {
 	const [switching, setSwitching] = useState(false);
+	const keptDetail = useId();
 	const [failure, setFailure] =
 		useState<DureAgentRuntimeTransitionFailureV1 | null>(null);
 	const [discardSource, setDiscardSource] = useState<{
@@ -55,7 +61,8 @@ export function AgentRuntimeProfileSwitch({
 	// The backend's refusal code and reason tell the user whether to wait,
 	// retry or act; a rejection without them keeps the generic sentence.
 	const failed =
-		failure?.code !== undefined && failure.reason !== undefined
+		failure?.sentence ??
+		(failure?.code !== undefined && failure.reason !== undefined
 			? t(
 					target === "chat"
 						? "agents.runtime.switchToChatFailedReason"
@@ -66,7 +73,7 @@ export function AgentRuntimeProfileSwitch({
 					target === "chat"
 						? "agents.runtime.switchToChatFailed"
 						: "agents.runtime.switchToTerminalFailed",
-				);
+				));
 	const targetName = t(
 		target === "chat" ? "agents.runtime.chatTarget" : "common.terminal",
 	);
@@ -82,9 +89,12 @@ export function AgentRuntimeProfileSwitch({
 		void onSwitch(sourceStopPolicy, expectedSourceRevision)
 			.then(() => setDiscardSource(null))
 			.catch((cause) => {
+				// A session kept on its own failed login isn't busy: stopping it
+				// anyway needs that login too, so it says why instead (#2662).
 				if (
 					sourceStopPolicy === "preserve" &&
-					cause instanceof DureAgentRuntimeSourceActiveError
+					cause instanceof DureAgentRuntimeSourceActiveError &&
+					!cause.loginFailure
 				) {
 					const refusedRevision =
 						cause.expectedSourceRevision ?? expectedSourceRevision;
@@ -111,6 +121,7 @@ export function AgentRuntimeProfileSwitch({
 		current === "chat" ? "agents.runtime.chatTarget" : "common.terminal",
 	);
 	const viewLabel = t("agents.runtime.viewLabel");
+	const wordsBelow = useContext(ToolbarNoticeLine) !== undefined;
 	return (
 		<>
 			<div className="flex min-w-0 items-center gap-0.5">
@@ -128,7 +139,7 @@ export function AgentRuntimeProfileSwitch({
 								(switching ? label : `${viewLabel}: ${currentName}`))
 					}
 					display={switching ? label : currentName}
-					toolbar={{ label: viewLabel, reveal: 4 }}
+					toolbar={{ label: viewLabel, reveal }}
 					leadingIcon={
 						switching ? (
 							<DureLoader decorative />
@@ -142,10 +153,34 @@ export function AgentRuntimeProfileSwitch({
 					<SelectOption value="chat">{t("agents.runtime.chatTarget")}</SelectOption>
 					<SelectOption value="terminal">{t("common.terminal")}</SelectOption>
 				</SelectField>
+				{wordsBelow && switching && (
+					<ToolbarNotice>
+						<span role="status" className="text-[10px] text-muted-foreground">
+							{label}
+						</span>
+					</ToolbarNotice>
+				)}
 				{discardSource === null && (
-					<ErrorText className="max-w-40 truncate text-[10px]" title={failed}>
-						{failure ? failed : undefined}
+					// A session kept on its own login says so whole in the line,
+					// and why in its tooltip and description (#2662).
+					<ToolbarNotice>
+					<ErrorText
+						className={cn("text-[10px]", !wordsBelow && "max-w-40 truncate")}
+						title={failed}
+						aria-describedby={failure?.sentence ? keptDetail : undefined}
+					>
+						{failure?.sentence
+							? t("agents.runtime.loginKeptRefused")
+							: failure
+								? failed
+								: undefined}
 					</ErrorText>
+					</ToolbarNotice>
+				)}
+				{discardSource === null && failure?.sentence && (
+					<span id={keptDetail} className="sr-only">
+						{failure.sentence}
+					</span>
 				)}
 			</div>
 			<Dialog

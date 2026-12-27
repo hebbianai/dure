@@ -77,9 +77,9 @@ fn validate_capabilities(result: &crate::ssh::ExecResult) -> Result<(), String> 
     Ok(())
 }
 
-fn prepare_upload(session: &ssh2::Session) -> Result<String, String> {
-    let result = crate::ssh::exec_on(
-        session,
+fn prepare_upload(opts: &crate::ssh::SshOptions) -> Result<String, String> {
+    let result = crate::ssh::exec_once(
+        opts,
         "set -eu; umask 077; helper_root=\"$HOME/.local/share/dure/remote-tools/dure-git-checkout-helper\"; mkdir -p \"$helper_root\"; chmod 700 \"$helper_root\"; helper_upload=$(mktemp \"$helper_root/.upload.XXXXXX\"); printf 'staging=%s\\n' \"$helper_upload\"",
     )
     .map_err(unavailable)?;
@@ -110,23 +110,24 @@ fn exact_path(staging: &str, digest: &str) -> Result<String, String> {
     Ok(format!("{root}/{digest}"))
 }
 
-fn cleanup(session: &ssh2::Session, staging: &str) {
-    let _ = crate::ssh::exec_on(
-        session,
+fn cleanup(opts: &crate::ssh::SshOptions, staging: &str) {
+    let _ = crate::ssh::exec_once(
+        opts,
         &format!("rm -f -- {}", crate::shell_words::quote(staging)),
     );
 }
 
 fn ensure_inner(
-    session: &ssh2::Session,
+    opts: &crate::ssh::SshOptions,
     bytes: &[u8],
     digest: &str,
 ) -> Result<String, String> {
-    let staging = prepare_upload(session)?;
+    let staging = prepare_upload(opts)?;
     let result = (|| {
-        crate::ssh::upload_on(session, &staging, bytes).map_err(unavailable)?;
-        let staged_probe = crate::ssh::exec_on(
-            session,
+        crate::ssh::upload(opts, &staging, bytes, crate::ssh::UploadCheck::Sha256)
+            .map_err(unavailable)?;
+        let staged_probe = crate::ssh::exec_once(
+            opts,
             &format!(
                 "chmod 700 {staging} && {staging} capabilities-v1",
                 staging = crate::shell_words::quote(&staging),
@@ -136,8 +137,8 @@ fn ensure_inner(
         validate_capabilities(&staged_probe)?;
 
         let exact = exact_path(&staging, digest)?;
-        let activation = crate::ssh::exec_on(
-            session,
+        let activation = crate::ssh::exec_once(
+            opts,
             &format!(
                 "set -eu; staging={staging}; exact={exact}; if [ -L \"$exact\" ] || {{ [ -e \"$exact\" ] && [ ! -f \"$exact\" ]; }}; then exit 1; fi; if [ ! -e \"$exact\" ]; then ln \"$staging\" \"$exact\" 2>/dev/null || true; fi; [ ! -L \"$exact\" ] && [ -f \"$exact\" ] && [ -x \"$exact\" ] && cmp -s \"$staging\" \"$exact\"; rm -f \"$staging\"",
                 staging = crate::shell_words::quote(&staging),
@@ -148,8 +149,8 @@ fn ensure_inner(
         if activation.code != 0 {
             return Err(unavailable("could not activate the exact helper build"));
         }
-        let exact_probe = crate::ssh::exec_on(
-            session,
+        let exact_probe = crate::ssh::exec_once(
+            opts,
             &format!("{} capabilities-v1", crate::shell_words::quote(&exact)),
         )
         .map_err(unavailable)?;
@@ -157,39 +158,34 @@ fn ensure_inner(
         Ok(exact)
     })();
     if result.is_err() {
-        cleanup(session, &staging);
+        cleanup(opts, &staging);
     }
     result
 }
 
-fn ensure(app: &tauri::AppHandle, opts: &crate::ssh::SshOptions) -> Result<String, String> {
-    let session = crate::ssh::acquire(opts).map_err(unavailable)?;
-    ensure_on(app, &session)
-}
-
-/// Provision and execute within the caller's one-shot SSH connection. No
-/// global connection pool or resident helper is needed across requests.
-pub(crate) fn ensure_on<R: tauri::Runtime>(
+/// Provisions the helper a request then runs. Nothing resident is needed across
+/// requests.
+pub(crate) fn ensure<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    session: &ssh2::Session,
+    opts: &crate::ssh::SshOptions,
 ) -> Result<String, String> {
     let resource_dir = app.path().resource_dir().map_err(unavailable)?;
-    ensure_from_resources(&resource_dir, session)
+    ensure_from_resources(&resource_dir, opts)
 }
 
 pub(crate) fn ensure_from_resources(
     resource_dir: &Path,
-    session: &ssh2::Session,
+    opts: &crate::ssh::SshOptions,
 ) -> Result<String, String> {
     let triple =
-        crate::remote_platform::detect_remote_triple_on(session).map_err(|error| match error {
+        crate::remote_platform::detect_remote_triple(opts).map_err(|error| match error {
             crate::remote_platform::RemotePlatformError::Probe(detail) => unavailable(detail),
             crate::remote_platform::RemotePlatformError::Unsupported { system, machine } => {
                 unavailable(format!("unsupported remote platform {system} {machine}"))
             }
         })?;
     let (bytes, digest) = bundled_helper(resource_dir, triple)?;
-    ensure_inner(session, &bytes, &digest)
+    ensure_inner(opts, &bytes, &digest)
 }
 
 #[tauri::command(async)]

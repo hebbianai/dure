@@ -6,12 +6,11 @@ import {
 	type AgentAccountPort,
 	useAgentAccountSwitch,
 } from "@/components/agents/useAgentAccountSwitch";
-import { AgentLaunchSelectionSurfaceControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentViewControl } from "@/components/agents/AgentViewControl";
+import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import {
 	AgentToolbarSurfaceProvider,
-	useAgentLaunchControlsPresentation,
 	useAgentToolbarControls,
 	useAgentToolbarGroupPresentation,
 } from "@/components/agents/useAgentToolbarControls";
@@ -19,9 +18,16 @@ import { AgentPanelToolbarFrame } from "@/components/panels/AgentPanelToolbarFra
 import { AgentPanelWindowActions } from "@/components/panels/AgentPanelWindowActions";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import { readAgentProjectMoveRefusal } from "@/lib/agents/agentProjectMoveRefusalRead";
+import {
+	agentProjectMoveWaits,
+	offersAgentProjectMove,
+} from "@/lib/agents/agentProjectMovePort";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import type { NativeAgentViewPort } from "@/lib/agents/chatHandover";
+import { useWaitingChatMove } from "@/lib/agents/chatHandoverRuntime";
 import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
@@ -56,7 +62,8 @@ export interface NativeAgentToolbarRuntime {
 	readonly view: NativeAgentViewPort;
 	readonly projectMove: AgentProjectMovePort;
 	/** The launch pills: the pane's own, or its source pane's in a large
-	 * window. Absent while there is nothing to present. */
+	 * window. Absent while there is nothing to present. The toolbar shows
+	 * them over the terminal; the Conversation's composer, in their place. */
 	readonly launchSelection?: AgentLaunchSelectionSurface;
 	/** Pane-only until AGENT_TOOLBAR_CONTROLS offers it on the large window. */
 	readonly history?: Omit<
@@ -91,11 +98,9 @@ function NativeAgentToolbarControls({
 	runtime: NativeAgentToolbarRuntime;
 }) {
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
+	const waitingChat = useWaitingChatMove(agent);
 	const { project, agentRuntimeState } = useNativeAgentToolbarState(agent);
 	const toolbarControls = useAgentToolbarControls();
-	const launchControlsPresentation = useAgentLaunchControlsPresentation(
-		runtime.launchSelection?.presentation,
-	);
 	const windowActionsPresentation = useAgentToolbarGroupPresentation(
 		WINDOW_ACTION_CONTROL_IDS,
 	);
@@ -141,16 +146,18 @@ function NativeAgentToolbarControls({
 						"account",
 						<AgentCredentialSwitcher {...account.switcher} />,
 					)}
-				{backendManaged && runtime.launchSelection && (
-					<AgentLaunchSelectionSurfaceControls
-						surface={runtime.launchSelection}
-						busy={transitioning || !!agent.pendingCredentialSwitch}
-						presentation={launchControlsPresentation}
-					/>
-				)}
+				{backendManaged &&
+					runtime.launchSelection &&
+					presentedView === "terminal" && (
+						<NativeAgentLaunchControls
+							agent={agent}
+							surface={runtime.launchSelection}
+							transitioning={transitioning}
+						/>
+					)}
 				{(structuredRuntimeActionsAvailable || conversationView.offered) &&
 					toolbarControls.visible("view-switch", {
-						mustShow: !!agent.pendingChatHandover,
+						mustShow: waitingChat !== undefined,
 					}) &&
 					toolbarControls.slot(
 						"view-switch",
@@ -158,7 +165,7 @@ function NativeAgentToolbarControls({
 							key={`runtime-profile:${runtimeOwnerKey}`}
 							agentId={agent.id}
 							view={presentedView}
-							pending={agent.pendingChatHandover}
+							pending={waitingChat}
 							conversationOffered={conversationView.offered}
 							conversationAvailable={conversationView.available}
 							chatAvailable={structuredRuntimeActionsAvailable}
@@ -168,7 +175,7 @@ function NativeAgentToolbarControls({
 								(transitioning ? t("common.loading") : undefined)
 							}
 							chatDisabledTitle={
-								agent.pendingCredentialSwitch
+								agentWaitingChange(agent)?.owner === "app"
 									? t("agents.runtime.finishCredentialSwitchFirst")
 									: undefined
 							}
@@ -176,7 +183,7 @@ function NativeAgentToolbarControls({
 							onSwitchingChange={setTransitioning}
 						/>,
 					)}
-				{structuredRuntimeActionsAvailable &&
+				{offersAgentProjectMove(agent) &&
 					toolbarControls.visible("project-move") &&
 					toolbarControls.slot(
 						"project-move",
@@ -186,10 +193,10 @@ function NativeAgentToolbarControls({
 							disabled={
 								transitioning ||
 								sourceUnavailable ||
-								!!agent.pendingCredentialSwitch ||
-								!!agent.pendingCmd
+								agentProjectMoveWaits(agent)
 							}
 							disabledTitle={sourceUnavailableTitle}
+							readRefusal={() => readAgentProjectMoveRefusal(agent, project)}
 							onBusyChange={setTransitioning}
 						/>,
 					)}

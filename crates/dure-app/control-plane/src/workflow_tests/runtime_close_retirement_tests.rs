@@ -1,6 +1,6 @@
 use super::*;
 use hmux_client::recovery_journal::managed_create_ledger::{
-    checkpoint_retirement_exact, finalize_retirement_exact,
+    checkpoint_retirement_exact, finalize_retirement_exact, retiring_stop_receipt,
 };
 
 async fn retired_source(
@@ -127,9 +127,53 @@ async fn native_close_refuses_retirement_for_a_different_selected_generation() {
         assert!(
             matches!(
                 result,
-                Err(crate::agent_runtime_stop_boundary::SourceStopFailure::SourceRetained)
+                Err(crate::agent_runtime_stop_boundary::SourceStopFailure::SourceRetained(_))
             ),
             "{field}: a mismatched receipt must refuse before any broker"
         );
     }
+}
+
+#[tokio::test]
+async fn a_restarted_close_reconciles_the_checkpoint_owner_without_another_stop() {
+    let (root, mut state, selection, authority) = retired_source(false).await;
+    let discovery = &state.hmux_identity.discovery_root;
+    let owner = retiring_stop_receipt(
+        discovery,
+        &authority.runtime_workspace_id,
+        &authority.binding.session_id,
+    )
+    .unwrap()
+    .unwrap();
+    let response = root.path().join("completed");
+    let calls = root.path().join("new-stop");
+    let runtime = root.path().join("reconcile-runtime");
+    fs::write(
+        &response,
+        framed(&ManagedStopBrokerResponse::Completed(Box::new(owner))),
+    )
+    .unwrap();
+    write_fixture_executable(
+        &runtime,
+        fake_stop_runtime_script(&response, &calls, &response),
+    );
+    state.hmux_identity =
+        resolve_hmux_toolchain_identity(&state.hmux_identity.executable_path, &runtime, discovery)
+            .unwrap();
+
+    let resting = agent_runtime_transition_apply::native::stop_current(
+        &state,
+        &selection,
+        &authority,
+        &OperationIdV1::new("recover-close").unwrap(),
+    )
+    .await;
+    assert!(
+        matches!(resting, Ok(None)),
+        "the recovered retirement must succeed without asserting rest"
+    );
+    assert!(
+        !calls.exists(),
+        "only the checkpointed stop can finish retirement"
+    );
 }

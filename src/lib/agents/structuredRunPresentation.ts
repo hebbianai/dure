@@ -1,3 +1,4 @@
+import { keptByPlace } from "@/lib/agents/agentHostReferences";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
 	type AgentCanonicalSpawnV1,
@@ -20,6 +21,7 @@ import {
 	ensureRunProject,
 	resolveRunPresentationProject,
 } from "@/lib/agents/runPresentationProject";
+import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	type BackendPresentationTarget,
 	presentationSshHostId,
@@ -47,6 +49,8 @@ export interface StructuredRunPresentationDependencies {
 		) => Partial<CliManagedRunPresentationState>,
 	): void;
 	ensureProject(path: string, hostId?: string): Promise<Project>;
+	/** Reads the Agent from its backend once when its record refuses the Run. */
+	refreshRuntime?: typeof rereadRunOnConflict;
 	requestSpaceMount(spaceId: string): void;
 	waitForSpace(spaceId: string): Promise<unknown | undefined>;
 	resolveReference(panelId: string): Promise<{
@@ -67,6 +71,7 @@ export const structuredRunPresentationDependencies: StructuredRunPresentationDep
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
 	ensureProject: ensureRunProject,
+	refreshRuntime: rereadRunOnConflict,
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	resolveReference: resolvePaneById,
@@ -123,6 +128,8 @@ export function projectStructuredRunAgent(
 	project: Project,
 	presentationWorktree?: AgentRunPresentationWorktree,
 	parent?: AgentRunParentRefV1,
+	/** When the Run's spawn operation started, where the request says. */
+	startedAtMs?: number,
 ): {
 	patch: Partial<CliManagedRunPresentationState>;
 	agent: Agent;
@@ -179,10 +186,9 @@ export function projectStructuredRunAgent(
 			existing.id !== run.agentId ||
 			existing.name !== run.agentName ||
 			existing.provider !== run.providerId ||
-			existing.projectId !== project.id ||
+			(existing.projectId !== project.id && !keptByPlace(existing)) ||
 			existing.worktreePath !== location.path ||
 			existing.branch !== location.branch ||
-			(existing.conversationId ?? null) !== run.providerConversationRef ||
 			existing.runtimeBinding !== undefined ||
 			(existing.canonicalSpawn !== undefined &&
 				!sameAgentCanonicalSpawn(existing.canonicalSpawn, canonicalSpawn))
@@ -194,6 +200,8 @@ export function projectStructuredRunAgent(
 		}
 		const agent: Agent = {
 			...existing,
+			// Its project may have been added since.
+			projectId: project.id,
 			canonicalSpawn,
 			...presentedAgentRunParent(existing, parent, state.agents),
 			started: true,
@@ -232,6 +240,7 @@ export function projectStructuredRunAgent(
 		interactionProfile: profile,
 		executionProfile: run.executionProfile,
 		started: true,
+		...(startedAtMs === undefined ? {} : { startedAtMs }),
 		skipPermissions: run.permissionMode === "skip_permissions",
 		accountId: credentialId ?? null,
 		credentialId,
@@ -261,6 +270,11 @@ export async function presentStructuredRunInBackground(
 		executionTarget?: BackendPresentationTarget;
 		presentationWorktree?: AgentRunPresentationWorktree;
 		parent?: AgentRunParentRefV1;
+		/** When the Run's spawn operation started; the Agent keeps it. */
+		startedAtMs?: number;
+		/** True when listing a stopped Run so it starts as exited without
+		 * incrementing started-agent stats. */
+		ended?: boolean;
 	},
 	dependencies: StructuredRunPresentationDependencies = structuredRunPresentationDependencies,
 ): Promise<Agent> {
@@ -270,20 +284,39 @@ export async function presentStructuredRunInBackground(
 		presentationExecutionTarget(run, target.executionTarget),
 		dependencies,
 	);
-	const projected = projectStructuredRunAgent(
-		dependencies.readState(),
-		run,
-		project,
-		target.presentationWorktree ??
-			snapshotAgentRunPresentationWorktree(
-				run.worktree,
-				initial.agents,
-				project,
-				run.providerId,
-			),
-		target.parent,
-	);
-	dependencies.setState(() => projected.patch);
+	const projectRun = () =>
+		projectStructuredRunAgent(
+			dependencies.readState(),
+			run,
+			project,
+			target.presentationWorktree ??
+				snapshotAgentRunPresentationWorktree(
+					run.worktree,
+					initial.agents,
+					project,
+					run.providerId,
+				),
+			target.parent,
+			target.startedAtMs,
+		);
+	await dependencies.refreshRuntime?.(run, projectRun);
+	const projected = projectRun();
+	if (target.ended) {
+		const { stats: _stats, ...patch } = projected.patch;
+		dependencies.setState(() =>
+			projected.outcome === "created"
+				? {
+						...patch,
+						agentActivity: {
+							...patch.agentActivity,
+							[projected.agent.id]: "exited",
+						},
+					}
+				: patch,
+		);
+	} else {
+		dependencies.setState(() => projected.patch);
+	}
 	return projected.agent;
 }
 
@@ -380,20 +413,24 @@ async function commitStructuredRunPane(
 		preferredPanelId = reference.panelId;
 	}
 	await turn.wait();
+	const projectRun = () =>
+		projectStructuredRunAgent(
+			dependencies.readState(),
+			run,
+			project,
+			target.presentationWorktree ??
+				snapshotAgentRunPresentationWorktree(
+					run.worktree,
+					initial.agents,
+					project,
+					run.providerId,
+				),
+			target.parent,
+			target.startedAtMs,
+		);
+	await dependencies.refreshRuntime?.(run, projectRun);
 	requireTargetWindow(target.spaceId, target.windowLabel, dependencies);
-	const projected = projectStructuredRunAgent(
-		dependencies.readState(),
-		run,
-		project,
-		target.presentationWorktree ??
-			snapshotAgentRunPresentationWorktree(
-				run.worktree,
-				initial.agents,
-				project,
-				run.providerId,
-			),
-		target.parent,
-	);
+	const projected = projectRun();
 	dependencies.setState(() => projected.patch);
 	const opened = dependencies.openAgent(
 		target.spaceId,

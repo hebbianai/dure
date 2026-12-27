@@ -210,4 +210,25 @@ describe("dure resume --all", () => {
     expect(classifySession(sessionFor("other", "healthy"), target, {})).toEqual({ outcome: "running" });
     expect(classifySession(sessionFor("other", "stale_transport"), target, {})).toMatchObject({ reason: "runtime_generation_changed" });
   });
+
+  it("formats human output with agent names instead of repeating raw agent IDs (#1351)", () => {
+    const text = formatResumeAll({
+      ok: true,
+      dryRun: true,
+      inventory: { complete: true },
+      restorable: [
+        { agentId: "agent-51528e3b9058e6eae9e6cd867c9813d9", name: "claude-1", conversationId: "conv-1" },
+        { agentId: "agent-99999999999999999999999999999999", name: "dup", conversationId: "conv-2" },
+        { agentId: "agent-88888888888888888888888888888888", name: "dup", conversationId: "conv-3" },
+      ],
+      restored: [],
+      alreadyRunning: [],
+      skipped: [],
+      failed: [],
+    });
+    expect(text).toContain("  claude-1: conversation conv-1");
+    expect(text).not.toContain("agent-51528e3b9058e6eae9e6cd867c9813d9");
+    expect(text).toContain("  dup (99999999): conversation conv-2");
+    expect(text).toContain("  dup (88888888): conversation conv-3");
+  });
 });

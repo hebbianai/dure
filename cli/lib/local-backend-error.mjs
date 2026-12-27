@@ -1,8 +1,15 @@
+import { BUNDLE_FAULT_REPAIRS } from "./claude-structured-runtime.mjs";
+
 /**
  * The typed failures of the local backend lifecycle (local-backend.mjs) and
  * the receipt a CLI prints for one. A lifecycle failure carries a status and,
  * when this CLI cannot go on, the action that replaces it.
  */
+
+const WRITABLE = BUNDLE_FAULT_REPAIRS.writable_by_others;
+const bundleWritable = (reason) =>
+  `${WRITABLE.problem}${reason ? ` (${reason})` : ""}, so the backend won't run it; ` +
+  `run \`${WRITABLE.command}\` to ${WRITABLE.remedy}`;
 
 const MESSAGES = Object.freeze({
   local_backend_login_environment_unavailable:
@@ -70,29 +77,55 @@ const MESSAGES = Object.freeze({
 
 // The messages that name what the failure found, from the facts it carries.
 const FINDINGS = Object.freeze({
-  recovering: ({ previousRunning }) => previousRunning &&
+  recovering: ({ ownerRunning, previousRunning, startFailure }) => (previousRunning &&
     "an older Dure backend is still running and doesn't answer, so the current one can't take over; " +
-    "`dure backend previous` shows it",
+    "`dure backend previous` shows it") || (ownerRunning &&
+    "the local backend is running but doesn't answer, as when this computer is overloaded; " +
+    "run the same command again in a minute, or see `dure backend status`") || (startFailure &&
+    `the local backend could not start: ${startFailure}`),
   cli_older_than_backend: ({ currentCli }) => `${MESSAGES.cli_older_than_backend}; ${currentCli
     ? `run the current Dure CLI instead: ${currentCli}`
     : MESSAGES.cli_update_required}`,
   local_backend_release_downgrade: ({ releases }) => releases &&
     `the local backend runs Dure ${releases.running}, newer than this CLI's ${releases.target}; ` +
     `pass --allow-downgrade to activate ${releases.target} in its place anyway`,
+  cli_bundle_writable: ({ reason }) => bundleWritable(reason),
+  cli_update_required: ({ reason }) => reason &&
+    `this Dure CLI bundle's Claude runtime is invalid (${reason}); ${MESSAGES.cli_update_required}`,
 });
 
 export class LocalBackendError extends Error {
   /** `currentCli` names the current CLI of this one's channel when that is
    * another build (runtime-diagnostics.mjs `currentChannelLauncher`);
    * `releases` the `running` and `target` release of a refused downgrade;
-   * `previousRunning` that the process of a replaced backend still runs. */
-  constructor(code, { currentCli, releases, previousRunning, ...options } = {}) {
-    super(localBackendMessage(code, { currentCli, releases, previousRunning }), options);
+   * `ownerRunning` that the current backend's process runs without answering;
+   * `previousRunning` that the process of a replaced backend still runs;
+   * `startFailure` why a backend that was started says it could not start;
+   * `reason` the token of the bundle part this CLI refused, which names no
+   * path. */
+  constructor(code, { currentCli, releases, ownerRunning, previousRunning, reason, startFailure, ...options } = {}) {
+    super(localBackendMessage(code, {
+      currentCli, releases, ownerRunning, previousRunning, reason, startFailure,
+    }), options);
     this.code = code;
     if (currentCli) this.currentCli = currentCli;
     if (previousRunning) this.previousRunning = true;
+    if (reason) this.reason = reason;
     this.name = "LocalBackendError";
   }
+}
+
+// The failure of each bundle fault that a repair other than an update fixes.
+const BUNDLE_FAULTS = Object.freeze({ writable_by_others: "cli_bundle_writable" });
+
+/** The failure of a CLI bundle whose Claude runtime it refused
+ * (claude-structured-runtime.mjs): an update replaces the bundle, unless what
+ * is wrong with it has a repair of its own. */
+export function bundleRuntimeError(error) {
+  return new LocalBackendError(BUNDLE_FAULTS[error.fault] ?? "cli_update_required", {
+    cause: error,
+    reason: error.reason,
+  });
 }
 
 function localBackendMessage(code, facts) {
@@ -115,6 +148,11 @@ const LIFECYCLE = Object.freeze({
   }),
   cli_older_than_backend: (error) => ({
     status: "cli_update_required", retryable: false, action: cliUpdateAction(error.currentCli),
+  }),
+  cli_bundle_writable: () => ({
+    status: "cli_update_required",
+    retryable: false,
+    action: { label: "Reinstall the Dure CLI", command: WRITABLE.command },
   }),
 });
 

@@ -1,11 +1,5 @@
-import { Copy } from "lucide-react";
-import {
-	memo,
-	type ReactNode,
-	useLayoutEffect,
-	useMemo,
-	useState,
-} from "react";
+import { Copy, Info } from "lucide-react";
+import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -14,10 +8,17 @@ import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow"
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
-import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
-import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
+import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
+import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
+import {
+	UserBubble,
+	presentBubble,
+	readAgentMessageImage,
+} from "@/components/agents/chat/ChatUserBubble";
+import { MessagePictures, type ViewedPicture } from "@/components/agents/chat/MessagePictures";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
 import { useProviderHistoryGap } from "@/components/agents/chat/ProviderHistoryGapContext";
@@ -33,12 +34,6 @@ import {
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
-import { TextShimmer } from "@/components/ui/text-shimmer";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
-import {
-	type DureSendHeader,
-	splitDureSendHeader,
-} from "@/lib/agents/dureSendHeader";
 import {
 	type AgentChatActiveTurnV1,
 	type AgentChatProjectedRow,
@@ -57,18 +52,17 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import type { MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import {
 	formatWorkedDuration,
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
-import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
-import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
-	type PresentedMessageImage,
-	presentUserMessage,
-} from "@/lib/agents/chat/messageImages";
+	presentLifecycleRow,
+	sessionExitDetail,
+	sessionHeldUntil,
+} from "@/lib/agents/chat/lifecycleRowPresentation";
+import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -76,162 +70,32 @@ import {
 import {
 	parseTurnFailureReason,
 	presentTurnFailure,
+	turnErrorDetail,
 } from "@/lib/agents/chat/turnFailureReason";
-import { messageLang, t } from "@/lib/i18n";
+import { messageLang, resolveText, t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
+import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
-/** Marks input that arrived through `dure send`, apart from what the person
- * typed. The header is in-band text, so this is a reading aid, not proof of
- * who sent it; text without a header stays unmarked either way. */
-function DureSendCaption({
-	header,
-	className = "",
-}: {
-	header: DureSendHeader;
-	className?: string;
-}) {
-	const sender = header.agentName
-		? t("agents.chat.dureSend.fromAgent", { name: header.agentName })
-		: t("agents.chat.dureSend.unregistered");
-	return (
-		<span
-			data-dure-send
-			title={t("agents.chat.dureSend.hint")}
-			className={`mb-1 block text-[0.85em] text-muted-foreground ${className}`}
-		>
-			{header.label
-				? t("agents.chat.dureSend.label", { sender, label: header.label })
-				: sender}
-		</span>
-	);
-}
-
-const readAgentMessageImage = (image: PresentedMessageImage) =>
-	readMessageImage(image.source);
-
-/** How a person's message sits: in a filled bubble, an outlined one while it
- * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
- * around a picture adds nothing. An earlier message is quieter until the
- * pointer is on it: its fill and words, never its pictures. A queued one is
- * not settled yet, so every message still waiting keeps the queued tone. */
-const USER_BUBBLE_FRAME = {
-	sent: {
-		shape: "rounded-lg px-3 py-1.5 text-foreground",
-		fill: "bg-glass-tint-selected",
-		quietFill:
-			"bg-glass-tint-selected/60 group-hover/bubble:bg-glass-tint-selected",
-	},
-	queued: {
-		shape:
-			"rounded-lg px-3 py-1.5 border border-glass-hairline text-muted-foreground",
-		fill: "",
-		quietFill: "",
-	},
-	pictures: { shape: "text-foreground", fill: "", quietFill: "" },
-} as const;
-
-const QUIET_WORDS =
-	"opacity-60 transition-opacity duration-150 group-hover/bubble:opacity-100";
-
-/** A person's message. A queued one is the same shape, quieter, and says it
- * waits for the agent to take it up; the first of a run of them says so for
- * all, and the others only to a screen reader. The images it holds show as
- * thumbnails above its text, and the other files it references as chips under
- * them (`presentUserMessage`); the typed text keeps its exact whitespace. */
-function UserBubble({
-	markdown,
-	images,
-	dimmed = false,
-	queued = false,
-	followsQueued = false,
-}: {
-	markdown: string;
-	images?: readonly MessageImageV1[];
-	dimmed?: boolean;
-	queued?: boolean;
-	/** The message above it is queued too. */
-	followsQueued?: boolean;
-}) {
-	const filesHost = useMessageFilesHost();
-	const { sent, message } = useMemo(() => {
-		const sent = splitDureSendHeader(markdown);
-		return {
-			sent,
-			message: presentUserMessage(sent ? sent.body : markdown, images, filesHost),
-		};
-	}, [markdown, images, filesHost]);
-	const frame = queued
-		? "queued"
-		: !sent &&
-				!message.text &&
-				message.files.length === 0 &&
-				message.images.length > 0
-			? "pictures"
-			: "sent";
-	const { shape, fill, quietFill } = USER_BUBBLE_FRAME[frame];
-	const quiet = dimmed && !queued;
-	const words = quiet ? QUIET_WORDS : "";
-	return (
-		<article
-			data-selectable
-			data-frame={frame}
-			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
-		>
-			{queued && (
-				<span
-					className={
-						followsQueued
-							? "sr-only"
-							: "mb-1 block text-[0.85em] text-muted-foreground"
-					}
-				>
-					{t("agents.chat.queuedInput")}
-				</span>
-			)}
-			{sent && <DureSendCaption header={sent} className={words} />}
-			{message.images.length > 0 || message.files.length > 0 || message.imagesOnHost ? (
-				<span className="flex flex-col gap-1.5">
-					{message.images.length > 0 && (
-						<ChatMessageImages
-							images={message.images}
-							read={readAgentMessageImage}
-							align={frame === "pictures" ? "end" : "start"}
-						/>
-					)}
-					{(message.files.length > 0 || message.imagesOnHost) && (
-						<ChatMessageFiles files={message.files} imagesOnHost={message.imagesOnHost} align="start" />
-					)}
-					{message.text && (
-						<span lang={messageLang(message.text)} className={words}>
-							{message.text}
-						</span>
-					)}
-				</span>
-			) : (
-				<span lang={messageLang(message.text)} className={words}>
-					{message.text}
-				</span>
-			)}
-		</article>
-	);
-}
-
-/** Elapsed time since the live turn's user message — the one moving element
- * while the agent works, so waiting has a visible measure. */
-function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
-	const [now, setNow] = useState(() => Date.now());
-	const workspaceActive = useWorkspaceRuntimeActive();
-	useLayoutEffect(() => {
-		if (!workspaceActive) return;
-		setNow(Date.now());
-		const timer = setInterval(() => setNow(Date.now()), 1_000);
-		return () => clearInterval(timer);
-	}, [workspaceActive]);
-	return (
-		<span className="font-mono text-muted-foreground tabular-nums">
-			{formatWorkedDuration(Math.max(0, now - startedAtMs))}
-		</span>
+/** Every picture the conversation's bubbles show, in its order, the waiting
+ * messages last as they sit (#3114). */
+function conversationPictures(
+	rows: readonly AgentTimelineRowV1[],
+	waiting: readonly { markdown: string }[],
+	filesHost: string | undefined,
+): ViewedPicture[] {
+	const bubbles = [
+		...rows.flatMap(({ item: { body } }) =>
+			body.type === "message" && body.role !== "assistant"
+				? [{ markdown: body.markdown, images: body.images }]
+				: [],
+		),
+		...waiting.map(({ markdown }) => ({ markdown, images: undefined })),
+	];
+	return bubbles.flatMap(({ markdown, images }) =>
+		presentBubble(markdown, images, filesHost).message.images.map((image) =>
+			viewedPicture(image, readAgentMessageImage),
+		),
 	);
 }
 
@@ -244,7 +108,7 @@ function lifecycleLabel(
 /** Quiet centered notice row (history boundary, lifecycle transitions). */
 function CenteredNotice({ children }: { children: ReactNode }) {
 	return (
-		<div className="flex items-center justify-center gap-2 py-0.5 text-center text-[0.85em] text-muted-foreground">
+		<div className="flex flex-wrap items-center justify-center gap-x-2 py-0.5 text-center text-[0.85em] text-muted-foreground">
 			{children}
 		</div>
 	);
@@ -427,8 +291,9 @@ function TimelineRow({
 				/>
 			);
 		case "queued_input":
-			// One whose text is known waits after the conversation
-			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
+			// The projection makes no block of one. One whose text is known
+			// waits after the conversation (`splitWaitingInputs`); a Chat
+			// session's queue is the composer's.
 			return null;
 		case "pending_answer":
 			return <AnsweredRequestRow body={body} />;
@@ -463,7 +328,7 @@ function TimelineRow({
 		case "error":
 			return (
 				<ChatAlert>
-					<span data-selectable>{body.message}</span>
+					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>
 				</ChatAlert>
 			);
 		case "history_boundary":
@@ -475,6 +340,48 @@ function TimelineRow({
 			) : null;
 		}
 		case "lifecycle": {
+			// Nothing here needs the person: the message shows where it waits
+			// or runs, below this row.
+			if (projected.queuedAgain) {
+				return (
+					<CenteredNotice>
+						{t(
+							projected.queuedAgain > 1
+								? "agents.chat.messageQueuedAgainMany"
+								: "agents.chat.messageQueuedAgainOne",
+						)}
+					</CenteredNotice>
+				);
+			}
+			const lost = cloudContactLost(body);
+			if (lost) {
+				return (
+					<ChatSystemRow
+						icon={Info}
+						disclosureKey={`cloud-contact-lost:${projected.key}`}
+						wraps
+						line={
+							<span className="min-w-0 break-words">
+								{t("agents.chat.cloudContactLost.said")}
+								<span
+									data-selectable
+									lang={messageLang(lost.cause)}
+									className="mt-0.5 block text-[0.92em]"
+								>
+									{lost.cause}
+								</span>
+								<span className="mt-0.5 block">
+									{t(
+										lost.resumable
+											? "agents.chat.cloudContactLost.check"
+											: "agents.chat.cloudContactLost.startNew",
+									)}
+								</span>
+							</span>
+						}
+					/>
+				);
+			}
 			const lifecycle = presentLifecycleRow(body.state, body.detail);
 			if (lifecycle.kind === "hidden") return null;
 			// A shared reason token reads as words; anything else stays verbatim
@@ -489,7 +396,20 @@ function TimelineRow({
 						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
-						<span data-selectable>{lifecycle.detail}</span>
+						<span
+							data-selectable
+							title={body.state === "session_exited" ? lifecycle.detail : undefined}
+						>
+							{body.state === "session_exited"
+								? sessionExitDetail(
+										lifecycle.detail,
+										sessionHeldUntil(
+											lifecycle.detail,
+											projected.timeline.item.createdAtMs,
+										),
+									)
+								: lifecycle.detail}
+						</span>
 					)}
 				</CenteredNotice>
 			);
@@ -528,12 +448,16 @@ function TurnFooter({
 		turn.state === "failed" ? turn.failure?.itemId : undefined,
 	);
 	if (turn.state === "active") return null;
-	const exceptional = turn.state !== "completed";
+	// The row after a turn Dure lost contact with says all there is to say.
+	const outcome =
+		turn.state === "completed" || turn.state === "contact_lost"
+			? null
+			: turn.state;
 	const worked =
 		turn.workedMs !== null && turn.workedMs >= 60_000
 			? formatWorkedDuration(turn.workedMs)
 			: null;
-	const facts = exceptional || worked !== null;
+	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
 	const failure = turn.state === "failed" ? turn.failure : undefined;
 	return (
@@ -548,13 +472,13 @@ function TurnFooter({
 			{worked && (
 				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
 			)}
-			{exceptional && (
+			{outcome && (
 				<span
 					className={turn.state === "failed" ? "text-destructive" : undefined}
 				>
 					{failure
 						? t(failure.copy)
-						: t(`agents.chat.lifecycle.turn_${turn.state}`)}
+						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}
 			{turn.assistantMarkdown && (
@@ -571,7 +495,7 @@ function TurnFooter({
 					data-selectable
 					className="mt-0.5 basis-full break-words text-muted-foreground/80"
 				>
-					{failure.detail}
+					{resolveText(failure.detail)}
 				</span>
 			)}
 			{move && (
@@ -580,7 +504,7 @@ function TurnFooter({
 				</span>
 			)}
 			{actionable && failure && (
-				<ChatTurnFailureActions failure={failure} moved={move !== undefined} />
+				<ChatTurnFailureActions failure={failure} />
 			)}
 		</div>
 	);
@@ -681,7 +605,15 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => splitWaitingInputs(page.rows),
 		[page.rows],
 	);
-	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
+	const filesHost = useMessageFilesHost();
+	const pictures = useMemo(
+		() => conversationPictures(rows, waiting, filesHost),
+		[rows, waiting, filesHost],
+	);
+	const transcript = useMemo(
+		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+		[rows, page.queuedInputs?.inputs],
+	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],
@@ -753,12 +685,14 @@ export const TranscriptContents = memo(function TranscriptContents({
 		);
 	}
 	items.push(...history);
-	// Hooks that don't run are no conversation yet.
-	const untouched = transcript.every(
-		(block) =>
-			block.kind === "row" &&
-			block.row.timeline.item.body.type === "provider_evidence",
-	);
+	// Hooks that don't run are no conversation yet; a message that waits is.
+	const untouched =
+		!page.queuedInputs?.inputs.length &&
+		transcript.every(
+			(block) =>
+				block.kind === "row" &&
+				block.row.timeline.item.body.type === "provider_evidence",
+		);
 	if (untouched && page.liveText.length === 0) {
 		items.push({
 			key: "empty",
@@ -814,16 +748,16 @@ export const TranscriptContents = memo(function TranscriptContents({
 		items.push({
 			key: "active",
 			content: (
-				<div className="flex items-baseline gap-2 text-[0.85em]">
-					{/* Until its agent takes the turn's prompt up, the turn's queued
-					    message says so and nothing here claims a response. */}
-					{shimmerTurn &&
+				// Until its agent takes the turn's prompt up, the turn's queued
+				// message says so and nothing here claims a response.
+				<ChatRespondingLine
+					responding={
+						shimmerTurn !== undefined &&
 						activeTurnRunningTool === null &&
-						!heldPrompts.has(shimmerTurn.clientMessageId) && (
-							<TextShimmer>{t("agents.chat.streaming")}</TextShimmer>
-						)}
-					{liveSinceMs !== null && <LiveElapsed startedAtMs={liveSinceMs} />}
-				</div>
+						!heldPrompts.has(shimmerTurn.clientMessageId)
+					}
+					sinceMs={liveSinceMs}
+				/>
 			),
 		});
 	}
@@ -850,13 +784,15 @@ export const TranscriptContents = memo(function TranscriptContents({
 		content: null,
 	});
 	return (
-		<AgentChatVirtualTimeline
-			key={JSON.stringify([
-				page.binding.interactionSessionId,
-				page.binding.timelineEpoch,
-			])}
-			header={header}
-			items={items}
-		/>
+		<MessagePictures pictures={pictures}>
+			<AgentChatVirtualTimeline
+				key={JSON.stringify([
+					page.binding.interactionSessionId,
+					page.binding.timelineEpoch,
+				])}
+				header={header}
+				items={items}
+			/>
+		</MessagePictures>
 	);
 });

@@ -3,11 +3,13 @@
 //! nothing typed by a person. With no account to move to, a limit continues in
 //! the same terminal after the reset.
 
+use super::super::agent_conversation_recovery_tests::iso_ms;
 use super::*;
 use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
+    ProviderCredentialProfileStore, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore,
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
@@ -23,14 +25,7 @@ pub(super) struct NativeRecovery {
 /// A running terminal Agent on account A of a recovery pool [A, B], whose
 /// Host knows its conversation.
 async fn native_recovery(key: &str) -> NativeRecovery {
-    native_recovery_claiming(key, Some(CONVERSATION)).await
-}
-
-/// `native_recovery` whose source session was launched resuming `claimed`,
-/// which makes it that conversation's writer; with `None` it claims none,
-/// and its Host still learns the conversation from the provider's report.
-async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRecovery {
-    native_recovery_adopted(key, claimed, Adopted::WithItsLogin).await
+    native_recovery_adopted(key, Adopted::WithItsLogin).await
 }
 
 /// How the fixture's Agent came to own its terminal on account A.
@@ -45,12 +40,8 @@ pub(super) enum Adopted {
     ByItsIdAlone,
 }
 
-pub(super) async fn native_recovery_adopted(
-    key: &str,
-    claimed: Option<&str>,
-    adopted: Adopted,
-) -> NativeRecovery {
-    native_recovery_running(key, claimed, adopted, "#!/bin/sh\nexec sleep 300\n").await
+pub(super) async fn native_recovery_adopted(key: &str, adopted: Adopted) -> NativeRecovery {
+    native_recovery_running(key, adopted, "#!/bin/sh\nexec sleep 300\n").await
 }
 
 /// The provider of `native_recovery_reporting_status`: it also writes to its
@@ -68,13 +59,7 @@ done
 /// `native_recovery` whose provider reports its own status when told to
 /// (`program_reports`).
 async fn native_recovery_reporting_status(key: &str) -> NativeRecovery {
-    native_recovery_running(
-        key,
-        Some(CONVERSATION),
-        Adopted::WithItsLogin,
-        STATUS_REPORTING_PROVIDER,
-    )
-    .await
+    native_recovery_running(key, Adopted::WithItsLogin, STATUS_REPORTING_PROVIDER).await
 }
 
 /// Has the provider of `native_recovery_reporting_status` write `program`
@@ -110,12 +95,7 @@ fn program_reports(
     });
 }
 
-async fn native_recovery_running(
-    key: &str,
-    claimed: Option<&str>,
-    adopted: Adopted,
-    provider: &str,
-) -> NativeRecovery {
+async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(root.path().join("codex-fixture"), provider);
     make_fixture_mutation_authority(&mut state);
@@ -170,9 +150,7 @@ async fn native_recovery_running(
     state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
     let source = match adopted {
-        Adopted::WithItsLogin => {
-            launch_conversation(&state, &hmux, &format!("{key}-source"), claimed).await
-        }
+        Adopted::WithItsLogin => launch(&state, &hmux, &format!("{key}-source")).await,
         Adopted::ByFirstBinding | Adopted::ByItsIdAlone => {
             launch_on_account(&state, &hmux, &format!("{key}-source"), &accounts[0]).await
         }
@@ -371,9 +349,18 @@ async fn continue_after_reset_only(state: &ServiceState, key: &str) {
 /// What the app's Codex usage check last recorded for account A: its
 /// five-hour window full until `resets_at_ms`, its weekly window not.
 pub(super) fn record_full_window(state: &ServiceState, resets_at_ms: i64) {
+    record_full_window_for(state, Some("account-a"), resets_at_ms);
+}
+
+/// The same reading for any login: the person's own without a credential.
+pub(in crate::workflow_tests) fn record_full_window_for(
+    state: &ServiceState,
+    credential_id: Option<&str>,
+    resets_at_ms: i64,
+) {
     let now_s = now_ms().unwrap() / 1000;
     let snapshots = serde_json::json!({"schemaVersion": 1, "snapshots": [{
-        "credentialId": "account-a", "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+        "credentialId": credential_id, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
         "error": null, "rateLimits": [{"limitId": "codex",
             "usedPercent": 100.0, "resetsAt": resets_at_ms / 1000,
             "usedPercentWeekly": 40.0, "weeklyResetsAt": now_s + 3 * 24 * 60 * 60}]}]});
@@ -616,7 +603,7 @@ async fn limit_failure_moves_the_conversation_and_continues_it_once() {
              account \"account-a\" (organization \"workspace-account-a\") to account \
              \"account-b\" (organization \"workspace-account-b\"); continue where you left \
              off. {}",
-            agent_recovery::NATIVE_MOVE_ENDED
+            agent_recovery::ACCOUNT_MOVE_ENDED
         )
     );
 
@@ -665,7 +652,7 @@ async fn a_terminal_agent_moves_from_the_login_it_was_started_on_uses_real_hmux(
             source,
             accounts,
             prompts,
-        } = native_recovery_adopted(key, Some(CONVERSATION), adopted).await;
+        } = native_recovery_adopted(key, adopted).await;
         let stored = state
             .store
             .agent_runtime_selection(&agent_id)
@@ -908,12 +895,109 @@ async fn native_sign_in_gate_switches_account_and_continues_uses_real_hmux() {
              this conversation from account \"account-a\" (organization \
              \"workspace-account-a\") to account \"account-b\" (organization \
              \"workspace-account-b\"); continue where you left off. {}",
-            agent_recovery::NATIVE_MOVE_ENDED
+            agent_recovery::ACCOUNT_MOVE_ENDED
         )
     );
     agent_runtime_close_apply::apply(
         &state,
         "close-native-sign-in-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Claude names no limit while its own limit dialog is open, nor when only
+/// a subagent's turn failed; here the provider waits at a dialog and its
+/// Host types nothing. This host's reading of the account says it is used
+/// up all the same, so a person's switch goes at once past the dialog, as at
+/// a typed limit: the real stop ends the session unfenced, the chosen
+/// account resumes the conversation, and the new session goes on with the
+/// turn (#2662).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn native_account_switch_at_a_used_up_account_goes_past_its_dialog_uses_real_hmux() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        prompts,
+    } = native_recovery("used-up-dialog").await;
+    let body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(accounts[1].execution_profile()),
+        target_launch_selection: None,
+        target_provider_id: None,
+    };
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    // Without a reading that says the account is used up, the dialog is a
+    // person's to answer.
+    let error = agent_runtime_transition_apply::apply(&state, "dialog-switch", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy", "{error:?}");
+    assert_eq!(hmux.requests().len(), 1);
+
+    record_full_window(&state, now_ms().unwrap() + 3 * 60 * 60 * 1000);
+    let original = hmux.session(&source);
+    let receipt = agent_runtime_transition_apply::apply(&state, "used-up-switch", body)
+        .await
+        .unwrap();
+    let projection = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(projection["selectionRevision"], 2, "{projection}");
+    assert_eq!(projection["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        projection["continuesTurnStoppedBy"], "usage_limit",
+        "{projection}"
+    );
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.execution_profile, accounts[1].execution_profile());
+    let requests = hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION),
+        "the chosen account resumes the same conversation"
+    );
+    RealHmux::assert_exited(&original).await;
+    let told = prompts.requests();
+    assert_eq!(told.len(), 1);
+    assert_ne!(told[0].session, source);
+    assert!(
+        told[0].handoff.ends_with(&format!(
+            "as requested; continue where you left off. {}",
+            agent_recovery::ACCOUNT_MOVE_ENDED
+        )),
+        "{}",
+        told[0].handoff
+    );
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-used-up-dialog-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,
@@ -944,10 +1028,13 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(accounts[1].execution_profile()),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     state_reporter::report(
         &hmux,
@@ -1329,7 +1416,7 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
     };
     let Some(AgentRecoveryAttemptV1::Native(prepared)) = state
         .store
-        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), Some(&failure))
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), Some((&failure).into()))
         .await
         .unwrap()
     else {
@@ -1404,9 +1491,12 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
         source,
         accounts,
         prompts,
-    } = native_recovery_claiming("native-writer-conflict", None).await;
-    let holder = launch(&state, &hmux, "native-writer-conflict-holder").await;
+    } = native_recovery("native-writer-conflict").await;
+    let holder =
+        continue_into_a_held_conversation(&state, &hmux, &source, "native-writer-conflict-holder")
+            .await;
     let held = hmux.session(&holder);
+    let original = hmux.session(&source);
     state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
     assert_eq!(
         agent_recovery::advance(&state, &agent_id).await,
@@ -1430,15 +1520,33 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
     assert!(prompts.requests().is_empty());
     // The stopped attempt owns nothing and launches nothing more.
     let launched = hmux.requests().len();
-    assert!(
-        !agent_recovery::advance(&state, &agent_id)
-            .await
-            .unwrap()
-            .owns()
+    // The retained source still reports this failure, so replay returns
+    // the stopped attempt's failure too.
+    assert_eq!(
+        agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_failed")
     );
     assert_eq!(hmux.requests().len(), launched);
+    assert!(
+        !agent_recovery::owns_unfinished_attempt(&state, &agent_id)
+            .await
+            .unwrap(),
+        "stopped recovery owns no unfinished work"
+    );
+    assert!(prompts.requests().is_empty());
+    assert_eq!(
+        native_attempt(&state, &attempt.attempt_id).await.stopped,
+        attempt.stopped,
+        "re-driving recovery keeps the specific refusal"
+    );
     // Recovery stopped nothing it does not own: the writer keeps running.
     assert!(hmux.session(&holder).same_generation(&held));
+    // Handoff refuses the switch before the source stops, too.
+    assert!(hmux.session(&source).same_generation(&original));
+    assert_eq!(
+        hmux.session(&source).lifecycle,
+        hmux_client::SessionLifecycle::Ready
+    );
 }
 
 /// When the backend's inbox wake asks the Host to hold its prompt: only
@@ -1680,7 +1788,7 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
     };
     let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
         .store
-        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some(&failure))
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some((&failure).into()))
         .await
         .unwrap()
     else {
@@ -1754,10 +1862,13 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
         .prepare_agent_recovery(
             &agent_id,
             now_ms().unwrap(),
-            Some(&AgentNativeTurnFailureV1 {
-                attention_id: shown.attention_id().unwrap().to_owned(),
-                ..failure
-            }),
+            Some(
+                (&AgentNativeTurnFailureV1 {
+                    attention_id: shown.attention_id().unwrap().to_owned(),
+                    ..failure
+                })
+                    .into(),
+            ),
         )
         .await
         .unwrap()
@@ -1781,6 +1892,434 @@ async fn a_passed_reset_continues_in_the_same_terminal_once() {
     .unwrap();
 }
 
+/// A Claude terminal Agent whose attempt waits for the reset of the limit it
+/// stopped at.
+pub(super) struct ClaudeAtALimit {
+    pub(super) hmux: RealHmux,
+    pub(super) state: ServiceState,
+    pub(super) agent_id: AgentIdV1,
+    pub(super) source: WorkflowSessionGenerationV1,
+    prompts: FakePromptDeliverer,
+    waiting: dure_app::AgentNativeRecoveryRecordV1,
+    /// The profile directory of its account.
+    account: PathBuf,
+}
+
+impl ClaudeAtALimit {
+    /// Writes the conversation's records, one line each.
+    pub(super) fn write_records(&self, records: &[serde_json::Value]) {
+        let project = self.account.join("projects").join("-work-project");
+        fs::create_dir_all(&project).unwrap();
+        let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
+        fs::write(project.join(format!("{CONVERSATION}.jsonl")), lines).unwrap();
+    }
+
+    /// Has Dure prepare the account's folder, as the launch of a session on
+    /// it does. The folder then links the conversations the accounts share,
+    /// which is where the records written after this go.
+    pub(super) async fn prepare_account(&self) {
+        let selection = self
+            .state
+            .store
+            .agent_runtime_selection(&self.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        self.state
+            .credential_profiles
+            .prepare_for_launch(&selection.provider_id, &selection.execution_profile)
+            .await
+            .unwrap();
+        let shared = fs::read_link(self.account.join("projects"))
+            .expect("a prepared account folder links the shared conversations");
+        fs::create_dir_all(shared).unwrap();
+    }
+
+    /// Removes the conversation's records.
+    pub(super) fn remove_records(&self) {
+        let project = self.account.join("projects").join("-work-project");
+        fs::remove_file(project.join(format!("{CONVERSATION}.jsonl"))).unwrap();
+    }
+
+    /// Turns account switching on, with one more account to move to.
+    async fn add_an_account(&self, key: &str) {
+        let directory = self.account.with_file_name("claude-other");
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        self.state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: "claude".into(),
+                    reference_id: "other".into(),
+                    profile_directory_name: "claude-other".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let provider_id = ProviderIdV1::new("claude").unwrap();
+        let accounts = self
+            .state
+            .store
+            .provider_credential_profiles(&provider_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|profile| ProviderRecoveryAccountV1 {
+                name: profile.reference_id.clone(),
+                profile,
+            })
+            .collect();
+        self.state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id,
+                    expected_revision: 1,
+                    idempotency_key: format!("{key}-switching"),
+                    enabled: true,
+                    accounts,
+                    continue_after_reset: true,
+                    groups: Vec::new(),
+                },
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    pub(super) async fn close(&self, key: &str) {
+        agent_runtime_close_apply::apply(
+            &self.state,
+            &format!("close-{key}-fixture"),
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id: self.agent_id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+pub(super) fn iso_now() -> String {
+    iso_ms(u64::try_from(now_ms().unwrap()).unwrap())
+}
+
+/// A Claude terminal that stopped at a limit whose reset is `resets_in_ms` from
+/// now.
+pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtALimit {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let executable = root.path().join("claude-fixture");
+    write_fixture_executable(&executable, "#!/bin/sh\nexec sleep 300\n");
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        executable.to_str().unwrap(),
+        false,
+    ));
+    let accounts = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts");
+    let account = accounts.join("claude-account");
+    fs::create_dir_all(&account).unwrap();
+    for directory in [&accounts, &account] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let provider_id = ProviderIdV1::new("claude").unwrap();
+    let profile = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "account".into(),
+                profile_directory_name: "claude-account".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let hmux = RealHmux::install(root, &mut state);
+    let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
+    let source = launch_provider(
+        &state,
+        &hmux,
+        &format!("{key}-source"),
+        "claude",
+        Some(CONVERSATION),
+    )
+    .await;
+    bind_source_profile(
+        &state,
+        &agent_id,
+        &source,
+        Some(CONVERSATION),
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account".into(),
+            credential_generation: Some(profile.credential_generation),
+        },
+    )
+    .await;
+    let now = now_ms().unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id,
+                expected_revision: 0,
+                idempotency_key: format!("{key}-policy"),
+                enabled: false,
+                accounts: Vec::new(),
+                continue_after_reset: true,
+                groups: Vec::new(),
+            },
+            now - 60 * 60 * 1000,
+        )
+        .await
+        .unwrap();
+    state_reporter::report_conversation(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+        Some(CONVERSATION),
+    );
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::UsageLimit));
+    let shown = host(&state, &source).await;
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: source.terminal_epoch.clone(),
+        attention_id: shown.attention_id().unwrap().to_owned(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now - 30 * 60 * 1000,
+        turn_completed_count: shown.turn_completed_count(),
+        limit_resets_at_ms: Some(now + resets_in_ms),
+        source_credential_generation: None,
+    };
+    let Some(AgentRecoveryAttemptV1::Native(waiting)) = state
+        .store
+        .prepare_agent_recovery(&agent_id, failure.observed_at_ms, Some((&failure).into()))
+        .await
+        .unwrap()
+    else {
+        panic!("the limit failure prepares a native attempt");
+    };
+    assert_eq!(waiting.stopped, None);
+    ClaudeAtALimit {
+        hmux,
+        state,
+        agent_id,
+        source,
+        prompts,
+        waiting: *waiting,
+        account,
+    }
+}
+
+/// A Claude terminal that stopped at a limit whose reset is `resets_in_ms` from
+/// now, and then ran a turn of `origin` to its end while cron jobs stay
+/// scheduled. What the owner holds then, its attempt, and what it typed.
+async fn a_turn_after_the_limit(
+    key: &str,
+    origin: &str,
+    resets_in_ms: i64,
+) -> (
+    agent_recovery::AgentRecoveryHoldV1,
+    dure_app::AgentNativeRecoveryRecordV1,
+    Vec<String>,
+) {
+    let claude = claude_at_a_limit(key, resets_in_ms).await;
+    claude.write_records(&[json!({"type": "user", "turnOrigin": origin,
+        "timestamp": iso_now(),
+        "message": {"role": "user", "content": "Check the deploy"}})]);
+    state_reporter::report_only_scheduled_work(&claude.hmux, &claude.source);
+    assert_eq!(
+        host(&claude.state, &claude.source).await.attention_id(),
+        None
+    );
+
+    let hold = agent_recovery::advance(&claude.state, &claude.agent_id)
+        .await
+        .unwrap();
+    let attempt = native_attempt(&claude.state, &claude.waiting.attempt_id).await;
+    claude.close(key).await;
+    let typed = claude
+        .prompts
+        .requests()
+        .into_iter()
+        .map(|request| request.handoff)
+        .collect();
+    (hold, attempt, typed)
+}
+
+/// Once the limit reset, Claude Code runs a cron job's prompt as a real turn.
+/// Its end leaves the interrupted task to recovery, while the end of a turn a
+/// person started ends the wait (#2487).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_scheduled_turn_keeps_the_wait_a_persons_ends_it_uses_real_hmux() {
+    const MINUTE_MS: i64 = 60 * 1000;
+    let (hold, attempt, typed) =
+        a_turn_after_the_limit("native-cron-due", "scheduled", -10 * MINUTE_MS).await;
+    assert!(hold.owns(), "{attempt:?}");
+    assert!(
+        matches!(
+            attempt.continuation,
+            AgentNativeRecoveryContinuationV1::Delivered { .. }
+        ),
+        "{attempt:?}"
+    );
+    assert_eq!(typed.len(), 1);
+
+    let (hold, attempt, typed) =
+        a_turn_after_the_limit("native-cron-early", "scheduled", 10 * MINUTE_MS).await;
+    assert_eq!(
+        hold,
+        agent_recovery::AgentRecoveryHoldV1::WaitsUntil(attempt.resume_at_ms.unwrap())
+    );
+    assert!(typed.is_empty());
+
+    let (hold, attempt, typed) =
+        a_turn_after_the_limit("native-person-due", "human", -10 * MINUTE_MS).await;
+    assert!(!hold.owns());
+    assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert!(typed.is_empty());
+}
+
+/// A Claude terminal whose cron jobs stay scheduled was continued after a
+/// reset, and then stopped at a limit that resets in an hour. `finished` says
+/// whether the continued turn came to its end before that limit. With
+/// `other_account`, recovery has one more account, which its usage reading
+/// shows used up only once it was picked. What the owner makes of the second
+/// limit, and that limit's reset.
+async fn a_second_limit(
+    key: &str,
+    finished: bool,
+    other_account: bool,
+) -> (
+    Result<agent_recovery::AgentRecoveryHoldV1, &'static str>,
+    i64,
+) {
+    let claude = claude_at_a_limit(key, -10 * 60 * 1000).await;
+    assert!(
+        agent_recovery::advance(&claude.state, &claude.agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    assert_eq!(claude.prompts.requests().len(), 1);
+    let first = host(&claude.state, &claude.source).await;
+
+    let continued = json!({"type": "user", "turnOrigin": "human", "timestamp": iso_now(),
+        "message": {"role": "user", "content": "Continue where you left off."}});
+    let end = json!({"type": "assistant", "timestamp": iso_now(),
+        "message": {"role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "The deploy is up."}]}});
+    // What Claude Code writes when the limit refuses a turn.
+    let refused = json!({"type": "assistant", "timestamp": iso_now(),
+        "isApiErrorMessage": true, "error": "rate_limit",
+        "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": "You've hit your limit"}]}});
+    if finished {
+        claude.write_records(&[continued, end, refused]);
+        state_reporter::report_only_scheduled_work(&claude.hmux, &claude.source);
+    } else {
+        claude.write_records(&[continued, refused]);
+        state_reporter::report(
+            &claude.hmux,
+            &claude.source,
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+    }
+
+    if other_account {
+        claude.add_an_account(key).await;
+    }
+    let now_s = now_ms().unwrap() / 1000;
+    let reset_s = now_s + 60 * 60;
+    let usage = claude
+        .state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("claude-usage-snapshots.json");
+    let full = |account: &str| {
+        json!({"credentialId": account, "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
+            "error": null, "windows": [{"id": "five_hour", "kind": "fiveHour", "model": null,
+                "usedPercent": 100.0, "resetsAt": reset_s}]})
+    };
+    let check = json!({"schemaVersion": 1, "snapshots": [full("account"), full("other")]});
+    fs::write(&usage, check.to_string()).unwrap();
+    fs::set_permissions(&usage, fs::Permissions::from_mode(0o600)).unwrap();
+    state_reporter::report_turn_failure(
+        &claude.hmux,
+        &claude.source,
+        Some(AgentTurnFailure::UsageLimit),
+    );
+    let second = host(&claude.state, &claude.source).await;
+    assert_ne!(second.attention_id(), first.attention_id());
+    assert_eq!(
+        second.turn_completed_count(),
+        first.turn_completed_count(),
+        "a turn that leaves cron jobs scheduled is not counted as completed"
+    );
+    let hold = agent_recovery::advance(&claude.state, &claude.agent_id).await;
+    assert_eq!(claude.prompts.requests().len(), 1);
+    let attempts = claude
+        .state
+        .store
+        .agent_recovery_attempts(&claude.agent_id)
+        .await
+        .unwrap();
+    let [AgentRecoveryAttemptV1::Native(latest)] = attempts
+        .iter()
+        .filter(|attempt| attempt.attempt_id() != claude.waiting.attempt_id)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("the second limit has its own native attempt: {attempts:?}");
+    };
+    assert_eq!(
+        !latest.unusable_targets.is_empty() || !latest.other_organization_targets.is_empty(),
+        other_account,
+        "the other account was picked, and set aside: {latest:?}"
+    );
+    claude.close(key).await;
+    (hold, reset_s * 1000)
+}
+
+/// While a cron job stays scheduled, the Host counts no turn as completed. A
+/// turn the conversation finished since the last wait still makes the next
+/// limit a new one, which waits for its own reset. Refused again with nothing
+/// finished, the terminal waits for a person (#3611).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_limit_after_a_finished_turn_waits_with_a_cron_job_scheduled_uses_real_hmux() {
+    for (key, other_account) in [("native-cron-again", false), ("native-cron-pool", true)] {
+        let (hold, reset_at_ms) = a_second_limit(key, true, other_account).await;
+        let Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(resume_at_ms)) = hold else {
+            panic!("{key}: expected a wait for the second reset: {hold:?}");
+        };
+        assert!(
+            (reset_at_ms + 60_000..=reset_at_ms + 180_000).contains(&resume_at_ms),
+            "{key}: {resume_at_ms} vs {reset_at_ms}"
+        );
+    }
+
+    let (hold, _) = a_second_limit("native-cron-refused", false, false).await;
+    assert_eq!(hold, Err("agent_recovery_accounts_exhausted"));
+}
+
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
@@ -1799,14 +2338,17 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     state_reporter::report_conversation(
         &hmux,
@@ -1897,14 +2439,17 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-5").unwrap()),
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     state_reporter::report_conversation(
         &hmux,
@@ -1949,14 +2494,17 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(2),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-5-5").unwrap()),
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     let refused = agent_runtime_transition_apply::apply(
         &state,
@@ -1985,6 +2533,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         "scheduled-resume",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
             expected_operation_id: Some(parked.intent.operation_id.clone()),
+            expected_journal_revision: None,
             target_launch_selection: None,
             ..parked_body
         },
@@ -2010,7 +2559,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
 }
 
 /// The session Hmux started last.
-fn latest_session(hmux: &RealHmux) -> WorkflowSessionGenerationV1 {
+pub(super) fn latest_session(hmux: &RealHmux) -> WorkflowSessionGenerationV1 {
     let request = hmux.requests().last().unwrap().clone();
     let session = hmux_client::LocalSessionCatalog::new(&hmux.discovery)
         .find(&hmux_client::SessionSelector::new(

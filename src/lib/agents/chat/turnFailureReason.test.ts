@@ -102,6 +102,25 @@ describe("presentTurnFailure", () => {
 		}
 	});
 
+	// The sentence says the limit was reached; the status that refused the
+	// turn says nothing more to a person (#2790).
+	it("words a usage limit without the HTTP status that refused the turn", () => {
+		const words = "You've hit your weekly limit · resets 12:05pm (UTC)";
+		expect(
+			presentTurnFailure("usage_limit", cause("rate_limit", 429, words)),
+		).toEqual({
+			copy: "agents.chat.turnFailure.usageLimit",
+			detail: words,
+			recoveries: ["switch_account"],
+		});
+		expect(
+			presentTurnFailure("usage_limit", cause("rate_limit", 429, null)).detail,
+		).toBeNull();
+		expect(
+			presentTurnFailure("rate_limit", cause("rate_limit", 429, null)).detail,
+		).toBe("HTTP 429");
+	});
+
 	it("keeps a credential reason's sentence and recoveries, with the provider's words", () => {
 		const words =
 			"Failed to authenticate. API Error: 401 OAuth token has expired.";

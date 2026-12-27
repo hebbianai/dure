@@ -1,4 +1,5 @@
 import { notifyAgentExited } from "@/lib/agents/agentAttentionNotifier";
+import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { useStore } from "@/store";
 
 /**
@@ -39,12 +40,10 @@ export function installAgentTracker(): () => void {
 			}
 
 			if (!agent) continue;
-			if (runtime.activity === "working") {
-				state.setAgentActivity(agent.id, "working");
-				continue;
-			}
-
-			state.setAgentActivity(agent.id, "waiting");
+			state.setAgentActivity(
+				agent.id,
+				hostTurnRuns(runtime) ? "working" : "waiting",
+			);
 		}
 	});
 }

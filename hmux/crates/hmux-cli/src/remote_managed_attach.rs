@@ -45,7 +45,8 @@ pub(crate) struct RemoteManagedAttachArgs {
     )]
     pub(crate) identity_file: Option<PathBuf>,
 
-    /// Authenticate with the agent selected by SSH_AUTH_SOCK.
+    /// Authenticate with the SSH agent: the one SSH_AUTH_SOCK selects, or on
+    /// Windows Pageant or the OpenSSH agent.
     #[arg(
         long,
         conflicts_with = "identity_file",
@@ -79,7 +80,10 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
             openssh_pem: read_owner_only_utf8(path, 1024 * 1024)?,
             passphrase: None,
         },
-        None => SshAuthentication::Agent,
+        None => SshAuthentication::Automatic {
+            agent: true,
+            keys: Vec::new(),
+        },
     };
     let transport =
         |error: SshTransportError| ManagedAttachError::terminal(error.code(), error.to_string());

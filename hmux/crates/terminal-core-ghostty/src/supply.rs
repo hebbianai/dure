@@ -1,4 +1,5 @@
 use crate::exact_pin_build::{
+    MAC_ZIG_ARCHIVE_SHA256, MAC_ZIG_EXECUTABLE_SHA256, ZIG_ARCHIVE_SHA256, ZIG_EXECUTABLE_SHA256,
     expose_pinned_terminal_internals, hermetic_command, normalize_static_archive, run_zig,
     validate_file_shape,
 };
@@ -52,9 +53,6 @@ const HISTORY_ITERATOR_SOURCE_SHA256: &str =
 const BUILD_FLAGS: &str = "-Demit-lib-vt=true,-Demit-xcframework=false,-Dsimd=true,-Doptimize=ReleaseFast,-Dstrip=true,-Dversion-string=1.3.2-dev";
 
 const ZIG_VERSION: &str = "0.16.0";
-const ZIG_ARCHIVE_SHA256: &str = "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489";
-const ZIG_EXECUTABLE_SHA256: &str =
-    "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec";
 
 const UUCODE_PACKAGE: &str = "uucode-0.2.0-ZZjBPlK5VADj7fdoq7G8LIHzD5o6FSkcBXXrRWr4jnrA";
 const UUCODE_ARCHIVE_SHA256: &str =
@@ -644,8 +642,8 @@ rust_objcopy_sha256={RUST_OBJCOPY_SHA256}\n\
 build_environment={BUILD_ENVIRONMENT}\n\
 input_staging={INPUT_STAGING}\n\
 zig_version={ZIG_VERSION}\n\
-zig_archive_sha256={ZIG_ARCHIVE_SHA256}\n\
-zig_executable_sha256={ZIG_EXECUTABLE_SHA256}\n\
+zig_archive_sha256={MAC_ZIG_ARCHIVE_SHA256}\n\
+zig_executable_sha256={MAC_ZIG_EXECUTABLE_SHA256}\n\
 uucode_package={UUCODE_PACKAGE}\n\
 uucode_archive_sha256={UUCODE_ARCHIVE_SHA256}\n\
 highway_package={HIGHWAY_PACKAGE}\n\
@@ -1477,19 +1475,7 @@ fn ensure_regular_directory(path: &Path) -> Result<(), String> {
 
 fn prepare_output_directory(requested: &Path) -> Result<(PathBuf, File), String> {
     match fs::symlink_metadata(requested) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                return Err(format!(
-                    "artifact output must not be a symlink {}",
-                    requested.display()
-                ));
-            }
-            let canonical = requested
-                .canonicalize()
-                .map_err(|error| format!("canonicalize artifact output: {error}"))?;
-            let directory = validate_output_directory(&canonical)?;
-            Ok((canonical, directory))
-        }
+        Ok(_) => existing_output_directory(requested),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let requested_parent = requested.parent().unwrap_or_else(|| Path::new("."));
             let name = requested.file_name().ok_or_else(|| {
@@ -1507,10 +1493,12 @@ fn prepare_output_directory(requested: &Path) -> Result<(PathBuf, File), String>
             let created =
                 unsafe { libc::mkdirat(parent_directory.as_raw_fd(), name_string.as_ptr(), 0o700) };
             if created == -1 {
-                return Err(format!(
-                    "create owner-controlled artifact output: {}",
-                    io::Error::last_os_error()
-                ));
+                let error = io::Error::last_os_error();
+                // Another build created it since the look above.
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    return existing_output_directory(requested);
+                }
+                return Err(format!("create owner-controlled artifact output: {error}"));
             }
             let canonical = parent.join(name);
             let directory = open_directory_at_cstring(&parent_directory, &name_string)
@@ -1526,6 +1514,24 @@ fn prepare_output_directory(requested: &Path) -> Result<(PathBuf, File), String>
             requested.display()
         )),
     }
+}
+
+/// Takes an output this build did not create only when nobody else could have
+/// replaced it.
+fn existing_output_directory(requested: &Path) -> Result<(PathBuf, File), String> {
+    let metadata = fs::symlink_metadata(requested)
+        .map_err(|error| format!("inspect artifact output {}: {error}", requested.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "artifact output must not be a symlink {}",
+            requested.display()
+        ));
+    }
+    let canonical = requested
+        .canonicalize()
+        .map_err(|error| format!("canonicalize artifact output: {error}"))?;
+    let directory = validate_output_directory(&canonical)?;
+    Ok((canonical, directory))
 }
 
 fn validate_output_directory(path: &Path) -> Result<File, String> {
@@ -1776,6 +1782,78 @@ mod tests {
             descriptor.metadata().unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[test]
+    fn an_output_this_build_did_not_create_is_checked_before_use() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("output");
+        let alias = root.path().join("alias");
+        fs::create_dir(&output).unwrap();
+        symlink(&output, &alias).unwrap();
+
+        let error = existing_output_directory(&alias).unwrap_err();
+        assert!(error.contains("must not be a symlink"));
+        assert!(existing_output_directory(&output).is_ok());
+
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o770)).unwrap();
+        let error = existing_output_directory(&output).unwrap_err();
+        assert!(error.contains("not trusted against replacement"));
+    }
+
+    #[test]
+    fn builds_that_start_together_share_one_output_and_one_artifact() {
+        const BUILDS: usize = 8;
+        for _ in 0..50 {
+            let root = tempfile::tempdir().unwrap();
+            let requested = root.path().join("artifacts");
+            let start = std::sync::Barrier::new(BUILDS);
+            let build = || -> Result<PathBuf, String> {
+                start.wait();
+                let (output, directory) = prepare_output_directory(&requested)?;
+                let staging = tempfile::tempdir_in(&output).map_err(|error| error.to_string())?;
+                fs::create_dir(staging.path().join("bundle"))
+                    .and_then(|_| fs::write(staging.path().join("bundle/identity"), b"proof"))
+                    .map_err(|error| error.to_string())?;
+                let staged =
+                    open_directory_nofollow(staging.path()).map_err(|error| error.to_string())?;
+                let publication = publication_target(&directory, "recipe", "target")
+                    .map_err(|error| error.to_string())?;
+                match publish_bundle_noreplace(
+                    &staged,
+                    OsStr::new("bundle"),
+                    &publication.target,
+                    "artifact",
+                ) {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(error.to_string());
+                    }
+                    _ => {}
+                }
+                let artifact = output.join("recipe/target/artifact");
+                assert_eq!(fs::read(artifact.join("identity")).unwrap(), b"proof");
+                Ok(artifact)
+            };
+
+            let artifacts = std::thread::scope(|scope| {
+                let builds = (0..BUILDS).map(|_| scope.spawn(build)).collect::<Vec<_>>();
+                builds
+                    .into_iter()
+                    .map(|build| build.join().unwrap())
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+
+            let expected = requested
+                .canonicalize()
+                .unwrap()
+                .join("recipe/target/artifact");
+            assert!(artifacts.iter().all(|artifact| *artifact == expected));
+            // Only the one recipe is left: every build's staging folder is gone.
+            assert_eq!(fs::read_dir(&requested).unwrap().count(), 1);
+        }
     }
 
     #[test]

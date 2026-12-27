@@ -66,6 +66,7 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     exact_probe_batch::WORKING_DIRECTORY_CAPABILITY,
     exact_probe_batch::SEMANTIC_IDLE_CAPABILITY,
     exact_probe_batch::PROCESS_LOAD_CAPABILITY,
+    exact_probe_batch::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     "session_retirement_v1",
     #[cfg(unix)]
     "exited_session_cleanup_v1",
@@ -161,6 +162,7 @@ mod tests {
             "exact_session_probe_working_directory_v1",
             "exact_session_probe_semantic_idle_v1",
             "exact_session_probe_process_load_v1",
+            "exact_session_probe_provider_conversation_identity_v1",
             "session_retirement_v1",
             "runtime_status_v1",
         ];

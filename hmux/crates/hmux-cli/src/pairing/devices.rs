@@ -19,15 +19,15 @@
 //! the desktop app already holds. The file is still written 0600 in a 0700
 //! directory, because it is a map of which device can reach which server.
 
+use super::PairingDeadline;
 use crate::CliError;
 use fs2::FileExt as _;
-use hmux_client::online_pairing::pairing_time_remaining;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Overrides where paired-device records live. Set by the tests.
 pub(crate) const REGISTRY_PATH_ENV: &str = "HMUX_PAIRING_DEVICES";
@@ -146,7 +146,15 @@ impl DeviceRegistry {
 
     pub(crate) fn acquire(
         path: PathBuf,
-        deadline: Option<Instant>,
+        deadline: Option<&dyn PairingDeadline>,
+    ) -> Result<DeviceRegistryLease, CliError> {
+        Self::acquire_with_wait(path, deadline, std::thread::sleep)
+    }
+
+    pub(super) fn acquire_with_wait(
+        path: PathBuf,
+        deadline: Option<&dyn PairingDeadline>,
+        mut wait: impl FnMut(Duration),
     ) -> Result<DeviceRegistryLease, CliError> {
         let path = absolute_registry_path(path)?;
         registry_directory(&path)?;
@@ -171,11 +179,12 @@ impl DeviceRegistry {
         let acquired = match deadline {
             None => lock.lock_exclusive(),
             Some(deadline) => loop {
-                let remaining =
-                    pairing_time_remaining(deadline).map_err(|code| CliError(code.to_owned()))?;
+                let remaining = deadline
+                    .remaining()
+                    .map_err(|code| CliError(code.to_owned()))?;
                 match lock.try_lock_exclusive() {
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                        wait(remaining.min(Duration::from_millis(10)));
                     }
                     result => break result,
                 }

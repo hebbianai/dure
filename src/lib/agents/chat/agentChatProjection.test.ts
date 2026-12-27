@@ -9,7 +9,13 @@ import {
 	splitWaitingInputs,
 	transcriptTailFacts,
 } from "@/lib/agents/chat/agentChatProjection";
-import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import {
+	type AgentTimelinePageV1,
+	parseAgentTimelineReadV1,
+} from "@/lib/agents/chat/agentConversationContract";
+import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
+import resendVectors from "../../../../crates/dure-app/testdata/failed-turn-resend-v1.json";
 
 function page(sequence = 1): AgentTimelinePageV1 {
 	return {
@@ -248,6 +254,37 @@ describe("agent chat projection", () => {
 				.slice(1)
 				.every((entry, index) => entry === current.rows[index]),
 		).toBe(true);
+	});
+
+	it("takes a running call whose input was cleared between two reads as the same row", () => {
+		const running = (command: string | null): AgentTimelineRowV1 => ({
+			...row(4),
+			item: {
+				...row(4).item,
+				body: {
+					type: "tool",
+					toolCallId: "call-1",
+					name: "Bash",
+					state: "running",
+					input: command === null ? null : { command },
+					output: null,
+				},
+			},
+		});
+		const older = page(2);
+		older.rows = [row(1), row(2)];
+		older.finalCursor.sequence = 1;
+		const merge = (before: AgentTimelineRowV1, now: AgentTimelineRowV1) => {
+			const requested = { ...page(4), rows: [row(3), before], hasMore: true };
+			return convergeAgentChatHistory({ ...requested, rows: [now] }, requested, older, {
+				agentId: "agent-1",
+				interactionSessionId: "interaction-1",
+			}).rows[3];
+		};
+
+		expect(merge(running("ls"), running(null))).toEqual(running("ls"));
+		expect(merge(running(null), running("ls"))).toEqual(running("ls"));
+		expect(() => merge(running("ls"), running("pwd"))).toThrow("agent_chat_history_row_conflict");
 	});
 
 	it("rejects conflicting overlap while deduplicating an exact retained row", () => {
@@ -563,6 +600,36 @@ describe("agent chat projection", () => {
 				assistantMarkdown: "Tail answer",
 			},
 		]);
+	});
+
+	it("shows an ended call's input when its started row has none, also from a page that opens between the two", () => {
+		const row = (sequence: number, body: AgentTimelineRowV1["item"]["body"]): AgentTimelineRowV1 => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		const call = { type: "tool", toolCallId: "call-1", name: "Bash" } as const;
+		const rows = [
+			row(1, { type: "lifecycle", state: "turn_started", detail: null }),
+			row(2, { ...call, state: "running", input: null, output: null }),
+			row(3, { ...call, state: "completed", input: { command: "ls" }, output: "README.md" }),
+		];
+		const ended = { state: "completed", input: { command: "ls" }, output: "README.md" };
+
+		const newestPage = projectAgentChatTranscript(rows.slice(2));
+		expect(newestPage).toHaveLength(1);
+		expect(newestPage[0]).toMatchObject({ kind: "row", row: { timeline: { item: { body: ended } } } });
+
+		const [turn] = projectAgentChatTranscript(rows);
+		if (turn?.kind !== "turn") throw new Error("expected a turn block");
+		expect(turn.rows).toHaveLength(1);
+		expect(turn.rows[0]).toMatchObject({ timeline: { item: { body: ended } } });
 	});
 
 	it("keeps one latest tool snapshot at its first turn position", () => {
@@ -969,7 +1036,9 @@ describe("agent chat projection", () => {
 			| "session_failed"
 			| "session_exited"
 			| "turn_started"
-			| "turn_completed",
+			| "turn_completed"
+			| "turn_failed"
+			| "turn_canceled",
 		ids: { turnId?: string; clientMessageId?: string } = {},
 		detail: string | null = null,
 	): AgentTimelinePageV1["rows"][number] {
@@ -1077,6 +1146,62 @@ describe("agent chat projection", () => {
 			projectAgentChatTranscript(rows).find((block) => block.kind === "turn"),
 		).toMatchObject({ state: "interrupted" });
 	});
+
+	it("claims no outcome for a cloud turn Dure lost contact with", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const lost = { kind: "codex_cloud_contact_lost", reason: "Lost", cause: "Restarted", resumable: true };
+		const state = (detail: object) =>
+			projectAgentChatTranscript([
+				lifecycleRow(1, "session_ready"),
+				lifecycleRow(2, "turn_started", ids),
+				lifecycleRow(3, "session_exited", ids, JSON.stringify(detail)),
+				lifecycleRow(4, "session_ready", ids),
+			]).find((block) => block.kind === "turn");
+		expect(state(lost)).toMatchObject({ state: "contact_lost" });
+		expect(state({ ...lost, kind: "other" })).toMatchObject({ state: "interrupted" });
+	});
+
+	// Its person pressed Stop and the provider ended without acting on it:
+	// Dure ends the turn as stopped when it replaces the runtime (#3633).
+	it("shows a turn as stopped when the row that ends it after its session says so", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const ended = [
+			lifecycleRow(1, "session_ready"),
+			lifecycleRow(2, "turn_started", ids),
+			lifecycleRow(3, "session_exited", {}, '{"code":null,"signal":"SIGKILL"}'),
+		];
+		const turns = (rows: AgentTimelinePageV1["rows"]) =>
+			projectAgentChatTranscript(rows).filter((block) => block.kind === "turn");
+
+		expect(
+			turns([
+				...ended,
+				lifecycleRow(4, "turn_canceled", ids),
+				lifecycleRow(5, "session_ready"),
+			]),
+		).toMatchObject([{ turnId: "turn-1", state: "canceled", workedMs: null }]);
+		// Until the runtime is replaced, and for a turn the replacement cut,
+		// whatever a provider says of that turn later.
+		expect(turns(ended)).toMatchObject([{ state: "interrupted" }]);
+		expect(
+			turns([
+				...ended,
+				lifecycleRow(4, "turn_failed", ids, "runtime_replaced"),
+				lifecycleRow(5, "session_ready"),
+				lifecycleRow(6, "turn_canceled", ids),
+			]),
+		).toMatchObject([{ state: "interrupted" }]);
+		// And for a turn its next runtime ran again, which the person then
+		// stopped there.
+		expect(
+			turns([
+				...ended,
+				lifecycleRow(4, "session_ready"),
+				lifecycleRow(5, "turn_started", ids),
+				lifecycleRow(6, "turn_canceled", ids),
+			]),
+		).toMatchObject([{ state: "interrupted" }, { state: "canceled" }]);
+	});
 });
 
 describe("a compaction in a Chat agent's conversation", () => {
@@ -1159,6 +1284,60 @@ describe("a compaction in a Chat agent's conversation", () => {
 });
 
 describe("waiting inputs", () => {
+	it.each(["remote_message", "child_results", "account_move"] as const)("shows a %s steer once when its live delta is followed by a queued fallback", (kind) => {
+		const notice = row(1);
+		notice.item.clientMessageId = "remote-1";
+		notice.item.body = {
+			type: "notice",
+			notice: kind === "remote_message" ? {
+				kind,
+				revision: "remote-message",
+				sender: { label: "builder" },
+			} : kind === "child_results" ? {
+				kind,
+				revision: "child-result",
+				parts: [{ agentId: null, name: "builder", outcome: "turn_completed" }],
+			} : { kind, revision: "account-move", stoppedBy: "usage_limit" },
+			markdown: "The build is green.",
+		};
+		expect(projectAgentChatTranscript([notice])).toHaveLength(1);
+		const unconfirmed = row(2);
+		unconfirmed.item.clientMessageId = "remote-1-queued";
+		unconfirmed.item.body = {
+			type: "provider_evidence", namespace: "dure.delivery", kind: "unconfirmed",
+			value: { queuedClientMessageId: "remote-1-queued" },
+		};
+		expect(projectAgentChatTranscript([notice, unconfirmed])).toEqual(projectAgentChatTranscript([notice]));
+		expect(projectAgentChatTranscript([unconfirmed])).toEqual([]);
+		expect(
+			projectAgentChatTranscript(
+				[notice],
+				[{ clientMessageId: "remote-1-queued" }],
+			),
+		).toEqual([]);
+		const fallback = row(2);
+		fallback.item.clientMessageId = "remote-1-queued";
+		fallback.item.body = { type: "queued_input", state: "dispatched" };
+		const taken = row(3);
+		taken.item.clientMessageId = "remote-1-queued";
+		taken.item.body = notice.item.body;
+		const blocks = projectAgentChatTranscript([notice, fallback, taken]);
+		const shown = blocks.flatMap((block) =>
+			block.kind === "turn" ? block.rows : [block.row],
+		);
+		expect(
+			shown
+				.filter(({ timeline }) => timeline.item.body.type === "notice")
+				.map(({ timeline }) => timeline),
+		).toEqual([taken]);
+		notice.item.body = {
+			type: "provider_evidence", namespace: "dure.delivery", kind: "refused_steer",
+			value: { queuedClientMessageId: "remote-1-queued" },
+		};
+		expect(projectAgentChatTranscript([notice])).toEqual([]);
+		expect(projectAgentChatTranscript([notice, taken])).toEqual(projectAgentChatTranscript([taken]));
+	});
+
 	const queued = (
 		sequence: number,
 		markdown?: string,
@@ -1218,6 +1397,179 @@ describe("turn failure reason projection", () => {
 		expect(plain && "failure" in plain).toBe(false);
 	});
 
+	it("offers to send a turn's message again only while the turn is just that message", () => {
+		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
+		const started: Body = {
+			type: "lifecycle",
+			state: "turn_started",
+			detail: null,
+		};
+		const asked: Body = {
+			type: "message",
+			role: "user",
+			markdown: "finish the report",
+		};
+		const recoveriesOf = (...held: Body[]) => {
+			const bodies: Body[] = [
+				...held,
+				{
+					type: "provider_evidence",
+					namespace: "provider.claude",
+					kind: "turn_failure_cause",
+					value: { error: "server_error", status: 529 },
+				},
+				{ type: "lifecycle", state: "turn_failed", detail: "provider_error" },
+			];
+			const blocks = projectAgentChatTranscript(
+				bodies.map((body, index) => {
+					const next = row(index + 1);
+					next.item.clientMessageId = "message-9";
+					next.item.body = body;
+					return next;
+				}),
+			);
+			const turn = blocks[blocks.length - 1];
+			return turn?.kind === "turn" ? turn.failure?.recoveries : undefined;
+		};
+		const recoveries = (...between: Body[]) =>
+			recoveriesOf(started, asked, ...between);
+		expect(recoveries()).toEqual(["retry"]);
+		// The session coming up for the turn, or its queue, is not work.
+		expect(
+			recoveries(
+				{ type: "lifecycle", state: "session_ready", detail: null },
+				{ type: "queued_input", state: "dispatched" },
+			),
+		).toEqual(["retry"]);
+		// The start scrolled out of the loaded rows, and the work with it: only
+		// a later message is left beside the failure.
+		expect(
+			recoveriesOf({ type: "queued_input", state: "dispatched" }, asked),
+		).toEqual([]);
+		// Something else opened the turn, and the message only joined it.
+		expect(
+			recoveriesOf(started, { type: "inbox_wake" } as Body, asked),
+		).toEqual([]);
+		const work: Body[] = [
+			{ type: "message", role: "assistant", markdown: "Started" },
+			{ type: "reasoning", text: "Reading the notes" },
+			{
+				type: "tool",
+				toolCallId: "tool-1",
+				name: "Bash",
+				state: "completed",
+				input: null,
+				output: "ok",
+			},
+			// What the person added to the turn would be left out.
+			{ type: "message", role: "user", markdown: "and the summary" },
+		];
+		for (const body of work)
+			expect(recoveries(body), JSON.stringify(body)).toEqual([]);
+	});
+
+	it("offers it too where what the person added was refused as a steer and waits in the queue", () => {
+		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
+		const at = (sequence: number, clientMessageId: string | null, body: Body) => {
+			const next = row(sequence);
+			next.item.turnId = clientMessageId === "added-1-queued" ? null : "turn-9";
+			next.item.clientMessageId = clientMessageId;
+			next.item.body = body;
+			return next;
+		};
+		const failed = (copy: Body[]) =>
+			projectAgentChatTranscript([
+				at(1, "message-9", { type: "lifecycle", state: "turn_started", detail: null }),
+				at(2, "message-9", { type: "message", role: "user", markdown: "finish the report" }),
+				at(3, "added-1", { type: "message", role: "user", markdown: "and the summary" }),
+				...copy.map((body, index) => at(4 + index, "added-1-queued", body)),
+				at(8, "message-9", {
+					type: "provider_evidence",
+					namespace: "provider.claude",
+					kind: "turn_failure_cause",
+					value: { error: "server_error", status: 529 },
+				}),
+				at(9, "message-9", { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			]).find((block) => block.kind === "turn");
+		const recoveries = (copy: Body[]) => {
+			const turn = failed(copy);
+			return turn?.kind === "turn" ? turn.failure?.recoveries : undefined;
+		};
+		// The turn never had what was added: sent again, its message leaves
+		// nothing out, and what was added runs from the queue.
+		expect(recoveries([{ type: "queued_input", state: "queued" }])).toEqual(["retry"]);
+		// What the turn did take would be left out.
+		expect(recoveries([])).toEqual([]);
+	});
+
+	it("shows a turn Claude ran on its own that its limit stopped as a failed turn", () => {
+		// The rows a turn with no prompt writes when its limit refuses it, all
+		// under the ID the driver named it by (#2790).
+		const own = (
+			sequence: number,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => {
+			const next = row(sequence);
+			next.item.clientMessageId = "provider-turn-result-1";
+			next.item.body = body;
+			return next;
+		};
+		const words = "You've hit your weekly limit · resets 11:37am (UTC)";
+		const [turn, ...rest] = projectAgentChatTranscript([
+			own(1, {
+				type: "provider_evidence",
+				namespace: "provider.claude",
+				kind: "turn_failure_cause",
+				value: { error: "rate_limit", status: 429 },
+			}),
+			own(2, {
+				type: "error",
+				code: "provider_assistant_error",
+				message: words,
+			}),
+			own(3, { type: "lifecycle", state: "turn_failed", detail: "rate_limit" }),
+		]);
+		expect(rest).toEqual([]);
+		expect(turn).toMatchObject({
+			kind: "turn",
+			state: "failed",
+			clientMessageId: "provider-turn-result-1",
+			failure: { detail: `HTTP 429 · ${words}`, recoveries: ["switch_account"] },
+		});
+		expect(turn?.kind === "turn" && turn.rows).toEqual([]);
+	});
+
+	it("draws nothing for a Chat's turn settings and leaves its turn whole, as a window that predates them does", () => {
+		const start = row(1);
+		start.item.clientMessageId = "message-1";
+		start.item.body = { type: "lifecycle", state: "turn_started", detail: null };
+		const settings = (sequence: number, phase: string) => {
+			const evidence = row(sequence);
+			evidence.item.body = {
+				type: "provider_evidence",
+				namespace: "provider.codex",
+				kind: "turn_settings",
+				value: { phase, model: "gpt-5.4", effort: "high" },
+			};
+			return evidence;
+		};
+		const answer = row(3);
+		answer.item.clientMessageId = "message-1";
+		const completed = row(4);
+		completed.item.clientMessageId = "message-1";
+		completed.item.body = { type: "lifecycle", state: "turn_completed", detail: null };
+		const plain = [start, answer, completed];
+		const withSettings = [start, settings(2, "started"), answer, completed, settings(5, "ran")];
+
+		expect(projectAgentChatTranscript(withSettings)).toEqual(
+			projectAgentChatTranscript(plain),
+		);
+		const current = page(5);
+		current.rows = withSettings;
+		// Nor is it the agent's activity.
+		expect(observedConversationActivity(current).at).toBe(4);
+	});
+
 	it("reads a failed turn's provider cause into its failure, not as rows of its own", () => {
 		const start = row(1);
 		start.item.clientMessageId = "message-9";
@@ -1256,5 +1608,41 @@ describe("turn failure reason projection", () => {
 		expect(
 			turn?.kind === "turn" && turn.rows.map(({ timeline }) => timeline.item.itemId),
 		).toEqual(["item-4"]);
+	});
+});
+
+describe("a failed turn sent again", () => {
+	it.each(resendVectors.cases)("follows the shared vectors: $case", (vector) => {
+		// As a page crosses: some evidence, such as a compaction's, reads as a
+		// row of its own.
+		const read = parseAgentTimelineReadV1(
+			{
+				type: "page",
+				page: {
+					...page(vector.rows.length),
+					rows: vector.rows,
+					queuedInputs: {
+						interactionSessionId: "interaction-1",
+						inputs: [],
+						nextAfter: null,
+					},
+				},
+			},
+			{
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				direction: "tail",
+				cursor: null,
+				limit: 128,
+			},
+		);
+		if (read?.type !== "page") throw new Error("the page does not read");
+		const failure = projectAgentChatTranscript(read.page.rows).flatMap((block) =>
+			block.kind === "turn" && block.failure ? [block.failure] : [],
+		);
+		expect(failure).toHaveLength(1);
+		expect(failure[0]?.recoveries.includes("retry")).toBe(
+			vector.onlyItsMessage,
+		);
 	});
 });

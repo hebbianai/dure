@@ -7,11 +7,11 @@
 #            and put that keychain first in the user search list
 #   remove   delete that keychain
 #
-# A self-hosted signing host keeps its identity in its owner's keychain; this
-# script refuses to run there, so it never mutates a persistent host's
-# keychains. The certificate variables belong only to the prepare step: the
-# build step must not see them, or the bundler would import the certificate
-# again on its own (scripts/lib/macos-signing-readiness.mjs refuses that).
+# It refuses to run anywhere but a disposable GitHub-hosted runner, so it never
+# changes a persistent machine's keychains. The certificate variables belong
+# only to the prepare step: the build step must not see them, or the bundler
+# would import the certificate again on its own
+# (scripts/lib/macos-signing-readiness.mjs refuses that).
 set -eu
 
 fail() {

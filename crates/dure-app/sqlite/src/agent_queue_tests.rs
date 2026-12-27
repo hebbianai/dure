@@ -1,6 +1,12 @@
 use super::*;
 use dure_app::{AgentCancelQueuedTurnV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 
+#[path = "agent_queued_steer_tests.rs"]
+mod steers;
+
+#[path = "agent_unconfirmed_input_tests.rs"]
+mod unconfirmed;
+
 fn queued_input(index: usize) -> AgentStartTurnIntentV1 {
     AgentStartTurnIntentV1 {
         turn_id: AgentTurnIdV1::new(format!("queued-turn-{index}")).unwrap(),
@@ -17,6 +23,67 @@ fn cancel(intent: &AgentStartTurnIntentV1) -> AgentCancelQueuedTurnV1 {
         client_message_id: intent.client_message_id.clone(),
         notice_revision: None,
     }
+}
+
+/// Dure's instructions around a message sent in Work are longer than a
+/// preview, so a preview of the whole input would never reach the person's
+/// words (#3559). The agent is still given all of it.
+#[tokio::test]
+async fn a_queued_work_message_is_previewed_by_the_persons_words() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../testdata/work-message-v1.json")).unwrap();
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("queue-work-message.sqlite")).await;
+    let mut input = queued_input(1);
+    input.input = vectors["messages"][0]["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(input.input.find("> ").unwrap() > 512);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    assert_eq!(
+        tail(&store).await.queued_inputs.inputs[0].preview,
+        "Which one?"
+    );
+    let canceled = store
+        .cancel_queued_agent_turn(&cancel(&input), 130)
+        .await
+        .unwrap();
+    assert_eq!(canceled.intent.input, input.input);
+}
+
+/// Dure's words around a message it gives an agent again are the agent's
+/// (#3633): the queue shows the message, however long. The agent is still
+/// given all of it.
+#[tokio::test]
+async fn a_queued_notice_that_gives_a_message_again_is_previewed_by_the_message() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("queue-cut-notice.sqlite")).await;
+    let long = "long ".repeat(2000);
+    for (index, message) in ["Run the tests on Windows too.", &long]
+        .into_iter()
+        .enumerate()
+    {
+        let mut input = queued_input(index);
+        input.input = dure_app::cut_notice_with_messages(&[message]);
+        store.enqueue_agent_turn(&input, None).await.unwrap();
+        let shown: String = message.chars().take(512).collect();
+        assert_eq!(tail(&store).await.queued_inputs.inputs[0].preview, shown);
+        let canceled = store
+            .cancel_queued_agent_turn(&cancel(&input), 130)
+            .await
+            .unwrap();
+        assert_eq!(canceled.intent.input, input.input);
+    }
+    // The messages of a turn that held more than one, a blank line between
+    // two.
+    let mut input = queued_input(2);
+    input.input = dure_app::cut_notice_with_messages(&["Run the tests.", "Then push."]);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    assert_eq!(
+        tail(&store).await.queued_inputs.inputs[0].preview,
+        "Run the tests.\n\nThen push."
+    );
 }
 
 #[tokio::test]
@@ -202,6 +269,7 @@ async fn cancellation_is_durable_and_runtime_replacement_preserves_accepted_inpu
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 150,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -360,4 +428,65 @@ async fn input_inspection_reads_original_receipts_without_execution_or_mutation(
         Err(DomainStoreErrorV1::NotFound { .. })
     ));
     reopened.close().await;
+}
+
+#[tokio::test]
+async fn a_legacy_queue_claim_cannot_hide_or_resubmit_an_unanswered_cloud_attempt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("rollback.sqlite")).await;
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    let attempt = store
+        .prepare_queued_agent_turn_with_admission(session, &input.runtime, 120, true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(attempt.newly_prepared);
+    assert_eq!(attempt.intent.client_message_id, input.client_message_id);
+    // Replay the pre-admission backend's two operations inside its original
+    // transaction. It records dispatch first, then prepares the queued intent.
+    let mut tx = store.pool.begin().await.unwrap();
+    crate::agent_queue::record_state_on(
+        &mut tx,
+        &interaction_binding(),
+        &input,
+        AgentQueuedTurnStateV1::Dispatched,
+        130,
+    )
+    .await
+    .unwrap();
+    let result = crate::agent_timeline::record_turn_intent_on(
+        &mut tx,
+        &AgentStartTurnIntentV1 {
+            requested_at_ms: 130,
+            ..input.clone()
+        },
+    )
+    .await;
+    match result {
+        Ok(receipt) => {
+            assert!(!receipt.newly_prepared, "a rollback must not send again");
+            tx.commit().await.unwrap();
+        }
+        Err(DomainStoreErrorV1::IdempotencyConflict { .. }) => tx.rollback().await.unwrap(),
+        Err(error) => panic!("unexpected claim failure: {error}"),
+    }
+    let page = tail(&store).await;
+    assert_eq!(
+        page.queued_inputs.inputs.len(),
+        1,
+        "a rollback must keep the input visible"
+    );
+    assert_eq!(
+        page.queued_inputs.inputs[0].client_message_id,
+        input.client_message_id
+    );
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &input.runtime, 140)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

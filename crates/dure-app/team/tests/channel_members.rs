@@ -103,7 +103,7 @@ fn a_conversation_kept_from_someone_is_one_that_does_not_exist() {
     let via = conversation("general");
     let dm = Command::OpenDm {
         with: team.id("theo"),
-        via,
+        via: Some(via),
     };
     let Ok(Reply::Conversation { id: dm }) = team.run("mina", &dm) else {
         panic!("a direct conversation");

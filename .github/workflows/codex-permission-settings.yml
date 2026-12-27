@@ -1,8 +1,9 @@
-name: Codex permission settings
+name: Codex settings
 
 # Codex drops values it once took, and then a Chat no longer starts. This asks
 # the newest release each day, and the oldest one a Chat can connect to,
-# whether they take what Dure sends for each permission mode.
+# whether they take what Dure sends for each permission mode, and whether a
+# Chat takes a model and effort pick from its next turn and confirms it.
 on:
   schedule:
     - cron: "37 5 * * *"
@@ -51,6 +52,9 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Ask it for every permission mode
         run: node scripts/qa/codex-permission-settings.mjs
+      - name: Ask it to take a model and effort from the next turn
+        if: ${{ !cancelled() }}
+        run: node scripts/qa/codex-turn-settings.mjs
 
   report:
     name: Report a failed night
@@ -65,9 +69,11 @@ jobs:
       issues: write
     uses: ./.github/workflows/report-failed-night.yml
     with:
-      title: The daily check of Codex's permission modes failed
+      title: The daily check of Codex's settings failed
       body: >-
         The [daily check](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of the newest Codex, and of the oldest one a Chat can connect to, failed. If Codex refused something, its log
         names the permission mode and the value. What Dure sends is in crates/dure-app/testdata/codex-permission-settings-v1.json;
-        `pnpm test:codex-permission-settings` asks the Codex on your PATH.
+        `pnpm test:codex-permission-settings` asks the Codex on your PATH. If a Chat no longer takes or confirms a model
+        and effort from its next turn, Dure's Codex Chat shows such a pick as waiting until it restarts;
+        `pnpm test:codex-turn-settings` asks the Codex on your PATH.

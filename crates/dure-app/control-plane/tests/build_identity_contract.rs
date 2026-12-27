@@ -18,11 +18,21 @@ fn manifest_rust_identity_and_node_projection_conform() {
     let root = repository_root();
     let manifest_path = root.join("cli/lib/control-plane-build-identity.json");
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    // This platform's build says the shared list, then its own names; Rust
+    // and Node must list them in the same order.
+    let mut capabilities = manifest["identity"]["capabilities"]
+        .as_array()
+        .unwrap()
+        .clone();
+    if let Some(own) = manifest["identity"]["platformCapabilities"][std::env::consts::OS].as_array()
+    {
+        capabilities.extend(own.iter().cloned());
+    }
     let rust = serde_json::to_value(control_plane_identity()).unwrap();
     assert_eq!(rust["buildId"], manifest["currentBuildId"]);
     assert_eq!(rust["apiVersion"], manifest["identity"]["apiVersion"]);
     assert_eq!(rust["kind"], manifest["identity"]["kind"]);
-    assert_eq!(rust["capabilities"], manifest["identity"]["capabilities"]);
+    assert_eq!(rust["capabilities"], json!(capabilities));
 
     let module = root.join("cli/lib/control-plane-contract.mjs");
     let observed = Command::new("node")
@@ -48,7 +58,7 @@ fn manifest_rust_identity_and_node_projection_conform() {
             "previousBuildId": manifest["previousBuildId"],
             "apiVersion": manifest["identity"]["apiVersion"],
             "kind": manifest["identity"]["kind"],
-            "capabilities": manifest["identity"]["capabilities"]
+            "capabilities": capabilities
         })
     );
 }
@@ -59,17 +69,37 @@ fn runtime_lifecycle_is_fully_advertised() {
     for operation in [
         "agent_runtime.inspect",
         "agent_runtime.hibernate",
+        // One request stops an Agent and starts it again on the same
+        // conversation, such as after an update.
+        "agent_runtime.hibernate.wake_after_stop.v1",
+        // That restart can wait for an Agent's scheduled tasks.
+        "agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1",
+        // That restart can explicitly stop background work left after an ended turn.
+        "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
+        // That restart can start an Agent whose session already ended, on
+        // the conversation its client knows or on a new one.
+        "agent_runtime.hibernate.wake_after_stop.ended_conversation.v1",
         "agent_runtime.idle.configure",
         "agent_runtime.idle.inspect",
         "agent_runtime.wake",
+        // A sender's message wakes an Agent that rests in its terminal and is
+        // given to it in the same request (#3928).
+        "agent_runtime.wake.message.v1",
         "agent_runtime.native_rehost.reconcile",
         "agent_runtime.native_resume.publish",
         "agent_runtime.projection.inspect",
-        "agent_runtime.repair",
         "agent_runtime.repair_intent.inspect.v1",
         "agent_runtime.stop",
         "agent_runtime.remove",
         "agent_runtime.transition",
+        // The login an Agent still runs on, chosen while a switch to another
+        // waits, keeps it and ends that switch (#3836).
+        "agent_runtime.transition.keep_current_login.v1",
+        // The activity feed's records say what a prompt waiting on a person
+        // waits on, for a subscriber that asks (#3475).
+        "agent_conversation.activity.wait.v1",
+        // And when an open request began (#4149).
+        "agent_conversation.activity.since.v1",
         // `dure runs resume` relaunches a Chat Agent whose provider ended.
         "agent_conversation.recover",
         "agent_conversation.recover.provider_exit.v1",

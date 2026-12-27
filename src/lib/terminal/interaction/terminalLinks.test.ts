@@ -9,14 +9,14 @@ import {
 	TerminalRowSchema,
 	TerminalTablesSchema,
 } from "@/contracts/terminalStateProtocol";
+import type { FileLocationContext } from "@/lib/files/fileLocation";
 import {
 	isTerminalLinkGesture,
 	isTerminalLinkModifier,
-	resolveTerminalLinkPath,
-	type TerminalLinkContext,
 	terminalLinkDestination,
 	terminalTextLinkAt,
 	terminalViewportLinkAt,
+	textPathLinks,
 } from "./terminalLinks";
 
 /** The link under the first occurrence of `needle` in `text`. */
@@ -151,6 +151,59 @@ const cells = (from: number, to: number, styleIndex = 0) =>
 		create(TerminalCellSchema, { graphemeIndex: from + offset, styleIndex }),
 	);
 
+describe("every path a text names", () => {
+	it("finds each path in order, with its line, as a click on it would", () => {
+		const text =
+			"The review is in /home/me/briefs/review.md; see (src/app.ts:12:3), lib\\a.ts(4,2) and ~/notes.md.";
+		expect(
+			textPathLinks(text).map(({ path, line, column, start, end }) => ({
+				path,
+				line,
+				column,
+				text: text.slice(start, end),
+			})),
+		).toEqual([
+			{
+				path: "/home/me/briefs/review.md",
+				line: undefined,
+				column: undefined,
+				text: "/home/me/briefs/review.md",
+			},
+			{ path: "src/app.ts", line: 12, column: 3, text: "src/app.ts:12:3" },
+			{ path: "lib\\a.ts", line: 4, column: 2, text: "lib\\a.ts(4,2)" },
+			{
+				path: "~/notes.md",
+				line: undefined,
+				column: undefined,
+				text: "~/notes.md",
+			},
+		]);
+	});
+
+	it("ends a path before a particle that follows it, as Korean writes one", () => {
+		expect(
+			textPathLinks(
+				"리뷰는 /home/me/briefs/review.md에 있고, 수정은 src/app.ts:12에서 했습니다. 문서/메모는 그대로입니다.",
+			).map(({ path, line }) => ({ path, line })),
+		).toEqual([
+			{ path: "/home/me/briefs/review.md", line: undefined },
+			{ path: "src/app.ts", line: 12 },
+		]);
+		// A name in another script keeps its letters.
+		expect(textPathLinks("열기: ~/문서/보고서.md")[0]?.path).toBe(
+			"~/문서/보고서.md",
+		);
+	});
+
+	it("finds no path in a web address, an email or plain words", () => {
+		expect(
+			textPathLinks(
+				"See https://example.com/docs/a.md or write me@example.com, and/or 24/7 for 1/2 of it.",
+			),
+		).toEqual([]);
+	});
+});
+
 describe("terminal viewport links", () => {
 	// "ab src/x.ts:3 cd界" soft-wrapped after "ab src/x", then a second line.
 	const rows = [
@@ -228,6 +281,30 @@ describe("terminal viewport links", () => {
 	});
 });
 
+describe("a Markdown link printed as it was written", () => {
+	it("opens the path under the pointer, in its text and in its destination", () => {
+		const text = "See [/srv/a.csv](/srv/out/b.csv:12).";
+		expect(linkAt(text, "a.csv")).toEqual({
+			kind: "path",
+			path: "/srv/a.csv",
+			start: 5,
+			end: 15,
+		});
+		expect(linkAt(text, "b.csv")).toEqual({
+			kind: "path",
+			path: "/srv/out/b.csv",
+			line: 12,
+			start: 17,
+			end: 34,
+		});
+		expect(linkAt(text, "](")).toBeNull();
+		// Brackets inside a path stay part of it.
+		expect(linkAt("app/(shop)/[id]/page.tsx", "page")).toMatchObject({
+			path: "app/(shop)/[id]/page.tsx",
+		});
+	});
+});
+
 describe("terminal link gestures", () => {
 	const pointer = {
 		button: 0,
@@ -284,42 +361,9 @@ describe("terminal link gestures", () => {
 	});
 });
 
-describe("terminal link paths", () => {
-	const local = { backend: { source: "local" as const } };
-	const remote = { backend: { source: "ssh" as const, hostId: "h1" } };
-
-	it("resolves relative paths against the working folder", () => {
-		expect(
-			resolveTerminalLinkPath("../lib/a.ts", {
-				...local,
-				workingDirectory: "/repo/src/app/",
-			}),
-		).toBe("/repo/src/lib/a.ts");
-		expect(
-			resolveTerminalLinkPath("./a.ts", {
-				...local,
-				workingDirectory: "C:\\repo",
-			}),
-		).toBe("C:\\repo\\a.ts");
-		expect(resolveTerminalLinkPath("a.ts", local)).toBeNull();
-		expect(resolveTerminalLinkPath("/a/./b//c.ts", local)).toBe("/a/b/c.ts");
-	});
-
-	it("expands ~/ with the local home and leaves it to an SSH Host's shell", () => {
-		expect(
-			resolveTerminalLinkPath("~/n.md", {
-				...local,
-				homeDirectory: "/Users/me",
-			}),
-		).toBe("/Users/me/n.md");
-		expect(resolveTerminalLinkPath("~/n.md", local)).toBeNull();
-		expect(resolveTerminalLinkPath("~/n.md", remote)).toBe("~/n.md");
-	});
-});
-
 describe("terminal link destinations", () => {
 	const path = { kind: "path", path: "src/a.ts", start: 0, end: 8 } as const;
-	const context: TerminalLinkContext = {
+	const context: FileLocationContext = {
 		backend: { source: "local" },
 		workingDirectory: "/repo",
 	};
@@ -367,7 +411,7 @@ describe("terminal link destinations", () => {
 	});
 
 	it("opens a machine-local address printed on an SSH Host in that Host's Browser", () => {
-		const ssh: TerminalLinkContext = {
+		const ssh: FileLocationContext = {
 			...context,
 			backend: { source: "ssh", hostId: "h1" },
 		};
@@ -397,6 +441,39 @@ describe("terminal link destinations", () => {
 				external: true,
 			}),
 		).toEqual({ kind: "external_url", url: "http://localhost:5173/" });
+	});
+
+	it("opens a path on a network share only from a folder on that share", () => {
+		const at = (path: string, workingDirectory?: string, external = false) => {
+			const link = terminalTextLinkAt(`see ${path} now`, 8);
+			if (!link) throw new Error(`no link in ${path}`);
+			return terminalLinkDestination(
+				link,
+				{ backend: { source: "local" }, workingDirectory },
+				{ external },
+			);
+		};
+		const path = "\\\\server\\share\\a.csv";
+		for (const written of [path, "//server/share/a.csv"]) {
+			for (const folder of [
+				undefined,
+				"C:\\repo",
+				"/repo",
+				"\\\\server\\other",
+			]) {
+				expect(at(written, folder)).toBeNull();
+				expect(at(written, folder, true)).toBeNull();
+			}
+			const folder = "\\\\server\\share\\repo";
+			expect(at(written, folder)).toEqual({
+				kind: "file",
+				target: { path, source: "local" },
+			});
+			expect(at(written, folder, true)).toEqual({
+				kind: "external_path",
+				path,
+			});
+		}
 	});
 
 	it("does not open a relative path without a folder", () => {

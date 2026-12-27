@@ -278,7 +278,9 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
     let notice = || {
         state.phone_hub.notice_to_phones(PhoneNotice {
             id: "notice-1",
-            text: "Done",
+            text: Some("Done"),
+            summary_count: None,
+            limit_count: None,
             server: None,
             key: Some(agent),
             sender: Some(&Sender {
@@ -287,8 +289,10 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
                 name: "Builder".into(),
                 project: None,
                 provider: None,
+                workspace_id: None,
             }),
             told_by_host: &[],
+            unless_read: None,
         })
     };
     // What a sidebar last said of it is nothing beside what the backend holds.
@@ -326,6 +330,18 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
             })
             .await
     };
+    // Nothing is set for a phone that was removed as it asked.
+    state.phone_hub.permit_nothing(true).await;
+    let removed = set_on_the_phone(false).await;
+    assert!(!removed.applied, "{removed:?}");
+    state.phone_hub.permit_nothing(false).await;
+    assert_eq!(row().await, Some(true));
+    assert_eq!(
+        state.store.agent_mutes().await.unwrap(),
+        [muted(true)],
+        "the store keeps what it held"
+    );
+
     assert_eq!(
         set_on_the_phone(false).await,
         HubAgentSettingResult::applied()
@@ -348,4 +364,57 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
         })
         .await;
     assert!(!elsewhere.applied, "{elsewhere:?}");
+}
+
+/// A hub doesn't begin while it can't read the mutes: it would alert about
+/// every Agent the person muted. It says so to whoever asks, and begins by
+/// itself once it can.
+#[tokio::test]
+async fn a_hub_that_cannot_read_the_mutes_says_so_until_it_can() {
+    use dure_phone_hub::app_host::CannotHost;
+
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let state = Arc::new(state);
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+    let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+    let run = async |sql: &'static str| {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    };
+    run("ALTER TABLE agent_mutes RENAME TO agent_mutes_away").await;
+    let hosting = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            let backend = Arc::downgrade(&state);
+            state.phone_hub.host_while(backend, || true).await;
+        }
+    });
+    let asked = async || {
+        let body = json!({ "schemaVersion": 1 });
+        state.phone_hub.dispatch("phone_hub.status", &body).await
+    };
+    let until = async |what: &str, reached: fn(&Result<Value, BackendDispatchError>) -> bool| {
+        for _ in 0..600 {
+            if reached(&asked().await) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never: {what}");
+    };
+    until("it says why", |answer| {
+        let details = answer
+            .as_ref()
+            .err()
+            .and_then(|error| error.details.as_ref());
+        matches!(
+            details.and_then(CannotHost::from_details),
+            Some(CannotHost::ReadMutes { reason }) if !reason.is_empty()
+        )
+    })
+    .await;
+
+    run("ALTER TABLE agent_mutes_away RENAME TO agent_mutes").await;
+    until("it hosts", |answer| answer.is_ok()).await;
+    state.phone_hub.close();
+    hosting.await.unwrap();
 }

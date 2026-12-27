@@ -23,7 +23,6 @@ import { feedback } from "@/locales/ko/feedback";
 import { platform } from "@/locales/ko/platform";
 import { updates } from "@/locales/ko/updates";
 import { persistence } from "@/locales/ko/persistence";
-import { cli } from "@/locales/ko/cli";
 import { workspace } from "@/locales/ko/workspace";
 import { work } from "@/locales/ko/work";
 import { team } from "@/locales/ko/team";
@@ -59,7 +58,6 @@ export const ko: Record<string, string> = {
 	...platform,
 	...updates,
 	...persistence,
-	...cli,
 	...workspace,
 	...work,
 	...team,

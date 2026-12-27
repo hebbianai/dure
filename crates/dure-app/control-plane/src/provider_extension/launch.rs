@@ -294,7 +294,9 @@ impl AgentProviderImplementation for BundledAgentProvider {
         provider_id: &ProviderIdV1,
         provider_conversation_ref: Option<&str>,
     ) -> AgentProviderPromptTargetV1 {
-        native_provider_prompt_target(provider_id, provider_conversation_ref).unwrap_or_default()
+        NativeProviderLaunch::Managed
+            .prompt_target(provider_id, provider_conversation_ref)
+            .unwrap_or_default()
     }
 }
 
@@ -413,7 +415,9 @@ impl AgentProviderImplementation for NativeAgentProviders {
         provider_id: &ProviderIdV1,
         provider_conversation_ref: Option<&str>,
     ) -> AgentProviderPromptTargetV1 {
-        native_provider_prompt_target(provider_id, provider_conversation_ref).unwrap_or_default()
+        NativeProviderLaunch::Managed
+            .prompt_target(provider_id, provider_conversation_ref)
+            .unwrap_or_default()
     }
 }
 

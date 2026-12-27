@@ -107,10 +107,6 @@ export function createHmuxMultipleViewsScenario({
       untracked: 0,
     },
   };
-  fixture.diffBadges = {
-    [agent.id]: { added: 47, deleted: 6, binary: 0, files: 4 },
-    [reviewer.id]: { added: 18, deleted: 2, binary: 0, files: 2 },
-  };
   fixture.diffReviews = {
     [agent.id]: structuredClone(sourceDiffReview),
   };

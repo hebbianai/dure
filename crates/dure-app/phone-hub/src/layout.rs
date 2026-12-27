@@ -114,6 +114,10 @@ pub struct ChatAgent {
     /// sends none: each agent it lists has a seat, whose title is drawn.
     #[serde(default, skip)]
     pub name: Option<String>,
+    /// That it rests, by its backend's records (#3928). The screen says it in
+    /// the agent's seat instead.
+    #[serde(default, skip)]
+    pub rest: Option<crate::watched_rows::Rest>,
     /// The remote box the agent runs on, by its id in `remote_hosts`, as the
     /// screen places it: where its project is (#2247). None on this
     /// computer, from a backend's own records, and from an older screen.
@@ -219,6 +223,48 @@ impl SidebarLayout {
         !(self.placements.is_empty() && self.desktop_order.is_empty())
     }
 
+    /// The title the sidebar shows for the Agent `agent_id`: the name a person
+    /// knows it by on this computer, which may be one they gave it there
+    /// (#3088). Of two seats that name it, the first by key, so every read
+    /// names it the same. None where no seat names it, or its title is blank.
+    #[must_use]
+    pub fn agent_title(&self, agent_id: &str) -> Option<&str> {
+        self.placements
+            .iter()
+            .filter(|(_, seat)| {
+                seat.presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.agent_id.as_deref())
+                    == Some(agent_id)
+            })
+            .min_by_key(|(key, _)| key.as_str())
+            .map(|(_, seat)| seat.title.trim())
+            .filter(|title| !title.is_empty())
+    }
+
+    /// The Agents its seats name.
+    #[must_use]
+    pub fn agent_ids(&self) -> Vec<String> {
+        self.placements
+            .values()
+            .filter_map(|seat| seat.presentation.as_ref()?.agent_id.clone())
+            .collect()
+    }
+
+    /// Titles the seats of the Agents in `given` by the names somebody gave
+    /// them. The other seats keep their titles.
+    pub fn name_agents(&mut self, given: &std::collections::HashMap<String, String>) {
+        for seat in self.placements.values_mut() {
+            let agent_id = seat
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.agent_id.as_ref());
+            if let Some(name) = agent_id.and_then(|agent_id| given.get(agent_id)) {
+                seat.title.clone_from(name);
+            }
+        }
+    }
+
     /// What a hub keeps of this layout once its screen is gone (#1246):
     /// every seat and the group order, each seat with only the presentation
     /// that holds without a screen ([`kept_presentation`]), each remote box
@@ -281,9 +327,13 @@ impl SidebarLayout {
             .into_iter()
             .map(|agent| {
                 let seat = self.placements.get(&agent.agent_id);
+                let mut presentation = seat.and_then(|seat| seat.presentation.clone());
+                if let Some(rest) = agent.rest {
+                    rest.present(presentation.get_or_insert_with(SessionPresentation::default));
+                }
                 HubChatSession {
                     display_title: seat.map(|seat| seat.title.clone()).or(agent.name),
-                    presentation: seat.and_then(|seat| seat.presentation.clone()),
+                    presentation,
                     agent_id: agent.agent_id,
                     provider_id: agent.provider_id,
                     box_id: box_id.to_string(),
@@ -351,6 +401,12 @@ impl ScreenRows {
     #[must_use]
     pub fn publishes(&self) -> u64 {
         self.publishes
+    }
+
+    /// Whether a screen is attached and seats any row.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        !self.seated.is_empty()
     }
 
     #[must_use]
@@ -453,6 +509,33 @@ impl LayoutState {
             .unwrap_or_default()
     }
 
+    /// The profile that reaches the backend of the server `box_id`, as the app
+    /// that published the layout lists it. Nowhere else does a layout know.
+    #[must_use]
+    pub fn backend_of(&self, box_id: &str) -> Option<String> {
+        let current = self.layout.lock().ok()?;
+        let servers = current.layout.servers.iter();
+        let server = servers.into_iter().find(|server| server.box_id == box_id)?;
+        Some(server.backend_profile_id.clone())
+    }
+
+    /// What the Agent `agent_id` is called, where somebody gave it the name
+    /// `given`: the title of its seat ([`SidebarLayout::agent_title`]) while a
+    /// screen is attached, which hears of a name at once. A seat a screen left
+    /// is as old as that screen, so `given` goes before it.
+    #[must_use]
+    pub fn agent_title(&self, agent_id: &str, given: Option<String>) -> Option<String> {
+        let Ok(current) = self.layout.lock() else {
+            return given;
+        };
+        let seat = || current.layout.agent_title(agent_id).map(str::to_owned);
+        if current.published {
+            seat().or(given)
+        } else {
+            given.or_else(seat)
+        }
+    }
+
     #[must_use]
     pub fn remote_host(&self, box_id: &str) -> Option<RemoteHost> {
         self.layout.lock().ok().and_then(|current| {
@@ -467,13 +550,15 @@ impl LayoutState {
 }
 
 /// The part of a row's presentation that holds with no screen to observe it:
-/// what the row is, where it sits and who manages it. What the screen
-/// observes live is dropped, so no row says "working" from memory and the
+/// what the row is, where it sits and who manages it. A message's time stays
+/// true without a screen. The phone checks it against the newest message.
+/// Live observations are dropped, so no row says "working" from memory and the
 /// phone offers no switch or setting that nobody can carry out. Every field
 /// is named, so a new one has to be put on one side.
 fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation {
     let SessionPresentation {
         pinned,
+        pin_order,
         project_id,
         project_name,
         cwd,
@@ -486,6 +571,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         agent_id,
         manager_agent_id,
         manager_session_id,
+        settled_at_ms,
         activity_at: _,
         display_state: _,
         detail: _,
@@ -493,8 +579,16 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         git: _,
         account: _,
         approval: _,
+        question: _,
         agent_settings: _,
         continues_at_ms: _,
+        limit_resets_at_ms: _,
+        resting_since_ms: _,
+        // The turn may finish while the screen is gone. Never keep its clock or report.
+        working_since_ms: _,
+        progress_unconfirmed: _,
+        program_report: _,
+        waits_for_lead: _,
         held_reason: _,
         held_account: _,
         recovery_pinned: _,
@@ -503,9 +597,11 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         terminal_dialog: _,
         held_prompts: _,
         read: _,
+        removable: _,
     } = presentation.clone();
     SessionPresentation {
         pinned,
+        pin_order,
         project_id,
         project_name,
         cwd,
@@ -518,6 +614,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         agent_id,
         manager_agent_id,
         manager_session_id,
+        settled_at_ms,
         ..SessionPresentation::default()
     }
 }
@@ -599,6 +696,19 @@ mod tests {
         assert_eq!(named.ssh, None);
     }
 
+    #[test]
+    fn the_settled_message_time_survives_the_screen_closing() {
+        let time = 1_700_000_000_123_u64;
+        let live = serde_json::from_value(serde_json::json!({
+            "settledAtMs": time, "displayState": "waiting", "activityAt": time + 1
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(kept_presentation(&live)).unwrap(),
+            serde_json::json!({"settledAtMs": time})
+        );
+    }
+
     /// What a hub keeps once its screen is gone: every seat where it was,
     /// of each row's presentation only what holds without a screen, and
     /// each remote box by its name alone.
@@ -606,7 +716,7 @@ mod tests {
     fn a_kept_layout_keeps_the_seats_and_drops_what_the_screen_observes_live() {
         let live: dure_hub_protocol::catalog::SessionPresentation =
             serde_json::from_value(serde_json::json!({
-                "pinned": true, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
+                "pinned": true, "pinOrder": 0, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
                 "projectId": "project-1", "projectName": "dure", "cwd": "/work/dure",
                 "kind": "agent", "hostId": "box-1", "hostLabel": "Box", "provider": "claude",
                 "detail": "Running the tests", "detailSource": "activity",
@@ -616,13 +726,22 @@ mod tests {
                     "attentionId": "a-1",
                     "request": { "toolName": "Bash", "choices": ["approve", "deny"] },
                 },
+                "question": {
+                    "attentionId": "a-2",
+                    "request": { "questions": [{ "question": "Which?", "options": [{ "label": "A" }] }] },
+                },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
-                "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
+                "workingSinceMs": 42, "progressUnconfirmed": true, "programReport": "Running tests",
+                "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
             }))
             .expect("every field reads");
+        let shown = serde_json::to_value(&live).unwrap();
+        assert_eq!(shown["workingSinceMs"], 42);
+        assert_eq!(shown["progressUnconfirmed"], true);
+        assert_eq!(shown["programReport"], "Running tests");
         let mut seat = placement("Dure", "repo", 2);
         seat.branch = Some("main".into());
         seat.presentation = Some(live);
@@ -650,6 +769,7 @@ mod tests {
                 backend_profile_id: "remote".into(),
                 provider_id: "codex".into(),
                 name: None,
+                rest: None,
             }],
             servers: vec![server("box-1", "build")],
             box_accounts: vec![HubBox::checked("box-1".into(), machine("me")).unwrap()],
@@ -672,7 +792,7 @@ mod tests {
             kept.placements["session"].presentation,
             Some(
                 serde_json::from_value(serde_json::json!({
-                    "pinned": true, "projectId": "project-1", "projectName": "dure",
+                    "pinned": true, "pinOrder": 0, "projectId": "project-1", "projectName": "dure",
                     "cwd": "/work/dure", "kind": "agent", "hostId": "box-1",
                     "hostLabel": "Box", "provider": "claude", "notificationsMuted": true,
                     "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead",
@@ -779,6 +899,51 @@ mod tests {
         );
     }
 
+    /// An Agent is named by the title of the seat that names it, the first by
+    /// key of two; a blank title, a seat of another Agent and a row that is
+    /// no Agent name none.
+    #[test]
+    fn an_agent_is_named_by_the_title_of_its_seat() {
+        let seat = |title: &str, agent_id: Option<&str>| SessionPlacement {
+            title: title.to_string(),
+            presentation: Some(SessionPresentation {
+                agent_id: agent_id.map(str::to_string),
+                ..SessionPresentation::default()
+            }),
+            ..placement("Workspace", "dure", 0)
+        };
+        let state = LayoutState::default();
+        state.set(SidebarLayout {
+            placements: HashMap::from([
+                ("s-2".to_string(), seat("Older pane", Some("agent-1"))),
+                ("s-1".to_string(), seat(" Login fix ", Some("agent-1"))),
+                ("s-3".to_string(), seat("   ", Some("agent-blank"))),
+                ("s-4".to_string(), seat("Shell", None)),
+            ]),
+            desktop_order: vec!["Workspace".to_string()],
+            ..Default::default()
+        });
+        assert_eq!(
+            state.agent_title("agent-1", None).as_deref(),
+            Some("Login fix")
+        );
+        for unnamed in ["agent-blank", "agent-elsewhere", ""] {
+            assert_eq!(state.agent_title(unnamed, None), None, "{unnamed}");
+        }
+
+        // A name given since the screen left; and one an attached screen
+        // shows before its backend holds it.
+        let given = || Some("Phone messages".to_string());
+        assert_eq!(state.agent_title("agent-1", given()), given());
+        assert_eq!(state.agent_title("agent-elsewhere", given()), given());
+        state.publish(state.get());
+        assert_eq!(
+            state.agent_title("agent-1", given()).as_deref(),
+            Some("Login fix")
+        );
+        assert_eq!(state.agent_title("agent-elsewhere", given()), given());
+    }
+
     /// A chat-owned agent reaches the catalog with its seat's title, and only
     /// while the sidebar places it.
     #[test]
@@ -790,9 +955,15 @@ mod tests {
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
             name: None,
+            rest: None,
         };
+        let mut seat = placement("Workspace", "dure", 0);
+        seat.presentation = Some(SessionPresentation {
+            settled_at_ms: Some(5),
+            ..SessionPresentation::default()
+        });
         state.set(SidebarLayout {
-            placements: HashMap::from([("agent-1".to_string(), placement("Workspace", "dure", 0))]),
+            placements: HashMap::from([("agent-1".to_string(), seat)]),
             desktop_order: vec!["Workspace".to_string()],
             chat_agents: vec![chat("agent-1"), chat("agent-unplaced")],
             ..Default::default()
@@ -805,6 +976,20 @@ mod tests {
         assert_eq!(listed[0].display_title.as_deref(), Some("mobile"));
         assert_eq!(listed[0].box_id, "this-laptop");
         assert!(listed[0].watch, "this desktop answers the chat's watch");
+        // One that rests ended, or failed, for a phone that knows no more
+        // (#3928).
+        for (after_failure, state) in [(false, "exited"), (true, "error")] {
+            let mut resting = chat("agent-1");
+            resting.rest = Some(crate::watched_rows::Rest {
+                since_ms: 7,
+                after_failure,
+            });
+            let listed = layout.chat_sessions(vec![resting], "this-laptop", "Laptop");
+            let shown = listed[0].presentation.as_ref().unwrap();
+            assert_eq!(shown.display_state.as_deref(), Some(state));
+            assert_eq!(shown.resting_since_ms, Some(7));
+            assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
+        }
         assert_eq!(
             state.find("agent-1", Duration::ZERO),
             Ok(Some(chat("agent-1")))
@@ -894,6 +1079,28 @@ mod tests {
         let state = LayoutState::default();
         state.set(SidebarLayout::default());
         assert_eq!(state.get().placements.get("s-unknown"), None);
+    }
+
+    /// A phone names a server by the id of a Host the person added. Nothing else
+    /// it sends leads to one, so it never chooses what `ssh` is run with.
+    #[test]
+    fn only_the_id_of_an_added_host_names_a_server() {
+        let state = LayoutState::default();
+        let layout = serde_json::json!({
+            "placements": {}, "desktop_order": [],
+            "remote_hosts": [{
+                "id": "box-1", "name": "Box", "host": "box.example", "port": 22,
+                "user": "me", "auth": "auto", "ssh_config_alias": "box-alias",
+            }],
+        });
+        state.set(serde_json::from_value(layout).unwrap());
+        assert_eq!(state.remote_host("box-1").unwrap().name, "Box");
+        for named in ["", "Box", "box.example", "box-alias", "me@box.example"] {
+            assert_eq!(state.remote_host(named), None, "{named:?}");
+        }
+        for option in ["-box-1", "-oProxyCommand=x"] {
+            assert_eq!(state.remote_host(option), None, "{option:?}");
+        }
     }
 
     /// 화면이 다시 내려보내면 통째로 갈린다. 합치지 않는 이유: 사이드바에서 지운

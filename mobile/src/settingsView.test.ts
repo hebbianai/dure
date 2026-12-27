@@ -48,12 +48,21 @@ describe("the approval biometric row (#1749)", () => {
 	 * the row's width under the title at every Text Size, rather than what the
 	 * title leaves beside it.
 	 */
-	it("puts the reason under the title when this device has no biometry", () => {
+	it("puts the reason under the title when this device can't check its owner", () => {
 		const row = faceIdRow("unavailable");
+		expect(row?.getAttribute("aria-checked")).toBe("false");
 		expect(row?.classList.contains("settings__row--stacked")).toBe(true);
 		expect(
 			row?.querySelector(".settings__row-detail")?.textContent,
 		).toBeTruthy();
+	});
+
+	it("is a live switch, on by default, wherever the sheet can ask (#3572)", () => {
+		for (const biometry of ["face", "touch", "passcode"] as const) {
+			const row = faceIdRow(biometry) as HTMLButtonElement;
+			expect(row.disabled).toBe(false);
+			expect(row.getAttribute("aria-checked")).toBe("true");
+		}
 	});
 
 	it("keeps a live switch on one line", () => {

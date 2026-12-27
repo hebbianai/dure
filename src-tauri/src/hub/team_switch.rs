@@ -124,7 +124,11 @@ fn said(answer: &Result<BackendHubStatus, BackendHubError>) -> Option<TeamSwitch
     match answer {
         Ok(status) => Some(TeamSwitch::of(&status.hub.features)),
         Err(BackendHubError::Unsupported) => Some(TeamSwitch::default()),
-        Err(BackendHubError::NotHosted | BackendHubError::Failed { .. }) => None,
+        Err(
+            BackendHubError::NotHosted
+            | BackendHubError::CannotHost(_)
+            | BackendHubError::Failed { .. },
+        ) => None,
     }
 }
 

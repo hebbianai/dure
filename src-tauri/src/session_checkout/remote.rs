@@ -12,7 +12,7 @@ use crate::remote_hmux_install::RemoteHmuxRuntimeLocation;
 use crate::{remote_path::RemotePosixPath, shell_words, ssh};
 
 pub(crate) struct RemoteCheckoutHost {
-    session: ssh::PooledSession,
+    options: ssh::SshOptions,
     helper: String,
     context: CheckoutHostContextV1,
 }
@@ -29,7 +29,7 @@ impl RemoteCheckoutHost {
         };
         Self::on(
             app,
-            ssh::acquire(&options)?,
+            options,
             runtime.home().clone(),
             Some(runtime.executable().clone()),
         )
@@ -37,22 +37,22 @@ impl RemoteCheckoutHost {
 
     fn on<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
-        session: ssh::PooledSession,
+        options: ssh::SshOptions,
         home: RemotePosixPath,
         runtime: Option<RemotePosixPath>,
     ) -> Result<Self, String> {
-        let helper = crate::remote_git_checkout_helper::ensure_on(app, &session)?;
-        Ok(Self::with_helper(session, helper, home, runtime))
+        let helper = crate::remote_git_checkout_helper::ensure(app, &options)?;
+        Ok(Self::with_helper(options, helper, home, runtime))
     }
 
     pub(crate) fn with_helper(
-        session: ssh::PooledSession,
+        options: ssh::SshOptions,
         helper: String,
         home: RemotePosixPath,
         runtime: Option<RemotePosixPath>,
     ) -> Self {
         Self {
-            session,
+            options,
             helper,
             context: CheckoutHostContextV1 {
                 application_home: None,
@@ -67,9 +67,8 @@ impl RemoteCheckoutHost {
         app: &tauri::AppHandle<R>,
         options: ssh::SshOptions,
     ) -> Result<Self, String> {
-        let session = ssh::acquire(&options)?;
-        let (home, runtime) = ssh::host_location::observed_host_location(&session)?;
-        Self::on(app, session, home, runtime)
+        let (home, runtime) = ssh::host_location::observed_host_location(&options)?;
+        Self::on(app, options, home, runtime)
     }
 
     pub(crate) fn execute<T: DeserializeOwned>(
@@ -87,11 +86,14 @@ impl RemoteCheckoutHost {
                 message: error.to_string(),
             })
         })?;
-        let result = ssh::exec_on_with_stdin_timeout(
-            &self.session,
+        let result = ssh::exec_once_within(
+            &self.options,
             &format!("{} session-v1", shell_words::quote(&self.helper)),
             Some(&request),
-            timeout,
+            ssh::ExecBudget {
+                timeout,
+                ..ssh::DEFAULT_BUDGET
+            },
         )
         .map_err(HelperCallErrorV1::OutcomeUnknown)?;
         decode_helper_response(result.code, result.stdout.as_bytes())

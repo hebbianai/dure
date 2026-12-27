@@ -1,5 +1,6 @@
 import { FolderInput } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,8 +10,15 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ErrorText } from "@/components/ui/error-text";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import { agentProjectMoveFailure } from "@/lib/agents/agentProjectMoveFailure";
+import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
+import {
+	openAgentProjectMove,
+	useAgentProjectMoveRequest,
+} from "@/lib/agents/agentProjectMoveRequest";
 import type {
 	AgentProjectMovePort,
 	PreparedAgentProjectMove,
@@ -18,25 +26,55 @@ import type {
 import { t } from "@/lib/i18n";
 import type { AgentProjectMovePlan } from "@/lib/ipc/dureAgentProjectMove";
 
-/** The move dialog. Its surface decides where the move runs through `port`. */
-export function AgentProjectMove({
-	port,
-	disabled,
-	disabledTitle,
-	onBusyChange,
-}: {
-	port: AgentProjectMovePort;
+interface AgentProjectMoveEntryOptions {
 	disabled?: boolean;
 	/** Shown instead of the title while `disabled`, when the caller says why. */
 	disabledTitle?: string;
+	/** Reads why no move of this Agent can work now, by the move contract's
+	 * code. Asked as the pointer or focus reaches the entry, which it then
+	 * disables with that reason (#3893). */
+	readRefusal?(): Promise<string | null>;
+}
+
+interface AgentProjectMoveDialogOptions {
+	/** Decides where the move runs. */
+	port: AgentProjectMovePort;
 	onBusyChange?(busy: boolean): void;
-}) {
+}
+
+/** Whether an entry that offers the move can be chosen, and why not. */
+function useAgentProjectMoveRefusal({ disabled, disabledTitle, readRefusal }: AgentProjectMoveEntryOptions) {
+	const [refused, setRefused] = useState<string>();
+	const asked = useRef(0);
+	return {
+		disabled: disabled || !!refused,
+		reason: disabled ? disabledTitle : refused,
+		/** Reads anew why no move can work now; before the entry is chosen. */
+		ask: async () => {
+			if (!readRefusal || disabled) return;
+			const ask = ++asked.current;
+			const code = await readRefusal();
+			if (ask === asked.current)
+				setRefused(code ? agentProjectMoveFailure({ code }).message : undefined);
+		},
+	};
+}
+
+/** One Agent's move and its dialog. */
+function useAgentProjectMoveDialog({ port, onBusyChange }: AgentProjectMoveDialogOptions) {
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [prepared, setPrepared] = useState<PreparedAgentProjectMove>();
+	// The last list seen, so a choice still reads while a refusal prepares anew.
+	const [projects, setProjects] = useState<PreparedAgentProjectMove["projects"]>([]);
 	const [projectId, setProjectId] = useState("");
 	const [plan, setPlan] = useState<AgentProjectMovePlan>();
-	const [error, setError] = useState<string>();
+	const [error, setError] = useState<{
+		message: string;
+		underWay?: true;
+		limit?: true;
+		commands?: readonly string[];
+	}>();
 	const [attempted, setAttempted] = useState(false);
 	const [repairAvailable, setRepairAvailable] = useState(false);
 	const finish = () => {
@@ -51,6 +89,11 @@ export function AgentProjectMove({
 	const prepare = async () => {
 		const next = await port.prepare();
 		setPrepared(next);
+		setProjects(next.projects);
+		// A project the backend no longer lists can't stay chosen.
+		setProjectId((id) =>
+			next.projects.some((project) => project.id === id) ? id : "",
+		);
 		if (next.recoveredPlan) {
 			setPlan(next.recoveredPlan);
 			setProjectId(next.recoveredPlan.workspaceMove.targetProject.projectId);
@@ -58,6 +101,10 @@ export function AgentProjectMove({
 			setRepairAvailable(next.recoveredStatus === "repair_required");
 		}
 	};
+	const target =
+		projects.find((project) => project.id === projectId)?.displayName ??
+		plan?.workspaceMove.targetWorkspace.rootPath ??
+		"";
 	const run = async (action: () => Promise<void>) => {
 		setBusy(true);
 		onBusyChange?.(true);
@@ -65,25 +112,13 @@ export function AgentProjectMove({
 		try {
 			await action();
 		} catch (cause) {
-			setError("failed");
-			const code =
-				cause && typeof cause === "object" && "code" in cause
-					? cause.code
-					: undefined;
-			if (String(code).startsWith("agent_project_move_provider_version_"))
-				setError("versionRequired");
-			if (code === "agent_runtime_source_busy") setError("sourceBusy");
-			if (
-				[
-					"agent_project_move_preview_stale",
-					"agent_runtime_source_busy",
-					"agent_runtime_source_retained",
-				].includes(String(code)) ||
-				(cause &&
-					typeof cause === "object" &&
-					"submitted" in cause &&
-					cause.submitted === false)
-			) {
+			const failure = agentProjectMoveFailure(
+				cause,
+				plan ? "plan" : "prepare",
+				target,
+			);
+			setError(failure);
+			if (failure.startOver) {
 				setPlan(undefined);
 				setAttempted(false);
 				setPrepared(undefined);
@@ -94,30 +129,23 @@ export function AgentProjectMove({
 			onBusyChange?.(false);
 		}
 	};
-	return (
-		<>
-			<Button
-				variant="ghost"
-				size="icon-xs"
-				title={
-					disabled && disabledTitle
-						? disabledTitle
-						: t("agents.projectMove.title")
-				}
-				aria-label={t("agents.projectMove.title")}
-				disabled={disabled || busy}
-				onClick={() => {
-					setOpen(true);
-					if (!attempted) {
-						setPlan(undefined);
-						setPrepared(undefined);
-						setProjectId("");
-						void run(prepare);
-					}
-				}}
-			>
-				<FolderInput className="size-3.5" />
-			</Button>
+	// A move already attempted keeps its own next steps.
+	const limited = !attempted && error?.limit === true;
+	const toRun = attempted ? undefined : error?.commands;
+	return {
+		busy,
+		attempted,
+		open,
+		start: () => {
+			setOpen(true);
+			if (!attempted) {
+				setPlan(undefined);
+				setPrepared(undefined);
+				setProjectId("");
+				void run(prepare);
+			}
+		},
+		dialog: (
 			<Dialog
 				open={open}
 				onOpenChange={(value) => {
@@ -136,16 +164,17 @@ export function AgentProjectMove({
 						value={projectId}
 						disabled={busy || attempted || !prepared}
 						display={
-							prepared?.projects.find((p) => p.id === projectId)?.displayName ??
+							projects.find((p) => p.id === projectId)?.displayName ??
 							t("agents.projectMove.destination")
 						}
 						onValueChange={(value) => {
 							setProjectId(value);
 							setPlan(undefined);
-							setError(undefined);
+							// Another destination doesn't lift a limit.
+							if (!limited) setError(undefined);
 						}}
 					>
-						{prepared?.projects.map((project) => (
+						{projects.map((project) => (
 							<SelectOption key={project.id} value={project.id}>
 								{project.displayName}
 							</SelectOption>
@@ -174,18 +203,30 @@ export function AgentProjectMove({
 								variant="outline"
 								size="sm"
 								disabled={busy}
-								onClick={() =>
+								onClick={() => {
+									// A move still under way keeps saying what it waits on.
+									const waiting = error?.underWay ? error : undefined;
 									void run(async () => {
 										const status = await prepared?.status(plan);
 										setRepairAvailable(status === "repair_required");
-										if (status === "not_submitted") {
+										if (status === "not_changed") {
 											setPlan(undefined);
 											setAttempted(false);
 											setPrepared(undefined);
 										} else if (status === "completed") finish();
-										else setError("unconfirmed");
-									})
-								}
+										else if (status === "under_way")
+											setError(
+												waiting ?? {
+													message: t("agents.projectMove.underWay", {
+														project: target,
+														pending: t("agents.changeUnderWay.keepsTrying"),
+													}),
+													underWay: true,
+												},
+											);
+										else setError({ message: "unconfirmed" });
+									});
+								}}
 							>
 								{t("agents.projectMove.status")}
 							</Button>
@@ -206,22 +247,30 @@ export function AgentProjectMove({
 							)}
 						</div>
 					)}
-					{error && (
-						<ErrorText>
-							{t(
-								attempted
-									? "agents.projectMove.unconfirmed"
-									: error === "versionRequired"
-										? "agents.projectMove.versionRequired"
-										: error === "sourceBusy"
-											? "agents.projectMove.sourceBusy"
-											: "agents.projectMove.failed",
-							)}
-						</ErrorText>
+					{/* A move the backend still drives waits, as a waiting account
+					    switch does, and one Dure couldn't learn of may have gone
+					    ahead: neither is an error (#2662), nor is a limit or a
+					    session the person can end (#3893). */}
+					{error && (error.underWay || attempted || limited || toRun) ? (
+						<p role="status" className="text-xs text-status-warn">
+							{error.underWay || limited || toRun
+								? error.message
+								: t("agents.projectMove.unconfirmed", { project: target })}
+						</p>
+					) : (
+						error && <ErrorText>{error.message}</ErrorText>
 					)}
+					{toRun?.map((command) => (
+						<CopyableCommand key={command} command={command} wrap />
+					))}
 					<DialogActionFooter
 						busy={busy}
-						disabled={repairAvailable || (!!prepared && !projectId)}
+						disabled={
+							repairAvailable ||
+							(!!prepared && !projectId) ||
+							error?.underWay === true ||
+							limited
+						}
 						onCancel={() => setOpen(false)}
 						confirmLabel={t(
 							!prepared
@@ -248,6 +297,82 @@ export function AgentProjectMove({
 					/>
 				</DialogContent>
 			</Dialog>
+		),
+	};
+}
+
+/** The pane toolbar's button. */
+export function AgentProjectMove({
+	port,
+	onBusyChange,
+	...entry
+}: AgentProjectMoveEntryOptions & AgentProjectMoveDialogOptions) {
+	const move = useAgentProjectMoveDialog({ port, onBusyChange });
+	const refusal = useAgentProjectMoveRefusal(entry);
+	// A move already attempted keeps its own next steps.
+	const reason = entry.disabled || !move.attempted ? refusal.reason : undefined;
+	const ask = () => {
+		if (!move.busy && !move.open && !move.attempted) void refusal.ask();
+	};
+	return (
+		<>
+			<Button
+				variant="ghost"
+				size="icon-xs"
+				title={reason ?? t("agents.projectMove.title")}
+				aria-label={t("agents.projectMove.title")}
+				disabled={entry.disabled || move.busy || !!reason}
+				onPointerEnter={ask}
+				onFocus={ask}
+				onClick={move.start}
+			>
+				<FolderInput className="size-3.5" />
+			</Button>
+			{move.dialog}
 		</>
 	);
+}
+
+/** A dropdown menu's entry; its dialog is the window's
+ * (`AgentProjectMoveDialogHost`). It asks as the menu opens, and says why it
+ * can't be chosen below its name: a menu entry has no tooltip. */
+export function AgentProjectMoveItem({ agentId, ...entry }: AgentProjectMoveEntryOptions & { agentId: string }) {
+	const { disabled, reason, ask } = useAgentProjectMoveRefusal(entry);
+	const first = useRef(ask);
+	useEffect(() => void first.current(), []);
+	return (
+		<DropdownMenuItem
+			disabled={disabled}
+			// The dialog takes the focus after the closing menu gave it back.
+			onSelect={() => window.setTimeout(() => openAgentProjectMove(agentId), 0)}
+			className={reason ? "items-start data-disabled:opacity-100" : undefined}
+		>
+			<FolderInput className={reason ? "mt-0.5 opacity-50" : undefined} />
+			{reason ? (
+				<span className="min-w-0">
+					<span className="block opacity-50">{t("agents.projectMove.title")}</span>
+					<span className="block max-w-64 whitespace-normal text-muted-foreground">
+						{reason}
+					</span>
+				</span>
+			) : (
+				t("agents.projectMove.title")
+			)}
+		</DropdownMenuItem>
+	);
+}
+
+/** The dialog of a move started from a menu. It is the window's: what offered
+ * the move can go while the move runs, as a Work column does when its agent
+ * first writes. */
+export function AgentProjectMoveDialogHost() {
+	const { agentId, opening } = useAgentProjectMoveRequest();
+	return agentId ? <RequestedMove key={opening} agentId={agentId} /> : null;
+}
+
+function RequestedMove({ agentId }: { agentId: string }) {
+	const { start, dialog } = useAgentProjectMoveDialog({ port: localAgentProjectMovePort(agentId) });
+	const first = useRef(start);
+	useEffect(() => first.current(), []);
+	return dialog;
 }

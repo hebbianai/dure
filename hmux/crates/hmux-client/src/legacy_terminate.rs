@@ -20,6 +20,11 @@ use platform::{
 #[cfg(target_os = "macos")]
 use platform::{process_unique_generation_is_current, process_unique_identity};
 
+/// A bounded snapshot for discovery only. A PID is not a process identity.
+pub fn local_process_ids() -> io::Result<Vec<libc::pid_t>> {
+    process_ids()
+}
+
 const PROCESS_START_TOLERANCE: Duration = Duration::from_secs(2);
 const FREEZE_ROUNDS: usize = 4;
 const REQUIRED_STABLE_SNAPSHOTS: usize = 2;
@@ -123,8 +128,62 @@ pub fn exact_local_process_generation(process_id: u32) -> Result<ProcessDescript
     })
 }
 
+/// The parent of exactly `process`, as the kernel says now, or `None` when
+/// it is the system's first process or has none.
+///
+/// Each process is read from the OS itself, never from a process table that
+/// another process serves. Refused when `process` no longer holds its ID, and
+/// when the process now holding the parent's ID is not its parent: on macOS
+/// by the parent's generation, which the kernel keeps with each process;
+/// everywhere because a parent starts before its child, which one given the
+/// ID after the real parent ended does not. `process` is read again after its
+/// parent, so a parent it lost meanwhile is not named.
+pub fn exact_local_process_parent(
+    process: &ProcessDescriptor,
+) -> Result<Option<ProcessDescriptor>, ClientError> {
+    let refused = |reason: &'static str| verification_refused("parent", io::Error::other(reason));
+    let exact = |expected: &ProcessDescriptor| {
+        let observed = observe_process(expected.process_id)
+            .map_err(|reason| verification_refused("process", reason))?;
+        let same = observed.process_id == expected.process_id
+            && platform_start_marker(observed.platform_start_identity) == expected.start_marker;
+        same.then_some(observed)
+            .ok_or_else(|| refused("the process no longer holds its id"))
+    };
+    let child = exact(process)?;
+    let parent_id = child.parent_process_id;
+    if parent_id <= 1 || parent_id == process.process_id {
+        return Ok(None);
+    }
+    let parent =
+        observe_process(parent_id).map_err(|reason| verification_refused("parent", reason))?;
+    if parent.process_id != parent_id || parent.start_unix_ms > child.start_unix_ms {
+        return Err(refused(
+            "the process with the parent's id started after the child",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let PlatformStartIdentity::MacOs { unique_id, .. } = parent.platform_start_identity;
+        let lineage = process_unique_identity(process.process_id)
+            .map_err(|reason| verification_refused("process", reason))?;
+        if lineage.parent_unique_id != unique_id {
+            return Err(refused(
+                "the process with the parent's id is another generation",
+            ));
+        }
+    }
+    if exact(process)?.parent_process_id != parent_id {
+        return Err(refused("the process changed parents while it was read"));
+    }
+    Ok(Some(ProcessDescriptor {
+        process_id: parent_id,
+        start_marker: platform_start_marker(parent.platform_start_identity),
+    }))
+}
+
 /// When the kernel started exactly `process`, by the wall clock.
-pub(crate) fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
+pub fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
     observe_process(process.process_id)
         .and_then(|observed| verify_process(process, observed))
         .map(|observed| observed.start_unix_ms)
@@ -1153,7 +1212,7 @@ pub fn local_process_exit_finished(process_id: u32) -> io::Result<bool> {
 /// What a read-only census found of a provider generation and its POSIX
 /// session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProviderSessionCensus {
+pub enum ProviderSessionCensus {
     /// The exact provider generation and every member of its session are gone.
     Empty,
     /// The exact provider generation still runs.
@@ -1171,12 +1230,14 @@ pub(crate) fn provider_process_session_is_stably_empty(
 }
 
 /// The read-only counterpart to the census used by legacy termination, and
-/// the rule the managed stop broker applies before it retires a Ready
-/// generation whose Host cannot answer. A member that has not finished its
-/// exit, including one whose state cannot be read, is live; an incomplete
-/// census is an error, never absence. A process the provider started in a
-/// session of its own is outside this census on every platform.
-pub(crate) fn provider_process_session_census(
+/// the rule the managed stop broker, rehost source checks, and Starting
+/// retirement apply before retiring a generation whose Host cannot answer, and
+/// the conversation writer check before releasing one whose Host is gone. A
+/// member that has not finished its exit, including one whose state cannot be
+/// read, is live; an incomplete census is an error, never absence. A process
+/// the provider started in a session of its own is outside this census on
+/// every platform.
+pub fn provider_process_session_census(
     provider: &ProcessDescriptor,
 ) -> Result<ProviderSessionCensus, ClientError> {
     provider_process_session_census_with(
@@ -1562,6 +1623,7 @@ fn provider_process_groups(leader: libc::pid_t) -> io::Result<BTreeMap<libc::pid
     Ok(groups)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn process_session_if_present(process: libc::pid_t) -> io::Result<Option<libc::pid_t>> {
     match process_session(process) {
         Ok(session) => Ok(Some(session)),
@@ -1610,10 +1672,24 @@ fn signal_provider_group(
 }
 
 fn session_members(leader: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
+    session_members_with(leader, process_ids, process_session)
+}
+
+fn session_members_with(
+    leader: libc::pid_t,
+    mut census: impl FnMut() -> io::Result<Vec<libc::pid_t>>,
+    mut session_of: impl FnMut(libc::pid_t) -> io::Result<libc::pid_t>,
+) -> io::Result<Vec<libc::pid_t>> {
     let mut members = Vec::new();
-    for process in process_ids()? {
-        if process > 1 && process_session_if_present(process)? == Some(leader) {
-            members.push(process);
+    for process in census()? {
+        if process <= 1 {
+            continue;
+        }
+        match session_of(process) {
+            Ok(session) if session == leader => members.push(process),
+            Ok(_) => {}
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(members)
@@ -1755,6 +1831,36 @@ fn process_exit_finished_or_absent(process: libc::pid_t) -> io::Result<bool> {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", target_os = "ios")))]
 mod tests {
 
+    /// The kernel names each process's parent, read from the OS: a child
+    /// this test started names exactly this process, which names its own
+    /// parent, and a process that no longer holds its ID names none.
+    #[test]
+    fn a_process_names_its_exact_parent_from_the_os() {
+        let me = super::exact_local_process_generation(std::process::id()).unwrap();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let named = super::exact_local_process_generation(child.id())
+            .and_then(|it| super::exact_local_process_parent(&it));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(named.unwrap(), Some(me.clone()));
+
+        // SAFETY: getppid has no arguments and cannot fail.
+        let parent = u32::try_from(unsafe { libc::getppid() }).unwrap();
+        let mine = super::exact_local_process_parent(&me).unwrap();
+        if parent > 1 {
+            assert_eq!(mine.map(|it| it.process_id), Some(parent));
+        }
+
+        let stale = ProcessDescriptor {
+            start_marker: format!("{}-stale", me.start_marker),
+            ..me
+        };
+        assert!(super::exact_local_process_parent(&stale).is_err());
+    }
+
     /// The census behind a stop that cannot reach its Host proves absence
     /// only from complete readings. A session it cannot read, or a member that
     /// vanishes before its exit state is read, never reads as gone, and it
@@ -1826,6 +1932,204 @@ mod tests {
         );
     }
 
+    #[test]
+    fn provider_session_absence_requires_two_complete_strict_censuses() {
+        use std::cell::Cell;
+
+        let provider = ProcessDescriptor {
+            process_id: 41,
+            start_marker: "unused-by-the-injected-probe".to_string(),
+        };
+        let absent = |_: &ProcessDescriptor| Ok(LocalProcessGenerationStatus::Absent);
+
+        // First snapshot empty, second snapshot observes a live member.
+        let census_calls = Cell::new(0);
+        let presence = provider_process_session_census_with(
+            &provider,
+            absent,
+            |leader| {
+                session_members_with(
+                    leader,
+                    || {
+                        let call = census_calls.get();
+                        census_calls.set(call + 1);
+                        Ok(vec![if call == 0 { 51 } else { 52 }])
+                    },
+                    |process| Ok(if process == 52 { leader } else { 7 }),
+                )
+            },
+            |_| Ok(false),
+        )
+        .expect("both complete censuses must be observable");
+        assert_eq!(presence, ProviderSessionCensus::MemberLive(52));
+        assert_eq!(census_calls.get(), 2);
+
+        // ESRCH on getsid is exact absence across both snapshots.
+        let census_calls = Cell::new(0);
+        let presence = provider_process_session_census_with(
+            &provider,
+            absent,
+            |leader| {
+                session_members_with(
+                    leader,
+                    || {
+                        census_calls.set(census_calls.get() + 1);
+                        Ok(vec![51])
+                    },
+                    |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
+                )
+            },
+            |_| Ok(false),
+        )
+        .expect("ESRCH members are exact absence");
+        assert_eq!(presence, ProviderSessionCensus::Empty);
+        assert_eq!(census_calls.get(), 2);
+
+        // First snapshot empty, second snapshot fails closed.
+        let census_calls = Cell::new(0);
+        let census_error = provider_process_session_census_with(
+            &provider,
+            absent,
+            |leader| {
+                session_members_with(
+                    leader,
+                    || {
+                        let call = census_calls.get();
+                        census_calls.set(call + 1);
+                        if call == 0 {
+                            Ok(Vec::new())
+                        } else {
+                            Err(io::Error::other("fault-injected truncated census"))
+                        }
+                    },
+                    |_| Ok(7),
+                )
+            },
+            |_| Ok(false),
+        )
+        .expect_err("an incomplete second census must fail closed");
+        assert!(census_error.to_string().contains("truncated census"));
+        assert_eq!(census_calls.get(), 2);
+
+        // Non-ESRCH getsid failures remain unknown, never absence.
+        for error_code in [libc::EPERM, libc::EIO] {
+            let observation_error = session_members_with(
+                41,
+                || Ok(vec![51]),
+                |_| Err(io::Error::from_raw_os_error(error_code)),
+            )
+            .expect_err("non-ESRCH getsid failure must stay unknown");
+            assert_eq!(observation_error.raw_os_error(), Some(error_code));
+        }
+
+        // Member counts until its exit is proven finished across both snapshots.
+        for (exit_result, expected) in [
+            (Ok(false), ProviderSessionCensus::MemberLive(51)),
+            (
+                Err(io::Error::from_raw_os_error(libc::EACCES)),
+                ProviderSessionCensus::MemberLive(51),
+            ),
+        ] {
+            let exit_result = Cell::new(Some(exit_result));
+            let outcome = provider_process_session_census_with(
+                &provider,
+                absent,
+                |_| Ok(vec![51]),
+                |_| {
+                    exit_result
+                        .take()
+                        .unwrap_or_else(|| Err(io::Error::other("asked twice")))
+                },
+            )
+            .unwrap();
+            assert_eq!(outcome, expected);
+        }
+
+        let finished = Cell::new(0);
+        assert_eq!(
+            provider_process_session_census_with(
+                &provider,
+                absent,
+                |_| Ok(vec![51]),
+                |_| {
+                    finished.set(finished.get() + 1);
+                    Ok(true)
+                },
+            )
+            .unwrap(),
+            ProviderSessionCensus::Empty,
+            "a member that only waits to be reaped cannot act"
+        );
+        assert_eq!(finished.get(), 2, "both censuses check the member");
+    }
+
+    /// Nothing reaps a killed session leader until its parent waits for it.
+    /// Until then it is still a member of its session, but it cannot act
+    /// (#1556).
+    #[test]
+    fn a_session_whose_only_member_exited_unreaped_is_empty() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: setsid is async-signal-safe and places the child in its own
+        // POSIX session.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let leader = child.id();
+        let deadline = Instant::now() + STATE_WAIT;
+        let descriptor = loop {
+            let candidate = exact_local_process_generation(leader).unwrap();
+            if process_session(libc::pid_t::try_from(leader).unwrap()).ok()
+                == Some(libc::pid_t::try_from(leader).unwrap())
+            {
+                break candidate;
+            }
+            assert!(Instant::now() < deadline, "child did not enter its session");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            provider_process_session_census(&descriptor).unwrap(),
+            ProviderSessionCensus::ProviderLive
+        );
+
+        // SAFETY: the direct child is unreaped, so its id still names it.
+        assert_eq!(
+            unsafe { libc::kill(libc::pid_t::try_from(leader).unwrap(), libc::SIGKILL) },
+            0
+        );
+        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
+        // waits for this child's exit and leaves it unreaped.
+        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    leader,
+                    &mut exit,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+
+        let census = provider_process_session_census(&descriptor).unwrap();
+        let _ = child.wait();
+        assert_eq!(census, ProviderSessionCensus::Empty);
+    }
+
     /// A marker this build cannot read is refused, never read as absence.
     ///
     /// `Absent` is acted on destructively — the phone's listing drops the row,
@@ -1855,6 +2159,7 @@ mod tests {
         );
     }
     use super::*;
+    use crate::state_wait::STATE_WAIT;
 
     fn observation(start_unix_ms: u64) -> ProcessObservation {
         ProcessObservation {

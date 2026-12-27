@@ -126,6 +126,19 @@ pub struct ExistingConversationPromptTarget {
     /// count every prompt by its text.
     #[prost(message, optional, tag = "5")]
     pub held_messages: ::core::option::Option<HeldMessages>,
+    /// How long the sender waits, at most, for the person's own last Enter
+    /// to settle. When that Enter, which the Host waits on for its report or
+    /// until it settles as one that started no turn, is all that holds the
+    /// prompt, the Host keeps the prompt that long instead of refusing it,
+    /// then decides again with the same admission. Anything else refuses it
+    /// at once as before: the person's unsent text, a question, approval or
+    /// dialog, another conversation, a turn the provider cannot take input
+    /// in. Prompts that wait are written in the order they came. A prompt
+    /// whose sender left is not written. Zero declares nothing; it is at most
+    /// the agent prompt admission bound. Hosts that predate the field refuse
+    /// at once, as before.
+    #[prost(uint32, tag = "6")]
+    pub own_enter_wait_ms: u32,
 }
 /// Distinct messages waiting behind a conversation's prompt, by sender.
 #[derive(Clone, PartialEq, ::prost::Message)]

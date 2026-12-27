@@ -24,11 +24,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "local-runtime")]
+use std::time::{Duration, Instant};
 
 mod creation;
 mod sources;
 
 pub const DISCOVERY_ROOT_ENV: &str = "HMUX_DISCOVERY_ROOT";
+/// How long a launcher gives a Host to publish its session as Ready. A
+/// provider's report waits no longer for it.
+#[cfg(feature = "local-runtime")]
+pub const HOST_START_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(feature = "local-runtime")]
+const HOST_START_POLL: Duration = Duration::from_millis(25);
 pub(crate) const MAX_DISCOVERED_SESSIONS: usize = 1_024;
 pub const SESSION_CATALOG_QUERY_SCHEMA_VERSION: u16 = 1;
 const MAX_SESSION_CATALOG_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -689,6 +697,45 @@ impl LocalSessionCatalog {
     pub fn open(&self, selector: &SessionSelector) -> Result<LocalSession, ClientError> {
         self.resolve_discovered(selector)
             .map(LocalSession::from_discovered)
+    }
+
+    /// Waits while the Host generation `expected` names is still starting. The
+    /// Host lets its provider run before it publishes the session as Ready, and
+    /// that publication is written to disk, so on a busy disk a provider's
+    /// first report comes before it: Claude's session start, which it reports
+    /// only once (#3483), or the readiness of Codex's driver, which ends Codex
+    /// when the Host does not take it (#3457). Any other generation has nothing
+    /// to wait for.
+    #[cfg(feature = "local-runtime")]
+    pub fn wait_for_host_start(&self, expected: &SessionFence) -> Result<(), ClientError> {
+        let deadline = Instant::now() + HOST_START_TIMEOUT;
+        while self.generation_is_starting(expected)? && Instant::now() < deadline {
+            std::thread::sleep(HOST_START_POLL);
+        }
+        Ok(())
+    }
+
+    /// Whether the Host generation `expected` names is still starting: its
+    /// provider may already run, but the session is not Ready, so `open` does
+    /// not find it yet. Only the canonical root creates sessions.
+    #[cfg(feature = "local-runtime")]
+    fn generation_is_starting(&self, expected: &SessionFence) -> Result<bool, ClientError> {
+        let Some(root) = Self::open_path_if_present(&self.discovery_root)? else {
+            return Ok(false);
+        };
+        let current = match root
+            .find_current_manifest_by_session(&expected.workspace_id, &expected.session_id)
+        {
+            Ok(current) => current,
+            Err(DiscoveryError::SessionNotFound) => return Ok(false),
+            Err(error) => return Err(ClientError::Discovery(error)),
+        };
+        let common = current.manifest.common();
+        Ok(matches!(current.manifest, DiscoveryManifest::Starting(_))
+            && common.host_instance_id == expected.host_instance_id
+            && common.lifetime.runner_principal == expected.runner_principal
+            && common.lifetime.runner_instance == expected.runner_instance
+            && common.lifetime.channel_epoch == expected.channel_epoch)
     }
 
     /// Resolve the discovery root that owns one exact managed generation.
@@ -1739,6 +1786,35 @@ mod tests {
             [("session-1".into(), Another), ("session-2".into(), Unknown)]
         );
         assert_eq!(matches("another-provider", "conversation-1"), []);
+
+        // One session's inspection says so too. A record that is another
+        // generation's by now says nothing, not even that the session exited.
+        let inspect = |session: &SessionDescriptor| {
+            let inspected = crate::inspect_local_session(&catalog, session.clone());
+            (
+                inspected.health,
+                inspected
+                    .provider_conversation_identity
+                    .map(|identity| identity.conversation_id),
+            )
+        };
+        let named = |id: &str| {
+            sessions
+                .iter()
+                .find(|session| session.session_id == id)
+                .unwrap()
+        };
+        assert_eq!(
+            inspect(named("session-1")),
+            (crate::SessionHealth::Exited, Some("conversation-1".into()))
+        );
+        assert_eq!(
+            inspect(named("session-2")),
+            (crate::SessionHealth::Exited, None)
+        );
+        let mut replaced = named("session-1").clone();
+        replaced.terminal_epoch = "another".into();
+        assert_eq!(inspect(&replaced), (crate::SessionHealth::Unprobed, None));
     }
 
     #[cfg(feature = "local-runtime")]

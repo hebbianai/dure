@@ -32,7 +32,7 @@ if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
   target_root="$target_root/$target_triple"
 fi
 
-cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
 
 hmux_runtime="$target_root/debug/hmux-runtime"
 if [ ! -x "$hmux_runtime" ]; then
@@ -46,6 +46,7 @@ run_footprint_test() {
   DURE_NODE_BIN="$node_bin" \
     cargo test --locked --manifest-path crates/dure-app/Cargo.toml \
       --package dure-control-plane \
+      --profile dev \
       --test claude_sdk_import_hmux \
       "$test_name" \
       -- --ignored --exact --nocapture

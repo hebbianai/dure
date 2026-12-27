@@ -62,7 +62,15 @@ pub enum Change {
 pub trait Changes: Send {
     /// The next change within `wait`.
     fn next(&self, wait: Duration) -> Change;
+
+    /// What ends it from another thread: a wait for the next change then
+    /// answers [`Change::Ended`] instead of lasting on. It may be called more
+    /// than once, and after this is dropped, and keeps nothing of it alive.
+    fn ender(&self) -> Ender;
 }
+
+/// See [`Changes::ender`].
+pub type Ender = Box<dyn Fn() + Send + Sync>;
 
 /// How a watch paces what it writes.
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +162,10 @@ mod tests {
                 Err(RecvTimeoutError::Timeout) => Change::Silent,
                 Err(RecvTimeoutError::Disconnected) => Change::Ended,
             }
+        }
+
+        fn ender(&self) -> Ender {
+            Box::new(|| ())
         }
     }
 

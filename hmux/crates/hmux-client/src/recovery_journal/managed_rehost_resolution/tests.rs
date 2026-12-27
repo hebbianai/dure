@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use std::sync::{Barrier, mpsc};
 
 #[test]
@@ -29,7 +30,7 @@ fn concurrent_managed_resolution_does_not_wait_for_another_reader() {
         .collect();
     drop(send);
     barrier.wait();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + STATE_WAIT;
     let mut completed_while_read_locked = 0;
     while completed_while_read_locked < callers {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -190,7 +191,7 @@ fn a_busy_root_does_not_hold_the_process_wide_reader_registry() {
         send.send(resolve_managed_rehost_current(&root, "workspace", "source"))
             .unwrap();
     });
-    let result = receive.recv_timeout(Duration::from_secs(5));
+    let result = receive.recv_timeout(STATE_WAIT);
     drop(writer);
     worker.join().unwrap().unwrap();
     other.join().unwrap();

@@ -11,8 +11,13 @@ pub(crate) fn activity(agent: &str, attention: Option<(&'static str, &str)>) -> 
         activity: "waiting",
         attention: attention.map_or("none", |(attention, _)| attention),
         attention_id: attention.map(|(_, id)| id.to_owned()),
+        attention_since_ms: None,
         timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
         turn_completed_sequence: "0".to_owned(),
+        background_work: None,
+        reason_code: None,
+        reason_check: None,
+        wait_kind: None,
     }
 }
 
@@ -60,8 +65,13 @@ fn a_chat_event_is_named_as_the_desktop_names_it() {
                 other => panic!("{other}"),
             },
             attention_id: shown["attentionId"].as_str().map(str::to_owned),
+            attention_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new(text("timelineEpoch")).unwrap(),
             turn_completed_sequence: text("turnCompletedSequence").to_owned(),
+            background_work: None,
+            reason_code: None,
+            reason_check: None,
+            wait_kind: None,
         };
         let (reading, _) = reading(&state);
         let (due, _) = attention::due(&reading, None);

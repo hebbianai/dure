@@ -2,9 +2,9 @@
 // bare-root: 사이드바·데스크탑 바·상태 바 없이 그 popout 데스크탑의 pane들만
 // 렌더한다(사용자 요청: "다른 desktop 여는 것처럼 무거울 필요 없다").
 // Workspace를 그대로 쓰므로 pane drag&drop(재분리 포함)은 동작한다.
-// 창 닫기 = pane 원위치 복귀 — App.tsx의 구 popout(?desktop) 핸들러와 같은 계약.
-import { useEffect } from "react";
+// Closing the window returns its panes to the Space they came from.
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect } from "react";
 import { Undo2 } from "lucide-react";
 import { useStore } from "@/store";
 import { PanelStatus } from "@/components/common/PanelStatus";
@@ -16,7 +16,10 @@ import {
   windowChromeDragHandler,
 } from "@/components/workspace/SecondaryWindowShell";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
-import { returnPopoutPanels } from "@/lib/workspace/window/popout";
+import {
+  popoutWindowStays,
+  returnPopoutPanels,
+} from "@/lib/workspace/window/popout";
 import {
   useClosePaneShortcut,
   useTerminalFontShortcut,
@@ -60,11 +63,14 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
   useClosePaneShortcut(desktopId);
   useEffect(() => installPaneShortcuts(desktopId), [desktopId]);
 
-  // Return panes, converge this WebView's durable projection, then close.
+  // The window closes one way, asked by "Return" or by its own close button:
+  // its panes go back, this WebView's durable projection converges, then it
+  // closes. It stays open while it still shows a pane that could not go back.
   useDurableWindowClose({
     prepare: async () => {
-      await returnPopoutPanels(desktopId).catch(() => {});
+      await returnPopoutPanels(desktopId);
     },
+    stays: () => popoutWindowStays(desktopId),
     onFailure: (error) =>
       console.error("[popout] durable close transaction failed", error),
   });
@@ -86,7 +92,11 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
         <button
           type="button"
           className="flex h-6 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => void getCurrentWindow().close()}
+          onClick={() =>
+            void getCurrentWindow()
+              .close()
+              .catch((error) => console.error("[popout] close not asked", error))
+          }
         >
           <Undo2 className="size-3.5" />
           {t("workspace.popout.returnAction")}

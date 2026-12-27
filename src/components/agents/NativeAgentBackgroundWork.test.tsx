@@ -85,7 +85,7 @@ describe("NativeAgentBackgroundWork", () => {
 			expect(screen.getByText("typing-accuracy-first")).toBeTruthy(),
 		);
 		expect(screen.getByText("1/2")).toBeTruthy();
-		expect(screen.getByText("34m")).toBeTruthy();
+		expect(screen.getByText("34 min")).toBeTruthy();
 		expect(screen.getByText("515k")).toBeTruthy();
 		expect(screen.getByText("Watch CI")).toBeTruthy();
 	});

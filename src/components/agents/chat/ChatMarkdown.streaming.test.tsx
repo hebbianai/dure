@@ -29,7 +29,31 @@ describe("ChatMarkdown", () => {
 	afterEach(() => {
 		cleanup();
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 		vi.clearAllMocks();
+	});
+
+	it("pauses parsing in a covered window and reveals only the newest answer", () => {
+		const visibility = vi.spyOn(document, "visibilityState", "get");
+		const show = (state: DocumentVisibilityState) => {
+			visibility.mockReturnValue(state);
+			act(() => {
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+		};
+		const view = render(<ChatMarkdown markdown={longAnswer} streaming />);
+		view.rerender(<ChatMarkdown markdown={`${longAnswer}Pending`} streaming />);
+		expect(vi.getTimerCount()).toBe(1);
+		vi.mocked(Markdown).mockClear();
+		show("hidden");
+		expect(vi.getTimerCount()).toBe(0);
+		view.rerender(<ChatMarkdown markdown="In progress" streaming />);
+		view.rerender(<ChatMarkdown markdown="**Finished**" />);
+		act(() => vi.advanceTimersByTime(500));
+		expect(Markdown).not.toHaveBeenCalled();
+		show("visible");
+		expect(Markdown).toHaveBeenCalledTimes(1);
+		expect(screen.getByText("Finished").tagName).toBe("STRONG");
 	});
 
 	it("coalesces continuous fragments without postponing the latest pending text", () => {

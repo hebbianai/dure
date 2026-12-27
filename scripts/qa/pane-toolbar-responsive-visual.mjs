@@ -47,6 +47,18 @@ const { server, origin } = await startFixtureViteServer({
   root: repoRoot,
   cacheDir: resolve(outputRoot, "node_modules/.vite"),
   entries: [fixturePage],
+  plugins: [
+    {
+      name: "pane-toolbar-git-available",
+      enforce: "pre",
+      // The config's alias has already made `@/…` a path by now.
+      resolveId(id) {
+        const hook = resolve(repoRoot, "src/components/scm/useGitAvailability");
+        if (id === "@/components/scm/useGitAvailability" || id === hook || id === `${hook}.ts`)
+          return resolve(scriptRoot, "pane-toolbar-responsive.fixture-git.ts");
+      },
+    },
+  ],
 });
 let browser;
 
@@ -182,11 +194,12 @@ try {
       Math.abs(document.querySelector("[data-chat-fixture-pane]").getBoundingClientRect().width - width) <= 1, width);
     const snapshot = await chat.locator("form").evaluate((form) => {
       const rect = (element) => ({ ...element.getBoundingClientRect().toJSON(), visible: element.getBoundingClientRect().width > 0 });
+      const { buttonDisabled } = window.__PANE_TOOLBAR_FIXTURE__;
       const actions = ["Model", "Reasoning effort", "Permissions", "Send"].map((name) => {
         const button = form.querySelector(`button[aria-label="${name}"], button[title="${name}"]`);
         if (!button) throw new Error(`missing chat ${name}`);
         const bounds = rect(button);
-        return { ...bounds, name, operable: !button.disabled && button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)) };
+        return { ...bounds, name, operable: !buttonDisabled(button) && button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)) };
       });
       return { rect: rect(form), clientWidth: form.clientWidth, scrollWidth: form.scrollWidth, actions };
     });

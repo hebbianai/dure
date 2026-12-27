@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use super::agent_runtime::SubmittedInput;
+use super::agent_runtime::{ProviderStart, SubmittedInput};
 use super::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateSource,
     AgentStateReportObservation, TerminalReplay, TerminalReplayError,
@@ -43,6 +43,35 @@ pub(super) struct SubmittedOverTurn {
     /// The most any submit over the turn may have been, in the order of
     /// `SubmittedInput`.
     input: SubmittedInput,
+}
+
+/// The latest events, in order or overtaken, that said what the provider's
+/// own turn does, not only its background work: that it works, or that it
+/// stopped (`AgentStateReportObservation::stops_own_turn`, and an
+/// interrupted turn's rest, `remember_own_turn_rest`). Hooks that overlap
+/// arrive in either order, and a background agent's tool call may overtake
+/// the begin of a turn, its end, or a turn its Stop hook kept going.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct OwnTurnReports {
+    worked_at: Option<u64>,
+    stopped_at: Option<u64>,
+}
+
+impl OwnTurnReports {
+    fn remember(&mut self, report: &AgentStateReportObservation) {
+        let Some(incoming) = report.causality.as_ref() else {
+            return;
+        };
+        if report.reports_own_turn_work() {
+            self.worked_at = self.worked_at.max(Some(incoming.sequence));
+        } else if report.stops_own_turn() {
+            self.stopped(incoming.sequence);
+        }
+    }
+
+    fn stopped(&mut self, sequence: u64) {
+        self.stopped_at = self.stopped_at.max(Some(sequence));
+    }
 }
 
 impl TerminalReplay {
@@ -92,17 +121,41 @@ impl TerminalReplay {
             return Ok(true);
         }
         // Bootstrap has no work identity to acknowledge input or contradict
-        // semantic work that an older reporter already established.
-        Ok(self.report_causality.is_none()
-            && !self.has_pending_controller_input()
-            && !self.agent_runtime_state.as_ref().is_some_and(|current| {
-                current.activity == AgentRuntimeActivity::Working
-                    && matches!(
-                        current.source,
-                        AgentRuntimeStateSource::ProviderEvent
-                            | AgentRuntimeStateSource::OrchestrationEvent
-                    )
-            }))
+        // semantic work that an older reporter already established. A sign-in
+        // before the start is no such work (`signs_in_before_start`).
+        Ok(
+            (self.report_causality.is_none() || self.provider_start == ProviderStart::Unreported)
+                && !self.has_pending_controller_input()
+                && !self.agent_runtime_state.as_ref().is_some_and(|current| {
+                    current.activity == AgentRuntimeActivity::Working
+                        && matches!(
+                            current.source,
+                            AgentRuntimeStateSource::ProviderEvent
+                                | AgentRuntimeStateSource::OrchestrationEvent
+                        )
+                }),
+        )
+    }
+
+    /// Whether an idle report whose activity cannot supersede ordered turn
+    /// state (`causal_report_matches`) still carries an in-order conversation
+    /// identity announcement (such as Claude's `SessionStart` for an in-place
+    /// `/resume` or `/branch`).
+    pub(super) fn causal_identity_matches(&self, report: &AgentStateReportObservation) -> bool {
+        let Some(incoming) = &report.causality else {
+            return false;
+        };
+        !report.turn_completed
+            && report.projected_activity() != AgentRuntimeActivity::Working
+            && report.attention == AgentRuntimeAttention::None
+            && report.resolved_startup_gate.is_none()
+            && self
+                .report_causality
+                .as_ref()
+                .is_none_or(|current| incoming.sequence > current.sequence)
+            && self
+                .conversation_identity_sequence
+                .is_none_or(|sequence| incoming.sequence > sequence)
     }
 
     /// A submit starts a new work boundary even if its provider begin report
@@ -111,7 +164,7 @@ impl TerminalReplay {
     /// say it stopped. A later submit over the same turn only raises what
     /// was submitted over it.
     pub(super) fn remember_submit_over_turn(&mut self, submitted: SubmittedInput) {
-        self.prompt_unread |= submitted == SubmittedInput::Prompt;
+        self.prompt_unread |= submitted.may_be_a_prompt();
         if let Some(work_id) = self
             .report_causality
             .as_mut()
@@ -185,6 +238,46 @@ impl TerminalReplay {
                 .is_some_and(|turn| !self.begun_turns.contains(turn))
     }
 
+    /// Whether a report after event `sequence` said the provider's own turn
+    /// works, not only its background work: a turn its Stop hook kept going,
+    /// or one that began since. Otherwise an Enter at `sequence` began no
+    /// turn yet (`turnless_submit`).
+    pub(super) fn turn_work_reported_since(&self, sequence: u64) -> bool {
+        self.own_turn_reports
+            .worked_at
+            .is_some_and(|reported_at| reported_at > sequence)
+    }
+
+    /// Whether a report after event `sequence` said what the provider's own
+    /// turn does: that it works, or that it stopped. Otherwise what the
+    /// report at `sequence` said of that turn still stands, as it would had
+    /// it arrived in order.
+    pub(super) fn own_turn_reported_since(&self, sequence: u64) -> bool {
+        let OwnTurnReports {
+            worked_at,
+            stopped_at,
+        } = self.own_turn_reports;
+        worked_at
+            .max(stopped_at)
+            .is_some_and(|reported_at| reported_at > sequence)
+    }
+
+    /// Remembers what `report` said of the provider's own turn, if anything,
+    /// in order or overtaken (`OwnTurnReports`).
+    pub(super) fn remember_own_turn_report(&mut self, report: &AgentStateReportObservation) {
+        self.own_turn_reports.remember(report);
+    }
+
+    /// Remembers that the provider's own turn stopped after every event read
+    /// so far, though no report says so: the person interrupted it at a
+    /// prompt it asked, and Claude Code reports no end for that. A report of
+    /// that turn arriving later says nothing of what followed.
+    pub(super) fn remember_own_turn_rest(&mut self) {
+        if let Some(current) = self.report_causality.as_ref() {
+            self.own_turn_reports.stopped(current.sequence);
+        }
+    }
+
     /// Whether `incoming` names the turn the reporter last began.
     fn reports_current_turn(
         &self,
@@ -250,6 +343,7 @@ impl TerminalReplay {
         }
         match &report.causality {
             Some(incoming) => {
+                self.remember_own_turn_report(report);
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {
                     self.submitted_over_turn = None;
                     if let Some(turn) = &incoming.work_id {

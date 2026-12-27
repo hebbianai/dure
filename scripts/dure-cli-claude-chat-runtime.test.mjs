@@ -198,6 +198,32 @@ describe("Claude chat runtime readiness", () => {
     expect(dependency.guidance).toContain("Downloading it here failed (download_failed).");
   });
 
+  it("names the repair for a bundle file its group or other users can change (#3216)", async () => {
+    const options = payload("download");
+    const entrypoint = path.join(
+      path.dirname(options.cliScriptPath), "provider-drivers", "claude", "shared-sdk-host-entrypoint.mjs",
+    );
+    fs.chmodSync(entrypoint, 0o664);
+
+    const runtime = await inspectClaudeChatRuntime(options);
+
+    expect(runtime).toEqual({ state: "unavailable", reason: "entrypoint_invalid", fault: "writable_by_others" });
+    expect(claudeChatRuntimeDependency(runtime)).toMatchObject({
+      ok: false,
+      fixCommand: "dure install --global",
+      guidance: "Claude chats cannot start on this host: a file of this Dure CLI bundle can be changed " +
+        "by its group or by other users (entrypoint_invalid). Run dure install --global to remove that write access.",
+    });
+    expect(environmentDoctorLines({ dependencies: [claudeChatRuntimeDependency(runtime)] })).toEqual([
+      expect.stringMatching(/✗.* Claude chat runtime — dure install --global$/),
+      `    ${claudeChatRuntimeDependency(runtime).guidance}`,
+    ]);
+    // `dure backend prepare` reports the same.
+    expect(claudeChatRuntimeDependency(await prepareClaudeChatRuntime(options)).fixCommand).toBe(
+      "dure install --global",
+    );
+  });
+
   it("says a CLI without the Claude driver cannot run Claude chat at all", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-chat-runtime-"));
     roots.push(root);

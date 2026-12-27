@@ -455,6 +455,35 @@ describe("recent session projection", () => {
 		]);
 	});
 
+	it("takes the same checkouts for one repository as the project lists do", () => {
+		const at = (id: string, remote: string) =>
+			conversation(id, id, NOW, `/projects/${id}`, "codex", {
+				repositoryRoot: `/projects/${id}`,
+				repositoryCommonDir: `/projects/${id}/.git`,
+				repositoryRemoteIdentity: remote,
+			});
+		const result = projectRecentWork({
+			entries: [
+				at("a", "github.com/Owner/App"),
+				at("b", "github.com/owner/app"),
+				at("c", "git.example.com:2222/owner/app"),
+				at("d", "git.example.com/owner/app"),
+				at("e", "git.example.com/Owner/app"),
+			],
+			agents: [],
+			projects: [],
+			activity: {},
+			nowSeconds: NOW,
+		});
+		expect(
+			result.groups.map((group) => group.items.map((item) => item.cwd)),
+		).toEqual([
+			["/projects/a", "/projects/b"],
+			["/projects/c", "/projects/d"],
+			["/projects/e"],
+		]);
+	});
+
 	it("uses the canonical remote name instead of a representative copy checkout", () => {
 		const remote = "github.com/hebbianai/dure-internal";
 		const result = projectRecentWork({

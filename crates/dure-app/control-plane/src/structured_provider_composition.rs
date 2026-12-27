@@ -12,6 +12,7 @@ pub(super) struct ClaudeStructuredRuntimePreparation<'a> {
     pub backend_root: &'a backend_runtime_root::BackendRuntimeRoot,
     pub descriptor: &'a ServiceDescriptor,
     pub hmux_identity: &'a HmuxToolchainIdentity,
+    pub started_hosts: Arc<workflow_launch::started_hosts::StartedHosts>,
     pub credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
     pub store: Arc<SqliteDomainStore>,
@@ -30,6 +31,7 @@ pub(super) fn prepare_claude_structured_runtime(
         backend_root,
         descriptor,
         hmux_identity,
+        started_hosts,
         credential_profiles,
         store,
         conversation_service,
@@ -93,6 +95,7 @@ pub(super) fn prepare_claude_structured_runtime(
             host,
             store,
         )
+        .with_started_hosts(started_hosts)
         .with_claude_code_version(claude_code_version),
     ))
 }
@@ -103,6 +106,7 @@ pub(super) struct ManagedStructuredRuntimePreparation<'a> {
     pub descriptor: &'a ServiceDescriptor,
     pub provider_launcher_executable: &'a Path,
     pub hmux_identity: &'a HmuxToolchainIdentity,
+    pub started_hosts: Arc<workflow_launch::started_hosts::StartedHosts>,
     pub credential_profiles:
         Arc<provider_credential_profile::ProviderCredentialProfileRegistry<SqliteDomainStore>>,
     pub store: Arc<SqliteDomainStore>,
@@ -122,6 +126,7 @@ pub(super) fn prepare_managed_structured_runtime(
         descriptor,
         provider_launcher_executable,
         hmux_identity,
+        started_hosts,
         credential_profiles,
         store,
         conversation_service,
@@ -132,7 +137,7 @@ pub(super) fn prepare_managed_structured_runtime(
     let address_root = backend_root.address_for(&backend_root.durable().join(&directory))?;
     let configuration = managed_structured_runtime::ManagedStructuredRuntimeConfiguration::new(
         &descriptor.generation,
-        ManagedProviderExecutable::new(provider, provider.id()),
+        ManagedProviderExecutable::new(provider, provider.program()),
         provider_launcher_executable,
         &hmux_identity.runtime_executable_path,
         &hmux_identity.discovery_root,
@@ -147,7 +152,8 @@ pub(super) fn prepare_managed_structured_runtime(
             conversation_service,
             runtime_registry,
             store,
-        ),
+        )
+        .with_started_hosts(started_hosts),
     ))
 }
 

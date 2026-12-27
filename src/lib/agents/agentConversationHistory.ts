@@ -1,4 +1,7 @@
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	agentCredentialReferenceId,
+	loginAccount,
+} from "@/lib/agents/agentLaunchCredential";
 import type { AgentInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import {
 	providerSupportsConversationListing,
@@ -53,14 +56,15 @@ export function conversationHistoryCredentialProfile(input: {
 			directory: binding.credentialProfileDirectory,
 		};
 	}
-	const account = input.accounts.find(
-		(candidate) =>
-			candidate.provider === input.agent.provider &&
-			candidate.id === referenceId,
+	const account = loginAccount(
+		input.agent.provider,
+		referenceId,
+		input.accounts,
+		input.remote,
 	);
 	if (account) {
 		return {
-			referenceId: account.id,
+			referenceId,
 			directory: input.remote ? remoteAccountDir(account) : account.dir,
 		};
 	}

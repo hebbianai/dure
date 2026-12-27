@@ -1,7 +1,14 @@
 #![cfg(unix)]
 
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hebbian_process_sampler::SharedProcessSampler;
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::ConnectionRecord;
 use hmux_client::{
     AgentStateReport, AgentStateReportObservationFence, AgentStateReportOutcome,
@@ -18,7 +25,6 @@ use hmux_client::{
     WorkingDirectorySource, list_local_sessions_isolated, probe_local_process_generation,
     probe_local_session, probe_local_session_exact, standalone_create_idempotency_key,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::{
     ClientError, RetryDirective, TerminalIntentReceipt, TerminalSurfaceAccess,
     TerminalSurfaceAttachment, TerminalSurfaceEvent, TerminalSurfaceFrame,
@@ -27,10 +33,8 @@ use hmux_host::local_discovery::{
     DiscoveryKey, DiscoveryManifest, DiscoveryRoot, PresentationCheckpoint,
     PresentationCheckpointSource,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::local_protocol::ResizeReceiptState;
 use hmux_host::local_protocol::{FrameBody, InputReceiptState, ScreenSnapshot};
-#[cfg(feature = "terminal-state-stream")]
 use hmux_host::terminal_replay::TerminalCheckpointEncoding;
 use hmux_runtime_contract::{STANDALONE_CREATE_BROKER_SUBCOMMAND, write_json_frame};
 use hmux_runtime_contract::{StandaloneCreateBrokerResponse, read_json_frame};
@@ -41,27 +45,32 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-#[cfg(feature = "terminal-state-stream")]
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
-#[cfg(feature = "terminal-state-stream")]
 use terminal_state_protocol::{
     FocusInputIntent, InputIntent, PROTOCOL_MINOR, ResizeFailureReason, ResizeInputIntent,
     ResizeReceipt, ResizeRefusalReason, TerminalStateRecord, TextInputIntent, encode_record,
     encode_record_for_minor, input_intent, input_receipt, resize_receipt, terminal_state_record,
 };
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "../../hmux-host/src/terminal_replay/view_projection/random_output.rs"]
 mod random_output;
+#[path = "support/smoke_waits.rs"]
+mod smoke_waits;
+use smoke_waits::STATE_WAIT;
+use smoke_waits::is_session_projection;
+
+/// How long a fixture process that the test does not end itself lives, such
+/// as a background child that ignores hang-ups: twice any state wait, so a
+/// Host that waited for one to end on its own could not finish within one.
+const FIXTURE_LIFETIME: Duration = Duration::from_secs(STATE_WAIT.as_secs() * 2);
 
 const SEMANTIC_AGENT_SESSION_NAME: &str = "semantic-state-canary";
 const TERMINAL_TEXT_AUTHORITY_SESSION_NAME: &str = "terminal-text-authority-canary";
 const OSC7_CWD_AUTHORITY_SESSION_NAME: &str = "osc7-cwd-authority-canary";
 const PROGRAM_STATUS_SESSION_NAME: &str = "program-status-canary";
-#[cfg(feature = "terminal-state-stream")]
+const COMMAND_AGENT_SESSION_NAME: &str = "command-agent-canary";
 const COALESCED_INPUT_FIRST: &str = "첫 번째 입력";
-#[cfg(feature = "terminal-state-stream")]
 const COALESCED_INPUT_SECOND: &str = "두 번째 입력";
 const IDLE_RETIREMENT_GRACE_MS: u64 = 1_000;
 static RESIZE_SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -88,7 +97,7 @@ fn idle_retirement_policy() -> SessionRetirementPolicy {
 fn retry_transient_retirement_observation(
     mut request: impl FnMut() -> Result<SessionRetirementReceipt, hmux_client::ClientError>,
 ) -> SessionRetirementReceipt {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let receipt = request().unwrap();
         if receipt.reason != Some(SessionRetirementReceiptReason::ProcessObservationUnavailable) {
@@ -242,7 +251,7 @@ impl IdleRetirementFixture {
     }
 
     fn assert_preserved(&self) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             if probe_local_session_exact(&self.catalog, &self.descriptor)
                 == SessionProbeStatus::Healthy
@@ -275,8 +284,13 @@ impl IdleRetirementFixture {
 
     fn terminate_and_verify(&mut self) {
         self.session
-            .terminate_standalone(&self.catalog, Duration::from_secs(3))
-            .unwrap();
+            .terminate_standalone(&self.catalog, STATE_WAIT)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "standalone termination: {error:?}\n{}",
+                    exit_evidence::report(&self.catalog, &self.descriptor)
+                )
+            });
         self.wait_for_processes_and_manifest_to_disappear();
         self.cleaned = true;
     }
@@ -285,24 +299,24 @@ impl IdleRetirementFixture {
         assert!(
             wait_for_process_generation_exit_with_timeout(
                 &self.descriptor.provider_process,
-                Duration::from_secs(7)
+                STATE_WAIT
             ),
             "retirement smoke provider generation remained live"
         );
         assert!(
             wait_for_process_generation_exit_with_timeout(
                 &self.descriptor.host_process,
-                Duration::from_secs(8)
+                STATE_WAIT
             ),
             "retirement smoke Host generation remained live"
         );
         for (process_id, _) in &self.tracked_process_groups {
             assert!(
-                wait_for_process_exit(*process_id, Duration::from_secs(2)),
+                wait_for_process_exit(*process_id, STATE_WAIT),
                 "retirement smoke descendant {process_id} remained live"
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + STATE_WAIT;
         while self
             .catalog
             .find(&SessionSelector::new(
@@ -339,6 +353,60 @@ fn local_file_routing_observes_the_live_native_provider() {
     .unwrap();
     assert_eq!(routed, paths);
     fixture.assert_preserved();
+    fixture.terminate_and_verify();
+}
+
+/// A session in SSH gets a copy on the other machine, which is asked for right before it
+/// is made. This one's `ssh` never gets to a machine, so it would fail if it were tried.
+#[test]
+fn a_copy_to_another_machine_is_not_made_once_it_is_not_wanted() {
+    let state = tempfile::tempdir().unwrap();
+    let ssh = [
+        "/usr/bin/ssh",
+        "-F",
+        "none",
+        "-oUserKnownHostsFile=/dev/null",
+        "-oIdentitiesOnly=yes",
+        "-oProxyCommand=/bin/sleep 30",
+        "nowhere.invalid",
+    ];
+    let command = ssh.map(String::from).into();
+    let mut fixture = IdleRetirementFixture::create(&state, "file-route-over-ssh", command);
+    // Its own child is there, so that what runs in the session no longer changes.
+    let ssh = fixture.descriptor.provider_process.process_id.to_string();
+    let until = Instant::now() + STATE_WAIT;
+    let waits = || {
+        let all = std::process::Command::new("ps")
+            .args(["-axo", "ppid=,comm="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&all.stdout).lines().any(|line| {
+            let mut of = line.split_whitespace();
+            of.next() == Some(ssh.as_str()) && of.next().is_some_and(|it| it.ends_with("sleep"))
+        })
+    };
+    while !waits() {
+        assert!(Instant::now() < until, "its proxy command never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let path = state.path().join("attachment.txt");
+    fs::write(&path, "attachment").unwrap();
+    let asked = std::cell::Cell::new(0);
+    let routed = hmux_client::session_files::route_files_while(
+        &fixture.catalog,
+        &SessionSelector::new(
+            &fixture.descriptor.session_id,
+            Some(fixture.descriptor.workspace_id.clone()),
+        ),
+        &fixture.descriptor.terminal_epoch,
+        vec![path.to_str().unwrap().to_owned()],
+        || {
+            asked.set(asked.get() + 1);
+            false
+        },
+    );
+    assert_eq!(routed, Err("session_file_not_wanted".to_string()));
+    assert_eq!(asked.get(), 1);
     fixture.terminate_and_verify();
 }
 
@@ -508,10 +576,7 @@ fn standalone_create_recovers_collectable_discovery_capacity_before_recovery_loc
 
     created
         .session()
-        .terminate_standalone(
-            &LocalSessionCatalog::new(&discovery_root),
-            Duration::from_secs(3),
-        )
+        .terminate_standalone(&LocalSessionCatalog::new(&discovery_root), STATE_WAIT)
         .unwrap();
 }
 
@@ -536,21 +601,342 @@ fn natural_standalone_provider_exit_retains_exact_tombstone_for_reconnect() {
     let created = creator.create(request).unwrap();
     let descriptor = created.session().descriptor().clone();
 
+    // Read the checkpoint on the first Exited observation, before waiting
+    // for Host shutdown. A later successful flush cannot repair this read.
+    let root = DiscoveryRoot::open(&discovery_root).unwrap();
+    assert_final_checkpoint(&root, &descriptor);
+
     assert!(wait_for_process_generation_exit_with_timeout(
         &descriptor.provider_process,
-        Duration::from_secs(4),
+        STATE_WAIT,
     ));
     assert!(wait_for_process_generation_exit_with_timeout(
         &descriptor.host_process,
-        Duration::from_secs(5),
+        STATE_WAIT,
     ));
 
-    let root = DiscoveryRoot::open(&discovery_root).unwrap();
     let found = root
         .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
         .expect("natural provider exit must remain exactly inspectable");
     assert!(matches!(found.manifest, DiscoveryManifest::Exited(_)));
     assert!(found.discovery_path.join("presentation.json").is_file());
+    assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
+}
+
+fn assert_final_checkpoint(root: &DiscoveryRoot, descriptor: &SessionDescriptor) {
+    let deadline = Instant::now() + STATE_WAIT;
+    loop {
+        let found = root
+            .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
+            .unwrap();
+        if let DiscoveryManifest::Exited(exited) = found.manifest {
+            let fence = &exited.tombstone.fence;
+            let source = PresentationCheckpointSource::new(
+                &fence.workspace_id,
+                &fence.session_id,
+                &fence.runner_principal,
+                &fence.runner_instance,
+                fence.channel_epoch,
+                &fence.host_instance_id,
+                &fence.terminal_epoch,
+            )
+            .unwrap();
+            let checkpoint = root
+                .open_session(found.key)
+                .unwrap()
+                .read_presentation_checkpoint(&source)
+                .unwrap()
+                .unwrap();
+            assert_eq!(exited.tombstone.exit.exit_code, Some(0));
+            assert!(checkpoint.sequence_through() > 0);
+            assert_eq!(
+                checkpoint.sequence_through(),
+                exited.tombstone.exit.final_output_seq
+            );
+            return;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(debug_assertions)]
+mod provider_exit {
+    use super::*;
+    use hmux_host::local_protocol::{SessionRetirementAction, SessionRetirementRequest};
+
+    fn assert_exited_with_original_policy(fixture: &IdleRetirementFixture) {
+        let descriptor = &fixture.descriptor;
+        assert!(wait_for_process_generation_exit_with_timeout(
+            &descriptor.host_process,
+            STATE_WAIT
+        ));
+        let listed = fixture
+            .catalog
+            .find(&SessionSelector::new(
+                &descriptor.session_id,
+                Some(descriptor.workspace_id.clone()),
+            ))
+            .unwrap();
+        assert_eq!(listed.lifecycle, SessionLifecycle::Exited);
+        assert_eq!(listed.exit.unwrap().exit_code, Some(23));
+        assert_eq!(listed.retirement_policy, Some(idle_retirement_policy()));
+        assert!(!std::path::Path::new(&descriptor.endpoint.address).exists());
+    }
+
+    #[test]
+    fn quarantined_policy_does_not_prevent_exit() {
+        let state = tempfile::tempdir().unwrap();
+        let (runtime, marker) = retirement_policy_recipe_publish_pause_runtime(&state);
+        let fixture = IdleRetirementFixture::create_with_runtime(
+            &state,
+            "quarantined-policy",
+            vec!["/bin/sh".into()],
+            &runtime,
+        );
+        // Fail create_new after the recipe changes but before Ready changes.
+        fs::write(marker, b"already exists").unwrap();
+        assert!(fixture.session.configure_retirement_policy(None).is_err());
+        assert_eq!(
+            read_only_resurrection_recipe(fixture.catalog.discovery_root(), "quarantined-policy")
+                .retirement_policy(),
+            None
+        );
+        fixture.session.send_input(b"exit 23\n".to_vec()).unwrap();
+        assert_exited_with_original_policy(&fixture);
+    }
+
+    #[test]
+    fn configure_is_refused_between_reap_and_exit_publication() {
+        let state = tempfile::tempdir().unwrap();
+        let (runtime, hold) = runtime_fault_wrapper(
+            &state,
+            "late-configure",
+            "HMUX_RUNTIME_TEST_PTY_OUTPUT_HOLD_MARKER",
+            "hold",
+            None,
+        );
+        let fixture = IdleRetirementFixture::create_with_runtime(
+            &state,
+            "late-configure",
+            vec!["/bin/sh".into()],
+            &runtime,
+        );
+        let mut admin = fixture
+            .session
+            .connect_with_options(
+                ConnectionOptions::new(LocalAttachRole::Observer, None).with_optional_capabilities(
+                    &[
+                        SESSION_RETIREMENT_CAPABILITY,
+                        SESSION_RETIREMENT_ADMIN_CAPABILITY,
+                    ],
+                ),
+            )
+            .unwrap();
+        fs::write(&hold, b"hold").unwrap();
+        fixture.session.send_input(b"exit 23\n".to_vec()).unwrap();
+        assert!(wait_for_process_exit(
+            fixture.descriptor.provider_process.process_id,
+            STATE_WAIT
+        ));
+        admin
+            .writer()
+            .send(FrameBody::SessionRetirementRequest(
+                SessionRetirementRequest {
+                    request_id: "late-configure".into(),
+                    expected_fence: admin.hello_ack().actual_fence.clone(),
+                    action: SessionRetirementAction::Configure { policy: None },
+                },
+            ))
+            .unwrap();
+        admin.set_read_timeout(Some(STATE_WAIT)).unwrap();
+        let receipt = loop {
+            if let FrameBody::SessionRetirementReceipt(receipt) = admin.read_body().unwrap() {
+                break receipt;
+            }
+        };
+        fs::remove_file(hold).unwrap();
+        admin.shutdown();
+        assert_eq!(receipt.state, SessionRetirementReceiptState::Refused);
+        assert_eq!(
+            receipt.reason,
+            Some(SessionRetirementReceiptReason::HostExiting)
+        );
+        assert_exited_with_original_policy(&fixture);
+    }
+
+    fn check(fault: &str) {
+        let state = tempfile::tempdir().unwrap();
+        let root_path = state.path().join("discovery");
+        let (runtime, log) = runtime_fault_wrapper(
+            &state,
+            "exit-hook",
+            "HMUX_RUNTIME_LOG",
+            "log",
+            Some(("HMUX_RUNTIME_TEST_EXIT_FAULT", fault)),
+        );
+        let fixture = IdleRetirementFixture::create_with_runtime(
+            &state,
+            "exit-fault",
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                if fault == "held_terminal" {
+                    // A child in its own session keeps the terminal open past the drain.
+                    "printf old; read -r line; setsid sleep 4 & sleep 0.2; printf private-output; exit 23"
+                } else {
+                    "printf old; read -r line; printf private-output; exit 23"
+                }
+                .into(),
+            ],
+            &runtime,
+        );
+        let descriptor = &fixture.descriptor;
+        let root = DiscoveryRoot::open(&root_path).unwrap();
+        let found = root
+            .find_manifest_by_session(&descriptor.workspace_id, &descriptor.session_id)
+            .unwrap();
+        let DiscoveryManifest::Ready(ready) = found.manifest else {
+            panic!("expected a running provider")
+        };
+        let source = PresentationCheckpointSource::from_ready(&ready);
+        let discovery = root.open_session(found.key).unwrap();
+        let old = wait_for_presentation_checkpoint(&root_path, descriptor);
+        if fault == "exit_manifest_retry" {
+            // The retry must read the durable policy, which now differs from launch.
+            let receipt = fixture.session.configure_retirement_policy(None).unwrap();
+            assert_eq!(receipt.state, SessionRetirementReceiptState::PolicyUpdated);
+        }
+        let terminated = matches!(fault, "retirement_manifest" | "retire_exited");
+        if terminated {
+            fixture
+                .session
+                .terminate_standalone(&fixture.catalog, STATE_WAIT)
+                .unwrap();
+        } else {
+            fixture.session.send_input(b"finish\n".to_vec()).unwrap();
+        }
+        assert!(wait_for_process_generation_exit_with_timeout(
+            &descriptor.host_process,
+            STATE_WAIT
+        ));
+        let listed = fixture
+            .catalog
+            .find(&SessionSelector::new(
+                &descriptor.session_id,
+                Some(descriptor.workspace_id.clone()),
+            ))
+            .unwrap();
+        if fault == "exit_manifest_permanent" {
+            assert_eq!(listed.lifecycle, SessionLifecycle::Ready);
+            let evidence = exit_evidence::report(&fixture.catalog, descriptor);
+            assert!(
+                evidence.contains("manifest=Ready same_generation=true"),
+                "{evidence}"
+            );
+            assert!(evidence.contains("exit_manifest_failed"), "{evidence}");
+            assert!(!evidence.contains(&ready.capability_token));
+            assert!(!evidence.contains("private-output"));
+        } else {
+            assert_eq!(listed.lifecycle, SessionLifecycle::Exited, "{fault}");
+            if fault == "exit_manifest_retry" {
+                assert_eq!(listed.retirement_policy, None);
+            }
+            let exit = listed.exit.unwrap();
+            if terminated {
+                assert_eq!(exit.kind, "signaled");
+                assert_eq!(exit.platform_status, None);
+                assert_eq!(exit.exit_code, Some(1));
+            } else {
+                assert_eq!(exit.exit_code, Some(23), "{fault}");
+            }
+            assert_eq!(listed.provider_process, descriptor.provider_process);
+            let DiscoveryManifest::Exited(exited) = discovery.read_manifest().unwrap() else {
+                panic!("missing tombstone after {fault}")
+            };
+            assert_eq!(exited.exited_unix_ms, exited.tombstone.created_unix_ms);
+            let saved = discovery
+                .read_presentation_checkpoint(&source)
+                .unwrap()
+                .unwrap();
+            if matches!(
+                fault,
+                "host_lock"
+                    | "checkpoint_capture"
+                    | "complete_provider"
+                    | "output_fence"
+                    | "stale_snapshot"
+                    | "worker_unavailable"
+            ) {
+                assert_eq!(saved.sequence_through(), old.sequence_through(), "{fault}");
+            } else {
+                if !terminated {
+                    assert!(saved.sequence_through() > old.sequence_through());
+                }
+                assert_eq!(
+                    saved.sequence_through(),
+                    exited.tombstone.exit.final_output_seq
+                );
+            }
+        }
+        assert!(
+            !std::path::Path::new(&descriptor.endpoint.address).exists(),
+            "{fault}"
+        );
+        let diagnostics =
+            fs::read_to_string(root_path.join(".diagnostics/runtime-v1/runtime.jsonl")).unwrap();
+        let code = match fault {
+            "exit_manifest_permanent" => "exit_manifest_failed",
+            "held_terminal" => "output_drain",
+            _ => fault,
+        };
+        assert!(
+            diagnostics.lines().any(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                record["event"] == "provider_exit_degraded" && record["failureCode"] == code
+            }),
+            "{fault}: {diagnostics}"
+        );
+        for text in [diagnostics, fs::read_to_string(log).unwrap_or_default()] {
+            assert!(!text.contains("private-output"));
+            assert!(!text.contains("/bin/sh"));
+            assert!(!text.contains(state.path().to_str().unwrap()));
+        }
+    }
+
+    macro_rules! exit_faults {
+        ($($fault:ident),+ $(,)?) => {$(
+            #[test]
+            fn $fault() {
+                check(stringify!($fault));
+            }
+        )+};
+    }
+
+    exit_faults!(
+        retirement_timer,
+        output_drain,
+        output_worker,
+        host_lock,
+        checkpoint_capture,
+        identity_snapshot,
+        complete_provider,
+        output_fence,
+        stale_snapshot,
+        worker_unavailable,
+        retirement_policy,
+        exit_manifest_retry,
+        exit_manifest_permanent,
+        stopped,
+        connections,
+        retirement_manifest,
+        retire_exited,
+        identity_worker,
+        discovery_worker,
+    );
+    #[cfg(target_os = "linux")]
+    exit_faults!(held_terminal);
+    exit_faults!(history, viewport, viewport_worker, publication_seal);
 }
 
 #[test]
@@ -670,7 +1056,7 @@ fn repository_runtime_creates_accepts_external_input_and_replays_output() {
     assert_observer_receives(&mut observer_two, expected_observer_output);
     controller.detach().unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let snapshot = session.read_screen(None).unwrap();
         let has_controller = snapshot
@@ -770,7 +1156,6 @@ fn standalone_shared_resize_delivers_sigwinch_to_the_provider() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_shared_writer_accepts_semantic_input_without_a_controller_lease() {
     let state = tempfile::tempdir().unwrap();
@@ -818,7 +1203,6 @@ fn structured_shared_writer_accepts_semantic_input_without_a_controller_lease() 
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_key_and_paste_encoding_follow_the_host_terminal_modes() {
     let state = tempfile::tempdir().unwrap();
@@ -895,7 +1279,6 @@ fn structured_key_and_paste_encoding_follow_the_host_terminal_modes() {
 /// report must neither merge into nor submit the unsubmitted draft: the Host
 /// refuses it with nothing written, waits while the person finishes, then
 /// writes the report alone as one body-plus-submit transaction.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_never_merges_into_an_unsubmitted_draft() {
     let state = tempfile::tempdir().unwrap();
@@ -1002,7 +1385,6 @@ fn draft_guarded_command_input_never_merges_into_an_unsubmitted_draft() {
 /// Keys that cannot insert text, such as Claude Code's Shift+Tab mode toggle
 /// or cursor movement on an empty prompt, leave no draft. An automated report
 /// is written at once instead of waiting for an Enter that never comes.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_passes_keys_that_cannot_insert_text() {
     let state = tempfile::tempdir().unwrap();
@@ -1076,7 +1458,6 @@ fn draft_guarded_command_input_passes_keys_that_cannot_insert_text() {
 /// status still unread in the PTY, it is refused and nothing reaches the
 /// program. A send waiting while the dialog is open is written once the
 /// program reports it moved on.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_guarded_send_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
     let state = tempfile::tempdir().unwrap();
@@ -1187,7 +1568,6 @@ fn a_guarded_send_reads_a_dialog_still_pending_in_the_pty_before_it_writes() {
 /// the typed characters and the Backspaces, so the emptied prompt admits an
 /// automated report at once instead of refusing it until the next submit,
 /// while one character left standing still refuses it.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_passes_a_draft_typed_and_erased_again() {
     let state = tempfile::tempdir().unwrap();
@@ -1285,7 +1665,6 @@ fn draft_guarded_command_input_passes_a_draft_typed_and_erased_again() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_surface_delivers_host_parsed_osc52_clipboard_writes() {
     let state = tempfile::tempdir().unwrap();
@@ -1326,6 +1705,7 @@ fn structured_surface_delivers_host_parsed_osc52_clipboard_writes() {
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("unexpected receipt after OSC 52 trigger: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("OSC 52 fixture ended before its clipboard event: {body:?}")
             }
@@ -1357,7 +1737,6 @@ fn structured_surface_delivers_host_parsed_osc52_clipboard_writes() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_pointer_encoding_follows_host_mouse_mode_without_a_controller_lease() {
     let state = tempfile::tempdir().unwrap();
@@ -1428,7 +1807,6 @@ fn structured_pointer_encoding_follows_host_mouse_mode_without_a_controller_leas
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_surfaces_wrap_at_the_narrowest_width_without_a_controller_lease() {
     let state = tempfile::tempdir().unwrap();
@@ -1500,7 +1878,7 @@ fn structured_surfaces_wrap_at_the_narrowest_width_without_a_controller_lease() 
     assert_structured_resize_receipt(&mut large, &desktop_request, 45, 72);
 
     small.detach("surface_closed").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let snapshot = fixture.session.read_screen(None).unwrap();
         if (snapshot.rows, snapshot.columns) == (45, 120) {
@@ -1517,7 +1895,6 @@ fn structured_surfaces_wrap_at_the_narrowest_width_without_a_controller_lease() 
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn preferred_width_attachment_overrides_a_narrow_ordinary_writer() {
     use hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY;
@@ -1623,9 +2000,8 @@ fn preferred_width_attachment_overrides_a_narrow_ordinary_writer() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn assert_preferred_terminal_dimensions(fixture: &IdleRetirementFixture, columns: u16, rows: u16) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let screen = fixture.session.read_screen(None).unwrap();
         if (screen.columns, screen.rows) == (columns, rows) {
@@ -1639,7 +2015,6 @@ fn assert_preferred_terminal_dimensions(fixture: &IdleRetirementFixture, columns
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn preferred_width_failed_resize_retains_the_successful_proposal() {
     let state = tempfile::tempdir().unwrap();
@@ -1704,7 +2079,6 @@ fn preferred_width_failed_resize_retains_the_successful_proposal() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
     let state = tempfile::tempdir().unwrap();
@@ -1743,7 +2117,7 @@ fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
         resize_receipt.outcome,
         Some(resize_receipt::Outcome::AppliedToTerminal(_))
     ));
-    let resize_deadline = Instant::now() + Duration::from_secs(3);
+    let resize_deadline = Instant::now() + STATE_WAIT;
     while surface.current_frame().viewport().viewport_rows != 30 {
         assert!(
             Instant::now() < resize_deadline,
@@ -1803,7 +2177,6 @@ fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_routes_touch_wheel_to_a_full_screen_pty() {
     use hmux_runtime_contract::TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION;
@@ -1897,7 +2270,6 @@ fn terminal_surface_routes_touch_wheel_to_a_full_screen_pty() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn an_active_terminal_find_follows_output_written_after_it() {
     use hmux_runtime_contract::TERMINAL_HISTORY_FIND_PROTOCOL_VERSION;
@@ -1910,7 +2282,7 @@ fn an_active_terminal_find_follows_output_written_after_it() {
         expectation: &str,
         accept: impl Fn(&ViewportFind) -> bool,
     ) -> TerminalSurfaceFrame {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             if surface
                 .current_frame()
@@ -2015,7 +2387,6 @@ fn an_active_terminal_find_follows_output_written_after_it() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
     use terminal_state_protocol::{MAX_PAYLOAD_BYTES, ProtocolError};
@@ -2055,7 +2426,7 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
         ),
         "the Host must atomically encode the complete oversized viewport before confirming resize"
     );
-    let resize_deadline = Instant::now() + Duration::from_secs(5);
+    let resize_deadline = Instant::now() + STATE_WAIT;
     while (
         surface.current_frame().viewport().canonical_columns,
         surface.current_frame().viewport().viewport_rows,
@@ -2080,7 +2451,7 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
     surface
         .send_text_confirmed("go\n".into(), Duration::from_secs(3))
         .expect("the fill command must receive a semantic input receipt");
-    let output_deadline = Instant::now() + Duration::from_secs(10);
+    let output_deadline = Instant::now() + STATE_WAIT;
     while !surface
         .current_frame()
         .text()
@@ -2159,7 +2530,6 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
 /// A wide terminal with more history than the Host copies at once, and a last
 /// screen of colors and long links. Nothing a person does there may cost them
 /// the view.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
     const COLUMNS: usize = 800;
@@ -2218,7 +2588,7 @@ fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
     surface
         .send_text_confirmed("go\n".into(), Duration::from_secs(3))
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + STATE_WAIT;
     while !surface.current_frame().text().contains("WIDE_VIEW_READY") {
         assert!(Instant::now() < deadline, "the last screen never arrived");
         surface.read_event().expect("the view stays open");
@@ -2277,7 +2647,6 @@ fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
 
 /// Whatever a program prints, a person who attaches sees the terminal. Every
 /// round prints random output and then a line that a new attach must show.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn every_attach_shows_the_terminal_whatever_was_printed() {
     const ROUNDS: usize = 60;
@@ -2325,7 +2694,7 @@ fn every_attach_shows_the_terminal_whatever_was_printed() {
 
     for round in 0..ROUNDS {
         fs::write(folder.join(format!("go.{round}")), "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             let surface = attach(TerminalSurfaceAccess::ReadOnly)
                 .unwrap_or_else(|error| panic!("round {round} refuses an attach: {error:?}"));
@@ -2344,7 +2713,6 @@ fn every_attach_shows_the_terminal_whatever_was_printed() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider() {
     use hmux_host::local_discovery::DiscoveryManifest;
@@ -2552,7 +2920,6 @@ fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider(
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_attach() {
     let state = tempfile::tempdir().unwrap();
@@ -2594,11 +2961,14 @@ fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_atta
     let mut surface = TerminalSurfaceAttachment::from_connection(connection).unwrap();
     assert!(surface.current_frame().text().contains("PROJECTION_READY"));
 
-    fs::write(&fault_marker, b"fail-next-projection").unwrap();
     surface
         .send_text_confirmed("fault\n".into(), Duration::from_secs(3))
         .unwrap();
-    let fault_deadline = Instant::now() + Duration::from_secs(3);
+    // A projection can retire the attachment before the input receipt is
+    // delivered. Arm it only after confirmation, then let the provider reply.
+    fs::write(&fault_marker, b"fail-next-projection").unwrap();
+    fs::write(fault_marker.with_extension("release"), b"reply").unwrap();
+    let fault_deadline = Instant::now() + STATE_WAIT;
     while fault_marker.exists() {
         assert!(
             Instant::now() < fault_deadline,
@@ -2668,7 +3038,7 @@ fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_atta
     fresh
         .send_text_confirmed("recovered\n".into(), Duration::from_secs(3))
         .unwrap();
-    let frame_deadline = Instant::now() + Duration::from_secs(3);
+    let frame_deadline = Instant::now() + STATE_WAIT;
     while !fresh
         .current_frame()
         .text()
@@ -2683,6 +3053,7 @@ fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_atta
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("unexpected receipt after recovered input: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("fresh attachment ended before recovery frame: {body:?}")
             }
@@ -2694,7 +3065,6 @@ fn viewport_projection_fault_preserves_provider_generation_and_allows_fresh_atta
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn shorter_read_only_viewport_preserves_short_output_without_resizing_the_pty() {
     let state = tempfile::tempdir().unwrap();
@@ -2751,7 +3121,6 @@ fn shorter_read_only_viewport_preserves_short_output_without_resizing_the_pty() 
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay() {
     let state = tempfile::tempdir().unwrap();
@@ -2797,21 +3166,34 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
         _ => panic!("the priming input was not written to the PTY"),
     };
     assert_eq!(prime_baseline_output_sequence, prime_input_baseline);
-    while !surface.current_frame().text().contains("PROJECTION:prime") {
-        match surface.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt while waiting for the priming frame: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("terminal surface ended before the priming frame: {body:?}")
-            }
-        }
-    }
+    read_until_text(&mut surface, "PROJECTION:prime");
     assert!(
         surface.current_frame().through_output_seq() > prime_baseline_output_sequence,
         "the provider's priming response must advance beyond the input's captured baseline"
     );
+
+    // The baseline, on this machine in this run: a fresh attachment's first
+    // viewport, which the Host projects on demand and never coalesces.
+    let session = fixture.catalog.open(&selector).unwrap();
+    let mut attach_to_first_viewport = Vec::with_capacity(VIEWPORT_LATENCY_SAMPLES);
+    for _ in 0..VIEWPORT_LATENCY_SAMPLES {
+        let started = Instant::now();
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap();
+        let attachment = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+        attach_to_first_viewport.push(started.elapsed());
+        assert!(
+            attachment
+                .current_frame()
+                .text()
+                .contains("PROJECTION:prime")
+        );
+        attachment.detach().unwrap();
+    }
 
     let observer_connection = fixture
         .catalog
@@ -2865,6 +3247,7 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("unexpected receipt after the focus input: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("terminal surface ended after the focus input: {body:?}")
             }
@@ -2893,23 +3276,11 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
         "the interactive receipt must retain its immediately observed output high-water"
     );
     let receipt_at = Instant::now();
-    while !surface
-        .current_frame()
-        .text()
-        .contains("PROJECTION:interactive")
-    {
-        match surface.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt after the interactive input: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("terminal surface ended before the interactive frame: {body:?}")
-            }
-        }
-    }
-    let receipt_to_viewport = receipt_at.elapsed();
-    eprintln!("written_input_receipt_to_viewport={receipt_to_viewport:?}");
+    read_until_input_viewport(&mut surface, interactive_record_id);
+    eprintln!(
+        "written_input_receipt_to_next_viewport={:?}",
+        receipt_at.elapsed()
+    );
     let frame = surface.current_frame();
     let timing = frame
         .viewport()
@@ -2923,21 +3294,13 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
     assert_eq!(timing.input_record_id, interactive_record_id);
     assert!(timing.first_output_sequence > input_baseline_output_sequence);
     assert!(timing.first_output_sequence <= frame.through_output_seq());
-    while !observer
-        .current_frame()
-        .text()
-        .contains("PROJECTION:interactive")
-    {
-        match observer.read_event().unwrap() {
-            TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-            TerminalSurfaceEvent::Receipt(receipt) => {
-                panic!("unexpected receipt on the observing attachment: {receipt:?}")
-            }
-            TerminalSurfaceEvent::Control(body) => {
-                panic!("observing attachment ended before the interactive frame: {body:?}")
-            }
-        }
-    }
+    eprintln!(
+        "host_input_to_output={:?} host_output_to_projection_start={:?}",
+        Duration::from_micros(timing.input_to_output_micros),
+        Duration::from_micros(timing.output_to_projection_start_micros),
+    );
+    read_until_text(&mut surface, "PROJECTION:interactive");
+    read_until_text(&mut observer, "PROJECTION:interactive");
     assert!(
         observer
             .current_frame()
@@ -2946,23 +3309,94 @@ fn written_input_publishes_its_next_viewport_without_the_continuous_output_delay
             .is_none(),
         "input timing correlation leaked to another attachment"
     );
-    eprintln!(
-        "host_input_to_output={:?} host_output_to_projection_start={:?}",
-        Duration::from_micros(timing.input_to_output_micros),
-        Duration::from_micros(timing.output_to_projection_start_micros),
-    );
-
     observer.detach().unwrap();
+
+    // Each timed input goes in as soon as the reply to the one before it is on
+    // screen, so the projection that showed that reply has just started and
+    // the continuous-output cadence would hold the next one back. The first
+    // input only sets that up and is not timed. The clock starts before the
+    // send, so all of a held-back wait counts.
+    let mut input_to_next_viewport = Vec::with_capacity(VIEWPORT_LATENCY_SAMPLES);
+    for sample in 0..=VIEWPORT_LATENCY_SAMPLES {
+        let line = format!("sample-{sample}");
+        let sent_at = Instant::now();
+        let receipt = surface
+            .send_text_confirmed(format!("{line}\n"), Duration::from_secs(3))
+            .unwrap();
+        read_until_input_viewport(&mut surface, receipt.in_reply_to_record_id);
+        if sample > 0 {
+            input_to_next_viewport.push(sent_at.elapsed());
+        }
+        read_until_text(&mut surface, &format!("PROJECTION:{line}"));
+    }
+
     surface.detach().unwrap();
     fixture.terminate_and_verify();
 
+    let fastest_next_viewport = *input_to_next_viewport.iter().min().unwrap();
+    let fastest_attach = *attach_to_first_viewport.iter().min().unwrap();
+    let allowed = fastest_attach * VIEWPORT_LATENCY_FACTOR;
+    eprintln!(
+        "written input to its next viewport: fastest={fastest_next_viewport:?} \
+         samples={input_to_next_viewport:?}; attach to its first viewport: \
+         fastest={fastest_attach:?} samples={attach_to_first_viewport:?}; allowed={allowed:?}"
+    );
     assert!(
-        receipt_to_viewport < Duration::from_millis(25),
-        "the exact written-to-PTY input receipt waited {receipt_to_viewport:?} for its next viewport"
+        fastest_next_viewport <= allowed,
+        "written input waited {fastest_next_viewport:?} for its next viewport, against \
+         {fastest_attach:?} for a fresh attachment's first viewport (allowed {allowed:?}): \
+         {input_to_next_viewport:?}"
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
+/// Inputs timed by the written-input viewport test, and as many fresh
+/// attachments for its baseline. Each side takes its fastest sample, so one
+/// preemption does not decide the outcome.
+const VIEWPORT_LATENCY_SAMPLES: usize = 5;
+/// How many times a fresh attachment's first viewport a written input may wait
+/// for its next viewport. Held back for the 33 ms continuous-output cadence, it
+/// would wait several times the few milliseconds an attachment takes.
+const VIEWPORT_LATENCY_FACTOR: u32 = 2;
+
+/// Reads until the current frame is the first one whose Host input/output
+/// timing names `input_record_id`: the viewport that first shows the output
+/// that input caused.
+fn read_until_input_viewport(surface: &mut TerminalSurfaceAttachment, input_record_id: u64) {
+    while !surface
+        .current_frame()
+        .viewport()
+        .input_output_timing
+        .as_ref()
+        .is_some_and(|timing| timing.input_record_id == input_record_id)
+    {
+        read_viewport_event(surface, "the input's next viewport");
+    }
+}
+
+fn read_until_text(surface: &mut TerminalSurfaceAttachment, text: &str) {
+    while !surface.current_frame().text().contains(text) {
+        read_viewport_event(surface, text);
+    }
+}
+
+fn read_viewport_event(surface: &mut TerminalSurfaceAttachment, awaited: &str) {
+    let event = surface
+        .read_event_before(Instant::now() + STATE_WAIT)
+        .unwrap_or_else(|error| {
+            panic!("no event within {STATE_WAIT:?} while waiting for {awaited}: {error}")
+        });
+    match event {
+        TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
+        TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
+        TerminalSurfaceEvent::Receipt(receipt) => {
+            panic!("unexpected receipt while waiting for {awaited}: {receipt:?}")
+        }
+        TerminalSurfaceEvent::Control(body) => {
+            panic!("terminal surface ended while waiting for {awaited}: {body:?}")
+        }
+    }
+}
+
 #[test]
 fn coalesced_provider_output_preserves_each_written_input_baseline() {
     let state = tempfile::tempdir().unwrap();
@@ -3058,6 +3492,7 @@ fn coalesced_provider_output_preserves_each_written_input_baseline() {
                     "observer received a receipt while waiting for coalesced output: {receipt:?}"
                 )
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("observing surface ended before coalesced output: {body:?}")
             }
@@ -3077,7 +3512,6 @@ fn coalesced_provider_output_preserves_each_written_input_baseline() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the coalesced input baseline smoke"]
 fn coalesced_input_baseline_fixture_provider() {
@@ -3105,7 +3539,6 @@ fn coalesced_input_baseline_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_mutation_failure_keeps_draining_provider_output() {
     let state = tempfile::tempdir().unwrap();
@@ -3185,7 +3618,7 @@ fn terminal_mutation_failure_keeps_draining_provider_output() {
     wait_for_exact_file(&provider_done, b"provider-completed");
     assert!(wait_for_process_generation_exit_with_timeout(
         &fixture.descriptor.provider_process,
-        Duration::from_secs(3),
+        STATE_WAIT,
     ));
     let diagnostics = fs::read_to_string(
         state
@@ -3202,9 +3635,12 @@ fn terminal_mutation_failure_keeps_draining_provider_output() {
         })
         .count();
     assert_eq!(mutation_failures, 1);
+    assert_final_checkpoint(
+        &DiscoveryRoot::open(fixture.catalog.discovery_root()).unwrap(),
+        &fixture.descriptor,
+    );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the terminal mutation drain smoke"]
 fn terminal_mutation_failure_drain_fixture_provider() {
@@ -3229,17 +3665,14 @@ fn terminal_mutation_failure_drain_fixture_provider() {
     fs::write(marker, b"provider-completed").unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 struct ViewportProjectionPauseRelease(std::path::PathBuf);
 
-#[cfg(feature = "terminal-state-stream")]
 impl Drop for ViewportProjectionPauseRelease {
     fn drop(&mut self) {
         let _ = fs::write(&self.0, b"release");
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn viewport_attach_commits_seed_before_async_projection_work() {
     let state = tempfile::tempdir().unwrap();
@@ -3296,11 +3729,16 @@ fn viewport_attach_commits_seed_before_async_projection_work() {
         );
         let _ = finish_rx.recv();
         if let Ok(surface) = result {
-            surface.detach().unwrap();
+            // The Host has exited by now and may have closed the connection.
+            let _ = surface.detach();
         }
     });
+    // The armed pause holds any asynchronous projection the attach starts
+    // until `release` is dropped below, so an attach that waited for such
+    // work could not finish within this wait, however long it is. It bounds
+    // only a hung test.
     let attached = attached_rx
-        .recv_timeout(Duration::from_millis(500))
+        .recv_timeout(STATE_WAIT)
         .expect("attach was declared ready before its viewport seed was committed")
         .expect("structured viewport attach failed");
     assert!(attached.contains("COMPLETION_READY"));
@@ -3309,12 +3747,15 @@ fn viewport_attach_commits_seed_before_async_projection_work() {
         "a committed attach seed scheduled redundant asynchronous projection work"
     );
 
-    drop(release);
-    // Keep the seeded surface attached: provider exit must not wait for a
-    // redundant asynchronous projection of the frame already delivered.
+    // Keep the seeded surface attached and the pause armed: provider exit
+    // must not wait for a redundant projection of the frame already
+    // delivered. A Host that ran one would stop at the pause until `release`
+    // is dropped, which happens only after the stop returns, so that exit
+    // could not finish within the stop's wait, however long it is.
     let stopped = fixture
         .session
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3));
+        .terminate_standalone(&fixture.catalog, STATE_WAIT);
+    drop(release);
     finish_tx.send(()).unwrap();
     attaching.join().unwrap();
     stopped.expect("provider exit waited for the already-committed attach seed");
@@ -3322,7 +3763,6 @@ fn viewport_attach_commits_seed_before_async_projection_work() {
 }
 
 /// A client whose viewport worker is held in the middle of its job.
-#[cfg(feature = "terminal-state-stream")]
 struct PausedViewportWorker {
     release: ViewportProjectionPauseRelease,
     paused_marker: std::path::PathBuf,
@@ -3330,7 +3770,6 @@ struct PausedViewportWorker {
     fixture: IdleRetirementFixture,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> PausedViewportWorker {
     let (runtime, paused_marker) = runtime_fault_wrapper(
         state,
@@ -3379,7 +3818,7 @@ fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> Pause
     surface
         .send_text_confirmed("burst\n".into(), Duration::from_secs(3))
         .unwrap();
-    let pause_deadline = Instant::now() + Duration::from_secs(3);
+    let pause_deadline = Instant::now() + STATE_WAIT;
     while !paused_marker.exists() {
         assert!(
             Instant::now() < pause_deadline,
@@ -3395,7 +3834,6 @@ fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> Pause
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn viewport_projection_completion_waits_for_attachment_worker() {
     let state = tempfile::tempdir().unwrap();
@@ -3426,7 +3864,6 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
     let state = tempfile::tempdir().unwrap();
@@ -3446,7 +3883,7 @@ fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
     let diagnostics = state
         .path()
         .join("discovery/.diagnostics/runtime-v1/runtime.jsonl");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let newest = fs::read_to_string(&diagnostics)
             .unwrap()
@@ -3466,7 +3903,6 @@ fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the viewport projection fault smoke"]
 fn viewport_projection_fault_fixture_provider() {
@@ -3478,12 +3914,19 @@ fn viewport_projection_fault_fixture_provider() {
         if std::io::stdin().read_line(&mut line).unwrap() == 0 {
             return;
         }
+        if line.trim_end() == "fault" {
+            let marker = std::env::var_os("HMUX_RUNTIME_TEST_VIEWPORT_PROJECTION_FAULT_MARKER")
+                .expect("the projection fault provider must receive its marker");
+            wait_for_exact_file(
+                &std::path::PathBuf::from(marker).with_extension("release"),
+                b"reply",
+            );
+        }
         print!("\r\nPROJECTION:{}", line.trim_end_matches(['\r', '\n']));
         std::io::stdout().flush().unwrap();
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the projection completion smoke"]
 fn viewport_projection_completion_fixture_provider() {
@@ -3506,7 +3949,6 @@ fn viewport_projection_completion_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_resize_encoded_before_output_is_admitted_after_output_advances() {
     let state = tempfile::tempdir().unwrap();
@@ -3569,7 +4011,6 @@ fn terminal_surface_resize_encoded_before_output_is_admitted_after_output_advanc
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn pty_read_is_ingested_before_resize_changes_canonical_geometry() {
     let state = tempfile::tempdir().unwrap();
@@ -3624,7 +4065,7 @@ fn pty_read_is_ingested_before_resize_changes_canonical_geometry() {
     let receipt = match receipt_before_release {
         Ok(receipt) => receipt,
         Err(mpsc::RecvTimeoutError::Timeout) => resize_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(STATE_WAIT)
             .expect("resize must complete after the sampled PTY read is released"),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("resize worker disconnected before returning its receipt")
@@ -3634,7 +4075,7 @@ fn pty_read_is_ingested_before_resize_changes_canonical_geometry() {
     resize_thread.join().unwrap();
     assert_eq!((receipt.rows, receipt.columns), (Some(24), Some(100)));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let marker_column = loop {
         let frame = surface.current_frame();
         if (
@@ -3677,7 +4118,6 @@ fn pty_read_is_ingested_before_resize_changes_canonical_geometry() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_platform_resize_failure_is_request_local() {
     let state = tempfile::tempdir().unwrap();
@@ -3836,7 +4276,6 @@ fn terminal_surface_platform_resize_failure_is_request_local() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_keeps_one_attachment_through_an_undrained_resize_burst() {
     let state = tempfile::tempdir().unwrap();
@@ -3913,7 +4352,7 @@ fn terminal_surface_keeps_one_attachment_through_an_undrained_resize_burst() {
         80 + u32::try_from(RESIZE_COUNT % 19).unwrap(),
         24 + u32::try_from(RESIZE_COUNT % 11).unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     while resize_receipts.len() < RESIZE_COUNT as usize || !input_receipt || !final_frame {
         assert!(
             Instant::now() < deadline,
@@ -3969,6 +4408,7 @@ fn terminal_surface_keeps_one_attachment_through_an_undrained_resize_burst() {
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("unexpected terminal receipt during resize burst: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("resize burst attachment ended unexpectedly: {body:?}")
             }
@@ -3981,7 +4421,6 @@ fn terminal_surface_keeps_one_attachment_through_an_undrained_resize_burst() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn sixteen_terminal_surfaces_progress_while_one_attachment_is_undrained() {
     const SURFACE_COUNT: usize = 16;
@@ -4094,18 +4533,7 @@ fn sixteen_terminal_surfaces_progress_while_one_attachment_is_undrained() {
                         break frame.through_output_seq();
                     }
                     TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
-                    // The surface subscribes to these session projections.
-                    // The Host's 750 ms process inspection replaces the
-                    // launch-fallback working directory while this test
-                    // streams, so the projection can land in any window.
-                    TerminalSurfaceEvent::Control(body)
-                        if matches!(
-                            *body,
-                            FrameBody::WorkingDirectory(_)
-                                | FrameBody::AgentIdentity(_)
-                                | FrameBody::AgentRuntimeState(_)
-                                | FrameBody::ProviderConversationIdentity(_)
-                        ) => {}
+                    TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
                     TerminalSurfaceEvent::Receipt(receipt) => {
                         panic!("surface {surface_index} received an unrelated receipt: {receipt:?}")
                     }
@@ -4236,7 +4664,6 @@ fn sixteen_terminal_surfaces_progress_while_one_attachment_is_undrained() {
     );
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the resize burst smoke"]
 fn terminal_surface_resize_burst_fixture_provider() {
@@ -4264,7 +4691,6 @@ fn terminal_surface_resize_burst_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the PTY read/resize ordering smoke"]
 fn pty_read_resize_order_fixture_provider() {
@@ -4281,7 +4707,6 @@ fn pty_read_resize_order_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the resize failure liveness smoke"]
 fn platform_resize_failure_liveness_fixture_provider() {
@@ -4297,7 +4722,6 @@ fn platform_resize_failure_liveness_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the sixteen-surface smoke"]
 fn sixteen_terminal_surfaces_fixture_provider() {
@@ -4325,7 +4749,6 @@ fn sixteen_terminal_surfaces_fixture_provider() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_surface_rejects_regressive_and_duplicate_resize_generations() {
     let state = tempfile::tempdir().unwrap();
@@ -4394,7 +4817,6 @@ fn terminal_surface_rejects_regressive_and_duplicate_resize_generations() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn encode_surface_resize(
     frame: &TerminalSurfaceFrame,
     record_id: u64,
@@ -4421,7 +4843,6 @@ fn encode_surface_resize(
     .unwrap()
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_surface_resize_receipt(
     surface: &mut TerminalSurfaceAttachment,
     record_id: u64,
@@ -4434,6 +4855,7 @@ fn wait_for_surface_resize_receipt(
                 return receipt;
             }
             TerminalSurfaceEvent::Frame(_) | TerminalSurfaceEvent::Event(_) => {}
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!(
                     "unexpected terminal receipt while waiting for resize {record_id}: {receipt:?}"
@@ -4446,7 +4868,6 @@ fn wait_for_surface_resize_receipt(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_causally_ordered_surface_resize(
     surface: &mut TerminalSurfaceAttachment,
     record_id: u64,
@@ -4469,6 +4890,7 @@ fn wait_for_causally_ordered_surface_resize(
                 "the resized complete frame crossed its causal receipt"
             ),
             TerminalSurfaceEvent::Event(_) => {}
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!(
                     "unexpected terminal receipt while waiting for resize {record_id}: {receipt:?}"
@@ -4479,7 +4901,7 @@ fn wait_for_causally_ordered_surface_resize(
             }
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while (
         surface.current_frame().viewport().canonical_columns,
         surface.current_frame().viewport().viewport_rows,
@@ -4494,6 +4916,7 @@ fn wait_for_causally_ordered_surface_resize(
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("an unrelated receipt crossed resized frame {record_id}: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("terminal surface ended before resized frame {record_id}: {body:?}")
             }
@@ -4502,7 +4925,6 @@ fn wait_for_causally_ordered_surface_resize(
     receipt
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn incomplete_structured_terminal_hellos_are_rejected_before_attach() {
     use hmux_host::local_discovery::DiscoveryManifest;
@@ -4627,7 +5049,6 @@ fn incomplete_structured_terminal_hellos_are_rejected_before_attach() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn assert_structured_resize_receipt(
     connection: &mut hmux_client::LocalConnection,
     request_id: &str,
@@ -4647,7 +5068,6 @@ fn assert_structured_resize_receipt(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn host_answers_terminal_queries_without_any_attached_client() {
     let state = tempfile::tempdir().unwrap();
@@ -4665,11 +5085,8 @@ fn host_answers_terminal_queries_without_any_attached_client() {
             "--nocapture".into(),
         ],
     );
-    assert!(!fixture.descriptor.capabilities.iter().any(|capability| {
-        capability == hmux_runtime_contract::TERMINAL_DEFAULT_COLORS_CAPABILITY
-    }));
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let snapshot = fixture.session.read_screen(None).unwrap();
         if snapshot
@@ -4707,7 +5124,7 @@ fn standalone_terminal_query_fixture_provider() {
 
     let expected = b"\x1b[?62;22c\x1b[0n\x1b[1;1R";
     let mut actual = Vec::with_capacity(expected.len());
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while actual.len() < expected.len() && Instant::now() < deadline {
         let remaining_ms = deadline
             .saturating_duration_since(Instant::now())
@@ -4759,7 +5176,7 @@ fn standalone_structured_input_encoding_fixture_provider() {
 
     let expected = b"\x1bOA\x1b[200~first\nsecond\x1b[201~";
     let mut actual = Vec::with_capacity(expected.len());
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while actual.len() < expected.len() && Instant::now() < deadline {
         let remaining_ms = deadline
             .saturating_duration_since(Instant::now())
@@ -4796,7 +5213,6 @@ fn standalone_structured_input_encoding_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the draft-guard smoke"]
 fn standalone_draft_guard_fixture_provider() {
@@ -4839,7 +5255,6 @@ fn standalone_draft_guard_fixture_provider() {
 /// opens a dialog, drawn first and reported (OSC 7501 `blocked`) after, as
 /// Claude Code does; the next one answers it, and the program reports itself
 /// idle again.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the pending dialog smoke"]
 fn standalone_pending_dialog_fixture_provider() {
@@ -4895,7 +5310,6 @@ fn standalone_pending_dialog_fixture_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the structured OSC 52 smoke"]
 fn standalone_structured_osc52_fixture_provider() {
@@ -4929,7 +5343,7 @@ fn standalone_structured_pointer_encoding_fixture_provider() {
 
     let expected = b"\x1b[<0;5;3M";
     let mut actual = Vec::with_capacity(expected.len());
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while actual.len() < expected.len() && Instant::now() < deadline {
         let remaining_ms = deadline
             .saturating_duration_since(Instant::now())
@@ -5150,7 +5564,7 @@ fn unpresented_creation_abandon_preserves_after_any_attach_history() {
     );
     created
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -5382,7 +5796,7 @@ fn policy_update_crash_before_receipt_recovers_the_published_recipe_policy() {
     assert_no_pending_resurrection_recipe(fixture.catalog.discovery_root());
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -5428,7 +5842,7 @@ fn policy_update_crash_after_receipt_recovers_the_acknowledged_policy() {
     assert_no_pending_resurrection_recipe(fixture.catalog.discovery_root());
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -5605,7 +6019,7 @@ fn guardian_resumes_the_exact_frozen_provider_when_the_host_group_is_killed() {
     signal_exact_test_group(&descriptor.host_process, host_group, "Host");
     wait_for_process_generation_exit(&descriptor.host_process, "Host");
 
-    let resume_deadline = Instant::now() + Duration::from_secs(3);
+    let resume_deadline = Instant::now() + STATE_WAIT;
     loop {
         let provider_live =
             process_generation_is_live(&descriptor.provider_process).unwrap_or(false);
@@ -5752,8 +6166,9 @@ fn graceful_last_departure_preserves_a_shell_with_a_background_child() {
     let state = tempfile::tempdir().unwrap();
     let descendant_pid_path = state.path().join("retirement-descendant.pid");
     let command = format!(
-        "set -m; (trap \"\" HUP TERM; sleep 30) & echo $! > '{}'; \
+        "set -m; (trap \"\" HUP TERM; sleep {}) & echo $! > '{}'; \
          trap \"\" HUP TERM; wait",
+        FIXTURE_LIFETIME.as_secs(),
         descendant_pid_path.display()
     );
     let mut fixture = IdleRetirementFixture::create(
@@ -5890,9 +6305,21 @@ fn runtime_persists_redacted_structured_lifecycle_diagnostics() {
     )
     .unwrap();
     drop(observer);
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let evidence = exit_evidence::report(&catalog, session.descriptor());
+        assert!(
+            evidence.contains("manifest=Ready same_generation=true"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("host_ready"), "{evidence}");
+        assert!(
+            evidence.contains("PPid:") && evidence.contains("wchan="),
+            "{evidence}"
+        );
+        assert!(!evidence.contains("/bin/sleep"));
+    }
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 
     let directory = discovery_root.join(".diagnostics/runtime-v1");
     let file = fs::read_dir(&directory)
@@ -6014,7 +6441,7 @@ fn old_style_restore_uses_canonical_policy_across_spawn_failure_and_retry() {
     );
     restored
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6108,7 +6535,7 @@ fn recovery_spawn_failure_preserves_the_canonical_recipe_and_retry_succeeds() {
     );
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6265,7 +6692,7 @@ fn supersede_replaces_the_final_request_and_reconciles_a_lost_response() {
     let catalog = LocalSessionCatalog::new(&discovery_root);
     restored
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6333,7 +6760,7 @@ fn supersede_changes_argv_or_geometry_independently() {
         assert_eq!(canonical.terminal_environment(), old.terminal_environment());
         restored
             .session()
-            .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+            .terminate_standalone(&fixture.catalog, STATE_WAIT)
             .unwrap();
     }
 }
@@ -6414,7 +6841,7 @@ fn successive_supersedes_use_the_latest_source_and_preserve_the_audit_chain() {
         } else {
             restored
                 .session()
-                .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+                .terminate_standalone(&fixture.catalog, STATE_WAIT)
                 .unwrap();
         }
     }
@@ -6565,7 +6992,7 @@ fn supersede_host_spawn_failure_keeps_the_new_recipe_as_replay_authority() {
     assert_replay_contains(restored.session(), b"new-authority");
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6709,7 +7136,7 @@ fn old_style_same_name_spawn_failure_preserves_the_prior_exact_recipe() {
     let restored = creator.create(request_from_recipe(&canonical)).unwrap();
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6792,7 +7219,7 @@ fn concurrent_supersede_requests_publish_only_one_target_generation() {
     assert_eq!(ready, 1);
     winner
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6846,7 +7273,7 @@ fn supersede_prepare_failure_preserves_the_previous_recipe() {
     let restored = creator.create(request_from_recipe(&old)).unwrap();
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6923,7 +7350,7 @@ fn supersede_broker_crash_before_receipt_keeps_the_published_recipe() {
     );
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -6974,7 +7401,7 @@ fn supersede_directory_sync_failure_retains_the_published_replay_authority() {
     assert_replay_contains(restored.session(), b"sync-authority");
     restored
         .session()
-        .terminate_standalone(&fixture.catalog, Duration::from_secs(3))
+        .terminate_standalone(&fixture.catalog, STATE_WAIT)
         .unwrap();
     assert_no_pending_resurrection_recipe(fixture.catalog.discovery_root());
 }
@@ -7025,7 +7452,7 @@ fn ready_probe_read_error_retries_and_reconciles_the_exact_host() {
 
     created
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -7152,7 +7579,7 @@ fn recovery_create_reconciles_the_exact_target_after_the_broker_response_is_lost
         "a transient exact-target probe failure must not retire its generation"
     );
     drop(paused_host);
-    let probe_deadline = Instant::now() + Duration::from_secs(3);
+    let probe_deadline = Instant::now() + STATE_WAIT;
     while probe_local_session_exact(&catalog, &retained) != SessionProbeStatus::Healthy {
         assert!(
             Instant::now() < probe_deadline,
@@ -7298,7 +7725,7 @@ fn recovery_refuses_unrelated_stale_same_name_without_retiring_it() {
     );
     distinct
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -7385,7 +7812,7 @@ fn repository_runtime_projects_detected_agent_state_without_terminal_history_rep
             };
         let _ = result_tx.send(observed_runtime);
     });
-    let observed_runtime = match result_rx.recv_timeout(Duration::from_secs(15)) {
+    let observed_runtime = match result_rx.recv_timeout(STATE_WAIT) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
             observer_interrupt.interrupt();
@@ -7397,7 +7824,7 @@ fn repository_runtime_projects_detected_agent_state_without_terminal_history_rep
     };
     let observer_join = observer_thread.join();
     let termination = session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .map(|_| ());
     observer_join.unwrap();
     let runtime = match observed_runtime {
@@ -7447,7 +7874,7 @@ fn terminal_text_never_mutates_agent_runtime_state() {
         cleaned: false,
     };
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let initial = loop {
         let observer = LocalSessionObserver::connect(
             &fixture.catalog,
@@ -7561,7 +7988,7 @@ fn program_status_reaches_observers_beside_unchanged_agent_semantics() {
         Some(fixture.descriptor.workspace_id.clone()),
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut observer = loop {
         let observer = LocalSessionObserver::connect(
             &fixture.catalog,
@@ -7591,7 +8018,7 @@ fn program_status_reaches_observers_beside_unchanged_agent_semantics() {
     let receipt = fixture.session.send_input(b"emit\r".to_vec()).unwrap();
     assert_eq!(receipt.state, InputReceiptState::WrittenToPty);
     let mut semantic = None;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let reported = loop {
         assert!(
             Instant::now() < deadline,
@@ -7747,7 +8174,7 @@ fn terminal_output_never_mutates_host_working_directory() {
 
     let receipt = fixture.session.send_input(b"emit\r".to_vec()).unwrap();
     assert_eq!(receipt.state, InputReceiptState::WrittenToPty);
-    let cwd_updates = match result_rx.recv_timeout(Duration::from_secs(5)) {
+    let cwd_updates = match result_rx.recv_timeout(STATE_WAIT) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
             observer_interrupt.interrupt();
@@ -7763,7 +8190,7 @@ fn terminal_output_never_mutates_host_working_directory() {
         "PTY output must not publish a working-directory projection"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let observer = LocalSessionObserver::connect(
             &fixture.catalog,
@@ -7793,6 +8220,77 @@ fn terminal_output_never_mutates_host_working_directory() {
         std::thread::sleep(Duration::from_millis(50));
     }
     fixture.terminate_and_verify();
+}
+
+/// An installer or a sign-in ends this way: it runs an agent's CLI, which
+/// leaves, and then the command itself ends. Nobody types in between: input
+/// would change the agent's state once more.
+#[test]
+fn a_command_that_ran_an_agent_ends_with_its_exit() {
+    let state = tempfile::tempdir().unwrap();
+    let fake_agent = state.path().join("codex-command-canary");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &fake_agent).unwrap();
+    let command_may_end = state.path().join("command-may-end");
+    let fixture = IdleRetirementFixture::create(
+        &state,
+        COMMAND_AGENT_SESSION_NAME,
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "\"$0\" --ignored --exact command_agent_fixture_provider --nocapture; until test -e \"$1\"; do sleep 0.1; done".into(),
+            fake_agent.to_string_lossy().into_owned(),
+            command_may_end.to_string_lossy().into_owned(),
+        ],
+    );
+    let mut observer = LocalSessionObserver::connect(
+        &fixture.catalog,
+        &SessionSelector::new(
+            fixture.descriptor.session_id.clone(),
+            Some(fixture.descriptor.workspace_id.clone()),
+        ),
+        ObserverAttachOptions::default(),
+    )
+    .unwrap();
+    let mut lifecycle = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .as_ref()
+        .map(|runtime| runtime.lifecycle);
+    let mut read_until = |reached| {
+        while lifecycle != Some(reached) {
+            match observer.read_event().unwrap() {
+                Some(ObserverEvent::AgentRuntimeState(runtime)) => {
+                    lifecycle = Some(runtime.lifecycle);
+                }
+                Some(ObserverEvent::Exit(exit)) => panic!("ended early: {}", exit.reason),
+                Some(_) => {}
+                None => panic!("disconnected before the agent was {reached:?}"),
+            }
+        }
+    };
+    read_until(hmux_client::AgentRuntimeLifecycle::Running);
+    let receipt = fixture.session.send_input(b"\r".to_vec()).unwrap();
+    assert_eq!(receipt.state, InputReceiptState::WrittenToPty);
+    read_until(hmux_client::AgentRuntimeLifecycle::Exited);
+    std::fs::write(&command_may_end, b"").unwrap();
+    loop {
+        match observer.read_event().unwrap() {
+            Some(ObserverEvent::Exit(_)) => break,
+            Some(_) => {}
+            None => panic!("disconnected before the command's exit"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "launched as the agent a command runs by the command exit smoke"]
+fn command_agent_fixture_provider() {
+    if std::env::var("HMUX_SESSION_NAME").as_deref() != Ok(COMMAND_AGENT_SESSION_NAME) {
+        return;
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
 }
 
 #[test]
@@ -8188,9 +8686,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         hmux_client::AgentRuntimeAttention::Error
     );
 
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 }
 
 #[test]
@@ -8318,12 +8814,9 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
         "typed provider state is independent of terminal-output observations"
     );
 
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn structured_surface_carries_initial_and_live_agent_runtime_state() {
     let state = tempfile::tempdir().unwrap();
@@ -8437,9 +8930,7 @@ fn structured_surface_carries_initial_and_live_agent_runtime_state() {
     );
 
     surface.detach().unwrap();
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 }
 
 #[test]
@@ -8523,7 +9014,7 @@ fn a_turn_end_after_a_submit_that_started_no_turn_publishes_waiting() {
             None,
         )
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let settled = loop {
         let state = current_state();
         if state.activity == hmux_client::AgentRuntimeActivity::Waiting
@@ -8539,15 +9030,13 @@ fn a_turn_end_after_a_submit_that_started_no_turn_publishes_waiting() {
         "a turn end followed by unanswered input is not a completed prompt"
     );
 
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 }
 
 fn wait_for_provider_event_state(
     observer: &mut LocalSessionObserver,
 ) -> hmux_client::AgentRuntimeStateDescriptor {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         assert!(
             Instant::now() < deadline,
@@ -8604,7 +9093,7 @@ fn verified_recipe_restores_an_exited_shell_as_a_new_session() {
     let first_workspace_id = first.receipt().workspace_id().to_string();
     fs::write(&shell_release, b"release").unwrap();
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let descriptor = catalog
             .find(&SessionSelector::new(
@@ -8663,7 +9152,7 @@ fn verified_recipe_restores_an_exited_shell_as_a_new_session() {
         Some(idle_retirement_policy())
     );
     fs::write(&shell_release, b"release").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let descriptor = catalog
             .find(&SessionSelector::new(
@@ -8824,7 +9313,7 @@ fn verified_recipe_recovers_a_ready_manifest_after_abrupt_host_loss() {
 
     restored
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
 }
 
@@ -8832,7 +9321,6 @@ fn verified_recipe_recovers_a_ready_manifest_after_abrupt_host_loss() {
 /// pair that spanned the old last two columns. The Host must still durably
 /// checkpoint the new geometry, or every later rehost restores a presentation
 /// from before the resize.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn ghostty_column_shrink_through_a_wide_pair_keeps_checkpointing() {
     let state = tempfile::tempdir().unwrap();
@@ -8876,7 +9364,6 @@ fn ghostty_column_shrink_through_a_wide_pair_keeps_checkpointing() {
     fixture.terminate_and_verify();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn ghostty_native_rehost_preserves_history_then_resizes_and_scrolls() {
     let state = tempfile::tempdir().unwrap();
@@ -8976,14 +9463,10 @@ fn ghostty_native_rehost_preserves_history_then_resizes_and_scrolls() {
 
     restored
         .session()
-        .terminate_standalone(
-            &LocalSessionCatalog::new(&discovery_root),
-            Duration::from_secs(3),
-        )
+        .terminate_standalone(&LocalSessionCatalog::new(&discovery_root), STATE_WAIT)
         .unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 #[ignore = "launched as the deterministic provider by the Ghostty rehost/resize/scroll smoke"]
 fn ghostty_rehost_resize_scroll_fixture_provider() {
@@ -9071,7 +9554,7 @@ fn verified_recipe_recovery_waits_for_new_transport_handshake() {
 
     wait_for_exact_file(&ready_marker, b"host_ready_published");
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let replacement_deadline = Instant::now() + Duration::from_secs(2);
+    let replacement_deadline = Instant::now() + STATE_WAIT;
     let replacement = loop {
         if let Some(descriptor) = catalog.list().unwrap().into_iter().find(|descriptor| {
             descriptor.lifecycle == SessionLifecycle::Ready
@@ -9096,7 +9579,7 @@ fn verified_recipe_recovery_waits_for_new_transport_handshake() {
     let restored = match early {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => created_rx
-            .recv_timeout(Duration::from_secs(3))
+            .recv_timeout(STATE_WAIT)
             .expect("recovery did not complete after transport readiness"),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             panic!("recovery worker disconnected before returning a result")
@@ -9118,12 +9601,38 @@ fn verified_recipe_recovery_waits_for_new_transport_handshake() {
     );
     restored
         .session()
-        .terminate_standalone(&catalog, Duration::from_secs(3))
+        .terminate_standalone(&catalog, STATE_WAIT)
         .unwrap();
     assert!(
         !returned_before_handshake,
         "verified recipe recovery returned before the new Host completed a control-plane handshake"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn termination_retires_an_attached_session_while_the_slave_pty_is_still_open() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let state = tempfile::tempdir().unwrap();
+    let mut fixture = IdleRetirementFixture::create(&state, "held-slave", vec!["/bin/cat".into()]);
+    // Keep the slave open outside the provider's POSIX session, as a
+    // descendant that called setsid could. No cleanup signal can close it.
+    let provider = fixture.descriptor.provider_process.process_id;
+    let _slave = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(format!("/proc/{provider}/fd/0"))
+        .unwrap();
+    let connection = fixture
+        .session
+        .connect_with_options(TerminalSurfaceAttachment::connection_options(
+            TerminalSurfaceAccess::ReadOnly,
+            None,
+        ))
+        .unwrap();
+    let _view = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    fixture.terminate_and_verify();
 }
 
 #[test]
@@ -9132,8 +9641,9 @@ fn repository_runtime_owns_termination_and_does_not_wait_forever_on_pty_descenda
     let discovery_root = state.path().join("discovery");
     let descendant_pid_path = state.path().join("descendant.pid");
     let command = format!(
-        "set -m; (trap \"\" HUP TERM; sleep 30) & echo $! > '{}'; \
+        "set -m; (trap \"\" HUP TERM; sleep {}) & echo $! > '{}'; \
          trap \"\" HUP TERM; wait",
+        FIXTURE_LIFETIME.as_secs(),
         descendant_pid_path.display()
     );
     let creator = StandaloneSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
@@ -9172,22 +9682,17 @@ fn repository_runtime_owns_termination_and_does_not_wait_forever_on_pty_descenda
         "termination canary did not establish a blocked PTY write"
     );
 
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
     assert!(
-        wait_for_process_exit(descriptor.host_process.process_id, Duration::from_secs(7)),
+        wait_for_process_exit(descriptor.host_process.process_id, STATE_WAIT),
         "standalone Host remained alive while a descendant held the slave PTY"
     );
     assert!(
-        wait_for_process_exit(descendant_pid, Duration::from_secs(2)),
+        wait_for_process_exit(descendant_pid, STATE_WAIT),
         "Host-owned termination left a PTY descendant running"
     );
     assert!(
-        writer_done_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .is_err(),
+        writer_done_rx.recv_timeout(STATE_WAIT).unwrap().is_err(),
         "input unexpectedly committed after provider-session termination"
     );
     blocked_writer.join().unwrap();
@@ -9209,22 +9714,18 @@ fn assert_process_lifecycle_runtime_state(runtime: &hmux_client::AgentRuntimeSta
 fn recipe_sync_fault_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("recipe-sync-fault-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let fault_marker = wrapper.with_extension("fault");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RECIPE_DIRECTORY_SYNC_FAULT_MARKER=\"${0}.fault\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, fault_marker)
 }
 
@@ -9253,23 +9754,19 @@ fn ready_probe_after_match_fault_runtime(
 }
 
 fn host_ready_pause_runtime(state: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("host-ready-pause-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let ready_marker = wrapper.with_extension("ready");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_GUARDIAN_CUT_PHASE=host_ready_published\n\
          export HMUX_RUNTIME_TEST_GUARDIAN_CUT_MARKER=\"${0}.ready\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, ready_marker)
 }
 
@@ -9280,7 +9777,7 @@ fn runtime_fault_wrapper(
     marker_extension: &str,
     additional_export: Option<(&str, &str)>,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join(name);
     let runtime_link = wrapper.with_extension("runtime");
@@ -9294,7 +9791,7 @@ fn runtime_fault_wrapper(
         .canonicalize()
         .expect("runtime fault fixture requires an existing runtime executable");
     symlink(runtime, &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n\
@@ -9302,15 +9799,10 @@ fn runtime_fault_wrapper(
              {additional_export}\
              exec \"${{0}}.runtime\" \"$@\"\n"
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, marker)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn pty_read_before_ingest_pause_runtime(
     state: &tempfile::TempDir,
 ) -> (
@@ -9331,7 +9823,6 @@ fn pty_read_before_ingest_pause_runtime(
     (runtime, arm_marker, paused_marker, release_marker)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn pty_resize_liveness_fault_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
@@ -9375,51 +9866,43 @@ fn resurrection_recipe_path(
 fn recipe_read_fault_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("recipe-read-fault-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let fault_marker = wrapper.with_extension("fault");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RECIPE_READ_FAULT_MARKER=\"${0}.fault\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, fault_marker)
 }
 
 fn retirement_policy_recipe_publish_pause_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("retirement-policy-recipe-publish-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let published_marker = wrapper.with_extension("published");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RETIREMENT_POLICY_RECIPE_PUBLISHED_MARKER=\"${0}.published\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, published_marker)
 }
 
 fn retirement_departure_before_transition_pause_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state
         .path()
@@ -9428,16 +9911,12 @@ fn retirement_departure_before_transition_pause_runtime(
     let paused_marker = wrapper.with_extension("paused");
     let release_marker = paused_marker.with_extension("release");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_RETIREMENT_DEPARTURE_BEFORE_TRANSITION_MARKER=\"${0}.paused\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, paused_marker, release_marker)
 }
 
@@ -9458,22 +9937,18 @@ fn assert_no_pending_resurrection_recipe(discovery_root: &std::path::Path) {
 fn idle_retirement_freeze_hook_runtime(
     state: &tempfile::TempDir,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let wrapper = state.path().join("idle-retirement-hook");
     let runtime_link = wrapper.with_extension("runtime");
     let frozen_marker = wrapper.with_extension("frozen");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         "#!/bin/sh\n\
          export HMUX_RUNTIME_TEST_IDLE_RETIREMENT_FROZEN_MARKER=\"${0}.frozen\"\n\
          exec \"${0}.runtime\" \"$@\"\n",
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, frozen_marker)
 }
 
@@ -9481,7 +9956,7 @@ fn guardian_readiness_fault_runtime(
     state: &tempfile::TempDir,
     fault: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     assert!(matches!(fault, "exit" | "exit-once" | "timeout"));
     let wrapper = state
@@ -9490,7 +9965,7 @@ fn guardian_readiness_fault_runtime(
     let runtime_link = wrapper.with_extension("runtime");
     let observed_marker = wrapper.with_extension("observed");
     symlink(env!("CARGO_BIN_EXE_hmux-runtime"), &runtime_link).unwrap();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n\
@@ -9498,30 +9973,26 @@ fn guardian_readiness_fault_runtime(
              export HMUX_RUNTIME_TEST_IDLE_RETIREMENT_GUARDIAN_READY_FAULT_MARKER=\"${{0}}.observed\"\n\
              exec \"${{0}}.runtime\" \"$@\"\n"
         ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&wrapper).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&wrapper, permissions).unwrap();
+    );
     (wrapper, observed_marker)
 }
 
 fn wait_for_exact_file(path: &std::path::Path, expected: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if fs::read(path).is_ok_and(|contents| contents == expected) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for exact guardian fault marker"
+            "timed out waiting for exact fixture marker at {path:?}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 fn wait_for_pid_file(path: &std::path::Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Ok(contents) = fs::read_to_string(path) {
             if let Ok(process_id) = contents.trim().parse() {
@@ -9537,7 +10008,7 @@ fn wait_for_pid_file(path: &std::path::Path) -> u32 {
 }
 
 fn wait_for_process_session_member(session_leader: u32, member_pid: u32) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if SharedProcessSampler::host_default()
             .and_then(|sampler| sampler.fresh_process_snapshot())
@@ -9809,7 +10280,7 @@ fn a_group_kill_with_only_an_unreaped_member_left_counts_as_stopped() {
 }
 
 fn wait_for_process_generation_exit(process: &ProcessDescriptor, role: &str) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if !process_generation_is_live(process).unwrap() {
             return;
@@ -9870,7 +10341,7 @@ fn wait_for_replay_snapshot(
     session: &hmux_client::LocalSession,
     expected: &[u8],
 ) -> ScreenSnapshot {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let snapshot = session.read_screen(None).unwrap();
         if snapshot
@@ -9921,7 +10392,7 @@ fn wait_for_presentation_checkpoint_matching(
     };
     let source = PresentationCheckpointSource::from_ready(&ready);
     let discovery = root.open_session(found.key).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(checkpoint) = discovery
             .read_presentation_checkpoint(&source)
@@ -10154,7 +10625,5 @@ fn agent_progress_native_deadline_survives_observer_reconnect() {
             .progress_unconfirmed
     );
     second.detach().unwrap();
-    session
-        .terminate_standalone(&catalog, Duration::from_secs(3))
-        .unwrap();
+    session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
 }

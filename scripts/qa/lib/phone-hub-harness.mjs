@@ -75,6 +75,8 @@ export function pairScriptedPhone(directory, { label = "Scripted phone" } = {}) 
     device_id: `scripted-${crypto.randomBytes(8).toString("hex")}`,
     label,
     token: crypto.randomBytes(32).toString("base64url"),
+    // The person allowed it in the app, so its answers count.
+    answers_allowed_at_ms: Date.now(),
   };
   document.devices.push(device);
   const temporary = `${file}.${process.pid}.tmp`;

@@ -1,0 +1,105 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import type { WriteFirstOutcome } from "@/lib/work/writeFirst";
+
+const mocks = vi.hoisted(() => ({
+	list: { subscribe: () => () => {}, getState: () => mocks.state },
+	state: { sources: [] as { profile: string; state: string; server: string }[] },
+	writeFirst: vi.fn<(...args: unknown[]) => Promise<WriteFirstOutcome>>(),
+}));
+vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.writeFirst }));
+vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => mocks.list }));
+
+import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+
+const placeholder = () => t("team.composer.placeholder", { name: "Atlas" });
+
+const box = () => screen.getByPlaceholderText(placeholder()) as HTMLTextAreaElement;
+const show = () => render(<WorkWriteFirst profile="server-1" agentId="agent-agy" name="Atlas" />);
+
+async function write(words: string) {
+	show();
+	fireEvent.change(box(), { target: { value: words } });
+	await act(async () => {
+		fireEvent.submit(box().closest("form") as HTMLFormElement);
+	});
+	return box();
+}
+
+afterEach(() => {
+	cleanup();
+	mocks.writeFirst.mockReset();
+	mocks.state = { sources: [] };
+	useComposerDrafts.setState(useComposerDrafts.getInitialState());
+});
+
+describe("the box of an agent that has not written to the person (#3111)", () => {
+	it("drops the server wait when it answers and keeps the first draft", () => {
+		const server = "Build";
+		mocks.state = { sources: [{ profile: "server-1", state: "busy", server }] };
+		const view = show();
+		fireEvent.change(box(), { target: { value: "Hello" } });
+		expect(screen.getByRole("status").textContent).toBe(t("work.conversation.busyServer", { server }));
+		mocks.state = { sources: [{ profile: "server-1", state: "ready", server }] };
+		view.rerender(<WorkWriteFirst profile="server-1" agentId="agent-agy" name="Atlas" />);
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(box().value).toBe("Hello");
+	});
+
+	it("is there before anything was said, and its first send writes to that agent on its backend", async () => {
+		mocks.writeFirst.mockResolvedValue({ taken: true });
+		expect(await write("Hello")).toHaveProperty("value", "");
+		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(mocks.writeFirst).toHaveBeenCalledExactlyOnceWith(
+			mocks.list, { profile: "server-1", agentId: "agent-agy" }, "Hello", expect.any(String), [],
+		);
+	});
+
+	it("sends a pasted image as the first message with no words", async () => {
+		mocks.writeFirst.mockResolvedValue({ taken: true });
+		show();
+		const file = new File(["png"], "picture.png", { type: "image/png" });
+		fireEvent.paste(box(), {
+			clipboardData: { files: [file], items: [], types: ["Files"], getData: () => "" },
+		});
+		expect(await screen.findByText("picture.png")).toBeTruthy();
+		await act(async () => {
+			fireEvent.keyDown(box(), { key: "Enter" });
+		});
+		expect(mocks.writeFirst).toHaveBeenCalledExactlyOnceWith(
+			mocks.list, { profile: "server-1", agentId: "agent-agy" }, "", expect.any(String),
+			[expect.objectContaining({ fileName: "picture.png", mediaType: "image/png", bytes: 3, dataB64: "cG5n" })],
+		);
+		expect(screen.queryByText("picture.png")).toBeNull();
+	});
+
+	it("keeps the words and says what to do when the backend opens nothing", async () => {
+		mocks.writeFirst.mockResolvedValue({ taken: false, notice: { reason: "hosting.server_update" } });
+		expect(await write("Hello")).toHaveProperty("value", "Hello");
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.serverUpdate"));
+	});
+
+	it("keeps the words and why when the opened conversation refused them: it is not listed before a message is in it", async () => {
+		mocks.writeFirst.mockResolvedValue({ taken: false, notice: { reason: "frozen" } });
+		expect(await write("Hello")).toHaveProperty("value", "Hello");
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.frozen"));
+	});
+
+	it("lets a post the device keeps go from the box, and says it is sent again", async () => {
+		mocks.writeFirst.mockResolvedValue({ taken: false, notice: { reason: "not_sent" } });
+		expect(await write("Hello")).toHaveProperty("value", "");
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.notSent"));
+	});
+
+	it("keeps what is written while another row shows", () => {
+		show();
+		fireEvent.change(box(), { target: { value: "Half a thought" } });
+		cleanup();
+		show();
+		expect(box()).toHaveProperty("value", "Half a thought");
+	});
+});

@@ -10,6 +10,6 @@ export function assertNoConversationProjectOptions(opts) {
     "To keep this conversation, resume it without --project, --path or --cwd. " +
     "To move an idle or stopped Claude or Codex conversation on the same backend, " +
     "preview with dure runs move AGENT --project PROJECT --json and use its exact Apply command. " +
-    "Claude Terminal moves require CLI 2.1.223–2.1.284 and exact history. Chat and Terminal moves preserve their mode. Use dure run --project PROJECT for a new conversation.",
+    "Claude Terminal moves require CLI 2.1.223 or later and exact history. Chat and Terminal moves preserve their mode. Use dure run --project PROJECT for a new conversation.",
   ), { code: "conversation_project_move_unsupported" });
 }

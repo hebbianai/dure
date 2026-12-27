@@ -126,12 +126,14 @@ export function createTerminalPaste(deps: {
 				}
 				if (!deps.active()) return;
 				deps.notice(t("terminal.paste.uploading"));
+				// The computer the phone reaches answers, a server to it.
 				const paths = preparedFilePaths(
 					await deps.stageImage({
 						fileName: `pasted-image.${image.ext}`,
 						dataB64: image.dataB64,
 					}),
 					1,
+					"server",
 				);
 				text = `${shellQuote(paths[0])} `;
 				if (deps.active()) deps.notice("");

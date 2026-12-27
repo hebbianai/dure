@@ -85,6 +85,27 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
         "managed-provider-integrations-v1.json"
     );
     assert!(!wire.to_string().contains(root.path().to_str().unwrap()));
+    assert!(wire["details"].get("integrationFault").is_none());
+
+    // One its backend left out also names the file, and what is wrong.
+    state.provider_runtime_integrations = provider_extension::test_left_out_integrations(
+        root.path().join("left-out"),
+        root.path().join(".codex"),
+    );
+    let left_out = backend_error_body(agent_spawn_preview_failure(
+        &state,
+        &json!({ "providerId": "codex" }),
+        "agent_spawn_provider_preflight_failed:provider_runtime_integration_unavailable".into(),
+    ));
+    assert_eq!(
+        left_out["details"]["requirement"],
+        "integration_provider_unpublished"
+    );
+    assert_eq!(
+        left_out["details"]["integrationFault"],
+        json!({ "file": "~/.codex/config.toml", "problem": "invalid" })
+    );
+    assert!(!left_out.to_string().contains(root.path().to_str().unwrap()));
 
     // Other provider checks carry no integration detail.
     let executable = backend_error_body(agent_spawn_preview_failure(
@@ -558,4 +579,216 @@ async fn existing_branch_refuses_a_new_create_plan_before_recording_a_run() {
         adopted["receipt"]["plan"]["request"]["worktree"]["branch_mode"],
         "existing"
     );
+}
+
+#[tokio::test]
+async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
+    let (root, mut state, launcher, _) = fixture(Vec::new()).await;
+    let repository = crate::workspace_git::tests::repository().await;
+    register_project(
+        &state.projects_catalog_path,
+        "links".into(),
+        "Links".into(),
+        repository
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
+    )
+    .unwrap();
+    let account = root.path().join("accounts/codex-work");
+    fs::create_dir_all(account.join("sessions")).unwrap();
+    fs::write(account.join("sessions/own"), b"keep").unwrap();
+    for folder in [account.parent().unwrap(), &account] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "codex".into(),
+                reference_id: "work".into(),
+                profile_directory_name: "codex-work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    for mode in ["terminal", "chat"] {
+        if mode == "chat" {
+            state.agent_providers =
+                Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+            let mut runtimes =
+                structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+            runtimes
+                .register(
+                    ProviderIdV1::new("codex").unwrap(),
+                    Arc::new(CountingStructuredRuntime {
+                        supports_new_sessions: true,
+                        attach_count: Arc::new(AtomicUsize::new(0)),
+                        attach_error: None,
+                    }),
+                )
+                .unwrap();
+            state.structured_runtimes = Arc::new(runtimes);
+        }
+        let request = json!({
+            "schemaVersion": 1,
+            "idempotencyKey": format!("profile-{mode}"),
+            "projectId": "links",
+            "providerId": "codex",
+            "executionProfile": {
+                "kind": "credential_reference",
+                "reference_id": registered.reference_id,
+                "credential_generation": registered.credential_generation,
+            },
+            "agentName": mode,
+            "interactionPreference": (mode == "terminal").then_some("native_cli"),
+            "worktree": { "kind": "dedicated", "branch": "agent/links" },
+            "promptDigest": null,
+        });
+        let blocked = agent_spawn_preview_failure(
+            &state,
+            &request,
+            preview_agent_spawn(&state, &authority, &request)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(blocked.code, "credential_overlay_wrong_type");
+        assert_eq!(blocked.disposition, BackendFailureDispositionV1::Terminal);
+        assert!(blocked.message.contains("sessions"));
+        assert!(!blocked.message.contains(root.path().to_str().unwrap()));
+        assert!(
+            state
+                .store
+                .agent_spawn_receipt_by_idempotency_key(&format!("profile-{mode}"))
+                .await
+                .unwrap()
+                .is_none(),
+            "a refused start records no Run"
+        );
+
+        // A folder that blocks the links only after the Run was recorded is
+        // still refused before the checkout.
+        let moved = root.path().join("moved-sessions");
+        fs::rename(account.join("sessions"), &moved).unwrap();
+        let preview = preview_agent_spawn(&state, &authority, &request)
+            .await
+            .unwrap();
+        fs::rename(&moved, account.join("sessions")).unwrap();
+        let planned: dure_app::AgentSpawnJournalReceiptV1 =
+            serde_json::from_value(preview["receipt"].clone()).unwrap();
+        assert_eq!(
+            matches!(
+                planned.plan.launch,
+                AgentSpawnLaunchPlanV1::StructuredProtocol
+            ),
+            mode == "chat"
+        );
+        let refused = apply_agent_spawn(
+            &state,
+            &authority,
+            agent_spawn_apply::AgentSpawnApplyBody {
+                schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+                operation_id: planned.operation_id.clone(),
+                plan_token: planned.plan.plan_token.clone(),
+                expected_last_sequence: planned.last_sequence,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "credential_overlay_wrong_type");
+        assert!(refused.message.contains("sessions"));
+        assert!(!refused.message.contains(root.path().to_str().unwrap()));
+        assert_eq!(
+            preview_agent_spawn(&state, &authority, &request)
+                .await
+                .unwrap(),
+            preview
+        );
+        assert!(
+            state
+                .store
+                .workspace(&planned.plan.workspace_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(launcher.requests().is_empty());
+    assert_eq!(fs::read(account.join("sessions/own")).unwrap(), b"keep");
+}
+
+/// A Git listing that timed out once during the checkout is asked again: the
+/// agent starts once, in one checkout, without a retry from the person.
+#[tokio::test]
+async fn a_git_read_that_timed_out_once_still_starts_the_agent_once() {
+    let (_state_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let repository = crate::workspace_git::tests::repository().await;
+    let project_root = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "project-slow-git".into(),
+        "Slow Git fixture".into(),
+        project_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let preview = preview_agent_spawn(
+        &state,
+        &authority,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "slow-git-read",
+            "projectId": "project-slow-git",
+            "providerId": "codex",
+            "agentName": "slow-git",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "dedicated", "branch": "agent/feature-x" },
+            "promptDigest": null,
+        }),
+    )
+    .await
+    .unwrap();
+    let planned: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(preview["receipt"].clone()).unwrap();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let first = Arc::clone(&timed_out);
+
+    let applied = crate::workspace_git::slow_reads::with(
+        move |arguments: &[&str]| {
+            arguments.starts_with(&["worktree", "list"]) && !first.swap(true, Ordering::SeqCst)
+        },
+        apply_agent_spawn(
+            &state,
+            &authority,
+            agent_spawn_apply::AgentSpawnApplyBody {
+                schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+                operation_id: planned.operation_id.clone(),
+                plan_token: planned.plan.plan_token.clone(),
+                expected_last_sequence: planned.last_sequence,
+                prompt: None,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert!(timed_out.load(Ordering::SeqCst));
+    assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    let checkout = project_root.join(".worktrees/feature-x");
+    assert_eq!(launches[0].working_directory, checkout.to_string_lossy());
+    assert!(checkout.join(".git").is_file());
 }

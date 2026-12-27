@@ -124,7 +124,7 @@ export function useStructuredTerminalViewportTransport({
 	});
 	const attachReconnectRef = useRef({ attachmentKey, failures: 0 });
 	const sizeClosesRef = useRef<readonly number[]>([]);
-	const attachedSessionRef = useRef<string | null>(null);
+	const failureOwnerKeyRef = useRef<string | null>(null);
 	const upstreamSequenceRef = useRef<UpstreamSequence | undefined>(undefined);
 	const selectedCapabilitiesRef = useRef<ReadonlySet<string>>(new Set());
 	const onAttachedRef = useRef(onAttached);
@@ -374,8 +374,10 @@ export function useStructuredTerminalViewportTransport({
 				: "structured_terminal_initial_attach",
 		);
 		cancelPendingPresentation();
-		if (attachedSessionRef.current !== binding.sessionId) {
-			attachedSessionRef.current = binding.sessionId;
+		// A failure belongs to the session and generation it was seen on. A first
+		// start keeps the session's ID and only gives it a generation.
+		if (failureOwnerKeyRef.current !== attachmentKey) {
+			failureOwnerKeyRef.current = attachmentKey;
 			recoveryHighWaterRef.current = { state: "armed" };
 			pendingRecoveryFailureRef.current = null;
 			failure.clear();

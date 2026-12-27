@@ -11,21 +11,57 @@ const MAX_IDENTITY_BYTES = 16 * 1024 + MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 * 
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._+/-]{0,255}$/;
 const BUILD_ID = /^dure-control-plane\/v([1-9][0-9]*)-[A-Za-z0-9._:/-]+$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+// A manifest names a platform as Rust's `std::env::consts::OS` does
+// (control_plane_build_identity.rs); Node names the same three this way.
+const MANIFEST_PLATFORMS = Object.freeze({
+  linux: "linux",
+  darwin: "macos",
+  win32: "windows",
+});
 
-function parseBuildIdentityManifest() {
-  let value;
-  try {
-    value = JSON.parse(
-      readFileSync(
-        new URL("./control-plane-build-identity.json", import.meta.url),
-        "utf8",
-      ),
-    );
-  } catch (error) {
-    throw new Error("the control-plane build identity manifest is invalid", {
-      cause: error,
-    });
+function isCapabilityList(list) {
+  return (
+    Array.isArray(list) &&
+    list.every(
+      (capability) =>
+        typeof capability === "string" && SAFE_TOKEN.test(capability),
+    ) &&
+    new Set(list).size === list.length
+  );
+}
+
+/** A platform's own names, checked as the backend's reader checks them: each
+ * entry adds new names to `shared` within the advertised limit. */
+function parsePlatformCapabilities(value, shared) {
+  if (value === undefined) return Object.freeze({});
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
   }
+  const platforms = Object.values(MANIFEST_PLATFORMS);
+  for (const [platform, added] of Object.entries(value)) {
+    if (
+      !platforms.includes(platform) ||
+      !isCapabilityList(added) ||
+      added.length < 1 ||
+      added.some((capability) => shared.includes(capability)) ||
+      shared.length + added.length > MAX_ADVERTISED_BACKEND_CAPABILITIES_V1
+    ) {
+      return null;
+    }
+  }
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(value).map(([platform, added]) => [
+        platform,
+        Object.freeze([...added]),
+      ]),
+    ),
+  );
+}
+
+/** The build identity a manifest describes, or an error if any field is not
+ * what both this reader and the backend's accept. */
+export function parseBuildIdentityManifest(value) {
   const identity = value?.identity;
   const capabilities = identity?.capabilities;
   const currentBuild =
@@ -59,7 +95,8 @@ function parseBuildIdentityManifest() {
     identity === null ||
     typeof identity !== "object" ||
     Array.isArray(identity) ||
-    Object.keys(identity).length !== 3 ||
+    Object.keys(identity).length !==
+      (Object.hasOwn(identity, "platformCapabilities") ? 4 : 3) ||
     !["apiVersion", "kind", "capabilities"].every((key) =>
       Object.hasOwn(identity, key),
     ) ||
@@ -78,25 +115,83 @@ function parseBuildIdentityManifest() {
   ) {
     throw new Error("the control-plane build identity manifest is invalid");
   }
+  const platformCapabilities = parsePlatformCapabilities(
+    identity.platformCapabilities,
+    capabilities,
+  );
+  if (platformCapabilities === null) {
+    throw new Error("the control-plane build identity manifest is invalid");
+  }
   return Object.freeze({
     currentBuildId: value.currentBuildId,
     previousBuildId: value.previousBuildId,
     apiVersion: identity.apiVersion,
     kind: identity.kind,
     capabilities: Object.freeze([...capabilities]),
+    platformCapabilities,
   });
+}
+
+/** What a build of `identity` for Node's `platform` advertises: the shared
+ * list, then that platform's own names, each in its manifest order, as the
+ * backend lists them. */
+export function capabilitiesForPlatform(identity, platform) {
+  return Object.freeze([
+    ...identity.capabilities,
+    ...(identity.platformCapabilities[MANIFEST_PLATFORMS[platform]] ?? []),
+  ]);
+}
+
+/** Every name a build of `identity` advertises on any platform, once each,
+ * so a backend elsewhere keeps its own platform's names in what this client
+ * knows. A name two platforms add appears once: a profile lists no name
+ * twice. */
+export function capabilitiesOnAnyPlatform(identity) {
+  return Object.freeze([
+    ...new Set([
+      ...identity.capabilities,
+      ...Object.values(identity.platformCapabilities).flat(),
+    ]),
+  ]);
+}
+
+function readBuildIdentityManifest() {
+  let value;
+  try {
+    value = JSON.parse(
+      readFileSync(
+        new URL("./control-plane-build-identity.json", import.meta.url),
+        "utf8",
+      ),
+    );
+  } catch (error) {
+    throw new Error("the control-plane build identity manifest is invalid", {
+      cause: error,
+    });
+  }
+  return parseBuildIdentityManifest(value);
 }
 
 // The CLI bundle and binary embed projections of one repository manifest, but
 // neither trusts the other at runtime. Promotion still compares the binary's
 // typed receipt and digest with this independently bundled projection.
-const BUILD_IDENTITY = parseBuildIdentityManifest();
+const BUILD_IDENTITY = readBuildIdentityManifest();
 export const CONTROL_PLANE_BUILD_ID = BUILD_IDENTITY.currentBuildId;
 export const PREVIOUS_CONTROL_PLANE_BUILD_ID =
   BUILD_IDENTITY.previousBuildId;
 export const CONTROL_PLANE_IDENTITY_API_VERSION = BUILD_IDENTITY.apiVersion;
 export const CONTROL_PLANE_IDENTITY_KIND = BUILD_IDENTITY.kind;
-export const CONTROL_PLANE_CAPABILITIES = BUILD_IDENTITY.capabilities;
+/** What the backend this CLI ships for this computer advertises. Every exact
+ * comparison with it is with that local backend, which runs on this platform:
+ * the probe below, promotion and the managed local service. */
+export const CONTROL_PLANE_CAPABILITIES = capabilitiesForPlatform(
+  BUILD_IDENTITY,
+  process.platform,
+);
+/** What this client knows of any backend of its build: what `servedProfile`
+ * keeps of what a backend serves. */
+export const KNOWN_CONTROL_PLANE_CAPABILITIES =
+  capabilitiesOnAnyPlatform(BUILD_IDENTITY);
 
 const MESSAGES = Object.freeze({
   control_plane_build_mismatch:

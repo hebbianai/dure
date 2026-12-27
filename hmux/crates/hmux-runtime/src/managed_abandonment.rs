@@ -339,10 +339,12 @@ pub(crate) fn require_provider_gone(ready: &ReadyManifest) -> AbandonedReadyResu
         process_id: ready.provider_process.process_id,
         start_marker: ready.provider_process.start_marker.clone(),
     };
-    require_absent_process("provider", &provider_process)?;
-    match process_session::observe_process_session_presence(provider_process.process_id) {
-        Ok(process_session::ProcessSessionPresence::Absent) => Ok(()),
-        Ok(process_session::ProcessSessionPresence::Live) => Err(
+    match hmux_client::provider_process_session_census(&provider_process) {
+        Ok(hmux_client::ProviderSessionCensus::Empty) => Ok(()),
+        Ok(hmux_client::ProviderSessionCensus::ProviderLive) => Err(
+            AbandonedReadyError::SourceChanged("source provider generation is still live".into()),
+        ),
+        Ok(hmux_client::ProviderSessionCensus::MemberLive(_)) => Err(
             AbandonedReadyError::SourceChanged(
                 "source provider session still has a live member".to_string(),
             ),

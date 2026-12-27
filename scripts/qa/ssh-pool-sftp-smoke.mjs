@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Real loopback SSH: SFTP work on the desktop's pooled sessions after the
-// parked connection went away (a restarted tunnel, an idle drop).
+// Real loopback SSH: SFTP work on the desktop's shared connection after the
+// idle connection went away (a restarted tunnel, an idle drop).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -57,10 +57,10 @@ try {
   const environment = { ...process.env, HOME: join(root, "desktop"), DURE_HOME: join(root, "desktop"), DURE_APP_CHANNEL: "qa-ssh-pool-sftp", HMUX_DISCOVERY_ROOT: join(root, "discovery"), DURE_SSH_POOL_QA_REPOSITORY: repository, DURE_SSH_POOL_QA_SSH: JSON.stringify({ host: "127.0.0.1", port, user: userInfo().username, auth: "key", keyPath: join(root, "identity"), hostKeyFingerprints: [fingerprint] }) };
   delete environment.HEBBIAN_APP_CHANNEL;
   delete environment.DURE_BACKEND_PROFILE;
-  const output = run(resolve(binary), ["ssh::sftp_pool_tests::sftp_work_replaces_a_parked_connection_that_went_away", "--ignored", "--exact", "--nocapture"], { env: environment, timeout: 120_000, stdio: ["ignore", "pipe", "inherit"] });
+  const output = run(resolve(binary), ["ssh::sftp_pool_tests::sftp_work_replaces_an_idle_connection_that_went_away", "--ignored", "--exact", "--nocapture"], { env: environment, timeout: 120_000, stdio: ["ignore", "pipe", "inherit"] });
   process.stdout.write(output);
   assert.match(output, /1 passed; 0 failed/);
-  assert.match(output, /SSH pool SFTP: dead parked sessions were replaced/);
+  assert.match(output, /SSH pool SFTP: dead idle connections were replaced/);
 } finally {
   writeFileSync(join(owner, "cancel"), "", { flag: "wx", mode: 0o600 });
   await exited;

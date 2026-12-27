@@ -45,16 +45,22 @@ fn retry_after(response: &ureq::http::Response<ureq::Body>) -> Option<Duration> 
     seconds.trim().parse().ok().map(Duration::from_secs)
 }
 
+/// The TLS of an HTTPS client Dure builds with ureq, the push client's and
+/// the backend's usage check's: its own provider, so a host needs no
+/// process-wide one, trusting `roots`.
+pub fn tls_config(roots: RootCerts) -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .root_certs(roots)
+        .build()
+}
+
 impl PushHttp for HttpsPush {
     fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
         let body = serde_json::to_vec(request).map_err(|_| Unreachable)?;
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .root_certs(self.roots.clone())
-            .build();
         ureq::Agent::config_builder()
-            .tls_config(tls)
+            .tls_config(tls_config(self.roots.clone()))
             .timeout_global(Some(self.timeout))
             .max_redirects(0)
             .http_status_as_error(false)

@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { DureAgentRuntimeTransitionResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { ManagedAgentRehostSyncPayload } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
-import { committedManagedAgentRehostPayload } from "@/lib/sessions/managed/managedAgentRehostSynchronization";
-import { managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
+import {
+	applyCommittedManagedAgentRehostProjection,
+	committedManagedAgentRehostPayload,
+} from "@/lib/sessions/managed/managedAgentRehostSynchronization";
+import { useStore } from "@/store";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const routeAuthority = testDureBackendRouteAuthority(
@@ -103,5 +111,68 @@ describe("managed Agent rehost synchronization projection", () => {
 		expect(
 			committedManagedAgentRehostPayload(requested, routeAuthority, undefined),
 		).toEqual({ ...requested, backendRouteAuthority: routeAuthority });
+	});
+
+	it("preserves exact-generation conversationIdentity when replaying an already-installed rehost projection (#3459)", () => {
+		const identity = {
+			schemaVersion: 1 as const,
+			sessionId: "session-target",
+			workspaceId: "workspace-1",
+			...targetFence,
+			revision: "2",
+			observedThroughOutputSeq: "10",
+			providerId: "codex" as const,
+			conversationId: "conversation-1",
+			source: "provider_event" as const,
+		};
+		const installedBinding = managedBindingFixture({
+			sessionId: "session-target",
+			workspaceId: "workspace-1",
+			createIdempotencyKey: "create-target",
+			stopFence: targetFence,
+			conversationIdentity: identity,
+		});
+		const previous = useStore.getState();
+		try {
+			useStore.setState({
+				agents: [
+					agentFixture({
+						id: "agent-1",
+						name: "worker",
+						projectId: "project-1",
+						provider: "codex",
+						sessionId: "session-target",
+						conversationId: "conversation-1",
+						conversationIdentity: {
+							state: "ready",
+							conversationId: "conversation-1",
+						},
+						runtimeBinding: installedBinding,
+					}),
+				],
+			});
+			const applied = applyCommittedManagedAgentRehostProjection(
+				payload({
+					launchKind: "exact_resume",
+					sourceConversationId: "conversation-1",
+					conversationId: "conversation-1",
+					binding: managedBindingFixture({
+						sessionId: "session-target",
+						workspaceId: "workspace-1",
+						createIdempotencyKey: "create-target",
+						stopFence: targetFence,
+					}),
+					targetCredentialId: null,
+				}),
+			);
+			expect(applied).toBe(true);
+			const updated = useStore.getState().agents[0];
+			expect(updated?.runtimeBinding?.runtime).toBe("hmux_managed_v1");
+			if (updated?.runtimeBinding?.runtime === "hmux_managed_v1") {
+				expect(updated.runtimeBinding.conversationIdentity).toEqual(identity);
+			}
+		} finally {
+			useStore.setState(previous, true);
+		}
 	});
 });

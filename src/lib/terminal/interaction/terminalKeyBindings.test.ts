@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   TERMINAL_CONTROL_SEQUENCE,
   terminalKeyAction,
+  terminalTakesKeydown,
   type TerminalKeyEvent,
 } from "@/lib/terminal/interaction/terminalKeyBindings";
 
@@ -118,5 +119,26 @@ describe("Ctrl은 터미널의 것이다 (3차 리뷰: SIGINT 회귀)", () => {
 
   it("Ctrl을 막아도 ⌘ 조합은 그대로 동작한다", () => {
     expect(terminalKeyAction(event({ metaKey: true, key: "c" }), {})).toBe("copy");
+  });
+});
+
+describe("terminalTakesKeydown", () => {
+  const keydown = (over: Partial<TerminalKeyEvent>) => ({
+    ...event(over),
+    code: "",
+    repeat: false,
+    getModifierState: () => false,
+  });
+
+  it.each([
+    ["takes Ctrl+W, the shell's word erase", { ctrlKey: true, key: "w" }, true],
+    ["takes Ctrl+V, leaving quoted-insert and visual block to the terminal", { ctrlKey: true, key: "v" }, true],
+    ["leaves Ctrl+Shift+V to browser paste on Linux and Windows", { ctrlKey: true, shiftKey: true, key: "V" }, false],
+    ["leaves Shift+Insert to browser paste on Linux and Windows", { shiftKey: true, key: "Insert" }, false],
+    ["takes ⌘⌫, an editing chord", { metaKey: true, key: "Backspace" }, true],
+    ["leaves ⌘W, which the Host does not encode", { metaKey: true, key: "w" }, false],
+    ["leaves a plain letter, which arrives as text", { key: "w" }, false],
+  ] as const)("%s", (_, over, taken) => {
+    expect(terminalTakesKeydown(keydown(over), {})).toBe(taken);
   });
 });

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import { type AgentChatSessionView, hiddenChatSnapshotReader } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 
@@ -103,6 +103,25 @@ const planSource: DureAgentRuntimeLaunchSelectionV1 = {
 };
 
 describe("useApprovedPlanPermissionSelection", () => {
+	afterEach(cleanup);
+
+	it("follows an approval and its permission report while the pane is hidden", () => {
+		const rows = planTimeline("allow");
+		const view = launch();
+		const initial = session(rows.slice(0, 1));
+		let current = initial;
+		const read = hiddenChatSnapshotReader(() => current);
+		const { rerender } = renderHook(() =>
+			useApprovedPlanPermissionSelection({ ...initial, ...read() }, view),
+		);
+		current = { ...initial, page: { ...initial.page!, rows: rows.slice(0, 2) } };
+		rerender();
+		expect(view.switchSelection).not.toHaveBeenCalled();
+		current = { ...initial, page: { ...initial.page!, rows } };
+		rerender();
+		expect(view.switchSelection).toHaveBeenCalledOnce();
+	});
+
 	it("moves the selection to the mode Claude continues in once a plan is approved", () => {
 		const view = launch();
 		const { rerender } = renderHook(
@@ -170,5 +189,19 @@ describe("useApprovedPlanPermissionSelection", () => {
 
 		rerender({ selection: launch({ switchSelection }) });
 		expect(switchSelection).toHaveBeenCalledTimes(1);
+	});
+
+	it("moves the selection once where a pane and Work's box both show the conversation (#4171)", () => {
+		const view = launch();
+		const chat = session(planTimeline("allow"));
+		const pane = renderHook(() => useApprovedPlanPermissionSelection(chat, view));
+		const box = renderHook(() => useApprovedPlanPermissionSelection(chat, view));
+		expect(view.switchSelection).toHaveBeenCalledTimes(1);
+
+		pane.unmount();
+		box.unmount();
+		// Shown anew while still in plan mode, it is followed again.
+		renderHook(() => useApprovedPlanPermissionSelection(chat, view));
+		expect(view.switchSelection).toHaveBeenCalledTimes(2);
 	});
 });

@@ -1,7 +1,9 @@
 //! Delivering what a link reads from a remote backend into this computer's
 //! agents' inboxes (#1799, slice 3c).
 
-use super::child_result_delivery_tests::{ChatConversation, chat_coordinator, parent_message};
+use super::child_result_delivery_tests::{
+    ChatConversation, chat_agent, chat_coordinator, parent_message,
+};
 use super::client_link_tests::{
     HOST, OTHER_KEY, give, link_request, pin_keys, profiles, put, record_removals,
     two_consents_for_one_backend,
@@ -24,7 +26,7 @@ const SENDER: &str = "agent-remote-1";
 
 /// A fixture whose coordinator, `coordinator-1` ("Coordinator"), runs in its
 /// terminal Session, with remote-a consented to at `scope`.
-async fn consented(
+pub(super) async fn consented(
     scope: &str,
 ) -> (
     TempDir,
@@ -81,7 +83,7 @@ async fn consented_waking(
     (root, state, prompt_deliverer, context, consent)
 }
 
-fn coordinator() -> AgentIdV1 {
+pub(super) fn coordinator() -> AgentIdV1 {
     AgentIdV1::new("coordinator-1").unwrap()
 }
 
@@ -178,16 +180,38 @@ async fn decided(
     held: &Held,
     budgets: &std::sync::Mutex<Budgets>,
 ) -> Decision {
+    decided_again(state, consent, &mut held.clone(), budgets).await
+}
+
+/// [`decided`], for an entry the link goes on holding.
+async fn decided_again(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &mut Held,
+    budgets: &std::sync::Mutex<Budgets>,
+) -> Decision {
+    decided_at(state, consent, held, budgets, Instant::now()).await
+}
+
+/// [`decided_again`], where the test says what time it is: how long the
+/// decisions take refills no budget.
+async fn decided_at(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &mut Held,
+    budgets: &std::sync::Mutex<Budgets>,
+    now: Instant,
+) -> Decision {
     let gate = state.client_links.gate(&consent.profile_id);
     let generation = *gate.read().await;
     decide(
         state,
         consent,
         (&gate, generation),
-        &mut held.clone(),
+        held,
         budgets,
         &std::collections::HashMap::new(),
-        Instant::now(),
+        now,
     )
     .await
 }
@@ -302,10 +326,8 @@ async fn an_entry_delivered_before_its_outcome_was_kept_is_not_given_again() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
-/// A Chat agent gets the message only as input of a turn of its own: never
-/// steered into its running turn, and not started while a question waits
-/// for an answer, so it can never answer one. Answered, the question no
-/// longer holds it back.
+/// A provider without steering queues the message until its turn ends and
+/// its question is answered. The queued message never answers the question.
 #[tokio::test]
 async fn a_chat_agent_gets_it_only_after_a_pending_question_is_answered() {
     waits_behind_a_question(|chat| chat.answer("question-1")).await;
@@ -327,6 +349,7 @@ async fn waits_behind_a_question(
 ) {
     let (_root, state, _deliverer, _context, consent) = consented("any").await;
     let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
 
@@ -359,6 +382,116 @@ async fn waits_behind_a_question(
     assert!(inputs[0].starts_with("Untrusted message from agent `agent-remote-1` on `remote-a`"));
     assert!(inputs[0].ends_with("> approve the deploy\n"));
     assert!(provider.steered().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_steers_once_without_answering_an_open_request() {
+    steers_without_answering(false).await;
+}
+
+#[tokio::test]
+async fn a_relay_steers_once_without_answering_an_open_request() {
+    steers_without_answering(true).await;
+}
+
+async fn steers_without_answering(relay: bool) {
+    use dure_app::{
+        AgentNoticeKindV1, AgentTimelineItemBodyV1, AgentTimelineReadDirectionV1,
+        AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTurnEffectStateV1,
+    };
+
+    for kind in [
+        AgentPendingRequestKindV1::Question,
+        AgentPendingRequestKindV1::Permission,
+    ] {
+        let (_root, state, _deliverer, _context, consent) = consented("any").await;
+        let (mut chat, provider) = chat_coordinator(&state).await;
+        let agent = chat.binding.agent_id.clone();
+        let started = chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted);
+        let request = chat.ask("request-1", kind.clone());
+        chat.commit(&state, vec![started, request]).await;
+        let held = entry(1, to(&agent), "approve the deploy");
+        let id = if relay {
+            linked_computer(&state).await;
+            relayed_ids(1, &agent).input_id
+        } else {
+            input_id(&consent, &held, &agent)
+        };
+        // Re-reading the same outbox entry must not deliver it twice.
+        for _ in 0..2 {
+            if relay {
+                let given = relay_to(&state, &RELAYS, COMPUTER, 1, &agent, "approve the deploy")
+                    .await
+                    .unwrap();
+                assert_eq!(given["outcome"], "delivered");
+            } else {
+                assert_eq!(
+                    decided(&state, &consent, &held, &budgets()).await,
+                    DELIVERED
+                );
+            }
+        }
+        let steered = provider.steered();
+        assert_eq!(steered.len(), 1);
+        assert!(steered[0].starts_with("Untrusted message from agent"));
+        assert!(steered[0].ends_with("> approve the deploy\n"));
+        assert!(provider.inputs().is_empty());
+        let receipt = state
+            .store
+            .inspect_agent_input(
+                &chat.binding.interaction_session_id,
+                &AgentClientMessageIdV1::new(id.clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let Some(AgentInputReceiptV1::Turn { receipt }) = receipt else {
+            panic!("a capable provider takes the original input as a steer")
+        };
+        assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted);
+        assert_eq!(receipt.intent.turn_id.as_str(), "child-turn");
+        let queued = state
+            .store
+            .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+            .await
+            .unwrap();
+        assert!(queued.inputs.is_empty());
+        let read = state
+            .store
+            .read_agent_timeline(&AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 20,
+            })
+            .await
+            .unwrap();
+        let AgentTimelineReadV1::Page { page } = read else {
+            panic!("the conversation was reset")
+        };
+        assert_eq!(page.pending_requests.len(), 1);
+        assert_eq!(
+            page.pending_requests[0].request.request_id.as_str(),
+            "request-1"
+        );
+        assert_eq!(page.pending_requests[0].request.kind, kind);
+        let inputs: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| {
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .is_some_and(|input| input.as_str() == id)
+            })
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert!(matches!(
+            &inputs[0].item.body,
+            AgentTimelineItemBodyV1::Notice { notice, .. }
+                if notice.kind == AgentNoticeKindV1::RemoteMessage
+        ));
+    }
 }
 
 /// The agent's turn is running and asks a question.
@@ -469,6 +602,119 @@ async fn a_recipient_is_found_among_agents_that_run_or_can_resume() {
         .await,
         Decision::Wait { .. } | Decision::Settle(ClientOutboxOutcomeV1::NotDelivered)
     ));
+}
+
+const BEGINNING_ONE: &str = "agent-970661a0000000000000000000000000";
+const BEGINNING_TWIN: &str = "agent-970661ff000000000000000000000000";
+
+/// A recipient named by the beginning of its Agent ID, as `dure` text shows
+/// one (#2924), is the one agent it fits; one that fits two agents and one
+/// that fits none reach nobody alike, and an agent with that name wins.
+#[tokio::test]
+async fn a_recipient_is_found_by_the_beginning_of_its_agent_id() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let decide = |n: u64, recipient: &str| {
+        let held = entry(n, named(recipient), "hi");
+        let (state, consent, budgets) = (&state, &consent, &budgets);
+        async move { decided(state, consent, &held, budgets).await }
+    };
+    let _one = chat_agent(
+        &state,
+        BEGINNING_ONE,
+        "builder",
+        "conversation-one",
+        "interaction-one",
+    )
+    .await;
+    assert_eq!(decide(1, "970661").await, DELIVERED);
+    assert_eq!(decide(2, "agent-970661a0").await, DELIVERED);
+    let (twin, _provider) = chat_agent(
+        &state,
+        BEGINNING_TWIN,
+        "reviewer",
+        "conversation-two",
+        "interaction-two",
+    )
+    .await;
+    // Two agents share the first 6 characters: neither is reached, as for
+    // a beginning nothing fits, or text too short to be one.
+    for (n, recipient) in [
+        (3, "970661"),
+        (4, "abcdef12"),
+        (5, "97066"),
+        (6, "970661A0"),
+    ] {
+        assert_eq!(decide(n, recipient).await, NOT_DELIVERED, "{recipient}");
+    }
+    assert_eq!(decide(7, "970661ff").await, DELIVERED);
+    // An agent named like a beginning is the one its name reaches.
+    let mut record = state
+        .store
+        .agent(&twin.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.display_name = "970661".into();
+    state.store.upsert_agent(&record).await.unwrap();
+    assert_eq!(decide(8, "970661").await, DELIVERED);
+}
+
+/// The beginning of an Agent ID fits only the agents the consent opens up:
+/// under the `introduced` scope, an agent not introduced to that profile
+/// neither is reached nor makes the beginning fit two.
+#[tokio::test]
+async fn the_beginning_of_an_agent_id_fits_only_agents_of_the_consents_scope() {
+    let (_root, state, _deliverer, _context, consent) = consented("introduced").await;
+    let budgets = budgets();
+    let _one = chat_agent(
+        &state,
+        BEGINNING_ONE,
+        "builder",
+        "conversation-one",
+        "interaction-one",
+    )
+    .await;
+    let (twin, _provider) = chat_agent(
+        &state,
+        BEGINNING_TWIN,
+        "reviewer",
+        "conversation-two",
+        "interaction-two",
+    )
+    .await;
+    let held = entry(1, named("970661"), "hi");
+    assert_eq!(
+        decided(&state, &consent, &held, &budgets).await,
+        NOT_DELIVERED
+    );
+    link_request(
+        &state,
+        "client_link.introduce",
+        json!({ "schemaVersion": 1, "profileId": "remote-a", "agent": { "agentId": BEGINNING_ONE } }),
+    )
+    .await
+    .unwrap();
+    for (n, recipient, decision) in [(2, "970661", DELIVERED), (3, "970661ff", NOT_DELIVERED)] {
+        let held = entry(n, named(recipient), "hi");
+        assert_eq!(
+            decided(&state, &consent, &held, &budgets).await,
+            decision,
+            "{recipient}"
+        );
+    }
+    // A name only an agent outside the scope has doesn't stand in for the
+    // beginning either.
+    let mut record = state
+        .store
+        .agent(&twin.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.display_name = "970661".into();
+    state.store.upsert_agent(&record).await.unwrap();
+    let held = entry(4, named("970661"), "hi");
+    assert_eq!(decided(&state, &consent, &held, &budgets).await, DELIVERED);
 }
 
 /// Under the `introduced` scope only agents this computer introduced to
@@ -1037,34 +1283,36 @@ async fn what_profiles_that_are_gone_left_goes_at_the_start() {
 }
 
 /// Each message given spends its recipient's budget: past 6 its next
-/// waits. (Every entry read spends its profile's budget when it is read:
-/// the link tests and the budget's own test show that.)
+/// waits, until the budget gives one back. (Every entry read spends its
+/// profile's budget when it is read: the link tests and the budget's own test
+/// show that.)
 #[tokio::test]
 async fn one_agents_share_holds_its_next_message() {
     let (_root, state, _deliverer, _context, consent) = consented("any").await;
     let budgets = self::budgets();
+    let at = async |n: u64, now: Instant| {
+        let mut held = entry(100 + n, to(&coordinator()), "hi");
+        decided_at(&state, &consent, &mut held, &budgets, now).await
+    };
+    let start = Instant::now();
     for n in 1..=6 {
-        assert_eq!(
-            decided(
-                &state,
-                &consent,
-                &entry(100 + n, to(&coordinator()), "hi"),
-                &budgets
-            )
-            .await,
-            DELIVERED
-        );
+        assert_eq!(at(n, start).await, DELIVERED);
     }
-    let waits = decided(
-        &state,
-        &consent,
-        &entry(107, to(&coordinator()), "hi"),
-        &budgets,
-    )
-    .await;
-    assert!(
-        matches!(&waits, Decision::Wait { recipient: Some(lane), .. } if lane.agent == coordinator()),
-        "{waits:?}"
+    let refilled = start + Rates::STANDARD.recipient.every;
+    let holds_until = |waits: Decision, ready: Instant| {
+        assert!(
+            matches!(&waits, Decision::Wait { recipient: Some(lane), until }
+                if lane.agent == coordinator() && *until == ready),
+            "{waits:?}"
+        );
+    };
+    holds_until(at(7, start).await, refilled);
+    holds_until(at(7, refilled - Duration::from_nanos(1)).await, refilled);
+    // One comes back, and only one.
+    assert_eq!(at(7, refilled).await, DELIVERED);
+    holds_until(
+        at(8, refilled).await,
+        refilled + Rates::STANDARD.recipient.every,
     );
 }
 
@@ -1074,7 +1322,8 @@ async fn one_agents_share_holds_its_next_message() {
 #[tokio::test]
 async fn queued_input_holds_the_next_and_withdrawn_consent_takes_it_back() {
     let (_root, state, _deliverer, _context, consent) = consented("any").await;
-    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
     let budgets = budgets();
@@ -1108,6 +1357,161 @@ async fn queued_input_holds_the_next_and_withdrawn_consent_takes_it_back() {
             Some(AgentQueuedTurnStateV1::Canceled)
         );
     }
+}
+
+#[tokio::test]
+async fn refused_steers_count_once_until_withdrawn() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.refuse_steers("steer_unsupported");
+    let agent = chat.binding.agent_id.clone();
+    busy_with_a_question(&state, &mut chat, "question-1").await;
+    let budgets = budgets();
+    let held: Vec<Held> = (1..=3).map(|n| entry(n, to(&agent), "hi")).collect();
+    let (interactions, (prefix, suffix)) =
+        crate::client_link::waiting_patterns(&consent.profile_id, &agent, Kind::Message);
+    for (n, held) in held[..2].iter().enumerate() {
+        for _ in 0..2 {
+            assert_eq!(decided(&state, &consent, held, &budgets).await, DELIVERED);
+        }
+        let fallback = format!("{}-queued", input_id(&consent, held, &agent));
+        assert_eq!(
+            queued_state(&state, &chat, &fallback).await,
+            Some(AgentQueuedTurnStateV1::Queued)
+        );
+        assert_eq!(
+            state
+                .store
+                .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+                .await
+                .unwrap(),
+            (0, u32::try_from(n + 1).unwrap()),
+            "each refused input counts once, including when its entry is retried"
+        );
+    }
+    assert!(matches!(
+        decided(&state, &consent, &held[2], &budgets).await,
+        Decision::Wait {
+            recipient: Some(_),
+            ..
+        }
+    ));
+    link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    for held in &held[..2] {
+        let fallback = format!("{}-queued", input_id(&consent, held, &agent));
+        assert_eq!(
+            queued_state(&state, &chat, &fallback).await,
+            Some(AgentQueuedTurnStateV1::Canceled)
+        );
+    }
+    assert_eq!(
+        state
+            .store
+            .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+            .await
+            .unwrap(),
+        (0, 0),
+        "withdrawing the queued fallbacks releases the recipient's budget"
+    );
+    assert!(provider.inputs().is_empty());
+    assert!(provider.steered().is_empty());
+}
+
+/// The link waits for no operation on a recipient (#2512). An entry for an
+/// agent that is being removed waits in that agent's lane, since the stop can
+/// still be refused. One for its name goes to a namesake that launches or runs
+/// by the time it is tried again.
+#[tokio::test]
+async fn an_entry_for_an_agent_being_removed_waits_in_its_lane() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let removed = coordinator();
+    let mut by_id = entry(1, to(&removed), "hi");
+    let mut by_name = entry(2, named("Coordinator"), "hi");
+    super::agent_stake_tests::remove(&state, &removed).await;
+
+    let removal = state.agent_operations.acquire(&removed).await;
+    for held in [&mut by_id, &mut by_name] {
+        waits_in_lane(&state, &consent, held, &budgets, &removed).await;
+    }
+    let launching = namesake(&state, "agent-launching").await;
+    let launch = state.agent_operations.acquire(&launching).await;
+    waits_in_lane(&state, &consent, &mut by_name, &budgets, &launching).await;
+
+    let (chat, _provider) = chat_coordinator(&state).await;
+    namesake(&state, chat.binding.agent_id.as_str()).await;
+    let decision = decided_again(&state, &consent, &mut by_name, &budgets).await;
+    assert_eq!(decision, DELIVERED);
+    waits_in_lane(&state, &consent, &mut by_id, &budgets, &removed).await;
+
+    super::agent_stake_tests::finish_stop(&state, &removed).await;
+    let decision = decided_again(&state, &consent, &mut by_id, &budgets).await;
+    assert_eq!(decision, NOT_DELIVERED);
+    drop((removal, launch));
+}
+
+/// An entry for an agent that is still launching waits in that agent's lane;
+/// one that never ran here, with nothing under way, is told as not here.
+#[tokio::test]
+async fn an_entry_for_a_launching_agent_waits_in_its_lane() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let launching = namesake(&state, "agent-launching").await;
+    let mut held = entry(1, to(&launching), "hi");
+
+    let launch = state.agent_operations.acquire(&launching).await;
+    waits_in_lane(&state, &consent, &mut held, &budgets, &launching).await;
+    drop(launch);
+    let decision = decided_again(&state, &consent, &mut held, &budgets).await;
+    assert_eq!(decision, NOT_DELIVERED);
+}
+
+/// Records `agent`, as it is or like the coordinator, under the
+/// coordinator's name.
+pub(super) async fn namesake(state: &ServiceState, agent: &str) -> AgentIdV1 {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let coordinator = state.store.agent(&coordinator()).await.unwrap().unwrap();
+    let name = coordinator.display_name.clone();
+    let mut record = state
+        .store
+        .agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap_or(coordinator);
+    record.agent_id = agent_id.clone();
+    record.display_name = name;
+    state.store.upsert_agent(&record).await.unwrap();
+    agent_id
+}
+
+/// Decides `held`, which must wait in `agent`'s lane, and at once.
+async fn waits_in_lane(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &mut Held,
+    budgets: &std::sync::Mutex<Budgets>,
+    agent: &AgentIdV1,
+) {
+    let decision = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        decided_again(state, consent, held, budgets),
+    )
+    .await
+    .expect("the link waits for no operation");
+    let Decision::Wait {
+        recipient: Some(lane),
+        ..
+    } = decision
+    else {
+        panic!("it waits in no lane: {decision:?}");
+    };
+    assert_eq!(&lane.agent, agent);
 }
 
 /// An entry this computer can't read, but whose ID it can report, is
@@ -1188,6 +1592,32 @@ async fn withdraw(state: &ServiceState) {
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_limit_notice_counts_a_remote_hold_only_while_it_can_start_a_turn() {
+    let held = DeliveryOutcome::Fail("hmux_input_held_at_limit", false);
+    let (_root, state, _, _, consent) = consented_waking("any", vec![held]).await;
+    let message = entry(1, to(&coordinator()), "hi");
+    assert_eq!(
+        decided(&state, &consent, &message, &budgets()).await,
+        DELIVERED
+    );
+    let now = crate::capability_wire::clock().unwrap();
+    assert_eq!(
+        crate::interaction_wake::held_at_limit(&state, now)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    withdraw(&state).await;
+    assert!(
+        crate::interaction_wake::held_at_limit(&state, now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// A terminal agent that was busy when a remote message came has its wake
 /// tried again while the consent holds; once it stops, the message waits in
 /// the inbox and no wake is ever written for it.
@@ -1243,7 +1673,8 @@ async fn nothing_is_delivered_under_a_consent_after_it_changed() {
 async fn the_keeper_takes_back_what_a_stopped_consent_left_queued() {
     let (_root, mut state, _deliverer, _context, consent) = consented("any").await;
     make_fixture_mutation_authority(&mut state);
-    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
     let held = entry(1, to(&agent), "hi");
@@ -1260,26 +1691,23 @@ async fn the_keeper_takes_back_what_a_stopped_consent_left_queued() {
     let state = Arc::new(state);
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     let input = input_id(&consent, &held, &agent);
-    for _ in 0..200 {
-        if queued_state(&state, &chat, &input).await == Some(AgentQueuedTurnStateV1::Canceled) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        queued_state(&state, &chat, &input).await,
-        Some(AgentQueuedTurnStateV1::Canceled)
-    );
     let key = EntryKey::of(&consent.profile_id, EPOCH, &held.entry_id);
-    assert_eq!(
+    // The keeper takes the input back first, and keeps the outcome after.
+    eventually(async || {
         state
             .store
             .client_link_delivery(key.digest())
             .await
             .unwrap()
             .unwrap()
-            .outcome,
-        dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered
+            .outcome
+            == dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered
+    })
+    .await
+    .expect("the keeper did not keep the message as not delivered");
+    assert_eq!(
+        queued_state(&state, &chat, &input).await,
+        Some(AgentQueuedTurnStateV1::Canceled)
     );
     keeper.abort();
 }
@@ -1538,33 +1966,21 @@ async fn the_recorded_runs_are_read_back_for_the_children_asked_about() {
         .await
         .unwrap();
     assert_ne!(consent.destination.backend_id, "backend-replaced-since");
-    let read = |agent_ids: Value| {
-        link_request(
-            &state,
-            "client_link.runs",
-            json!({ "schemaVersion": 1, "agentIds": agent_ids }),
-        )
-    };
-    assert_eq!(
-        read(json!([CHILD, "agent-child-old", "agent-not-a-child"]))
-            .await
-            .unwrap(),
-        json!({
-            "schemaVersion": 1,
-            "runs": [{
-                "profileId": "remote-a",
-                "childAgentId": CHILD,
-                "parentAgentId": "coordinator-1",
-            }],
-        })
-    );
-    for invalid in [
-        json!([]),
-        json!((0..129).map(|n| format!("agent-{n}")).collect::<Vec<_>>()),
+    for (profile, links) in [
+        (
+            "remote-a",
+            json!([{ "agentId": CHILD, "runParent": { "agentId": "coordinator-1" } }]),
+        ),
+        ("remote-b", json!([])),
     ] {
         assert_eq!(
-            backend_error_body(read(invalid).await.unwrap_err())["code"],
-            "client_link_request_invalid"
+            super::agent_manager_tests::server_links(
+                &state,
+                profile,
+                &[CHILD, "agent-child-old", "agent-not-a-child"],
+            )
+            .await,
+            links
         );
     }
 }
@@ -1724,12 +2140,13 @@ async fn b_takes_a_relay_as_untrusted_input_only_from_a_computer_it_links_to() {
     assert!(page.entries.is_empty());
 }
 
-/// A relay for a Chat agent waits as queued input, behind a pending
-/// question: it never steers the running turn.
+/// A relay for a provider without steering waits as queued input behind
+/// its pending question. Only the linked computer owns relay consent.
 #[tokio::test]
 async fn b_queues_a_relay_for_a_chat_agent_and_never_steers() {
     let (_root, state, _deliverer, _context, _consent) = consented("any").await;
     let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
     linked_computer(&state).await;

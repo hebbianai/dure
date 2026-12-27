@@ -209,7 +209,7 @@ fn close_stopped_identity(
     close_retired_create(discovery_root, identity, &fence)
 }
 
-fn read_retirement_record(
+pub(super) fn read_retirement_record(
     discovery_root: &Path,
     workspace_id: &str,
     session_id: &str,

@@ -90,10 +90,6 @@ describe("agent runtime convergence", () => {
 
 		await expect(
 			observeRuntimeConvergence({ inspect }, "agent-1", {
-				target: {
-					interactionProfile: "native_cli",
-					executionProfile: { kind: "provider_default" },
-				},
 				wait: vi.fn().mockResolvedValue(undefined),
 			}),
 		).resolves.toEqual(winner);

@@ -1,6 +1,7 @@
 //! Channels and direct conversations: creating, joining and leaving them.
 
 use super::decide::Draft;
+use super::feature::FILES;
 use super::{Change, Refusal, Reply};
 use crate::admission::MEMBER_CHANNELS;
 use crate::conversation::{Conversation, ConversationKind, Visibility, check_name, dm_parties};
@@ -174,7 +175,7 @@ impl Draft<'_> {
         &mut self,
         actor: &Actor,
         with: &PrincipalId,
-        via: &ResourceId,
+        via: Option<&ResourceId>,
     ) -> Result<Reply, Refusal> {
         self.allow(actor, action::DM_OPEN, &self.host.organization_ref())?;
         if with == &actor.principal {
@@ -194,6 +195,7 @@ impl Draft<'_> {
                     self.place_again(party, &dm)?;
                 }
             }
+            self.let_own_agent_upload(&parties, &dm)?;
             return Ok(Reply::Conversation { id: existing });
         }
         let peer = self
@@ -201,14 +203,26 @@ impl Draft<'_> {
             .facts
             .principal(with)
             .ok_or(Refusal::UnknownPrincipal)?;
-        let shared = self.host.conversation_ref(via);
-        let now_ms = self.context.now_ms;
-        if !self.allows(actor, action::CONVERSATION_READ, &shared)
-            || !self
-                .host
-                .may(with, action::CONVERSATION_READ, &shared, now_ms)
-        {
-            return Err(Refusal::NotShared);
+        // An agent and its owner reach each other without a place they
+        // share. Anyone else is reached only through one.
+        let owned = |owner: &PrincipalId, agent: &PrincipalId| {
+            self.host.owner_of(agent).as_ref() == Some(owner)
+        };
+        let own = owned(&actor.principal, with) || owned(with, &actor.principal);
+        match via {
+            None if own => {}
+            None => return Err(Refusal::NotShared),
+            Some(via) => {
+                let shared = self.host.conversation_ref(via);
+                let now_ms = self.context.now_ms;
+                if !self.allows(actor, action::CONVERSATION_READ, &shared)
+                    || !self
+                        .host
+                        .may(with, action::CONVERSATION_READ, &shared, now_ms)
+                {
+                    return Err(Refusal::NotShared);
+                }
+            }
         }
         let id = &self.ids.conversation();
         self.changes.push(Change::PutConversation(Conversation {
@@ -216,7 +230,7 @@ impl Draft<'_> {
             kind: ConversationKind::Dm,
             visibility: Visibility::Private,
             name: None,
-            parties: Some(parties),
+            parties: Some(parties.clone()),
             last_seq: 0,
             purged_through: 0,
         }));
@@ -235,7 +249,29 @@ impl Draft<'_> {
         } else {
             return Err(Refusal::NotAddressable);
         }
+        self.let_own_agent_upload(&parties, &dm)?;
         Ok(Reply::Conversation { id: id.clone() })
+    }
+
+    /// Lets an agent add files to its direct conversation with its own
+    /// person, where the host keeps files (#2651): what it sends them is
+    /// theirs as much as what it says. Anywhere else an agent adds files
+    /// only where its owner gives it that role.
+    fn let_own_agent_upload(
+        &mut self,
+        parties: &[PrincipalId; 2],
+        dm: &ResourceRef,
+    ) -> Result<(), Refusal> {
+        if !self.host.features.contains(&FILES) {
+            return Ok(());
+        }
+        for (agent, person) in [(&parties[0], &parties[1]), (&parties[1], &parties[0])] {
+            let own = self.host.owner_of(agent).as_ref() == Some(person);
+            if own && !self.holds(agent, role::AGENT_UPLOADER, dm) {
+                self.grant_to(agent, role::AGENT_UPLOADER, dm)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn join(

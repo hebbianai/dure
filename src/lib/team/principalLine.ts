@@ -10,12 +10,16 @@ import {
 /** A name as a sentence says it: "Someone" until it is known. */
 export const nameInWords = (name: string | undefined): string => name ?? t("team.someone");
 
-/** "Your agent" or "Mina's agent" for an agent; nothing for a person. */
+/** "Your agent" or "Mina's agent" for an agent; nothing for a person, nor
+ * for an agent in the person's personal workspace (#2651), where every
+ * agent is theirs. */
 export function teamPrincipalLine(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
 	principal: TeamPrincipal,
+	organization?: { personal?: boolean },
 ): string | undefined {
 	if (principal.kind !== "agent") return undefined;
+	if (principal.owner === snapshot.viewer && organization?.personal) return undefined;
 	return principal.owner === snapshot.viewer
 		? t("team.agent.yours")
 		: t("team.agent.of", {

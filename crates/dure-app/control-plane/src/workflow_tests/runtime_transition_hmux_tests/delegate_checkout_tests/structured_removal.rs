@@ -1,8 +1,4 @@
 use super::*;
-use crate::managed_structured_runtime::{
-    ManagedProviderExecutable, ManagedProviderKind, ManagedStructuredRuntimeConfiguration,
-    ManagedStructuredRuntimeManager,
-};
 
 #[tokio::test]
 #[ignore = "requires isolated real Hmux, control-plane driver and app-server protocol fixture"]
@@ -46,7 +42,7 @@ async fn remove_chat_worker(source: RemovalSource) {
         .agent_runtime_checkout(&agent_id)
         .await
         .unwrap();
-    install_structured_runtime(&mut fixture);
+    install_chat_runtime(&mut fixture.state, &fixture.hmux);
     let converted = if legacy_selection {
         super::legacy_removal::replace_before_upgrade(
             &fixture,
@@ -67,10 +63,13 @@ async fn remove_chat_worker(source: RemovalSource) {
                 target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
                 expected_source_revision: Some(1),
                 expected_operation_id: None,
+                expected_journal_revision: None,
                 source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
+                share_conversations: false,
                 target_execution_profile: None,
                 target_launch_selection: None,
+                target_provider_id: None,
             },
         )
         .await
@@ -198,43 +197,6 @@ async fn remove_chat_worker(source: RemovalSource) {
     fixture.hmux.stop(&fixture.coordinator);
 }
 
-pub(super) fn install_structured_runtime(
-    fixture: &mut DelegateCheckout,
-) -> Arc<ManagedStructuredRuntimeManager<SqliteDomainStore>> {
-    // Production uses a short socket alias; this isolated root is already short.
-    let configuration = ManagedStructuredRuntimeConfiguration::new(
-        &fixture.state.descriptor.generation,
-        ManagedProviderExecutable::new(
-            ManagedProviderKind::Codex,
-            env_executable("DURE_CODEX_APP_SERVER_FIXTURE_BIN"),
-        ),
-        env_executable("DURE_QA_CONTROL_PLANE_BIN"),
-        &fixture.state.hmux_identity.runtime_executable_path,
-        &fixture.hmux.discovery,
-        &fixture.hmux.root,
-        &fixture.hmux.root,
-    )
-    .unwrap();
-    let manager = Arc::new(ManagedStructuredRuntimeManager::new(
-        configuration,
-        Arc::clone(&fixture.state.credential_profiles),
-        Arc::new(crate::agent_conversation::AgentConversationService::new(
-            Arc::clone(&fixture.state.store),
-        )),
-        Arc::clone(&fixture.state.agent_conversation_runtimes),
-        Arc::clone(&fixture.state.store),
-    ));
-    let mut runtimes =
-        crate::structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-    runtimes
-        .register(ProviderIdV1::new("codex").unwrap(), manager.clone())
-        .unwrap();
-    fixture.state.structured_runtimes = Arc::new(runtimes);
-    fixture.state.agent_providers =
-        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
-    manager
-}
-
 async fn park_failed_replacement(
     fixture: &DelegateCheckout,
     agent_id: &AgentIdV1,
@@ -275,13 +237,15 @@ async fn park_failed_replacement(
             workspace_move: None,
             requested_at_ms: now_ms().unwrap(),
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
     // The protocol fixture rejects resume. Production must retire that exact
     // failed driver and retain the stopped source in RepairRequired.
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&fixture.state, admitted)
+        agent_runtime_transition_apply::drive_locked(&fixture.state, admitted, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired,
@@ -315,10 +279,4 @@ async fn park_failed_replacement(
             .unwrap()
             .is_none()
     );
-}
-
-fn env_executable(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(name).expect("the isolated runner must pin its executables"))
-        .canonicalize()
-        .unwrap()
 }

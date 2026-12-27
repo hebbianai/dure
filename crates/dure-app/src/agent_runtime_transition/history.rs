@@ -45,10 +45,18 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
             }
         }
     };
-    if record.post_start_rejections > 0 && record.intent.workspace_move.is_none() {
+    if record.post_start_rejections > 0
+        && record.last_repair_operation_id.is_none()
+        && matches!(
+            record.state,
+            AgentRuntimeTransitionStateV1::SourceStopped
+                | AgentRuntimeTransitionStateV1::TargetStarted
+                | AgentRuntimeTransitionStateV1::Committed
+        )
+    {
         return Err(invalid(
             "postStartRejections",
-            "requires a workspace handoff",
+            "requires a repair_required, superseded, or repaired transition",
         ));
     }
     let lifecycle_revision =

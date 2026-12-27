@@ -1,5 +1,5 @@
 import type { FileTarget } from "@/lib/files/fileTarget";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import Markdown, { type Components } from "react-markdown";
@@ -31,22 +31,35 @@ import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 export type FileViewerParams = FileTarget;
 
+/** Rare, and its marks bring the editor's code with them. */
+const FileVersionChoice = lazy(() =>
+  import("@/components/files/FileVersionChoice").then((module) => ({ default: module.FileVersionChoice })),
+);
+
 function fmtSize(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
   if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KB`;
   return `${n} B`;
 }
 
-export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
+export function FileViewerPanel(
+  props: IDockviewPanelProps<FileViewerParams> & {
+    /** Shown only: no editor input, no source toggle, no save. */
+    readOnly?: boolean;
+  },
+) {
   const { source } = props.params;
+  const readOnly = props.readOnly === true;
   const { autoSaveDelayMs, autoSaveEnabled, minimap } = useFileViewerPanelState();
-  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, document } = useFileDocument(props.params, autoSaveEnabled, autoSaveDelayMs);
+  const { path: activePath, file, error, candidates, loading, saving, draft, restoredDraft, diskChanged, document } = useFileDocument(props.params, autoSaveEnabled && !readOnly, autoSaveDelayMs, readOnly);
   const dirty = documentIsDirty({ file, draft });
   // Markdown and HTML open rendered; this toggles them to their source.
   const [sourceMode, setSourceMode] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
   const renderedView = file !== null && hasRenderedView(file);
-  const editable = canEditFile(file);
+  // Whole text the editor can hold; a read-only file shows it there unedited.
+  const textual = canEditFile(file);
+  const editable = textual && !readOnly;
   const reveal = useFileReveal(props.params);
   useEffect(() => setSourceMode(false), [document]);
   useEffect(() => {
@@ -68,7 +81,7 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
     if (file) applyAutomaticPaneTitle(props.api, dirty ? `● ${file.name}` : file.name);
   }, [file, dirty, props.api]);
 
-  const showEditor = editable && (!renderedView || sourceMode);
+  const showEditor = textual && (!renderedView || (editable && sourceMode));
   const body = draft ?? file?.content ?? "";
   const kindLabel = file && (showEditor || isHtmlFileName(file.name)) ? languageLabel(file.name) : file?.kind;
 
@@ -89,14 +102,14 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
             {t("panels.fileViewer.tooLargeToEdit")}
           </span>
         )}
-        {showEditor && (
+        {showEditor && !diskChanged && (
           <span className="text-[10px] text-muted-foreground/70">
             {t("{line}:{col}", { line: cursor.line, col: cursor.col })}
           </span>
         )}
 
         <div className="ml-auto flex items-center gap-0.5">
-          {dirty && (
+          {dirty && !diskChanged && (
             <>
               <Button
                 type="button"
@@ -129,10 +142,10 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
             </IconButton>
           )}
           <RefreshButton
-            title={dirty ? t("panels.fileViewer.reloadDiscardEdits") : t("common.refresh")}
+            title={dirty && !diskChanged ? t("panels.fileViewer.reloadDiscardEdits") : t("common.refresh")}
             aria-label={t("common.refresh")}
             busy={loading}
-            onClick={() => void document.load(activePath, true)}
+            onClick={() => void document.load(activePath, !diskChanged)}
           />
         </div>
       </div>
@@ -147,7 +160,12 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
         ) : error ? (
           <PanelStatus>
             <FileWarning className="size-6" />
-            <SshFailure error={error} onRetry={() => void document.load(activePath)} className="px-4">
+            <SshFailure
+              error={error}
+              hostId={props.params.source === "ssh" ? props.params.hostId : undefined}
+              onRetry={() => void document.load(activePath)}
+              className="px-4"
+            >
               {/* 원문 오류("No such file... (os error 2)")를 그대로 던지지 않는다 —
                   터미널에 찍힌 경로를 클릭했을 때 가장 흔한 원인은 그 사이 파일이
                   지워진 것이다(QA 산출물은 검증 직후 정리하는 규칙). 사람이 다음
@@ -167,6 +185,18 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
           </PanelStatus>
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>
+        ) : diskChanged ? (
+          <Suspense
+            fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}
+          >
+            <FileVersionChoice
+              fileName={file.name}
+              disk={file.content}
+              edit={draft ?? ""}
+              onUseDisk={document.revert}
+              onKeepEdit={document.keepEdit}
+            />
+          </Suspense>
         ) : showEditor ? (
           <Suspense
             fallback={<div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}
@@ -175,8 +205,9 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
               value={body}
               fileName={file.name}
               minimap={minimap}
-              onChange={document.change}
-              onSave={() => void document.save()}
+              readOnly={readOnly}
+              onChange={readOnly ? undefined : document.change}
+              onSave={readOnly ? undefined : () => void document.save()}
               onCursor={(line, col) => setCursor({ line, col })}
               onReady={handleEditorReady}
               reveal={reveal}

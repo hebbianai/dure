@@ -49,6 +49,7 @@ import { t } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { GraphChangeIntent, GraphClient } from "@/lib/ipc/dureGraph";
 import type { ScheduleClient, ScheduleProject } from "@/lib/ipc/dureSchedule";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 interface GraphEditorProps {
 	client: GraphClient;
@@ -153,6 +154,7 @@ function GraphEditorReady({
 	const dirty =
 		JSON.stringify(draft) !==
 		JSON.stringify(saved ? workflowDraft(saved) : initial);
+	useUnsentText(dirty);
 	const locked = action.busy || action.retryable;
 	const editable = pro && !locked && !loading;
 	const valid =

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import type { AgentRuntimeState } from "./agentRuntimeState";
+import { type AgentRuntimeState, parseAgentRuntimeRecord } from "./agentRuntimeState";
 import {
   agentReadiness,
   applyAnswerFrom,
   applyTranscriptAnswer,
+  attachedFiles,
   attentionNotice,
   approvalAnswerProblem,
   approvalButtons,
@@ -185,7 +186,13 @@ describe("attentionNotice", () => {
   it("names what the agent raised in its terminal, with the messages unsent text holds", () => {
     expect(
       attentionNotice(runtime({ attention: "input_required", inputReason: "terminal_dialog" })),
-    ).toEqual({ kind: "asking" });
+    ).toEqual({ kind: "dialog" });
+    expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "first_run_prompt" })),
+    ).toEqual({ kind: "code_mode" });
+    expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "start_held" })),
+    ).toEqual({ kind: "start_held" });
     expect(
       attentionNotice(
         runtime({ attention: "input_required", inputReason: "held_prompts", heldPrompts: { count: 624 } }),
@@ -197,6 +204,29 @@ describe("attentionNotice", () => {
   });
 
   /** The Host admits a person's prompt after a failed turn: the provider is back at its prompt. */
+  /** The Host settles a turn its account's limit stopped as an error, even
+   * where the turn left work beside it: the chat never reads as working
+   * there (#2662). */
+  it("never reads a turn settled on its account's limit as working", () => {
+    for (const background_work of [false, true]) {
+      // As the Host sends it: a limit holds `activity` at waiting.
+      const payload = {
+        lifecycle: "running",
+        activity: "waiting",
+        attention: "error",
+        attention_id: "limit-1",
+        background_work,
+        revision: "10",
+        turn_completed_count: "2",
+      };
+      const record = { kind: "control", body: { kind: "agent_runtime_state", payload } };
+      const atLimit = parseAgentRuntimeRecord(new TextEncoder().encode(JSON.stringify(record)));
+      if (!atLimit) throw new Error("the Host's state at the limit must parse");
+      expect(agentReadiness(atLimit)).toBe("idle");
+      expect(attentionNotice(atLimit)).toEqual({ kind: "error" });
+    }
+  });
+
   it("takes a message after a turn that ended on a provider error", () => {
     const failed = runtime({ attention: "error", attentionId: "attention-7" });
     expect(agentReadiness(failed)).toBe("idle");
@@ -261,8 +291,9 @@ describe("promptAdmission", () => {
         expect(promptAdmission(runtime({ ...background, programStatus }), offer)).toBe("idle");
       }
     }
-    // The chat still says the agent works, and a dialog still holds the text.
-    expect(agentReadiness(background)).toBe("working");
+    // The agent is at its prompt, as after any turn (#2886), and a dialog
+    // still holds the text.
+    expect(agentReadiness(background)).toBe("idle");
     expect(promptAdmission(runtime({ ...background, programStatus: "blocked" }), offered)).toBe("later");
   });
 });
@@ -310,6 +341,14 @@ describe("refreshMark", () => {
     expect(refreshMark(runtime({ turnCompletedCount: "3" }))).not.toBe(idle);
     expect(refreshMark(runtime({ activity: "working" }))).not.toBe(idle);
     expect(refreshMark(undefined)).toBeUndefined();
+  });
+
+  /** The Host keeps such a turn working and counts nothing (#2886). */
+  it("moves when a turn ends with background work left, and when one starts from it", () => {
+    const turn = refreshMark(runtime({ activity: "working" }));
+    const background = refreshMark(runtime({ activity: "working", backgroundWork: true }));
+    expect(background).not.toBe(turn);
+    expect(refreshMark(runtime({ activity: "working", backgroundWork: true, revision: "13" }))).toBe(background);
   });
 });
 
@@ -732,7 +771,8 @@ describe("chatLines", () => {
   it("names the files a person attached from the computer, out of the text, as the computer's chat does", () => {
     // The computer's composers reference attached files by path
     // (buildPromptWithAttachments); the phone cannot read those files, so it
-    // names each one.
+    // names each one. These lines are as a conversation from before #3634
+    // holds them: every file an image.
     const text = [
       "This is what CI shows",
       "",
@@ -759,27 +799,71 @@ describe("chatLines", () => {
   });
 
   it("gives a file the picture the computer names for its line, and leaves the rest by name", () => {
-    const text = buildPromptWithAttachments("look", ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"]);
-    const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 2 }] }]);
+    // The pictures' lines come first, and the computer's numbers leave the
+    // names wherever their lines stand.
+    const paths = ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"];
+    const text = buildPromptWithAttachments("look", paths);
+    const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 1 }] }]);
     expect(row?.files).toEqual([
       { path: "/a/0-shot.png", name: "shot.png", label: "shot.png" },
-      { path: "/a/1-build.log", name: "build.log", label: "build.log" },
       {
         path: "/a/2-chart.png",
         name: "chart.png",
         label: "chart.png",
-        picture: { record: 512, index: 2, attached: true, label: "chart.png" },
+        picture: { record: 512, index: 1, attached: true, label: "chart.png" },
       },
+      { path: "/a/1-build.log", name: "build.log", label: "build.log" },
+    ]);
+    // A conversation from before that order: each file at its own line.
+    const lines = paths.map((path, index) => `Read the attached image ${index + 1} before starting: ${path}`);
+    const [older] = chatRows([{ role: "user", text: lines.join("\n"), attachments: [{ record: 512, index: 2 }] }]);
+    expect(older?.files.map((file) => [file.name, file.picture?.index])).toEqual([
+      ["shot.png", undefined],
+      ["build.log", undefined],
+      ["chart.png", 2],
     ]);
     // A pasted picture is called by its place among the message's pictures.
     const pasted = buildPromptWithAttachments("", ["/p/0-image.png", "/p/1-notes.txt", "/p/2-image.jpg"]);
     expect(chatRows([{ role: "user", text: pasted }])[0]?.files.map((file) => file.label)).toEqual([
       t("chat.pictures.picture", { n: 1 }),
-      "notes.txt",
       t("chat.pictures.picture", { n: 2 }),
+      "notes.txt",
     ]);
     // A computer that names none: every file by name, as before.
     expect(chatRows([{ role: "user", text }])[0]?.files.every((file) => file.picture === undefined)).toBe(true);
+  });
+});
+
+describe("a message with a picture and another file, split by the rule from before #3910", () => {
+  // The rule a phone from before #3910 splits a message's lines by: one word,
+  // from the last line up. Its computer may be newer and name the pictures by
+  // their lines. The pairing is today's, which pairs by line as that phone did.
+  function earlierRule(text: string): { path: string; fileName: string }[] {
+    const taken = [];
+    for (const line of text.split("\n").reverse()) {
+      const path = /^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/.exec(line)?.[1];
+      if (path === undefined) break;
+      taken.unshift({ path, fileName: path.slice(path.lastIndexOf("/") + 1) });
+    }
+    return taken;
+  }
+  const named = [
+    { record: 512, index: 0 },
+    { record: 512, index: 1 },
+  ];
+
+  it("takes none of the lines, so it shows no picture in another file's place", () => {
+    const mixed = buildPromptWithAttachments("look", ["/a/0-a.png", "/a/1-notes.txt", "/a/2-b.png"]);
+    expect(earlierRule(mixed)).toEqual([]);
+    expect(attachedFiles(earlierRule(mixed), named)).toEqual([]);
+  });
+
+  it("takes every line of pictures alone, each with its own picture", () => {
+    const pictures = buildPromptWithAttachments("look", ["/a/0-a.png", "/a/1-b.png"]);
+    expect(attachedFiles(earlierRule(pictures), named).map((file) => [file.name, file.picture?.index])).toEqual([
+      ["a.png", 0],
+      ["b.png", 1],
+    ]);
   });
 });
 
@@ -912,6 +996,7 @@ describe("a pending approval in the chat", () => {
     expect(approvalAnswerProblem({ state: "unknown" })).toBe("chat.approval.unconfirmed");
     expect(approvalAnswerProblem({ state: "refused", code: "attention_changed" })).toBe("chat.approval.changed");
     expect(approvalAnswerProblem({ state: "refused", code: "unsupported_runtime" })).toBe("chat.approval.unavailable");
+    expect(approvalAnswerProblem({ state: "refused", code: "phone_not_allowed" })).toBe("answer.phoneNotAllowed");
     expect(approvalAnswerProblem({ state: "refused", code: "probe_timeout" })).toBe("chat.approval.failed");
   });
 });

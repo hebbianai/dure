@@ -6,6 +6,7 @@
 //! pass one table, `testdata/notice-text-v1.json`.
 
 use crate::frame::{self, FrameError};
+use crate::push::PushId;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -14,6 +15,41 @@ pub const MAX_NOTICE_CODE_POINTS: usize = 280;
 
 /// The longest name a notice's server is shown by, in Unicode code points.
 pub const MAX_SERVER_CODE_POINTS: usize = 64;
+
+/// A phone hub advertising this feature accepts a relayed group count.
+pub const LIMIT_COUNT_FEATURE: &str = "phone_hub.notify.limit_count.v1";
+
+/// A Work-list tap. The remaining 32 hex digits are random, as on any notice.
+pub const WORK_NOTICE_PREFIX: &str = "w.";
+
+/// The shared English introduction stays in the notice for older phones.
+#[must_use]
+pub fn stopped_agents(count: u16) -> String {
+    format!("{count} agents stopped")
+}
+
+/// The rest of a group notice, only when its words match its private count.
+#[must_use]
+pub fn group_detail(text: &str, count: u16) -> Option<&str> {
+    if count < 2 {
+        return None;
+    }
+    text.strip_prefix(&stopped_agents(count))?
+        .strip_prefix(". ")
+        .filter(|rest| !rest.trim().is_empty())
+}
+
+/// The longest id of a notice, in bytes.
+const MAX_NOTICE_ID_BYTES: usize = 64;
+
+/// Whether `id` may name a notice, the app that answers for it or the key
+/// the phones list its sender under: a short push id. A kept notice's id is
+/// its place, `<conversation>:<seq>`. The backend that takes such an id and
+/// the app that sends one read it by this one rule.
+#[must_use]
+pub fn is_notice_id(id: &str) -> bool {
+    id.len() <= MAX_NOTICE_ID_BYTES && PushId::try_from(id.to_string()).is_ok()
+}
 
 /// The version of [`HubNoticeAnswer`] this build speaks.
 pub const HUB_NOTICE_VERSION: u16 = 1;
@@ -72,6 +108,23 @@ pub fn check_notice_text(text: &str) -> Result<(), NoticeTextRefusal> {
     if text.chars().count() > MAX_NOTICE_CODE_POINTS {
         return Err(NoticeTextRefusal::TooLong);
     }
+    check_notice_characters(text)
+}
+
+/// The text rules for an agent's notice that is kept as a message (#2651):
+/// those of [`check_notice_text`], up to `most_bytes` long. Its alert shows
+/// its beginning.
+pub fn check_kept_notice_text(text: &str, most_bytes: usize) -> Result<(), NoticeTextRefusal> {
+    if text.trim().is_empty() {
+        return Err(NoticeTextRefusal::Empty);
+    }
+    if text.len() > most_bytes {
+        return Err(NoticeTextRefusal::TooLong);
+    }
+    check_notice_characters(text)
+}
+
+fn check_notice_characters(text: &str) -> Result<(), NoticeTextRefusal> {
     if text
         .chars()
         .any(|character| character.is_control() && character != '\n')
@@ -100,6 +153,12 @@ pub fn check_server_name(name: &str) -> Result<(), NoticeTextRefusal> {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubNoticeAnswer {
     pub hub_notice_version: u16,
+    /// A Work summary. Older phones show the English text in `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_count: Option<u32>,
+    /// Agents stopped together. Only a paired phone reads the count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_count: Option<u16>,
     #[serde(flatten)]
     pub status: NoticeStatus,
 }
@@ -112,12 +171,16 @@ pub enum NoticeStatus {
     Found {
         text: String,
         /// The server a relayed notice came from, by the name the person's
-        /// app gives it. The phone shows it only as "via …".
+        /// app gives it: "via …" beside an agent's notice, and what the
+        /// words of a command's notice, which names no sender, are shown
+        /// under.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         /// The key the phones list the notice's sender under: the agent its
         /// alert named. A phone shows the words only under that agent, so an
-        /// alert cannot put one agent's words under another's name.
+        /// alert cannot put one agent's words under another's name. None for
+        /// a command's notice relayed from a server, which nobody sent: its
+        /// words are shown only together with that server's name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -145,6 +208,8 @@ impl HubNoticeAnswer {
     pub fn found(text: String, server: Option<String>, key: String) -> Self {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
             status: NoticeStatus::Found {
                 text,
                 server,
@@ -153,10 +218,28 @@ impl HubNoticeAnswer {
         }
     }
 
+    /// A command's notice relayed from `server`. It names no sender, so it
+    /// is never built without the server it is shown with.
+    #[must_use]
+    pub fn from_server_command(text: String, server: String) -> Self {
+        Self {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text,
+                server: Some(server),
+                key: None,
+            },
+        }
+    }
+
     #[must_use]
     pub fn gone() -> Self {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
             status: NoticeStatus::Gone,
         }
     }
@@ -170,8 +253,8 @@ pub fn encode(answer: &HubNoticeAnswer) -> Result<Vec<u8>, FrameError> {
     frame::encode(answer, MAX_NOTICE_ANSWER_BYTES)
 }
 
-/// Phone side: read the answer. Another version, or a text the rules refuse,
-/// is no answer.
+/// Phone side: read the answer. Another version, a text the rules refuse, or
+/// words that name neither their sender nor a server, is no answer.
 ///
 /// # Errors
 /// When the frame is broken, the version differs or the document breaks the
@@ -183,6 +266,11 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     if answer.hub_notice_version != HUB_NOTICE_VERSION {
         return Err(FrameError::Malformed("Another notice version"));
     }
+    if let Some(count) = answer.limit_count
+        && (count < 2 || answer.summary_count.is_some())
+    {
+        return Err(FrameError::Malformed("Invalid group count"));
+    }
     if let NoticeStatus::Found { text, server, .. } = &answer.status
         && (check_notice_text(text).is_err()
             || server
@@ -191,12 +279,111 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     {
         return Err(FrameError::Malformed("The notice breaks its rules"));
     }
+    // Words are shown under an agent, or as a command's on a named server.
+    // An answer that names neither has nothing to be shown under, and a
+    // count of either kind, a group's or a summary's, is of agents.
+    if let NoticeStatus::Found {
+        server, key: None, ..
+    } = &answer.status
+        && (server.is_none() || answer.limit_count.is_some() || answer.summary_count.is_some())
+    {
+        return Err(FrameError::Malformed("The notice names nobody"));
+    }
     Ok(answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command's relayed notice names its server and no sender, and reads
+    /// back as it was sent.
+    #[test]
+    fn a_server_commands_notice_names_its_server_and_no_sender() {
+        let answer = HubNoticeAnswer::from_server_command("Tests pass.".into(), "build box".into());
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::json!({
+                "hub_notice_version": HUB_NOTICE_VERSION,
+                "status": "found",
+                "text": "Tests pass.",
+                "server": "build box",
+            })
+        );
+        let frame = encode(&answer).unwrap();
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), answer);
+    }
+
+    /// A phone shows words under an agent, or as a command's on a named
+    /// server. Words that name neither are no answer, and neither is a count
+    /// of agents, a group's or a summary's, that names no agent.
+    #[test]
+    fn words_that_name_neither_a_sender_nor_a_server_are_refused() {
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
+            limit_count: None,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
+        let mut group = HubNoticeAnswer::from_server_command(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            "build box".into(),
+        );
+        group.limit_count = Some(2);
+        let mut summary = HubNoticeAnswer::from_server_command(
+            "2 new messages in Work".into(),
+            "build box".into(),
+        );
+        summary.summary_count = Some(2);
+        for refused in [unnamed, group, summary] {
+            let frame = encode(&refused).unwrap();
+            assert!(read(&mut frame.as_slice()).is_err());
+        }
+        // The same counts beside a sender's key are an agent's, and read.
+        let mut agents = HubNoticeAnswer::found(
+            "2 new messages in Work".into(),
+            Some("build box".into()),
+            "managed_1".into(),
+        );
+        agents.summary_count = Some(2);
+        let frame = encode(&agents).unwrap();
+        assert_eq!(read(&mut frame.as_slice()).unwrap(), agents);
+    }
+
+    #[test]
+    fn a_notice_is_named_by_a_short_push_id_a_kept_ones_place_included() {
+        let kept = format!("cnv-{}:{}", "a".repeat(32), 1_234_567);
+        for id in ["n.1", "s.0f", "agent-1", kept.as_str()] {
+            assert!(is_notice_id(id), "{id}");
+        }
+        let long = "n".repeat(MAX_NOTICE_ID_BYTES + 1);
+        for id in ["", "n 1", "n\n1", "n/1", long.as_str()] {
+            assert!(!is_notice_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_notice_may_be_long_and_keeps_the_character_rules() {
+        let long = "a".repeat(5_000);
+        assert_eq!(check_notice_text(&long), Err(NoticeTextRefusal::TooLong));
+        assert_eq!(check_kept_notice_text(&long, 16 * 1024), Ok(()));
+        assert_eq!(
+            check_kept_notice_text(&"a".repeat(16 * 1024 + 1), 16 * 1024),
+            Err(NoticeTextRefusal::TooLong)
+        );
+        assert_eq!(
+            check_kept_notice_text("a\u{200B}b", 16 * 1024),
+            Err(NoticeTextRefusal::FormatCharacter)
+        );
+        assert_eq!(
+            check_kept_notice_text("  ", 16 * 1024),
+            Err(NoticeTextRefusal::Empty)
+        );
+    }
 
     /// The table `scripts/dure-cli-notify.test.mjs` reads too.
     #[derive(Deserialize)]
@@ -276,9 +463,65 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_from_before_summaries_reads_the_english_text() {
+        // The original v1 reader flattens NoticeStatus into this envelope.
+        #[derive(Deserialize)]
+        struct OriginalAnswer {
+            hub_notice_version: u16,
+            #[serde(flatten)]
+            status: NoticeStatus,
+        }
+
+        let mut answer = HubNoticeAnswer::found("2 new messages in Work".into(), None, "a1".into());
+        answer.summary_count = Some(2);
+        let mut group = HubNoticeAnswer::found(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            None,
+            "a1".into(),
+        );
+        group.limit_count = Some(2);
+        for answer in [answer, group] {
+            let frame = encode(&answer).unwrap();
+            let bytes = frame::read_bytes(&mut frame.as_slice(), MAX_NOTICE_ANSWER_BYTES).unwrap();
+            let old: OriginalAnswer = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(old.hub_notice_version, 1);
+            assert!(old.status == answer.status);
+        }
+    }
+
+    #[test]
+    fn group_counts_are_optional_and_only_describe_groups() {
+        let mut answer = HubNoticeAnswer::found(
+            "2 agents stopped. Studio is at its usage limit.".into(),
+            None,
+            "agent-1".into(),
+        );
+        assert!(
+            serde_json::to_value(&answer)
+                .unwrap()
+                .get("limit_count")
+                .is_none()
+        );
+        for count in [0, 1, 2, u16::MAX] {
+            answer.limit_count = Some(count);
+            let parsed = read(&mut encode(&answer).unwrap().as_slice());
+            if count >= 2 {
+                assert_eq!(parsed.unwrap(), answer);
+            } else {
+                assert!(parsed.is_err());
+            }
+        }
+        answer.summary_count = Some(2);
+        assert!(read(&mut encode(&answer).unwrap().as_slice()).is_err());
+    }
+
+    #[test]
     fn a_notice_answer_round_trips_and_one_that_breaks_the_rules_is_refused() {
         let canary = "canary-7c4d";
+        let mut summary = HubNoticeAnswer::found(canary.into(), None, "agent-1".into());
+        summary.summary_count = Some(3);
         for answer in [
+            summary,
             HubNoticeAnswer::found(canary.into(), Some("build box".into()), "managed_1".into()),
             HubNoticeAnswer::found(canary.into(), None, "agent-1".into()),
             HubNoticeAnswer::gone(),

@@ -11,6 +11,27 @@ use crate::row;
 use crate::statement::{self as sql, ALL, meter};
 use crate::store::TeamStore;
 
+#[tokio::test]
+async fn the_latest_reply_walks_the_existing_conversation_sequence_index() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let store = harbor(&directory).await;
+    let steps = store
+        .with(|harbor| sql::LAST_MESSAGE_BY.plan(&harbor.connection))
+        .await
+        .unwrap();
+    assert!(
+        steps.iter().any(|step| step
+            .contains("SEARCH message USING INDEX sqlite_autoindex_message_2 (conversation=?)")),
+        "{steps:?}"
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|step| step.contains("SCAN") || step.contains("TEMP B-TREE")),
+        "{steps:?}"
+    );
+}
+
 /// Every statement finds its rows by an index and gets them in order from
 /// it. One that read a whole table, or sorted what it read, would cost more
 /// with every message ever sent.
@@ -28,7 +49,8 @@ async fn no_statement_reads_a_whole_table_or_sorts_and_no_index_is_idle() {
             let every = ALL
                 .iter()
                 .chain(crate::member::statement::ALL)
-                .chain(crate::agent::statement::ALL);
+                .chain(crate::agent::statement::ALL)
+                .chain(crate::home::statement::ALL);
             let plans: Vec<_> = every.map(plan).collect();
             // The ones the schema names. The others hold a key.
             let named = "SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL";
@@ -44,7 +66,15 @@ async fn no_statement_reads_a_whole_table_or_sorts_and_no_index_is_idle() {
             let whole_table = step.starts_with("SCAN") && !step.starts_with("SCAN (subquery");
             let sorted = step.contains("TEMP B-TREE");
             let made_up = step.contains("AUTOMATIC");
-            assert!(!whole_table && !sorted && !made_up, "{name}: {steps:#?}");
+            // `open_ask` holds only the questions still open, at most 20 a
+            // conversation: the ones that wait with a time are read from all
+            // of it, as no store step is worth an index there (#2843).
+            let open_asks = matches!(*name, "DUE_ASKS" | "NEXT_DUE")
+                && (step.starts_with("SCAN open_ask") || step == "USE TEMP B-TREE FOR ORDER BY");
+            assert!(
+                open_asks || (!whole_table && !sorted && !made_up),
+                "{name}: {steps:#?}"
+            );
         }
     }
     // An index no statement uses costs every write and says that some

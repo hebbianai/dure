@@ -108,7 +108,7 @@ fn clear_erases_exactly_the_counted_draft_and_releases_what_it_held() {
     assert_eq!(writes, vec![b"\x7f".repeat(6)], "one Backspace a character");
     let state = cleared.runtime_state.expect("the release is published");
     assert_eq!(state.held_prompts, None);
-    assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+    assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn send_submits_the_counted_draft_once_and_releases_what_it_held() {
         sent.runtime_state.and_then(|state| state.held_prompts),
         None
     );
-    assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+    assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
 
     // The same decision again, from a second window, finds no draft.
     let again = decide(&mut host, &mut scanner, &send, &mut writes);
@@ -154,7 +154,7 @@ fn a_decision_about_a_draft_the_person_changed_writes_nothing() {
         );
     }
     assert_eq!(writes, vec![b" now".to_vec()]);
-    assert!(host.has_unsubmitted_controller_draft(&fence()).unwrap());
+    assert!(host.unsent_text_holds_prompts(&fence()).unwrap());
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn a_key_that_inserts_nothing_retires_the_draft_until_the_person_edits() {
             );
         }
         assert_eq!(writes, vec![key.to_vec()], "nothing after the key");
-        assert!(host.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(host.unsent_text_holds_prompts(&fence()).unwrap());
 
         // Typing again offers the edited draft under a new revision.
         let edited = write(
@@ -389,7 +389,7 @@ fn a_suggestion_accepted_in_the_terminal_is_cleared_as_the_screen_shows_it() {
     for (label, key) in keys {
         let (mut host, mut scanner) = press_over(SUGGESTION_SHOWN, key);
         assert!(
-            host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            host.unsent_text_holds_prompts(&fence()).unwrap(),
             "{label}: the accepted text holds automation back"
         );
         host.hold_agent_prompt(&fence(), AgentPromptKey::of(b"Dure inbox message: 0123"))
@@ -421,7 +421,7 @@ fn a_suggestion_accepted_in_the_terminal_is_cleared_as_the_screen_shows_it() {
             None,
             "{label}"
         );
-        assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
     }
 }
 
@@ -444,7 +444,7 @@ fn a_key_that_leaves_faint_text_unaccepted_holds_nothing_once_drawn() {
         let settled = settle(&mut host).expect("the release is published");
         assert_eq!(settled.held_prompts, None, "{label}");
         assert!(
-            !host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            !host.unsent_text_holds_prompts(&fence()).unwrap(),
             "{label}"
         );
     }
@@ -472,7 +472,7 @@ fn end_and_right_with_nothing_to_accept_insert_nothing() {
     for (label, screen, key) in keys {
         let (host, _) = press_over(screen, key);
         assert!(
-            !host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            !host.unsent_text_holds_prompts(&fence()).unwrap(),
             "{label}"
         );
     }

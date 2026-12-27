@@ -3,7 +3,6 @@ use super::*;
 use crate::local_protocol::{
     AGENT_PROGRESS_QUIET_MS, AgentProgressPhase, AgentProgressProjection, AgentProgressReport,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Default)]
 pub(super) struct ProgressTracker {
@@ -20,12 +19,7 @@ impl ProgressTracker {
         }
         self.projection = Some(AgentProgressProjection {
             report: report.clone(),
-            last_activity_unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .try_into()
-                .unwrap_or(u64::MAX),
+            last_activity_unix_ms: unix_ms_now(),
             quiet_threshold_ms: AGENT_PROGRESS_QUIET_MS,
             progress_unconfirmed: false,
         });

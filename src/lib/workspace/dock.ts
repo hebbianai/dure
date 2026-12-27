@@ -30,6 +30,12 @@ import {
   movingPanels,
 } from "@/lib/workspace/dock/dockRegistry";
 import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+  requestSpaceWindow,
+  type SpaceWindowAction,
+  thisWindowShows,
+} from "@/lib/workspace/window/spaceWindow";
+import { tellPaneMoveFailed } from "@/lib/workspace/pane/paneMoveFailureNotice";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import {
   paneSplitTargetForPanel,
@@ -438,6 +444,11 @@ export function movePanelsToDesktop(
     .catch((error) => {
       console.error(`[pane move:${targetDesktopId}]`, error);
       return moveFailure("move_execution_failed", targetDesktopId);
+    })
+    .then((receipt) => {
+      // A move the person made that failed says so, at a pane that stayed.
+      if (receipt.error) tellPaneMoveFailed(items);
+      return receipt;
     });
 }
 
@@ -487,6 +498,22 @@ export function movePaneToSpace(
       projectionPending: receipt.projectionFailedDesktopIds.length > 0,
     };
   });
+}
+
+/** The pane menu's "Move to Space": the same move, made by the person, so one
+ * that failed says so at the pane that stayed. */
+export function movePaneToSpaceFromMenu(
+  panelId: string,
+  fromSpaceId: string,
+  spaceId: string,
+): Promise<void> {
+  return movePaneToSpace(panelId, fromSpaceId, spaceId).then(
+    () => undefined,
+    (error: unknown) => {
+      console.error(`[pane move:${spaceId}]`, error);
+      tellPaneMoveFailed([{ panelId, fromDesktopId: fromSpaceId }]);
+    },
+  );
 }
 
 /** Resolve one pane by durable Dockview identity without assuming which
@@ -583,17 +610,28 @@ export function openRunAgentPanel(
   return presented && "panel" in presented ? presented.panel.id : presented;
 }
 
-/** 비활성(언마운트) 데스크탑을 대상으로 pane을 열 때: 그 데스크탑을 활성화하고
- *  DockView가 마운트되면 액션을 실행한다. "X 데스크탑에 추가"는 결과를 보여야
- *  하므로 전환이 곧 UX다 (navigateToPanel과 같은 계약). ~5초 내 마운트가 안
- *  되면 조용히 포기한다 (데스크탑 삭제 등). */
+/** Opens something in a Space that may not be mounted here: goes to the Space
+ *  and runs the action once its Dockview is mounted. Adding to a Space has to
+ *  show the result, so the switch is part of it (as in navigateToPanel). It
+ *  gives up quietly when nothing is mounted within about five seconds, as
+ *  when the Space was removed. A Space that only another window shows
+ *  (`thisWindowShows`) is not acted on here, not even on a copy of it that a
+ *  pane lookup left mounted in this window: its own window comes forward and
+ *  does `elsewhere`, which says the same action as data. A caller that gives
+ *  none only brings that window forward. */
 export function withDesktopDockview(
   desktopId: string,
   action: (api: DockviewApi) => void,
+  elsewhere?: SpaceWindowAction,
 ): void {
-  // 삭제된 데스크탑이면 activeSpaceId를 유령 id로 만들지 않는다
-  // (다이얼로그가 열려 있는 사이 데스크탑이 지워질 수 있다).
-  if (!useStore.getState().spaces.some((desktop) => desktop.id === desktopId)) return;
+  // A removed Space never becomes the active one (it can be removed while a
+  // dialog is open).
+  const space = useStore.getState().spaces.find((desktop) => desktop.id === desktopId);
+  if (!space) return;
+  if (!thisWindowShows(space)) {
+    requestSpaceWindow(desktopId, elsewhere);
+    return;
+  }
   useStore.getState().setActiveSpace(desktopId, "reveal");
   const run = (attempt: number) => {
     const api = registry.get(desktopId);
@@ -607,7 +645,10 @@ export function withDesktopDockview(
   run(0);
 }
 
-/** 데스크탑을 활성화하고 마운트를 기다렸다가 에이전트 pane을 연다. */
+/** Opens an agent's pane on a Space, wherever that Space is shown. */
 export function openAgentPanelOnDesktop(desktopId: string, agent: Agent): void {
-  withDesktopDockview(desktopId, () => openAgentPanel(desktopId, agent));
+  withDesktopDockview(desktopId, () => openAgentPanel(desktopId, agent), {
+    kind: "open-agent",
+    agentId: agent.id,
+  });
 }

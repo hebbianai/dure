@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
+import { allowProcessTestTime } from "@/test/processTests";
 import { splitDiffSections } from "./diffSections";
 import {
 	parseRemoteReviewSnapshot,
@@ -19,6 +20,9 @@ import {
 	remoteReviewTargetCommand,
 	remoteWorktreeRootCommand,
 } from "./remoteDiffReview";
+
+// The scripts under test run against real git repositories.
+allowProcessTestTime();
 
 // Inherited GIT_DIR / GIT_INDEX_FILE pointers must never reach the fixture
 // or the scripts under test; both would otherwise touch the caller's checkout.
@@ -272,7 +276,7 @@ describe("remote diff review", () => {
 					worktreePath: join(dir, "src"),
 				}),
 			),
-		).toContain("The review worktree path changed");
+		).toContain("git_read:worktree_replaced");
 		expect(
 			refusal(
 				remoteReviewSnapshotCommand({
@@ -280,7 +284,7 @@ describe("remote diff review", () => {
 					worktreeGitDir: "/elsewhere/.git",
 				}),
 			),
-		).toContain("The review worktree identity no longer matches");
+		).toContain("git_read:worktree_replaced");
 		expect(
 			refusal(
 				remoteReviewSnapshotCommand({
@@ -288,7 +292,7 @@ describe("remote diff review", () => {
 					baseCommitSha: "f".repeat(40),
 				}),
 			),
-		).toContain("Could no longer find the review base commit");
+		).toContain("git_read:base_commit_missing");
 	});
 
 	it("names a missing folder, a folder outside Git and a missing base branch", () => {

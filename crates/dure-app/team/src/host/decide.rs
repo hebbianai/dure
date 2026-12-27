@@ -17,6 +17,7 @@ use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
 use crate::policy::{Actor, Condition, Context, DenyReason, RelationRow, Subject, check_row};
+use crate::principal::OrganizationKind;
 use crate::resource::ResourceRef;
 
 /// Decides one command: the changes to store and the reply, or why not.
@@ -39,6 +40,29 @@ pub(super) fn decide_framed(
     command: &Command,
     frame: &[String],
 ) -> Result<Outcome, Refusal> {
+    decide_as(host, ids, caller, command, frame, false)
+}
+
+/// Decides a command of the backend that holds its agents' secrets (#2843):
+/// it alone may ask for one and say one was given, since it holds the value.
+/// No client names it: it has no form in any request.
+pub(super) fn decide_held(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+) -> Result<Outcome, Refusal> {
+    decide_as(host, ids, caller, command, &[], true)
+}
+
+fn decide_as(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+    held: bool,
+) -> Result<Outcome, Refusal> {
     // Whoever waits to be let in sends two commands, which ask for themselves
     // who sends them: sealing what they founded, and what a join still needs.
     match (host.place(caller)?, command) {
@@ -53,6 +77,7 @@ pub(super) fn decide_framed(
     host.offers(caller, command.requires())?;
     host.speaks(frame)?;
     let mut draft = Draft::new(host, ids, caller);
+    draft.held = held;
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
     draft.admit_write(command)?;
@@ -113,10 +138,12 @@ impl Ceiling {
             Command::MarkRead { .. }
             | Command::SetNotifications { .. }
             | Command::MutePerson { .. }
-            | Command::FollowThread { .. } => Self::Marks,
-            Command::Leave { .. } | Command::UnseatAgent { .. } | Command::Delete { .. } => {
-                Self::Own
-            }
+            | Command::FollowThread { .. }
+            | Command::KeepDecision { .. } => Self::Marks,
+            Command::Leave { .. }
+            | Command::UnseatAgent { .. }
+            | Command::Delete { .. }
+            | Command::RemoveDecision { .. } => Self::Own,
             Command::CreateChannel { .. }
             | Command::OpenDm { .. }
             | Command::Join { .. }
@@ -127,6 +154,7 @@ impl Ceiling {
             | Command::SetManagers { .. }
             | Command::SeatAgent { .. }
             | Command::Post { .. }
+            | Command::SetAsk { .. }
             | Command::Upload { .. }
             | Command::Edit { .. }
             | Command::React { .. } => Self::Everyones,
@@ -145,6 +173,9 @@ pub(super) struct Draft<'a> {
     pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
     pub(super) effects: Vec<Effect>,
+    /// Whether the backend that holds its agents' secrets sent it
+    /// ([`decide_held`]).
+    pub(super) held: bool,
 }
 
 impl<'a> Draft<'a> {
@@ -157,6 +188,7 @@ impl<'a> Draft<'a> {
             counts: BTreeMap::new(),
             changes: Vec::new(),
             effects: Vec::new(),
+            held: false,
         }
     }
 
@@ -168,7 +200,11 @@ impl<'a> Draft<'a> {
     /// is over the limit changes nothing.
     fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
         let managing = Ceiling::of(command) == Ceiling::Managing;
-        if self.changes.is_empty() || managing || !self.host.counts_as_change(command) {
+        if self.changes.is_empty()
+            || managing
+            || !self.host.counts_as_change(command)
+            || self.for_own_agent(command)
+        {
             return Ok(());
         }
         let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
@@ -182,7 +218,7 @@ impl<'a> Draft<'a> {
     /// As with [`Draft::admit_change`], what changed nothing is not counted, and
     /// what is over a limit changes nothing.
     fn admit_write(&mut self, command: &Command) -> Result<(), Refusal> {
-        if self.changes.is_empty() {
+        if self.changes.is_empty() || self.for_own_agent(command) {
             return Ok(());
         }
         let ceiling = Ceiling::of(command);
@@ -211,6 +247,27 @@ impl<'a> Draft<'a> {
             self.count_more(&gate, entries);
         }
         Ok(())
+    }
+
+    /// Whether the command makes the caller's own agent known in a personal
+    /// workspace, or opens their direct conversation with it. Its backend
+    /// does that as the agent first speaks to its person or is first
+    /// written to, so it uses up nobody's budget: however many agents a
+    /// team starts, neither the person nor the next agent is stopped by it
+    /// (#2651). Done again, it changes nothing. A direct conversation opened
+    /// with no place both share is always with one's own agent, or one's
+    /// owner.
+    fn for_own_agent(&self, command: &Command) -> bool {
+        let personal = self
+            .host
+            .facts
+            .organization(self.host.organization)
+            .is_some_and(|found| found.kind == OrganizationKind::Personal);
+        personal
+            && matches!(
+                command,
+                Command::RegisterAgent { .. } | Command::OpenDm { via: None, .. }
+            )
     }
 
     /// Everything to write: what was decided, each count once, and then a
@@ -251,7 +308,7 @@ impl<'a> Draft<'a> {
                 visibility,
                 client_id,
             } => self.create_channel(&self.actor()?, name, *visibility, client_id),
-            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via),
+            Command::OpenDm { with, via } => self.open_dm(&self.actor()?, with, via.as_ref()),
             Command::Join { conversation } => self.join(&self.actor()?, conversation),
             Command::Leave { conversation } => self.leave(&self.actor()?, conversation),
             Command::AddMember {
@@ -301,6 +358,8 @@ impl<'a> Draft<'a> {
                 mentions,
                 attachments,
                 client_id,
+                ask,
+                answers,
                 signed,
             } => {
                 let posting = Posting {
@@ -310,6 +369,8 @@ impl<'a> Draft<'a> {
                     mentions,
                     attachments,
                     client_id,
+                    ask: ask.as_deref(),
+                    answers: answers.as_deref(),
                     signed: signed.as_ref(),
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
@@ -333,6 +394,11 @@ impl<'a> Draft<'a> {
                 seq,
                 name,
             } => self.moderate(&self.actor()?, conversation, *seq, name),
+            Command::SetAsk {
+                conversation,
+                seq,
+                to,
+            } => self.set_ask(&self.actor()?, conversation, *seq, *to),
             Command::Upload {
                 conversation,
                 name,
@@ -377,6 +443,14 @@ impl<'a> Draft<'a> {
             }
             Command::SetLimit { limit, place, to } => {
                 self.set_limit(&self.actor()?, limit, place, to.as_ref())
+            }
+            // What the person decided is their word: an agent reads it, and
+            // never keeps or takes one away.
+            Command::KeepDecision { conversation, seq } => {
+                self.keep_decision(&self.themselves()?, conversation, *seq)
+            }
+            Command::RemoveDecision { number } => {
+                self.remove_decision(&self.themselves()?, *number)
             }
         }
     }

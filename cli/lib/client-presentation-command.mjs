@@ -8,6 +8,7 @@ import {
 import { observeApp } from "./app-observation.mjs";
 import { addHostAsker, formatHostReport, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
 import { CLIENT_COMMANDS } from "./client-commands-help.mjs";
+import { confirmedWorkRows, formatWorkRows, parseClientWork } from "./client-work.mjs";
 import { childGroup, commandGroupHelp, hasCommand, unknownCommand } from "./command-help.mjs";
 import { waitForHostKey } from "./app-ssh-host-key-wait.mjs";
 import {
@@ -101,6 +102,15 @@ function locationSelection(options) {
   };
 }
 
+/** An agent on a server has no app beside it. The app that shows its
+ * conversation opens the files it links. */
+const SHOW_FILE_ADVICE = Object.freeze({
+  client_unavailable:
+    "This shows a file only through a Dure app on the same computer. If the person reads you from another computer, " +
+    "as with an agent on a server, link the file in your answer instead, with its absolute path as the text too: " +
+    "[/path/report.csv](/path/report.csv). In Chat, a click opens it in the app's file viewer, read from this computer.",
+});
+
 function parsePaneOpenCommand(tail) {
   const { options, target, targets } = readCommandTail(tail, {
     values: new Map([["--space", "space"], ["--space-id", "spaceId"]]),
@@ -117,7 +127,8 @@ function parsePaneOpenCommand(tail) {
   const selection = locationSelection(options);
   return { domain: "pane", action: "open", path: "/pane/open", ...selection,
     body: { tool: target, ...(path === undefined ? {} : { path }), ...(selection.body.spaceId ? { spaceId: selection.body.spaceId } : {}),
-      ...(options.window ? { placement: "window" } : {}) } };
+      ...(options.window ? { placement: "window" } : {}) },
+    ...(target === "file" ? { advice: SHOW_FILE_ADVICE } : {}) };
 }
 
 function presenterSessionId(environment) {
@@ -315,6 +326,7 @@ export function parseClientPresentationCommand(args) {
     return { help: false, domain: "app", action: "observe" };
   }
   if (domain === "host") return { help: false, ...parseHostCommand(action, tail) };
+  if (domain === "work") return parseClientWork(action, tail);
   if (domain === "space" && action === "create") {
     const { options } = readCommandTail(tail, {
       values: new Map([["--name", "name"]]), flags: new Map([["--json", "json"], ["--select", "select"]]),
@@ -373,6 +385,7 @@ function clientIdentity(descriptor) {
 }
 
 function responseMember(payload, command) {
+  if (command.domain === "work") return confirmedWorkRows(payload.work, command);
   if (command.domain === "space") return payload.space;
   if (command.domain === "unopened") return payload.visibility;
   if (command.domain === "project") return payload.registration;
@@ -402,6 +415,9 @@ export async function runClientPresentationCommand(
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app for background Space creation, or pass --select to select the new Space.");
   }
   if (command.domain === "host") requireHostCapability(command, descriptor);
+  if (command.domain === "work" && descriptor && !descriptor.capabilities?.includes("work.list_v1")) {
+    throw new AppControlClientError("client_capability_missing", "Update the running Dure app to manage Work conversations.");
+  }
   if (command.domain === "host") addHostAsker(command, descriptor, presenterSessionId(environment));
   if (command.wait) {
     const request = ({ body, timeoutMs }) => requestAppControl({ descriptor, path: command.path, body, timeoutMs, fetchImpl, advice: command.advice });
@@ -458,6 +474,10 @@ export async function runClientPresentationCommand(
     advice: command.advice,
   });
   const member = responseMember(payload, command);
+  if (command.domain === "work") {
+    return { schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION, kind: `dure.client_work.${command.action}`,
+      action: command.action, client: clientIdentity(descriptor), work: member };
+  }
   if (!member || typeof member !== "object" || Array.isArray(member)) {
     throw new AppControlClientError(
       "client_response_invalid",
@@ -557,11 +577,12 @@ export function clientPresentationErrorReport(error, request = null) {
   const project = request?.domain === "project";
   const host = request?.domain === "host";
   const unopened = request?.domain === "unopened";
+  const work = request?.domain === "work";
   const space = request?.domain === "space";
   return {
     schemaVersion: 1,
-    apiVersion: workspace || app || project || host || unopened || space ? PRESENTATION_API_VERSION : PANE_API_VERSION,
-    kind: space ? "dure.client_space.error" : host ? "dure.client_host.error" : unopened ? "dure.client_unopened.error" : project ? "dure.client_project.error" : app ? "dure.client_observation.error" : workspace ? "dure.client_workspace.error" : "dure.client_pane.error",
+    apiVersion: workspace || app || project || host || unopened || space || work ? PRESENTATION_API_VERSION : PANE_API_VERSION,
+    kind: work ? "dure.client_work.error" : space ? "dure.client_space.error" : host ? "dure.client_host.error" : unopened ? "dure.client_unopened.error" : project ? "dure.client_project.error" : app ? "dure.client_observation.error" : workspace ? "dure.client_workspace.error" : "dure.client_pane.error",
     action: request?.action ?? null,
     error: {
       code:
@@ -581,6 +602,7 @@ export function clientPresentationErrorReport(error, request = null) {
 }
 
 export function formatClientPresentationReceipt(report) {
+  if (report.work) return formatWorkRows(report.work);
   if (report.kind === "dure.client_pane.close_selection") return formatPaneCloseSelection(report);
   if (report.space) return `✓ Space ${report.action === "create" ? "created" : "selected"} → ${humanReceiptIdentity(report.space.spaceId) ?? "unknown"}`;
   if (report.kind?.startsWith("dure.client_host.")) return formatHostReport(report);

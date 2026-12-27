@@ -35,7 +35,7 @@
 //! those its own watch raises for this computer's terminal agents
 //! (`watch.rs`). On the rows no screen holds, while a paired phone looks,
 //! its catalog shows what each of those agents' Hosts showed in the last two
-//! passes: its state and the approval it waits on, and when a turn the hub
+//! passes: its state, the approval or question it waits on, and when a turn the hub
 //! saw move ended or began. Beside them it says what recovery does for the
 //! agent, from recovery's records (`live_states.rs`).
 //!
@@ -61,21 +61,38 @@
 mod alerts;
 mod chat_watch;
 mod chats;
+mod held_pushes;
 mod home;
 mod inbox_wakes;
 mod kept_boxes;
 mod kept_file;
 mod kept_layout;
+mod lead_wait;
+mod library_troubles;
 mod live_states;
 mod local_box;
 mod mutes;
+mod new_agents;
 pub(crate) mod notices;
+pub(crate) mod personal_delivery;
+mod personal_direct;
+mod personal_files;
+pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
+pub(crate) mod personal_passed;
+mod personal_phones;
+pub(crate) mod personal_progress;
+mod personal_receipts;
+pub(crate) mod personal_replies;
+pub(crate) mod personal_route;
+pub(crate) mod personal_secret;
 mod reads;
 mod recorded_conversations;
-mod recovery;
+pub(crate) mod recovery;
 mod registrations;
+mod removals;
 mod screen;
+pub(crate) mod signed_answers;
 mod team_ops;
 mod team_switch;
 #[cfg(test)]
@@ -83,16 +100,21 @@ pub(crate) mod test_support;
 mod unplaced;
 mod watch;
 
+use crate::backend_log::event::{self, Event, FileStep, HostingStep, OwnFile, SystemRefusal as _};
+use crate::backend_log::{record, record_file_failed};
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::host_pass::Nudges;
 use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
+use dure_app::AgentRecordV1;
+use dure_app_sqlite::SqliteDomainStore;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
+use dure_phone_hub::app_host::CannotHost;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
@@ -116,6 +138,7 @@ use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
 use kept_boxes::{BoxesOfPhones, KeptBoxes};
 use kept_file::Switch;
 use kept_layout::KeptLayout;
+pub(crate) use library_troubles::record_library_troubles;
 pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
 use registrations::Registrations;
@@ -127,10 +150,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
-use tokio::sync::Mutex;
-pub(crate) use watch::AlertWatch;
-#[cfg(test)]
-pub(crate) use watch::managed_by_an_agent;
+use tokio::sync::{Mutex, Notify};
+use tokio::task::JoinSet;
+pub(crate) use watch::{AlertWatch, LimitMoves, owns_limit};
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -196,7 +218,10 @@ pub(crate) const TEAM_HOST: &str = "team_host.v1";
 fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if notices_on {
-        features.push(notices::FEATURE);
+        features.extend([
+            notices::FEATURE,
+            dure_hub_protocol::notice::LIMIT_COUNT_FEATURE,
+        ]);
     }
     if switch.offered.is_some() {
         features.push(TEAM_LINK_CHOICE);
@@ -230,6 +255,9 @@ const TEAM_TRIAL: &str = "phone_hub.team_trial";
 /// A computer tells a full Host's own hub the person's alert rules, which no
 /// screen tells it (#2247).
 const ALERT_RULES: &str = "phone_hub.alert_rules";
+/// A computer tells a full Host's own hub whether one of its phones may answer
+/// for the person, signed by that computer's app (`signed_answers.rs`, #3460).
+const PHONE_ANSWERS: &str = "phone_hub.phone_answers";
 
 /// Refused: a full Host's own hub where an app's home is, or in a Dure home
 /// an app has used, whose identity its phones may already trust. That app
@@ -241,11 +269,12 @@ const HOST_HOME: &str = "phone_hub_home_is_a_host_hub";
 const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 /// Refused: giving up the phones of a hub whose device list is lost.
 const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
-/// Refused: alert choices told to a hub that its screen tells them.
+/// Refused: alert choices, or whom the person allows to answer, told to a hub
+/// whose app says so itself.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 20] = [
+pub(crate) const OPERATIONS: [&str; 21] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -260,6 +289,7 @@ pub(crate) const OPERATIONS: [&str; 20] = [
     TEAM_LINK_SET,
     TEAM_TRIAL,
     ALERT_RULES,
+    PHONE_ANSWERS,
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
@@ -283,6 +313,9 @@ const LAST_WORDS: Duration = Duration::from_secs(45);
 /// lets go of the phones within this, and the next one takes them within
 /// this after that.
 const FOLLOW_PACE: Duration = Duration::from_secs(2);
+
+/// Allow one second for delivery and recording, then one for cancellation.
+pub(crate) const PERSONAL_TASK_GRACE: Duration = Duration::from_secs(1);
 
 /// How often a stop that could not be saved is tried again.
 const SAVED_AGAIN: Duration = Duration::from_secs(30);
@@ -314,10 +347,16 @@ pub(crate) struct PhoneHubService {
     runtime_root: BackendRuntimeRoot,
     /// This backend's generation, which a screen must name.
     generation: String,
+    /// The pace of [`Self::host_while`]: [`FOLLOW_PACE`], but in a test.
+    follow_pace: Duration,
     hosting: Mutex<Option<Hosting>>,
     /// What the watch raises through, kept beside `hosting` for a reader
     /// that cannot wait for it.
     alerting: std::sync::Mutex<Option<Alerting>>,
+    /// The sidebar layout of this hosting, beside `hosting` for the same
+    /// reason: it names this backend's agents as the desktop shows them
+    /// ([`Self::agent_name`]), also to a phone's request.
+    layout: std::sync::Mutex<Option<Arc<LayoutState>>>,
     /// The Host pass's nudges: through them the watch reads at once an agent
     /// the screen alerted about, or one a phone wrote to through this hub.
     /// Made with the hub, which may nudge before the pass starts.
@@ -327,8 +366,14 @@ pub(crate) struct PhoneHubService {
     /// Set as the backend ends: hosting stops, and does not begin again
     /// ([`PhoneHubService::host_while`]).
     closing: tokio::sync::watch::Sender<bool>,
+    /// What kept the last try to host from it, for whoever asks this hub.
+    cannot_host: std::sync::Mutex<Option<CannotHost>>,
     /// The notices this backend takes, also with no hub hosted here.
     pub(crate) notices: notices::Notices,
+    /// The values the person gave its agents' commands (#2843).
+    pub(crate) secrets: personal_secret::Secrets,
+    /// Quiet interim progress updates for unanswered direct conversations (#3568).
+    pub(crate) personal_progress: personal_progress::PersonalProgressStore,
     /// The clock of the rows the hub's readers keep: the wall clock, but in
     /// a test.
     rows_clock: watched_rows::Clock,
@@ -374,6 +419,8 @@ struct Hosting {
     /// Its person's personal workspace, with its own switch. Declared before
     /// the lock for the same reason.
     personal: Arc<team::PersonalWorkspace>,
+    personal_tasks: JoinSet<()>,
+    stop_sweep: Arc<Notify>,
     /// Whether members may reach the team organizations here.
     switch: TeamSwitch,
     /// What turned it off and is not kept yet: tried again at each request, by
@@ -424,13 +471,25 @@ struct Hosting {
     /// Whether the phone list held none when it was last read. The home notes
     /// it too, for the next host.
     no_phone: bool,
-    /// The home could not note it, which was said once.
-    note_failed: bool,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
     /// Last, so that it goes last: whatever above still writes to the home does
     /// so before another process may host it.
-    lock: HostLock,
+    lock: Arc<HostLock>,
+}
+
+/// Each link's thread holds what the link serves, so nothing here would go
+/// while one runs. A hub that is only dropped ends both here, but does not
+/// wait for them: only [`PhoneHubService::shutdown`], which has, lets go of the
+/// host lock after their last write.
+impl Drop for Hosting {
+    fn drop(&mut self) {
+        self.link.stop();
+        self.team_link.stop();
+        if let Some(gate) = self.team_gate.take() {
+            gate.end();
+        }
+    }
 }
 
 impl Hosting {
@@ -470,9 +529,18 @@ impl Hosting {
         Ok(revoked.any())
     }
 
+    /// What the home holds now. One that can't be read is logged as it is found.
+    fn read_state(&mut self, home: &HubHome) {
+        let was_broken = matches!(self.state, HomeState::Broken(_));
+        self.state = home.state(&self.lock);
+        if !was_broken && matches!(self.state, HomeState::Broken(_)) {
+            record(event::phone_home_broken());
+        }
+    }
+
     /// Read the home again, after something changed it.
     fn read(&mut self, home: &HubHome) {
-        self.state = home.state(&self.lock);
+        self.read_state(home);
         self.retired = home.retired(&self.lock);
         self.look_for_phones(home);
         // Before a screen may attach, which tells it at once.
@@ -506,11 +574,9 @@ impl Hosting {
         if matches!(self.state, HomeState::Broken(_)) || home.notes_no_phone() == self.no_phone {
             return;
         }
-        let noted = home.note_no_phone(&self.lock, self.no_phone);
-        if let (Err(error), false) = (&noted, self.note_failed) {
-            eprintln!("[phone-hub] Could not note whether a phone is paired: {error}");
+        if let Err(error) = home.note_no_phone(&self.lock, self.no_phone) {
+            record_file_failed(OwnFile::PhoneNote, FileStep::Write, &error);
         }
-        self.note_failed = noted.is_err();
     }
 
     /// Whether a phone is paired with this identity. A list that is gone or can't
@@ -655,6 +721,28 @@ impl Hosting {
         .await;
     }
 
+    /// Keep the workspace open during the grace to record the whole decision.
+    /// Let outstanding work finish under the host lock so a blocking Host call
+    /// keeps its typing claim and a Chat steer can still record a refusal.
+    /// A receipt that outlasts the grace cannot be recorded in the closed
+    /// workspace. A typed Work message keeps its unconfirmed notice.
+    async fn stop_personal(&mut self) {
+        self.stop_sweep.notify_one();
+        let drain = async { while self.personal_tasks.join_next().await.is_some() {} };
+        let drained = tokio::time::timeout(PERSONAL_TASK_GRACE, drain)
+            .await
+            .is_ok();
+        self.personal.close().await;
+        if !drained {
+            if self.personal.work_in_flight() {
+                self.personal_tasks.detach_all();
+            } else {
+                let _ =
+                    tokio::time::timeout(PERSONAL_TASK_GRACE, self.personal_tasks.shutdown()).await;
+            }
+        }
+    }
+
     /// The remote servers this hub reaches itself, for the phones it has.
     fn boxes_of_phones(&self) -> Arc<dyn KnownBoxes> {
         let phones = match &self.state {
@@ -691,6 +779,7 @@ impl Hosting {
             live_states: true,
             recovery,
             reads: None,
+            questions: Default::default(),
         }
     }
 }
@@ -717,12 +806,17 @@ impl PhoneHubService {
             chat_deadline: ROUND_TRIP_DEADLINE,
             runtime_root,
             generation: generation.to_string(),
+            follow_pace: FOLLOW_PACE,
             hosting: Mutex::new(None),
             alerting: std::sync::Mutex::new(None),
+            layout: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
+            cannot_host: std::sync::Mutex::new(None),
             notices: notices::Notices::new(dure_home, notices::offered()),
+            secrets: personal_secret::Secrets::default(),
+            personal_progress: personal_progress::PersonalProgressStore::new(dure_home),
             rows_clock: Arc::new(alerts::now_ms),
         }
     }
@@ -755,8 +849,38 @@ impl PhoneHubService {
             .clone()
     }
 
-    /// Keep what the watch raises through as `hosting` now has it.
-    fn hold_alerting(&self, hosting: Option<&Hosting>) {
+    /// The name the person knows one of this backend's Agents by (#3088),
+    /// wherever the hub names it to them: the title the desktop's sidebar
+    /// shows for it, as the attached screen published it to this hosting. With
+    /// no screen, the name somebody gave it (#1978), then the title the last
+    /// screen left. Else the name it is registered by, which stays an
+    /// address. So a phone names an agent as the desktop does. Read without
+    /// waiting for the hub.
+    pub(crate) async fn agent_name(
+        &self,
+        store: &SqliteDomainStore,
+        record: AgentRecordV1,
+    ) -> String {
+        let given = store
+            .given_agent_names(std::slice::from_ref(&record.agent_id))
+            .await
+            .ok()
+            .and_then(|named| named.into_iter().next()?.1);
+        let layout = self
+            .layout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match layout {
+            Some(layout) => layout.agent_title(record.agent_id.as_str(), given),
+            None => given,
+        }
+        .unwrap_or(record.display_name)
+    }
+
+    /// Keep what the watch raises through, and the layout agents are named
+    /// by, as `hosting` now has them.
+    fn hold_readers(&self, hosting: Option<&Hosting>) {
         let alerting = hosting.and_then(|hosting| match &hosting.state {
             HomeState::Hosted(identity) if !identity.copied => Some(Alerting {
                 owner: Arc::clone(&hosting.alerts),
@@ -771,6 +895,8 @@ impl PhoneHubService {
             _ => None,
         });
         *self.alerting.lock().unwrap_or_else(PoisonError::into_inner) = alerting;
+        *self.layout.lock().unwrap_or_else(PoisonError::into_inner) =
+            hosting.map(|hosting| hosting.kept.layout());
     }
 
     pub(crate) async fn dispatch(
@@ -812,7 +938,14 @@ impl PhoneHubService {
             return Ok(json!({ "schemaVersion": 1, "devices": devices }));
         }
         let mut hosting = self.hosting.lock().await;
-        let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        let hosting = hosting.as_mut().ok_or_else(|| {
+            // Only the answer to an app that asks how the hub is says why.
+            if operation == STATUS {
+                self.why_not_hosted()
+            } else {
+                not_hosted()
+            }
+        })?;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
@@ -827,7 +960,7 @@ impl PhoneHubService {
         hosting.tend_kept();
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
-        self.hold_alerting(Some(hosting));
+        self.hold_readers(Some(hosting));
         answer
     }
 
@@ -907,10 +1040,6 @@ impl PhoneHubService {
         let (Some(route), HomeState::Hosted(identity)) = (serving, &hosting.state) else {
             return;
         };
-        let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
-            eprintln!("[team-host] Could not build the team link's TLS config");
-            return;
-        };
         let digest = sha2::Sha256::digest(&identity.certificate.der);
         let fingerprint = dure_team::identity::HostFingerprint::new(digest.into());
         let gate = Arc::new(team::Gate::new(
@@ -924,7 +1053,7 @@ impl PhoneHubService {
             route.relay.clone(),
             route.server_id.clone(),
             Arc::clone(&identity.certificate),
-            tls,
+            Arc::clone(&identity.tls),
             gate,
             Arc::clone(&hosting.team_faults),
         );
@@ -1110,6 +1239,14 @@ impl PhoneHubService {
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 Ok(json!({ "schemaVersion": 1, "devices": devices }))
             }
+            PHONE_ANSWERS => {
+                let answer: signed_answers::SignedAnswer = parse(body)?;
+                if !hosting.is_host() {
+                    return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
+                }
+                signed_answers::follow(self.home.dure_home(), hosted(hosting)?, &answer)?;
+                Ok(json!({ "schemaVersion": 1 }))
+            }
             ALERT_RULES => {
                 let request: AlertRulesRequest = parse(body)?;
                 // An app's home takes them from its screen, in its sidebar.
@@ -1117,7 +1254,6 @@ impl PhoneHubService {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
                 hosting.alerts.follow_choices(AlertRules {
-                    managed_agent_done: request.managed_agent_done,
                     agent_messages: request.agent_messages,
                 });
                 Ok(json!({ "schemaVersion": 1 }))
@@ -1171,18 +1307,23 @@ impl PhoneHubService {
             let is_current = current();
             let replaced = !is_current && !was_current;
             was_current = is_current;
-            let wait = match self.follow(&backend, is_current, replaced).await {
+            let followed = self.follow(&backend, is_current, replaced).await;
+            let (wait, cannot_host) = match followed {
                 Ok(()) => {
                     rest = FIRST_REST;
-                    FOLLOW_PACE
+                    (self.follow_pace, None)
                 }
-                Err(error) => {
-                    eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
+                Err(failed) => {
+                    record(failed.event);
                     let wait = rest;
                     rest = (rest * 2).min(LONGEST_REST);
-                    wait
+                    (wait, Some(failed.why))
                 }
             };
+            *self
+                .cannot_host
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = cannot_host;
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 _ = closing.changed() => {}
@@ -1191,21 +1332,34 @@ impl PhoneHubService {
         self.shutdown().await;
     }
 
+    /// [`not_hosted`], with what keeps the hub from being hosted where a try
+    /// failed.
+    fn why_not_hosted(&self) -> BackendDispatchError {
+        let refusal = not_hosted();
+        let cannot_host = self
+            .cannot_host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*cannot_host {
+            Some(why) => refusal.with_details(json!({ (CannotHost::DETAIL): why })),
+            None => refusal,
+        }
+    }
+
     /// One step toward hosting while this backend is the authority: take
-    /// the hub when it is `current`, let go of it once it was `replaced`.
+    /// the hub when it is `current`, let go of it once it was `replaced`. What
+    /// kept it from hosting is the error.
     async fn follow(
         &self,
         backend: &Weak<ServiceState>,
         current: bool,
         replaced: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostingFailed> {
         let hosting = self.hosting.lock().await.is_some();
         if current && !hosting {
             self.try_host(backend).await?;
         } else if replaced && hosting {
-            eprintln!(
-                "[phone-hub] Another backend is the current one: letting go of the phone hub"
-            );
+            record(event::phones_let_go());
             self.shutdown().await;
         } else if let Some(hosting) = self.hosting.lock().await.as_mut() {
             self.tend_link(hosting).await;
@@ -1261,17 +1415,25 @@ impl PhoneHubService {
     /// Host for `backend` unless another process holds the host lock: open
     /// the home and restore what it records. Whether it hosts now. It doesn't
     /// while the person's mutes can't be read: it would alert about them all.
-    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
-        let Some(lock) = self
-            .home
-            .try_lock_host()
-            .map_err(|error| error.to_string())?
-        else {
+    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, HostingFailed> {
+        let locked = self.home.try_lock_host().map_err(|error| HostingFailed {
+            event: event::phones_not_hosted(HostingStep::Lock, error.system_code()),
+            why: CannotHost::Lock {
+                file: self.home.lock_file().to_string_lossy().into_owned(),
+                reason: one_line(&error),
+            },
+        })?;
+        let Some(lock) = locked else {
             return Ok(false);
         };
         if let Some(backend) = backend.upgrade() {
             let recalled = backend.agent_mutes.recall().await;
-            recalled.map_err(|error| format!("the muted agents can't be read: {error}"))?;
+            recalled.map_err(|error| HostingFailed {
+                event: event::phones_not_hosted(HostingStep::ReadMutes, None),
+                why: CannotHost::ReadMutes {
+                    reason: one_line(&error),
+                },
+            })?;
         }
         self.begin(lock, Weak::clone(backend)).await;
         Ok(true)
@@ -1284,7 +1446,8 @@ impl PhoneHubService {
     #[cfg(test)]
     pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
         for _ in 0..400 {
-            if self.try_host(&backend).await? {
+            let hosted = self.try_host(&backend).await;
+            if hosted.map_err(|not_hosted| format!("{not_hosted:?}"))? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -1302,11 +1465,32 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
         ));
+        let secrets = self.secrets.clone();
         let personal = Arc::new(team::PersonalWorkspace::open(
             self.personal.clone(),
             &lock,
             team::system_clock(),
             self.switch.personal(&lock),
+            {
+                let holder = self.secrets.clone();
+                move |id, opened| holder.waiting(id, opened)
+            },
+            move |conversation, seq| {
+                drop(secrets.take_back(conversation, seq));
+            },
+        ));
+        let lock = Arc::new(lock);
+        let mut personal_tasks = JoinSet::new();
+        let stop_sweep = Arc::new(Notify::new());
+        personal_tasks.spawn(personal_route::follow(
+            Weak::clone(&backend),
+            Arc::clone(&personal),
+            Arc::clone(&lock),
+        ));
+        personal_tasks.spawn(personal_route::sweep_files(
+            Arc::downgrade(&personal),
+            Arc::clone(&stop_sweep),
+            Arc::clone(&lock),
         ));
         let screen = ScreenHost::new(
             self.runtime_root.clone(),
@@ -1326,6 +1510,8 @@ impl PhoneHubService {
         let mut hosting = Hosting {
             team,
             personal,
+            personal_tasks,
+            stop_sweep,
             switch: self.switch.read(&lock),
             unsaved: Unsaved::default(),
             team_link: Arc::new(RelayLink::default()),
@@ -1351,23 +1537,19 @@ impl PhoneHubService {
             wanted_until: None,
             last_words_until: None,
             no_phone: self.home.notes_no_phone(),
-            note_failed: false,
             backend,
         };
-        hosting.state = self.home.state(&hosting.lock);
+        hosting.read_state(&self.home);
         hosting.look_for_phones(&self.home);
         // A phone that remembers the sidebar is sent it from the first catalog
         // on, so this waits for the disk before the link starts.
         let (kept, switch) = (Arc::clone(&hosting.kept), hosting.kept_switch());
-        let read = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
-        if let Ok(Err(error)) = read {
-            eprintln!("[phone-hub] Could not go by the kept sidebar layout: {error}");
-        }
+        let _ = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
         self.open_home(&mut hosting);
         hosting.screen.listen();
         self.refresh_team(&mut hosting).await;
         let mut hosted = self.hosting.lock().await;
-        self.hold_alerting(Some(&hosting));
+        self.hold_readers(Some(&hosting));
         *hosted = Some(hosting);
     }
 
@@ -1494,16 +1676,12 @@ impl PhoneHubService {
     }
 
     fn start_link(&self, hosting: &Hosting, identity: &HostedIdentity, endpoint: String) {
-        let Ok(tls) = dure_phone_hub::listener::server_config(&identity.certificate) else {
-            eprintln!("[phone-hub] Could not build the hub's TLS config");
-            return;
-        };
         relay_dial::start_with_gateway(
             &hosting.link,
             endpoint,
             identity.server_id.clone(),
             Arc::clone(&identity.certificate),
-            tls,
+            Arc::clone(&identity.tls),
             Arc::clone(&identity.registry),
             self.services(hosting),
         );
@@ -1512,6 +1690,7 @@ impl PhoneHubService {
     /// What a phone reaches through this backend.
     fn services(&self, hosting: &Hosting) -> HubServices {
         let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let new_agents = Arc::new(new_agents::NewAgents::new(Arc::clone(&own_chats)));
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
             records: Arc::clone(&own_chats),
@@ -1522,6 +1701,13 @@ impl PhoneHubService {
         let reads = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
+        // And removes its own agents when asked from a paired phone.
+        let removals = Arc::clone(&own_chats);
+        // And keeps what they say to the person.
+        let personal = Arc::new(personal_phones::PersonalPhones::new(
+            Arc::clone(&own_chats),
+            Arc::clone(&hosting.personal),
+        ));
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1555,8 +1741,10 @@ impl PhoneHubService {
             Arc::new(LocalPastes::new(local.clone())),
             Arc::clone(&hosting.pastes),
         )
+        .serving_agent_spawn(new_agents)
         .marking_reads(reads)
         .holding_mutes(mutes)
+        .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone())
@@ -1576,6 +1764,7 @@ impl PhoneHubService {
             &screen.link,
             Arc::clone(&screen.published.launch),
             Arc::clone(&screen.published.key_asks),
+            Arc::clone(&screen.published.folder_questions),
         )
         .redeeming(Arc::clone(&hosting.codes))
         .telling_removed(Arc::clone(&hosting.untold))
@@ -1587,30 +1776,52 @@ impl PhoneHubService {
         } else {
             services
         };
+        // Dark until this backend keeps what its agents say to the person.
+        let services = if personal_phones::kept() {
+            let services = if personal_secret::served() {
+                services.serving_local_secrets(personal.clone())
+            } else {
+                services
+            };
+            services
+                .serving_personal(personal)
+                .serving_server_messages(&screen.link)
+        } else {
+            services
+        };
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
             None => services,
         }
     }
 
-    /// Stop hosting. The watch raises nothing more here, and the screen goes
-    /// first, which answers every phone that waits for it. The relay link then
-    /// stops and is joined before the lock goes, so the next host's
-    /// registration is the relay's route, the team organizations and the
-    /// personal workspace are closed, so the next host can open them, and
-    /// the alert record and the kept layout are written, so the next host
-    /// reads them.
+    /// Whether a phone's permission to write ends as its request comes.
+    #[cfg(test)]
+    pub(crate) async fn permit_nothing(&self, nothing: bool) {
+        let hosting = self.hosting.lock().await;
+        hosting
+            .as_ref()
+            .expect("hosting")
+            .link
+            .permit_nothing(nothing);
+    }
+
+    /// Stop new deliveries and close the screen first to answer waiting
+    /// phones. Join both relay links and close the stores before releasing
+    /// the host lock. The next host reads the final alerts and layout once
+    /// any outstanding delivery has also released its share of the lock.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
-        self.hold_alerting(None);
+        hosting.personal.stop_route();
+        self.hold_readers(None);
         hosting.screen.close();
         hosting.reach.close();
         stop_link(&hosting.link).await;
         hosting.stop_team_link().await;
         hosting.team.close().await;
-        hosting.personal.close().await;
+        hosting.stop_personal().await;
         let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
         let alerts = Arc::clone(&hosting.alerts);
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;
@@ -1620,7 +1831,6 @@ impl PhoneHubService {
         let _ = tokio::task::spawn_blocking(move || boxes.close()).await;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
-        drop(hosting.lock);
     }
 
     /// What names the messages behind this backend's inbox wakes, as the
@@ -1752,6 +1962,19 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
     })
 }
 
+/// Why a try to host failed: for the log, which takes no words of the
+/// system's, and for the person.
+#[derive(Debug)]
+struct HostingFailed {
+    event: Event,
+    why: CannotHost,
+}
+
+/// A reason the person is told, bounded as a refusal's message is.
+fn one_line(error: &impl std::fmt::Display) -> String {
+    crate::wire_error_message(&error.to_string(), "")
+}
+
 /// What a pairing code says about the computer that drew it.
 fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
     json!({
@@ -1804,7 +2027,7 @@ fn user_home() -> Option<PathBuf> {
 }
 
 fn switch_not_kept(error: crate::ControlPlaneError) -> BackendDispatchError {
-    eprintln!("[phone-hub] Could not keep whether team chat is on: {error}");
+    record_file_failed(OwnFile::TeamSwitch, FileStep::Write, &error);
     BackendDispatchError::from("team_switch_not_kept")
 }
 
@@ -1875,7 +2098,10 @@ struct StartOverRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
-    managed_agent_done: bool,
+    /// What an older app sends for the finished turns of managed agents.
+    /// Taken and left: a finished turn alerts nothing by itself (#3124).
+    #[serde(default, rename = "managedAgentDone")]
+    _managed_agent_done: bool,
     agent_messages: bool,
 }
 
@@ -1939,6 +2165,7 @@ versioned!(
     TeamTrialRequest,
     PairRequest,
     RevokeRequest,
+    signed_answers::SignedAnswer,
     AlertRequest,
     AlertToldRequest,
     AlertRulesRequest

@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use hmux_client::{
     AgentApprovalChoice, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, AgentRuntimeStateSource, EndpointDescriptor,
-    EndpointKind, ExactSessionProbeResult, ProcessDescriptor, ProtocolVersion,
+    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, AgentRuntimeStateSource,
+    EndpointDescriptor, EndpointKind, ExactSessionProbeResult, ProcessDescriptor, ProtocolVersion,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
     SessionDescriptor, SessionInspection, SessionLifecycle, SessionRetirementPolicy,
     SessionRetirementReceipt, SessionRetirementReceiptReason, SessionRetirementReceiptState,
@@ -103,6 +103,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         lifecycle: AgentRuntimeLifecycle::Running,
         activity: AgentRuntimeActivity::Waiting,
         attention,
+        attention_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         progress: None,
@@ -366,6 +367,7 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
             dialog: None,
             dialog_name: Some("approve Bash: ls".into()),
             always: None,
+            reason: None,
         };
         let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
             approval_request: Some(request.into()),
@@ -378,7 +380,7 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
 }
 
 #[test]
-fn agent_runtime_state_projection_carries_the_rule_always_allow_saves() {
+fn agent_runtime_state_projection_carries_the_rule_always_allow_saves_and_the_reason() {
     let request = AgentApprovalRequest {
         tool_name: "Bash".into(),
         summary: "npm run build".into(),
@@ -389,6 +391,7 @@ fn agent_runtime_state_projection_carries_the_rule_always_allow_saves() {
         always: Some(hmux_client::AgentApprovalAlways {
             rule: "Bash(npm run *)".into(),
         }),
+        reason: Some("This command requires approval.".into()),
     };
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         approval_request: Some(request.into()),
@@ -445,6 +448,24 @@ fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
 }
 
 #[test]
+fn agent_runtime_state_projection_says_when_the_attention_began() {
+    let projected = |attention_since_unix_ms| {
+        serde_json::to_value(project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            attention_id: Some("attention-9".into()),
+            attention_since_unix_ms,
+            ..runtime_state(AgentRuntimeAttention::ApprovalRequired)
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        projected(Some(1_700_000_000_000))["attentionSinceUnixMs"],
+        1_700_000_000_000_u64
+    );
+    // An older Host doesn't say.
+    assert!(projected(None).get("attentionSinceUnixMs").is_none());
+}
+
+#[test]
 fn agent_runtime_state_projection_carries_the_sign_in_gate() {
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         attention_id: Some("attention-9".into()),
@@ -463,6 +484,7 @@ fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
             count: 3,
             since_unix_ms: 1_700_000_000_000,
+            opened_by_enter: false,
             draft: Some(hmux_session_protocol::HeldDraftProjection {
                 revision: 4,
                 preview: "unsent text".into(),
@@ -496,6 +518,25 @@ fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         }),
         "session listings carry the count and who sent the messages, never the person's \
          unsent text"
+    );
+
+    let opened = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+        held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
+            count: 1,
+            since_unix_ms: 1_700_000_000_000,
+            opened_by_enter: true,
+            draft: None,
+            senders: Vec::new(),
+        }),
+        ..runtime_state(AgentRuntimeAttention::None)
+    });
+    assert_eq!(
+        serde_json::to_value(opened).unwrap()["heldPrompts"],
+        serde_json::json!({
+            "count": 1,
+            "sinceUnixMs": 1_700_000_000_000_u64,
+            "openedByEnter": true,
+        })
     );
 }
 

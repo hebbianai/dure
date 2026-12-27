@@ -6,80 +6,100 @@
 
 # Dure
 
-### Tú diriges.<br>Tus agentes trabajan juntos.
+### Tú diriges.<br>Tus agentes te informan.
 
-Un **espacio de trabajo de código abierto para agentes de programación con IA**.<br>
-Coordina Claude Code, Codex y Pi entre proyectos y hosts SSH, con worktrees dedicados y revisión de código integrada.
+Claude Code, Codex, Gemini CLI y más, con todas tus cuentas, en un solo lugar.<br>
+Dale trabajo a un agente como le escribirías a una persona, en un chat.<br>
+Los agentes gestionan agentes, y tú hablas con el líder.<br>
+Desde tu teléfono o tu escritorio, a agentes en este ordenador y en tus servidores.
 
 **[Descargar para macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Sitio web](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentación (inglés)](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · Linux beta · Usa tus CLI de agentes de programación y tus cuentas habituales</sub>
+<sub>Apple Silicon · Linux beta · App para iPhone · Usa tus CLI de agentes de programación y tus cuentas habituales</sub>
 
 [English](../../README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md) · **Español** · [Français](README.fr.md) · [Português](README.pt.md)
 
 <br>
 
-<a href="https://www.dureai.dev/#hero-film">
-  <img src="media/workspace-tour.webp" alt="Dure con Claude Code, Codex, Pi y una shell en seis paneles, con proyectos y sesiones en Spaces" width="960" />
+<a href="https://docs.dureai.dev/en/introduction">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="La pantalla Trabajo de Dure: agentes de cinco tipos en una sola lista, una conversación con uno de ellos y la lista de cuentas de Claude con el uso de cada límite" width="960" />
+  </picture>
 </a>
 
-**[▶ Descubre Dure en 29 segundos](https://www.dureai.dev/#hero-film)** · [Descargar MP4](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
-
-<sub>Grabación de la aplicación nativa con CLI de agentes reales en un proyecto de ejemplo.<br>La lista de issues de GitHub usa datos de demostración. Se grabó una compilación de desarrollo; la versión descargada puede diferir.</sub>
+<sub>La pantalla Trabajo, dibujada con la interfaz de la propia app y un proyecto de ejemplo.<br>Los agentes, las cuentas, los mensajes y los archivos son datos de demostración; la versión descargada puede diferir.</sub>
 
 </div>
 
-<sub>Los enlaces a la documentación de esta traducción llevan a la versión en inglés.</sub>
+## Lo que ganas
 
-## Cuatro formas de avanzar
+### Todos tus agentes y todas tus cuentas, en un solo lugar
 
-### Agentes en paralelo, worktrees separados
+Claude Code, Codex, Gemini CLI y otros se ejecutan lado a lado en una sola lista, cada uno con tu propia sesión. Añade todas tus cuentas de Claude Code y Codex, elige una para cada agente y mira cuánto queda de cada límite. Cuando una cuenta llega a su límite, mueve el agente a otra y la misma conversación continúa. Dure puede hacer ese cambio por ti (beta).
 
-Inicia un agente con **⌘N** o desde un issue de GitHub. Elige su proyecto y proveedor, y asigna un worktree y una rama de Git propios a cada tarea de edición independiente.
+[Agentes de programación y cuentas →](https://docs.dureai.dev/en/providers) · [Recuperación automática de cuentas](https://docs.dureai.dev/en/providers#read-usage-and-limits)
 
-[Empieza tareas en paralelo →](https://docs.dureai.dev/en/first-parallel-workflow)
+### Da trabajo como le escribes a una persona
 
-<a href="https://docs.dureai.dev/en/first-parallel-workflow">
-  <img src="media/start-agent.png" alt="Elige la tarea, el proveedor y la opción de worktree dedicado." width="880" />
-</a>
+Elige un agente en **Trabajo** (Work) y escríbele como a un compañero: una tarea, una corrección, una pregunta. Trabaja en su propia sesión y responde en la misma conversación con un resultado, una pregunta o un archivo, así que no estás dentro de una sesión donde la IA habla sin parar. Escríbele otra vez mientras está ocupado y tu mensaje le llega igual. Una aprobación o una pregunta suya aparece como una tarjeta que respondes en el momento, y **Ver su trabajo** abre la sesión entera cuando la quieras.
 
-<sub>Elige la tarea, el proveedor y la opción de worktree dedicado.</sub>
+[Cómo respondes →](https://docs.dureai.dev/en/introduction#how-you-answer)
 
-### Spaces para trabajo local y por SSH
+### Agentes que gestionan agentes
 
-Agrupa proyectos y sesiones en Spaces. Divide paneles, mueve pestañas y abre ventanas independientes mientras mantienes a la vista el trabajo local y por SSH.
-
-[Spaces y paneles →](https://docs.dureai.dev/en/spaces-and-panes) · [Configurar SSH](https://docs.dureai.dev/en/remote-and-ssh)
-
-<a href="https://docs.dureai.dev/en/spaces-and-panes">
-  <img src="media/pane-arrangement.png" alt="Organiza los paneles de agentes activos en un proyecto de ejemplo." width="880" />
-</a>
-
-<sub>Organiza los paneles de agentes activos en un proyecto de ejemplo.</sub>
-
-### Revisión de código junto a la conversación
-
-Inspecciona los diffs locales, incluidos los cambios sin commit y los archivos nuevos. Comenta un archivo o una línea, envía los comentarios al agente asociado y revisa la siguiente versión antes de integrar el trabajo.
-
-[Revisión y comentarios →](https://docs.dureai.dev/en/review-and-feedback)
-
-<a href="https://docs.dureai.dev/en/review-and-feedback">
-  <img src="media/diff-review.png" alt="Inspecciona el diff de un proyecto de ejemplo antes de añadir comentarios." width="880" />
-</a>
-
-<sub>Inspecciona el diff de un proyecto de ejemplo antes de añadir comentarios.</sub>
-
-### Ejecuciones, horarios y coordinación de agentes
-
-Lanza tareas y programa trabajo recurrente con la CLI de Dure. Las integraciones CLI y MCP permiten intercambiar mensajes de progreso, solicitudes de decisión e informes de finalización entre personas y agentes.
+Dale un objetivo a un agente y habla solo con él. El líder divide el trabajo en issues, inicia un trabajador para cada una en su propio worktree de Git, los mantiene en marcha, fusiona las pull requests que pasan y termina con un único informe. Los agentes usan la misma CLI `dure` que tú.
 
 ```sh
+# Un líder y sus trabajadores:
+dure run --provider claude \
+  --lead "Close the three open onboarding issues (#118, #119, #121). Cap: 2 workers."
+
+# Un agente, desde un script:
 dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
-dure ls
+
+# Lo que ejecuta un agente cuando tiene algo para ti:
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
-[Ejecuciones y horarios de la CLI →](https://docs.dureai.dev/en/cli-and-automation) · [Mensajes y decisiones](https://docs.dureai.dev/en/orchestration)
+[Dirige un equipo con un agente líder →](https://docs.dureai.dev/en/lead-agent-team) · [Ejecuciones y programaciones de CLI](https://docs.dureai.dev/en/cli-and-automation) · [Mensajes y decisiones](https://docs.dureai.dev/en/orchestration)
+
+### Desde tu teléfono o tu escritorio, en cualquier máquina
+
+Los agentes de este Mac y los de tus servidores por SSH están en una misma lista, y a todos les das trabajo de la misma forma. Empareja tu iPhone con tu Mac mediante un código QR y hazlo también desde ahí: el teléfono muestra tus agentes, abre sus conversaciones, les envía trabajo y responde a sus aprobaciones. La alerta nombra al agente y dice qué necesita.
+
+[Usa Dure desde tu teléfono →](https://docs.dureai.dev/en/settings#use-dure-from-your-phone) · [App Store](https://apps.apple.com/app/id6813029287) · [Configuración de SSH](https://docs.dureai.dev/en/remote-and-ssh)
+
+### Ejecuta muchos agentes sin vigilar muchas terminales
+
+Tus agentes acuden a ti. Cuando uno termina, encuentra algo o te necesita, te escribe en **Trabajo** (Work): un resultado, una pregunta, un archivo. Los agentes que te esperan aparecen primero, así que nunca tienes que ir a buscarlos.
+
+[Empieza tu primera tarea →](https://docs.dureai.dev/en/quickstart) · [Lo primero que ves](https://docs.dureai.dev/en/introduction#what-you-see-first)
+
+### Tus agentes siguen trabajando
+
+Cierra Dure, actualízalo o pierde la ventana: los agentes siguen en marcha, y Dure te los muestra donde están cuando vuelves. Ejecútalos en este Mac, en tus servidores por SSH o en un servidor con un backend de Dure, donde continúan mientras tu Mac duerme. Todos están en la misma lista.
+
+[Formas de ejecutar Dure →](https://docs.dureai.dev/en/ways-to-run) · [Sesiones y recuperación](https://docs.dureai.dev/en/session-model) · [Configuración de SSH](https://docs.dureai.dev/en/remote-and-ssh)
+
+### Código abierto y tuyo
+
+Dure es gratuito y de código abierto bajo Apache-2.0. Ejecuta las CLI de agentes de programación que ya tienes instaladas, con tus propias suscripciones. No hay ninguna cuenta de Dure que crear: el acceso a los modelos, el uso y los cargos quedan entre tú y tus proveedores.
+
+[Código y licencia](#alcance-del-código-abierto) · [Privacidad y telemetría](https://docs.dureai.dev/en/privacy-and-telemetry)
+
+### Y las terminales están a un clic
+
+**Ver su trabajo** abre la sesión del agente junto a su conversación. **Spaces** es el banco de trabajo completo: paneles que divides y organizas en escritorios y ventanas, un worktree y una rama de Git para cada tarea con **⌘N**, y diffs que comentas línea a línea y devuelves al agente.
+
+<a href="https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4">
+  <img src="media/workspace-tour.webp" alt="Dure con Claude Code, Codex, Pi y una shell en seis paneles, con proyectos y sesiones en Spaces" width="880" />
+</a>
+
+<sub>**[▶ Mira Spaces en 29 segundos](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)** · Grabación de la aplicación nativa con CLI de agentes reales en un proyecto de ejemplo. La lista de issues de GitHub usa datos de demostración.</sub>
+
+[Spaces y paneles →](https://docs.dureai.dev/en/spaces-and-panes) · [Trabajo en paralelo con worktrees](https://docs.dureai.dev/en/first-parallel-workflow) · [Revisión y comentarios](https://docs.dureai.dev/en/review-and-feedback)
 
 ## Agentes compatibles
 
@@ -87,7 +107,7 @@ dure ls
 
 Usa las CLI de agentes que ya tienes instaladas y tus cuentas de proveedor actuales. El acceso a modelos, las suscripciones y los cargos de uso siguen siendo responsabilidad de cada proveedor.
 
-Claude Code, Codex, OpenCode y Pi tienen integraciones de chat estructurado cuando el entorno instalado las admite. Las funciones de terminal, historial, reanudación y cuentas varían según el proveedor. [Consulta las capacidades por proveedor →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi y Antigravity tienen integraciones de chat estructurado cuando el entorno instalado las admite. Las funciones de terminal, historial, reanudación y cuentas varían según el proveedor. [Consulta las capacidades por proveedor →](https://docs.dureai.dev/en/providers)
 
 ## Instalación y estado por plataforma
 
@@ -96,7 +116,7 @@ Claude Code, Codex, OpenCode y Pi tienen integraciones de chat estructurado cuan
 | macOS · Apple Silicon | [Descarga oficial](https://www.dureai.dev/download/mac/) |
 | Windows | Código disponible; validación nativa de escritorio e instalador público pendientes. |
 | Linux · x86_64, arm64 | Beta pública: [descarga](https://www.dureai.dev/download/#linux) el paquete AppImage o Debian, que se actualiza desde la aplicación. [Instalar en Linux](https://docs.dureai.dev/en/install#install-on-linux) · [límites](https://docs.dureai.dev/en/install#linux-beta-limits) |
-| iOS | Código disponible; validación en dispositivos y distribución oficial pendientes. |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone; se empareja con la app de macOS). |
 | Android · ARM64 | [Descargar APK preliminar](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 o posterior. Probado en emulador; validación en dispositivos físicos pendiente. |
 
 Para compilar desde el código y consultar la cobertura de verificación, ve a la [guía de desarrollo por plataforma](../../CONTRIBUTING.md#platforms).
@@ -105,7 +125,7 @@ Para compilar desde el código y consultar la cobertura de verificación, ve a l
 
 1. **[Descarga Dure para macOS](https://www.dureai.dev/download/mac/)** en un Mac con Apple Silicon. Abre la imagen de disco y mueve la app a **Aplicaciones**.
 2. Instala al menos una CLI de agente compatible e inicia sesión. Sigue la [guía de instalación](https://docs.dureai.dev/en/install), incluidas las indicaciones de seguridad de macOS.
-3. Abre en Dure un proyecto Git que conozcas. Pulsa **⌘N** y empieza con una tarea pequeña.
+3. Abre en Dure un proyecto Git que conozcas. Pulsa **⌘N**, empieza con una tarea pequeña y síguela en **Trabajo**.
 
 <details>
 <summary>Algunos límites que conviene conocer</summary>
@@ -155,7 +175,7 @@ Consulta la [guía de contribución](../../CONTRIBUTING.md) y el [código de con
 
 <div align="center">
 
-**Tú diriges. Tus agentes trabajan juntos.**
+**Tú diriges. Tus agentes te informan.**
 
 [Descargar Dure](https://www.dureai.dev/download/mac/) · [Leer la documentación](https://docs.dureai.dev/en/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

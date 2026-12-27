@@ -1,11 +1,16 @@
 import { ArrowUp } from "lucide-react";
-import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
+import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { Button } from "@/components/ui/button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
+import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+import { claimComposerPlace } from "@/lib/ui/composerClearance";
+import { composingKey } from "@/lib/ui/imeComposition";
+import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
 
 type ChatComposerInputProps = Omit<
@@ -23,25 +28,51 @@ type ChatComposerInputProps = Omit<
 	onKeyDown?(event: KeyboardEvent<HTMLTextAreaElement>): void;
 };
 
+/** What no notice of the app covers while its Space is on screen: the
+ * composer, and the bars with controls that sit right above it. A Space
+ * behind another keeps its size, but nobody sees it. */
+export function KeptClear({ className, children }: { className?: string; children: ReactNode }) {
+	const onScreen = useWorkspaceRuntimeActive();
+	const ref = useCallback(
+		(element: HTMLElement | null) => (element && onScreen ? claimComposerPlace(element) : undefined),
+		[onScreen],
+	);
+	return (
+		<div ref={ref} className={className}>
+			{children}
+		</div>
+	);
+}
+
+/** Where the composer sits in the chat: what takes its place sits here too. */
+export function ChatComposerPlace({ children }: { children: ReactNode }) {
+	return <KeptClear className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3">{children}</KeptClear>;
+}
+
+/** The composer's glass box, worn too by what takes its place. */
+export const CHAT_COMPOSER_BOX = `flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl @2xl/chat:rounded-2xl @2xl/chat:px-2.5 ${CHAT_GLASS_SURFACE}`;
+/** The same box on its own over any app (the quick message box, #3098):
+ * nothing of the app is behind it to show through, so it is the pane's
+ * opaque surface, lifted as a menu is, with a lighter edge in dark. */
+const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border border-glass-hairline px-2.5 py-1.5 shadow-menu ${FLOATING_DARK_EDGE_CLASS} ${OPAQUE_SURFACE_CLASS}`;
+
 /** The floating glass composer every agent chat shares: notices above the
  * box, optional rows inside it (queue, attachments), a single-line
  * auto-growing input and a control row with the primary action on the
  * right. Enter submits; Shift+Enter and IME composition insert a newline.
  * Callers own the draft, the submission and what each control does. */
-/** Where the composer sits in the chat, and its glass box: what takes the
- * composer's place wears them too. */
-export const CHAT_COMPOSER_INSET = "px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3";
-export const CHAT_COMPOSER_BOX = `flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl @2xl/chat:rounded-2xl @2xl/chat:px-2.5 ${CHAT_GLASS_SURFACE}`;
-
 export function ChatComposerShell({
 	onSubmit,
 	notices,
 	popover,
 	header,
+	to,
 	input,
 	controls,
 	action,
+	below,
 	layout = "centered",
+	floating = false,
 }: {
 	onSubmit(): void;
 	/** The same column as the timeline above it. */
@@ -51,14 +82,23 @@ export function ChatComposerShell({
 	 * box's backdrop filter so its own glass blurs the transcript. */
 	popover?: ReactNode;
 	header?: ReactNode;
+	/** Recipient controls inside the same box, before attachments and the note. */
+	to?: ReactNode;
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
 	action: ReactNode;
+	/** A quiet line under the box. */
+	below?: ReactNode;
+	/** The box alone in a window of its own, with no chat around it. */
+	floating?: boolean;
 }) {
 	const { value, onValueChange, onKeyDown, ...textarea } = input;
+	const Place = floating ? Fragment : ChatComposerPlace;
 	return (
-		<div className={CHAT_COMPOSER_INSET}>
-			<div className={layout === "centered" ? "mx-auto max-w-3xl" : undefined}>
+		<Place>
+			{/* `w-full`: directly inside a flex column, as in the quick message box,
+			    the centring margins alone would make it as wide as its words. */}
+			<div className={layout === "centered" ? "mx-auto w-full max-w-3xl" : undefined}>
 				{/* Above the form: a notice may hold a form of its own, such as a
 				    question card's answers. */}
 				{notices}
@@ -71,13 +111,16 @@ export function ChatComposerShell({
 					}}
 				>
 					{popover && (
-						<div className="absolute inset-x-0 bottom-full z-20 mb-1.5">
-							{popover}
-						</div>
+						<KeptClear className="absolute inset-x-0 bottom-full z-20 mb-1.5">{popover}</KeptClear>
 					)}
 					<div
-						className={cn(CHAT_COMPOSER_BOX, "transition-shadow duration-150 focus-within:shadow-menu")}
+						className={
+							floating
+								? CHAT_COMPOSER_FLOATING_BOX
+								: cn(CHAT_COMPOSER_BOX, "transition-shadow duration-150 focus-within:shadow-menu")
+						}
 					>
+						{to}
 						{header}
 						{/* The grid mirror owns intrinsic height without a geometry read;
 						    the sentinel preserves an empty trailing line. */}
@@ -98,11 +141,7 @@ export function ChatComposerShell({
 								onKeyDown={(event) => {
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
-									if (
-										event.key === "Enter" &&
-										!event.shiftKey &&
-										!event.nativeEvent.isComposing
-									) {
+									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
 										event.preventDefault();
 										onSubmit();
 									}
@@ -116,25 +155,84 @@ export function ChatComposerShell({
 						{/* Wrap instead of truncating: in a narrow pane three pills
 						    squeezed onto one line all cut mid-word ("Reasoning
 						    effo…"), which read as broken UI (user report
-						    2026-08-31). */}
-						<div className="flex min-w-0 flex-wrap items-center gap-0.5">
-							{controls}
-							<div className="ml-auto shrink-0 pl-2">{action}</div>
+						    2026-08-31). Only the controls wrap: the action stays
+						    beside their last line instead of on a line alone. */}
+						<div className="flex min-w-0 items-center">
+							<div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+								{controls}
+							</div>
+							<div className="shrink-0 self-end pl-2">{action}</div>
 						</div>
 					</div>
 				</form>
+				{below}
 			</div>
-		</div>
+		</Place>
 	);
 }
 
-export function ChatComposerSendButton({ disabled }: { disabled: boolean }) {
+/** How long a line that moves waits before it shows. What is on its way is
+ * most often there sooner, and a line shown for that moment only flashes.
+ * A second: on a busy computer the quick message box was seen to stay up
+ * for more than half of one after a send that had already arrived. */
+export const CHAT_COMPOSER_REASON_SHOW_MS = 1_000;
+
+/** A composer's one quiet line in its control row: why it takes no message
+ * now. It moves only while `active`, and one that comes up moving shows only
+ * once it has lasted (`CHAT_COMPOSER_REASON_SHOW_MS`) in a page somebody
+ * sees: a moving line goes when its page is hidden, so none is left over
+ * for when the page is next shown, and counts anew once the page is seen. A
+ * line that stands shows at once, and one that is shown stays as it starts
+ * to move or its words change. A state is read whole: it keeps its one-line
+ * width, so where the controls leave too little room for all of it, it
+ * takes the next line and wraps only there. */
+export function ChatComposerReason({
+	id,
+	active = false,
+	children,
+}: {
+	id?: string;
+	active?: boolean;
+	children: string;
+}) {
+	const [shown, setShown] = useState(!active);
+	if (!shown && !active) setShown(true);
+	useEffect(() => {
+		if (!active) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const wait = () => {
+			clearTimeout(timer);
+			timer = undefined;
+			if (document.hidden) setShown(false);
+			else timer = setTimeout(() => setShown(true), CHAT_COMPOSER_REASON_SHOW_MS);
+		};
+		wait();
+		document.addEventListener("visibilitychange", wait);
+		return () => {
+			clearTimeout(timer);
+			document.removeEventListener("visibilitychange", wait);
+		};
+	}, [active]);
+	if (!shown) return null;
+	return (
+		<TextShimmer
+			id={id}
+			role="status"
+			active={active}
+			className="min-w-0 flex-auto break-words pl-1 text-[0.85em] text-muted-foreground"
+		>
+			{children}
+		</TextShimmer>
+	);
+}
+
+export function ChatComposerSendButton({ disabled, label }: { disabled: boolean; label?: string }) {
 	return (
 		<Button
 			type="submit"
 			size="icon-sm"
 			className="rounded-full"
-			title={t("agents.chat.send")}
+			title={label ?? t("agents.chat.send")}
 			disabled={disabled}
 		>
 			<ArrowUp aria-hidden="true" />

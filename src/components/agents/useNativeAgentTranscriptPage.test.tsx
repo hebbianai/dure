@@ -33,6 +33,7 @@ function renderView(initial: {
 	spaceActive: boolean;
 	shown?: boolean;
 	working?: boolean;
+	busy?: boolean;
 }) {
 	const roles = new TerminalPresentationRoleStore();
 	let spaceActive = initial.spaceActive;
@@ -53,6 +54,7 @@ function renderView(initial: {
 		terminalEpoch: "epoch-1",
 		turnCompletedCount: "1",
 		working,
+		busy: initial.busy ?? working,
 		shown,
 	});
 	const view = renderHook(
@@ -125,5 +127,12 @@ describe("useNativeAgentTranscriptPage", () => {
 		expect(nativeTranscriptReads.follow).toHaveBeenCalledTimes(1);
 		act(() => setDocumentVisibility("hidden"));
 		expect(stops[0]).toHaveBeenCalledTimes(1);
+	});
+
+	it("follows an agent whose ended turn left work running (#2886)", () => {
+		// The turn reads as over, yet Claude Code can run a queued message as
+		// a turn the Host sees no start of: what it writes still shows.
+		renderView({ spaceActive: true, working: false, busy: true });
+		expect(nativeTranscriptReads.follow).toHaveBeenCalledTimes(1);
 	});
 });

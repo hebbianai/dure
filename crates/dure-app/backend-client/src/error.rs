@@ -3,6 +3,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
+/// An isolated request for which the transport could not open a connection.
+pub const BACKEND_NOT_CONNECTED: &str = "backend_transport_not_connected";
+
 /// The code a replaced backend fails a request with.
 pub const BACKEND_REPLACED_CODE: &str = "backend_transport_generation_mismatch";
 
@@ -16,6 +19,23 @@ pub struct DureBackendTransportError {
 }
 
 impl DureBackendTransportError {
+    /// If the first connection could have carried a submission, a refusal
+    /// during recovery cannot tell the caller that nothing was sent.
+    pub fn isolated_failure(self, prior: Option<Self>) -> Self {
+        prior
+            .filter(|e| {
+                self.code == "backend_transport_peer_untrusted" && e.code != BACKEND_NOT_CONNECTED
+            })
+            .unwrap_or(self)
+    }
+
+    pub fn untrusted_peer() -> Self {
+        Self::new(
+            "backend_transport_peer_untrusted",
+            "the local backend peer is not trusted",
+        )
+    }
+
     pub fn new(code: &str, message: &str) -> Self {
         Self {
             code: code.into(),
@@ -85,6 +105,27 @@ impl DureBackendTransportError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_refused_retry_is_definitive_only_if_the_first_connection_never_opened() {
+        let refused = DureBackendTransportError::untrusted_peer;
+        let failure = |code| DureBackendTransportError::new(code, "unavailable");
+        assert_eq!(refused().isolated_failure(None), refused());
+        assert_eq!(
+            refused().isolated_failure(Some(failure(BACKEND_NOT_CONNECTED))),
+            refused()
+        );
+        for code in [
+            "backend_transport_eof",
+            "backend_transport_timeout",
+            "backend_transport_unavailable",
+        ] {
+            assert_eq!(
+                refused().isolated_failure(Some(failure(code))),
+                failure(code)
+            );
+        }
+    }
 
     #[test]
     fn a_route_that_failed_is_told_elsewhere_without_its_names() {

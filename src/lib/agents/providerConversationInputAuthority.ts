@@ -6,11 +6,11 @@ import {
 import { providerConversationTargetForAgent } from "@/lib/agents/providerConversationTarget";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
-export type ProviderConversationInputAuthorityErrorCode =
+type ProviderConversationInputAuthorityErrorCode =
 	| "provider_conversation_controlled_by_parent"
 	| "provider_conversation_input_authority_unverified";
 
-export class ProviderConversationInputAuthorityError extends Error {
+class ProviderConversationInputAuthorityError extends Error {
 	readonly name = "ProviderConversationInputAuthorityError";
 	readonly code: ProviderConversationInputAuthorityErrorCode;
 	readonly conversationId: string;

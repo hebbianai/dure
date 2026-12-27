@@ -1,7 +1,9 @@
 import { agentRuntimeTransitionStatePatch } from "@/lib/agents/agentRuntimeStoreProjection";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
+import { exactGenerationConversationIdentity } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { DureAgentRuntimeTransitionResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { readinessFromEvidence } from "@/lib/sessions/managed/conversationIdentityReadiness";
 import { commitManagedAgentCheckpointBinding } from "@/lib/sessions/managed/managedAgentCheckpointBinding";
 import { managedAgentDispatchProjectionPatch } from "@/lib/sessions/managed/managedAgentDispatchHandoff";
 import {
@@ -24,7 +26,8 @@ import type { Agent } from "@/types";
 export { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 
 export interface ManagedAgentRehostCommitOptions {
-	/** Manual recovery selects its pane; unattended off-screen rehost must not. */
+	/** A recovery the person runs from one pane selects it; the reboot pass and
+	 * a deferred account switch must not. */
 	activate?: boolean;
 }
 
@@ -187,6 +190,24 @@ export function applyCommittedManagedAgentRehostProjection(
 			applied = true;
 			return current;
 		}
+		const keptIdentity =
+			generationInstalled &&
+			currentAgent.runtimeBinding?.runtime === "hmux_managed_v1" &&
+			payload.binding.stopFence
+				? exactGenerationConversationIdentity(
+						currentAgent.runtimeBinding.conversationIdentity,
+						{
+							sessionId: payload.binding.sessionId,
+							workspaceId: payload.binding.workspaceId,
+							providerId: payload.providerId,
+							...payload.binding.stopFence,
+						},
+					)
+				: undefined;
+		const projectedBinding =
+			keptIdentity && !payload.binding.conversationIdentity
+				? { ...payload.binding, conversationIdentity: keptIdentity }
+				: payload.binding;
 		const projected: Agent = {
 			...currentAgent,
 			provider: payload.providerId,
@@ -195,8 +216,16 @@ export function applyCommittedManagedAgentRehostProjection(
 				resumeProfile ??
 				currentAgent.executionProfile,
 			sessionId: payload.binding.sessionId,
-			runtimeBinding: payload.binding,
-			conversationId: payload.conversationId ?? undefined,
+			runtimeBinding: projectedBinding,
+			conversationId:
+				keptIdentity?.conversationId ?? payload.conversationId ?? undefined,
+			...(keptIdentity
+				? {
+						conversationIdentity: readinessFromEvidence(
+							keptIdentity.conversationId,
+						),
+					}
+				: {}),
 			...managedAgentDispatchProjectionPatch(payload.dispatchProjection),
 			...(permissionMode !== undefined || payload.permissionMode !== undefined
 				? {
@@ -280,7 +309,10 @@ async function projectManagedAgentRehostReceipt(
 		return pendingManagedAgentRehostCommitReceipt(payload, "pending");
 	}
 
-	const resolved = await resolvePaneById(payload.panelId).catch(() => null);
+	const resolved =
+		payload.sourcePaneState === "absent"
+			? null
+			: await resolvePaneById(payload.panelId).catch(() => null);
 	if (!hasCommittedManagedAgentProjection(payload)) {
 		return pendingManagedAgentRehostCommitReceipt(payload, "pending");
 	}

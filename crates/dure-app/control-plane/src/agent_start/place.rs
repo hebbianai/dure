@@ -1,0 +1,205 @@
+use std::fs::{DirBuilder, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use dure_app::AgentIdV1;
+use dure_session_runtime::canonical_namespace_path;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::project_catalog::ProjectAuthority;
+use crate::{BackendDispatchError, ServiceState};
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Place {
+    Project {
+        #[serde(rename = "projectId")]
+        project_id: String,
+    },
+    Folder {
+        path: String,
+    },
+    RegisteredPath {
+        path: String,
+    },
+    NoProject,
+    CurrentDirectory {
+        path: String,
+    },
+}
+
+pub(super) struct Resolved {
+    pub project: ProjectAuthority,
+    pub owned: bool,
+    register: bool,
+}
+
+fn registered(project: ProjectAuthority) -> Resolved {
+    Resolved {
+        project,
+        owned: false,
+        register: false,
+    }
+}
+
+pub(super) async fn resolve(
+    state: &ServiceState,
+    place: &Place,
+    agent: &AgentIdV1,
+    name: &str,
+) -> Result<Resolved, BackendDispatchError> {
+    match lookup(state, place).await? {
+        Some(project) => Ok(project),
+        None => owned(state, agent, name),
+    }
+}
+
+/// The same project for looking up a preference and starting a Run. No agent
+/// directory, registration or generated agent identity is needed for a read.
+pub(super) async fn lookup(
+    state: &ServiceState,
+    place: &Place,
+) -> Result<Option<Resolved>, BackendDispatchError> {
+    let catalog = crate::projects_catalog_before_effects(state).await?;
+    Ok(Some(match place {
+        Place::Project { project_id } => catalog
+            .project(project_id)
+            .map(registered)
+            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_project_not_found"))?,
+        Place::RegisteredPath { path } => catalog
+            .project_for_path(path)
+            .map(registered)
+            .ok_or_else(|| BackendDispatchError::terminal("agent_spawn_project_not_found"))?,
+        Place::NoProject => return Ok(None),
+        Place::Folder { path } | Place::CurrentDirectory { path } => {
+            if !crate::valid_project_path(path) {
+                return Err(super::invalid());
+            }
+            let path = std::fs::canonicalize(path)
+                .map_err(|_| BackendDispatchError::terminal("backend_project_root_unavailable"))?;
+            if matches!(place, Place::CurrentDirectory { .. }) {
+                let home = state
+                    .agent_directory_root
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
+                let agents = canonical_namespace_path(&state.agent_directory_root)
+                    .unwrap_or_else(|_| state.agent_directory_root.clone());
+                if path.parent().is_none()
+                    || home.as_deref() == Some(path.as_path())
+                    || path.starts_with(&agents)
+                {
+                    return Ok(None);
+                }
+                if let Some(project) =
+                    catalog.project_for_path(path.to_str().ok_or_else(super::invalid)?)
+                {
+                    return Ok(Some(registered(project)));
+                }
+            }
+            if let Some(project) = catalog.projects().find(|project| project.root() == path) {
+                return Ok(Some(registered(project)));
+            }
+            let root = path.to_str().ok_or_else(super::invalid)?.to_owned();
+            let id = format!(
+                "folder-{}",
+                &format!("{:x}", Sha256::digest(root.as_bytes()))[..24]
+            );
+            let display_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Folder")
+                .to_owned();
+            Resolved {
+                project: ProjectAuthority::for_folder(id, display_name, root)?,
+                owned: false,
+                register: true,
+            }
+        }
+    }))
+}
+
+pub(super) fn owned(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    name: &str,
+) -> Result<Resolved, BackendDispatchError> {
+    let suffix = agent
+        .as_str()
+        .strip_prefix("agent-")
+        .ok_or_else(super::invalid)?;
+    let root: PathBuf = state
+        .agent_directory_root
+        .join(format!("{name}-{}", &suffix[..8]));
+    let root = canonical_namespace_path(&root)
+        .map_err(|_| BackendDispatchError::terminal("backend_project_root_unavailable"))?;
+    Ok(Resolved {
+        project: ProjectAuthority::for_agent_folder(agent.as_str().into(), name.into(), root),
+        owned: true,
+        register: false,
+    })
+}
+
+/// Creates the agent's own folder, private to the user. Says whether this call
+/// made it: one that was there already, empty or not, is any other folder.
+fn create_owned(root: &Path) -> std::io::Result<bool> {
+    let mut private = DirBuilder::new();
+    private.mode(0o700).recursive(true);
+    if let Some(parent) = root.parent() {
+        private.create(parent)?;
+    }
+    match private.recursive(false).create(root) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Closes Dure's folder for its agents to others, who could put another folder
+/// in an agent's place: an earlier version left it open to the user's group, by
+/// their umask. The one above only while nothing else is in it. An error where
+/// either is a link.
+pub(super) fn close_to_others(state: &ServiceState) -> std::io::Result<()> {
+    let agents = state.agent_directory_root.as_path();
+    let above = agents.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    let alone = std::fs::read_dir(above)?.count() == 1;
+    for (folder, dures) in [(above, alone), (agents, true)] {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(folder)?;
+        let mut permissions = opened.metadata()?.permissions();
+        if dures && permissions.mode() & 0o022 != 0 {
+            permissions.set_mode(permissions.mode() & !0o022);
+            opened.set_permissions(permissions)?;
+        }
+    }
+    Ok(())
+}
+
+/// Called only after the existing Run journal admits the final start. Says
+/// whether it created the agent's own folder just now.
+pub(super) async fn materialize(
+    state: &ServiceState,
+    resolved: &Resolved,
+) -> Result<bool, BackendDispatchError> {
+    let project = &resolved.project;
+    let created = resolved.owned
+        && create_owned(project.root())
+            .map_err(|_| BackendDispatchError::from("backend_project_root_unavailable"))?;
+    crate::project_catalog::validate_project_root(project)?;
+    if resolved.register {
+        crate::register_backend_project(
+            state,
+            crate::ProjectsRegisterBody {
+                schema_version: 1,
+                project_id: project.projection().id.clone(),
+                display_name: project.projection().display_name.clone(),
+                root: project.root().to_str().ok_or_else(super::invalid)?.into(),
+            },
+        )
+        .await?;
+    }
+    Ok(created)
+}

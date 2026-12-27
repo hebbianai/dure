@@ -1,20 +1,29 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
-import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
 // localStorage 내용은 신뢰하지 않는 입력으로 다룬다: 손으로 고쳤을 수도,
 // 구버전 스키마일 수도 있다. 여기서 한 번 걸러 store가 항상 온전한 모양으로
 // 시작하게 한다. zustand·Tauri를 몰라 vitest에서 그대로 검증할 수 있다.
 
-import { DEFAULT_SPACE, migrateLegacyDesktopName } from "@/lib/workspace/desktop/desktopNames";
-import { normalizePersistedActiveAccounts } from "@/lib/persistence/persistedAccounts";
+import {
+  DEFAULT_SPACE,
+  hasRegularSpace,
+  migrateLegacyDesktopName,
+} from "@/lib/workspace/desktop/desktopNames";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import {
+  normalizePersistedAccountsToForget,
+  normalizePersistedActiveAccounts,
+} from "@/lib/persistence/persistedAccounts";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
 import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings";
+import { systemShortcutFrom } from "@/lib/quickMessage/systemShortcut";
 import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions";
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 import {
-  DEFAULT_NOTIFY_PREFS,
-  normalizedNotificationSoundPreference,
+  normalizedNotifyPrefs,
   type AppStats,
   type NotifyPrefs,
 } from "@/lib/settings/notifyPrefs";
@@ -27,7 +36,8 @@ import {
   type TerminalPrefs,
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
-import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+import { seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
 import { normalizePersistedPaneLayouts } from "@/lib/workspace/layout/persistedPaneLayout";
@@ -66,6 +76,8 @@ export type PersistedAppState = {
   spaceVisits: Record<string, number>;
   pinnedPanes: Record<string, boolean>;
   shortcutOverrides: Record<string, ShortcutOverride>;
+  /** The quick message box's system-wide key; null when none is set. */
+  quickMessageShortcut: string | null;
   layouts: Record<string, unknown>;
   fileTreeSelected: Record<string, string>;
   terminalFontSize: number;
@@ -81,6 +93,8 @@ export type PersistedAppState = {
   savedPortForwards?: SavedPortForwards;
   accounts: AccountProfile[];
   activeAccounts: Partial<Record<Provider, string>>;
+  /** Removed accounts whose ID the backend is still to forget (#3202). */
+  accountsToForget: Pick<AccountProfile, "id" | "provider">[];
   customThemes: ThemeDefinition[];
   /** Legacy migration input only. Backend projections are never persisted. */
   skipPermissions?: Partial<Record<Provider, boolean>>;
@@ -99,6 +113,7 @@ export function persistedSlice(
     spaceVisits: state.spaceVisits,
     pinnedPanes: state.pinnedPanes,
     shortcutOverrides: state.shortcutOverrides,
+    quickMessageShortcut: state.quickMessageShortcut,
     layouts: normalizePersistedPaneLayouts(state.layouts),
     fileTreeSelected: state.fileTreeSelected,
     terminalFontSize: state.terminalFontSize,
@@ -115,6 +130,7 @@ export function persistedSlice(
       : {}),
     accounts: state.accounts,
     activeAccounts: state.activeAccounts,
+    accountsToForget: state.accountsToForget,
     customThemes: state.customThemes,
     ...(state.legacySkipPermissions
       ? { skipPermissions: state.legacySkipPermissions }
@@ -207,7 +223,8 @@ function normalizeSpaces(raw: Record<string, unknown>): Space[] {
         return [space];
       })
     : [];
-  return spaces.length > 0 ? spaces : [DEFAULT_SPACE];
+  // The main window needs a Space it can show, and a popout Space is not one.
+  return hasRegularSpace(spaces) ? spaces : [...spaces, DEFAULT_SPACE];
 }
 
 export type HydratedPersistedAppState = PersistedAppState & {
@@ -247,18 +264,37 @@ function normalizeCanonicalPersistedState(
       })
     : [];
   const uiPrefs = { ...recordValue(raw.uiPrefs) };
+  if (uiPrefs.firstStartHintsSeen !== undefined)
+    uiPrefs.firstStartHintsSeen = seenFirstStartHints({ firstStartHintsSeen: uiPrefs.firstStartHintsSeen, onboardingDismissed: uiPrefs.onboardingDismissed === true });
+  const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
+  uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
+  // Preferences of features that are gone.
   delete uiPrefs.surfaceOpacity;
-  if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
+  delete uiPrefs.slackTeamProfileId;
+  const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
+  if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
+  else delete uiPrefs.agentUpdateNotNow;
+  if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
+  if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
+  const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
+  if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
+  else delete uiPrefs.agentUpdateAsks;
   uiPrefs.terminalLineHeight = normalizeTerminalLineHeight(uiPrefs.terminalLineHeight);
-  uiPrefs.spacesViewOptions = normalizeSpacesViewOptions(
-    uiPrefs.spacesViewOptions,
-    uiPrefs.spacesGroupBy,
-  );
+  Reflect.deleteProperty(uiPrefs, "spacesViewOptions");
   uiPrefs.quickCommands = normalizeQuickCommands(uiPrefs.quickCommands);
   uiPrefs.sessionsViewOptions = normalizeSessionsViewOptions(
     uiPrefs.sessionsViewOptions,
   );
   delete uiPrefs.spacesGroupBy;
+  // Until 0.4.0: each ring had a preference of its own before this list (#2859).
+  if (!Array.isArray(uiPrefs.hiddenUsageProviders)) {
+    uiPrefs.hiddenUsageProviders = [
+      ...(uiPrefs.showClaudeUsage === false ? ["claude"] : []),
+      ...(uiPrefs.showCodexUsage === false ? ["codex"] : []),
+    ];
+  }
+  delete uiPrefs.showClaudeUsage;
+  delete uiPrefs.showCodexUsage;
   const themeScheme = normalizePersistedThemeScheme(uiPrefs.themeScheme);
   if (themeScheme) uiPrefs.themeScheme = themeScheme;
   else delete uiPrefs.themeScheme;
@@ -281,6 +317,9 @@ function normalizeCanonicalPersistedState(
     ),
     pinnedPanes: trueRecord(raw.pinnedPanes),
     shortcutOverrides: shortcutOverrideRecord(raw.shortcutOverrides),
+    // Absent before #3098, and none then. Text this desktop's recorder never
+    // writes is none, so a key it can't hold never reaches the native side.
+    quickMessageShortcut: systemShortcutFrom(raw.quickMessageShortcut, detectDesktopPlatform()),
     fileTreeSelected: Object.fromEntries(
       Object.entries(recordValue(raw.fileTreeSelected)).flatMap(([root, path]) =>
         typeof path === "string" ? [[root, path] as const] : [],
@@ -291,11 +330,7 @@ function normalizeCanonicalPersistedState(
       : DEFAULT_TERMINAL_FONT_SIZE,
     terminalPrefs: normalizeTerminalPrefs(raw.terminalPrefs),
     uiPrefs: { ...DEFAULT_UI_PREFS, ...uiPrefs } as UiPrefs,
-    notifyPrefs: {
-      ...DEFAULT_NOTIFY_PREFS,
-      ...recordValue(raw.notifyPrefs),
-      sound: normalizedNotificationSoundPreference(recordValue(raw.notifyPrefs).sound),
-    } as NotifyPrefs,
+    notifyPrefs: normalizedNotifyPrefs(recordValue(raw.notifyPrefs)),
     stats: {
       agentsStarted: 0,
       prsCreated: 0,
@@ -312,6 +347,7 @@ function normalizeCanonicalPersistedState(
     savedPortForwards: normalizeSavedPortForwards(raw.savedPortForwards, sshHosts),
     accounts,
     activeAccounts,
+    accountsToForget: normalizePersistedAccountsToForget(raw.accountsToForget),
     customThemes,
     skipPermissions: legacySkipPermissions ?? {},
     ...(legacySkipPermissions ? { legacySkipPermissions } : {}),

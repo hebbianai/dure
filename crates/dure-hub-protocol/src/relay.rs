@@ -225,7 +225,7 @@ pub fn encode_nonce(nonce: &[u8]) -> String {
 pub fn decode_nonce(nonce: &str) -> Result<Vec<u8>, FrameError> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(nonce)
-        .map_err(|_| FrameError::Malformed("난수가 base64 가 아닙니다"))
+        .map_err(|_| FrameError::Malformed("The nonce is not base64"))
 }
 
 /// 인증서와 서명의 표기.
@@ -237,7 +237,7 @@ pub fn encode_bytes(value: &[u8]) -> String {
 pub fn decode_bytes(value: &str) -> Result<Vec<u8>, FrameError> {
     base64::engine::general_purpose::STANDARD_NO_PAD
         .decode(value)
-        .map_err(|_| FrameError::Malformed("값이 base64 가 아닙니다"))
+        .map_err(|_| FrameError::Malformed("The value is not base64"))
 }
 
 #[cfg(test)]

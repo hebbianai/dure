@@ -42,6 +42,9 @@ export interface TerminalAttachRecovery {
 	/** Selects honest presentation and the matching named pane action. */
 	readonly intent: "resume" | "start_fresh" | "reconnect";
 	readonly resume: () => Promise<unknown>;
+	/** Since when its backend says that the Agent rests (#3928): its session
+	 * ended on purpose, and Resume wakes it. */
+	readonly restingSinceMs?: number;
 	readonly context: string;
 	/** The owning pane is replacing this runtime. Keep its surface mounted,
 	 * but do not offer or automatically start a competing recovery. */
@@ -57,8 +60,18 @@ export interface TerminalAttachRecovery {
 	/** Whether another session holds the conversation is not known yet.
 	 * Resuming could only be refused, so nothing is offered meanwhile. */
 	readonly checkingContinuation?: boolean;
-	/** Another session does, and nothing here can show it. */
+	/** Another session does, and no listed Agent can be shown for it. */
 	readonly heldElsewhere?: boolean;
+	/** Monotonic count of completed writer checks; lets a refused Resume forget
+	 * its held-elsewhere failure once a later check confirms nobody holds it. */
+	readonly continuationCheckRevision?: number;
+	/** Opens the running unlisted session holding this conversation in Sessions.
+	 * Absent when the holder is only starting or Sessions cannot show it. */
+	readonly openHeldSession?: () => void;
+	/** No exact resume target exists (for example, no recorded provider
+	 * conversation, checkout, or project). Keeps the ended notice without
+	 * offering a Resume button that cannot work. */
+	readonly unresumable?: boolean;
 	/** Takes the ended Agent off this surface: the way on when there is no
 	 * session to resume or to show. */
 	readonly close?: () => void;
@@ -66,6 +79,9 @@ export interface TerminalAttachRecovery {
 	 * Resolves true once the pane's binding names the started generation,
 	 * which attaches by itself; false when there was nothing to start. */
 	readonly startSession?: () => Promise<boolean>;
+	/** The session runs on another computer: a failed start names its reason,
+	 * which is usually about that computer. */
+	readonly remote?: boolean;
 }
 
 /** What a pane's Reconnect runs: a session that was never created is started
@@ -77,4 +93,22 @@ export function terminalReconnectAction(
 	const start = recovery?.startSession;
 	if (!start) return reattach;
 	return async () => ((await start()) ? { state: "started" } : reattach());
+}
+
+/** The reconnect recovery contract a structured terminal passes to its status
+ * bar, preserving `startSession` so the bar knows a failed first start. */
+export function terminalReconnectRecovery(
+	recovery: TerminalAttachRecovery | undefined,
+	ownerKey: string,
+	fallbackContext: string,
+	reconnect: () => Promise<unknown>,
+): TerminalAttachRecovery {
+	return {
+		intent: "reconnect",
+		ownerKey,
+		resume: terminalReconnectAction(recovery, reconnect),
+		context: recovery?.context ?? fallbackContext,
+		transitioning: recovery?.transitioning,
+		...(recovery?.startSession ? { startSession: recovery.startSession } : {}),
+	};
 }

@@ -7,6 +7,7 @@ use crate::agent_mute::SetRefusal;
 use dure_app::{AgentIdV1, AgentMuteV1, AgentMuteWriteV1};
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_phone_hub::agent_mute::AgentMutes;
+use dure_phone_hub::permission::{ENDED, PhonePermission};
 use std::time::Duration;
 
 impl AgentMutes for BackendChats {
@@ -14,10 +15,22 @@ impl AgentMutes for BackendChats {
         self.backend().ok()?.agent_mutes.held(agent_id)
     }
 
-    fn set(&self, agent_id: &str, muted: bool, within: Duration) -> Option<HubAgentSettingResult> {
+    fn set(
+        &self,
+        agent_id: &str,
+        muted: bool,
+        within: Duration,
+        permission: &PhonePermission,
+    ) -> Option<HubAgentSettingResult> {
         let agent_id = AgentIdV1::new(agent_id).ok()?;
         let backend = self.backend().ok()?;
         let mute = AgentMuteV1 { agent_id, muted };
+        if permission.to_write().is_err() {
+            return Some(HubAgentSettingResult::refused(
+                ENDED,
+                AgentSettingRefusal::ApplyFailed,
+            ));
+        }
         answer(self.wait(within, backend.agent_mutes.set(mute, false)))
     }
 }

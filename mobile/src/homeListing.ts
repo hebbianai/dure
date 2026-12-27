@@ -1,17 +1,106 @@
 /**
  * What home lists, from every computer and server this phone asked, and what
- * the phone remembers of it across reads: when each agent came to rest, and
- * how a computer's sidebar arranged a full Host's agents (#2247).
+ * the phone remembers of it across reads: how a computer's sidebar arranged a
+ * full Host's agents (#2247), and what each computer's agents said to the
+ * person (#2824).
  */
 
-import type { RestSighting } from "@/lib/agents/agentIdle";
-import { type HubSessions, heldAgentKey, mergeLayouts } from "./allSessions";
+import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
+import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
+import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
-import { nextHomeRests } from "./homeProjection";
-import { heldAccounts } from "./hostAccounts";
+import { opensChatOnly } from "./chat";
+import { createHomeChatRequests } from "./homeChatRequests";
+import { followWorkingMinutes, workingTurn } from "./workingTurn";
+import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
+import { accountId, heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
-import type { HubLayout, HubRow, ServerRow } from "./ipc";
+import { t } from "./i18n";
+import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
+import { type LastConversation, sameConversation } from "./lastConversation";
+import type { NewResult } from "./newAgent";
+import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
+import { createPersonalInbox } from "./personalInbox";
+import { unconfirmedTalks } from "./personalKept";
+import { agentPlace, personalPlaces } from "./personalPlaces";
+import { createSecretEnds } from "./secretEnds";
+import { attachPullToRefresh } from "./pullToRefresh";
+import { watchCommands } from "./watchCommands";
+import { workRowState } from "./workList";
+
+/** The way from a conversation to its agent: its project, and its session,
+ * where home lists the agent and its session opens; and whether it works
+ * now, as its row's mark says. */
+export function agentWay(
+	rows: readonly HomeRow[],
+	agentId: string,
+	open: (source: UnifiedSource) => void,
+	place?: string,
+): { readonly project?: string; readonly open?: () => void; readonly terminal?: UnifiedSource; readonly works?: ReturnType<typeof workingTurn> } {
+	const view = rows.find((view) =>
+		markedAgentId(view) === agentId && (place === undefined || agentPlace(view.row.source) === accountId(place, view.pairings)),
+	);
+	if (!view) return {};
+	const { source } = view.row;
+	const opens = sourceOpenable(source);
+	const state = workRowState(view);
+	return {
+		...(state === "working" ? { works: workingTurn(view) } : {}),
+		...(view.projectName ? { project: view.projectName } : {}),
+		...(opens ? { open: () => open(source) } : {}),
+		...(opens && !opensChatOnly(source.session) && state !== "exited" ? { terminal: source } : {}),
+	};
+}
+
+/** The conversation the person just started from New (#3125), while it leads
+ * Work: on top of all, ahead of what waits. */
+export interface StartedTalk {
+	/** Its key (`recentKey`). */
+	readonly key: string;
+	/** Its newest word's number when it started: a later word from its agent
+	 * is the agent's first answer. */
+	readonly seq?: number;
+	/** The conversation that was open when it started. */
+	readonly before?: LastConversation;
+	/** The person has had it open since. */
+	readonly opened?: true;
+}
+
+/** The conversation `key`, started now over the open one, as its computer
+ * lists it. */
+export function startedTalk(
+	key: string,
+	before: LastConversation | undefined,
+	said: readonly RecentSource[],
+): StartedTalk {
+	const seq = recentList(said).find((each) => each.key === key)?.row.newest.seq;
+	return { key, ...(seq === undefined ? {} : { seq }), ...(before ? { before } : {}) };
+}
+
+/** The started conversation while it still leads Work: until its agent first
+ * answers, or the person opens another conversation, whichever comes first.
+ * Then it stands in its group as any other, for good: it would otherwise
+ * stand above what really waits forever. `open` is the conversation last
+ * open. */
+export function leadingTalk(
+	started: StartedTalk | undefined,
+	open: LastConversation | undefined,
+	said: readonly RecentSource[],
+): StartedTalk | undefined {
+	if (!started) return undefined;
+	const row = recentList(said).find((each) => each.key === started.key)?.row;
+	const answered =
+		row !== undefined &&
+		row.newest.author === recentAgent(row)?.principal &&
+		(started.seq === undefined || row.newest.seq > started.seq);
+	if (answered) return undefined;
+	if (open !== undefined && "talk" in open && open.talk === started.key)
+		return started.opened ? started : { ...started, opened: true };
+	// Not opened yet, it leads while the conversation it started over is
+	// still the open one.
+	return !started.opened && sameConversation(open, started.before) ? started : undefined;
+}
 
 /** What of the app's state home's list is made of. */
 interface ListingState {
@@ -20,41 +109,171 @@ interface ListingState {
 	readonly hubs: readonly HubRow[];
 	readonly servers: readonly ServerRow[];
 	readonly hubSessions: Readonly<Record<string, HubSessions>>;
+	readonly hubErrors: Readonly<Record<string, string>>;
 	readonly hubLayouts: Record<string, HubLayout>;
+	/** The conversation last open (`lastConversation.ts`). */
+	readonly lastConversation?: LastConversation;
 }
 
-export function createHomeListing(state: () => ListingState) {
+/** @param said is told that a computer's agents said something, or that what
+ * they said was read. */
+export function createHomeListing(
+	state: () => ListingState,
+	said: (hubId: string) => void,
+	chat?: {
+		readonly visible: () => boolean;
+		readonly changed: () => void;
+		readonly approvalGate: () => ApprovalGate;
+		readonly readAgain: () => void;
+	},
+) {
+	let first: StartedTalk | undefined;
+	let stopMinutes: (() => void) | undefined;
+	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
-	/**
-	 * When this phone saw each listed agent come to rest, for the app's whole
-	 * life (`nextHomeRests`). In memory only: a rest is timed from what this
-	 * phone read, and a sighting kept across launches would date a rest nobody
-	 * watched.
-	 */
-	let rests: ReadonlyMap<string, RestSighting> = new Map();
-
+	const chatRequests = chat
+		? createHomeChatRequests({
+				read: ipc.hubAgentChatTimeline,
+				approvalGate: chat.approvalGate,
+				changed: chat.changed,
+				readAgain: chat.readAgain,
+			})
+		: undefined;
+	const inbox = createPersonalInbox({
+		query: personalCommands.hubPersonalQuery,
+		watch: watchCommands.hubPersonalWatch,
+		storage: localStorage,
+		changed: said,
+	});
 	const current = () => {
-		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts } = state();
+		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts, lastConversation } = state();
 		const listings = Object.values(hubSessions);
+		const held = heldAccounts(hubs, servers, listings, hubTitle);
+		const said = oneOfEachAccount(inbox.sources(), held.hubs);
+		// Read here, where every draw of the list passes: once it leads no
+		// longer, it doesn't lead again.
+		first = leadingTalk(first, lastConversation, said);
 		return {
 			census: reports ? mergeSessions(reports, serverListings) : [],
 			hubs: listings,
-			held: heldAccounts(hubs, servers, listings, hubTitle),
+			held,
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
+			firstTalk: first?.key,
+			notSent: unconfirmedTalks(localStorage),
+			said,
+			...(chatRequests ? { chatPending: chatRequests.pending(), chatFailures: chatRequests.failures() } : {}),
 		};
+	};
+	const listed = (id: string, conversation: string) =>
+		recentList(inbox.sources()).find(({ source, row }) => source.id === id && row.conversation === conversation);
+	/** An alert may arrive before its conversation is listed. Look again then. */
+	const talk = async (id: string, conversation: string) =>
+		listed(id, conversation) ?? inbox.read(id).then(() => listed(id, conversation));
+	/** Ask the same place that listed the agent, even when another lists the same ID. */
+	const openWith = async (
+		id: string,
+		agentId: string,
+		target: { name: string; label: string },
+	): Promise<PersonalTalk | { problem: OpenProblem }> => {
+		const unavailable = { problem: { text: t("agentChat.refused.unavailable"), gone: false } };
+		try {
+			const answer = await personalCommands.hubPersonalCommand(id, { do: "open", agentId });
+			const opened = readPersonal(answer, ({ conversation, principal }) => ({ conversation, principal }));
+			if ("refused" in opened)
+				return opened.refused.reason === "computer.agent_unknown"
+					? { problem: { text: t("agentChat.refused.agentNotFound"), gone: true } }
+					: unavailable;
+			const { conversation, principal } = opened;
+			if (typeof conversation !== "string" || !conversation) return unavailable;
+			if (typeof principal !== "string" || !principal) return (await talk(id, conversation)) ?? unavailable;
+			const known = listed(id, conversation);
+			if (known) return known;
+			// The computer may have had no conversation until now, and was
+			// set aside: ask it again, so that the answer shows (#4199).
+			void inbox.read(id);
+			// A new conversation, or one outside the recent page, has no
+			// known read position. Open supplies its parties for the screen.
+			return {
+				key: recentKey(id, conversation),
+				source: { id, label: target.label },
+				row: { conversation, kind: "dm", with: [{ kind: "agent", agentId, principal, name: target.name }] },
+			};
+		} catch {
+			return unavailable;
+		}
 	};
 	return {
 		current,
-		rests: () => rests,
+		talk,
+		openWith,
+		/** A newly started conversation leads Work for as long as `leadingTalk`
+		 * says, or until another New is sent. */
+		started: async (hubId: string, result: NewResult) => {
+			const conversation = result.conversation?.conversation;
+			const receipt = result.receipt;
+			if (!conversation || !receipt) throw new Error("The new conversation is not committed");
+			const { agentId, request } = receipt.plan;
+			const recent = await talk(hubId, conversation);
+			const hub = state().hubs.find(({ id }) => id === hubId);
+			// A kept start can be older than all that the recent page lists:
+			// its agent then names the conversation.
+			const found = recent
+				? { ...recent, row: { ...recent.row, with: recent.row.with.map((party) =>
+						party.agentId === agentId ? { ...party, name: request.agentName } : party,
+					) } }
+				: await openWith(hubId, agentId, { name: request.agentName, label: hub ? hubTitle(hub) : "" });
+			if ("problem" in found) throw new Error("The new conversation could not be read yet");
+			first = startedTalk(found.key, state().lastConversation, inbox.sources());
+			return found;
+		},
+		/** Every row home lists, as it is now. */
+		rows: () => homeRows(current()).rows,
+		/** This phone's answers to waiting chat-owned agent requests (`homeChatRequests.ts`). */
+		chatAnswers: () => chatRequests?.answers() ?? {},
+		/** Answers a waiting chat-owned agent's request in place (#2471). */
+		answerChat: (
+			card: Parameters<NonNullable<typeof chatRequests>["answer"]>[0],
+			requestId: string,
+			value: Parameters<NonNullable<typeof chatRequests>["answer"]>[2],
+		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
+		/** Sends the message of a chat-owned agent's failed turn once more. */
+		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
+		/** Whether each place answers (`PersonalInbox.reach`). */
+		reach: () => inbox.reach(),
+		/** The way from a conversation to its agent (`agentWay`). */
+		agentWay: (agentId: string, place: string, open: (source: UnifiedSource) => void) =>
+			agentWay(homeRows(current()).rows, agentId, open, place),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
+		bind(view: HTMLElement, refresh: () => void) {
+			const body = view.querySelector<HTMLElement>(".home__body");
+			const strip = body?.querySelector<HTMLElement>(".home__pull");
+			stopMinutes?.();
+			stopMinutes = body && !body.querySelector(".work-results") ? followWorkingMinutes(body) : undefined;
+			ends?.mount(strip);
+			if (body && strip) attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */
 		landed(): void {
-			arrangements.keep(arrangementsOf(current()), state().hubs);
-			rests = nextHomeRests(rests, current(), Date.now());
+			const now = current();
+			ends?.listed(now.hubs);
+			arrangements.keep(arrangementsOf(now), state().hubs);
+			const { hubs, hubSessions, hubErrors } = state();
+			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
+			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
+			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
+		},
+		/** A conversation of this computer is open, or none. */
+		showTalk: inbox.show,
+		readTalks: inbox.read,
+		dispose: () => {
+			stopMinutes?.();
+			ends?.dispose();
+			inbox.dispose();
+			chatRequests?.dispose();
 		},
 	};
 }

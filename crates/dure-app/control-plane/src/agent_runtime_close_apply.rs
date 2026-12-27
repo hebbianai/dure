@@ -14,7 +14,8 @@ use super::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms,
     structured_provider_runtime_error,
 };
-use crate::agent_runtime_stop_boundary::{SOURCE_RETAINED_CODE, SourceStopFailure};
+use crate::agent_runtime_stop_boundary::{SourceStopFailure, log_kept, source_retained};
+use crate::managed_rehost_recovery::settle_restart_before_stop;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -63,8 +64,9 @@ pub(super) async fn drive_locked(
     }
 
     if close.intent.stopped_transition.is_some() {
-        stop_failed_structured_target(state, close).await?;
-        let stopped = advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped).await?;
+        stop_failed_target(state, close).await?;
+        let stopped =
+            advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped, None).await?;
         super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
         return Ok(CloseDriveOutcome::Stopped);
     }
@@ -80,17 +82,22 @@ pub(super) async fn drive_locked(
             .map_err(|_| retry("agent_runtime_stop_runtime_unavailable"))?;
     }
 
-    match &close.intent.source_authority {
+    let resting_turn = match &close.intent.source_authority {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             let runtime = state
                 .structured_runtimes
                 .resolve(&close.intent.source.provider_id)
                 .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
-            if let Err(error) = runtime.stop_current(binding).await {
-                if error.retains_source() {
+            let resting = crate::child_result_delivery::resting_chat(state, binding).await;
+            match runtime.stop_current(binding).await {
+                Ok(stopped) => match resting {
+                    Some(turn) => turn.confirm(state, binding, &stopped).await,
+                    None => None,
+                },
+                Err(error) if error.retains_source() => {
                     return retain_source(state, close, Some(error.code)).await;
                 }
-                return Err(structured_provider_runtime_error(error));
+                Err(error) => return Err(structured_provider_runtime_error(error)),
             }
         }
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -102,9 +109,14 @@ pub(super) async fn drive_locked(
             )
             .await
             {
-                Ok(()) => {}
-                Err(SourceStopFailure::SourceRetained) => {
-                    return retain_source(state, close, None).await;
+                Ok(turn) => turn,
+                Err(SourceStopFailure::SourceRetained(reason)) => {
+                    let intent = &close.intent;
+                    log_kept(&intent.source.agent_id, &intent.operation_id, &reason);
+                    return retain_source(state, close, Some(reason)).await;
+                }
+                Err(SourceStopFailure::SourceRetainedFor { reason, .. }) => {
+                    return retain_source(state, close, Some(reason)).await;
                 }
                 Err(SourceStopFailure::Failed(error)) => {
                     return Err(BackendDispatchError::from(error)
@@ -112,13 +124,19 @@ pub(super) async fn drive_locked(
                 }
             }
         }
-    }
-    let stopped = advance_close(state, close, AgentRuntimeCloseAdvanceV1::Stopped).await?;
+    };
+    let stopped = advance_close(
+        state,
+        close,
+        AgentRuntimeCloseAdvanceV1::Stopped,
+        resting_turn.as_ref(),
+    )
+    .await?;
     super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
     Ok(CloseDriveOutcome::Stopped)
 }
 
-async fn stop_failed_structured_target(
+async fn stop_failed_target(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
 ) -> Result<(), BackendDispatchError> {
@@ -138,20 +156,44 @@ async fn stop_failed_structured_target(
     {
         return Err(conflict("agent_runtime_stop_conflict"));
     }
-    let Some(dure_app::AgentRuntimeReplacementAuthorityV1(
-        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
-    )) = transition.replacement_authority.as_ref()
-    else {
-        return Ok(());
-    };
-    let runtime = state
-        .structured_runtimes
-        .resolve(&binding.provider_id)
-        .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
-    runtime
-        .stop_current(binding)
-        .await
-        .map_err(structured_provider_runtime_error)
+    match transition
+        .replacement_authority
+        .as_ref()
+        .map(|authority| &authority.0)
+    {
+        None => Ok(()),
+        Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) => {
+            let runtime = state
+                .structured_runtimes
+                .resolve(&binding.provider_id)
+                .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
+            runtime
+                .stop_current(binding)
+                .await
+                .map(|_| ())
+                .map_err(structured_provider_runtime_error)
+        }
+        Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) => {
+            super::agent_runtime_transition_apply::native::stop_replacement_target(
+                state,
+                authority,
+                "close",
+                &close.intent.operation_id,
+            )
+            .await
+            .map_err(|error| {
+                match error {
+                super::agent_runtime_transition_apply::native::ReplacementStopFailure::Refused => {
+                    conflict("agent_runtime_stop_conflict")
+                }
+                super::agent_runtime_transition_apply::native::ReplacementStopFailure::Retryable(
+                    error,
+                ) => BackendDispatchError::from(error)
+                    .with_disposition(BackendFailureDispositionV1::RetrySame),
+            }
+            })
+        }
+    }
 }
 
 async fn retain_source(
@@ -159,38 +201,48 @@ async fn retain_source(
     close: &AgentRuntimeCloseRecordV1,
     reason: Option<String>,
 ) -> Result<CloseDriveOutcome, BackendDispatchError> {
-    advance_close(state, close, AgentRuntimeCloseAdvanceV1::SourceRetained).await?;
+    advance_close(
+        state,
+        close,
+        AgentRuntimeCloseAdvanceV1::SourceRetained,
+        None,
+    )
+    .await?;
     unblock_retained_structured_source(state, close)?;
     Ok(CloseDriveOutcome::SourceRetained(reason))
-}
-
-/// The refusal of a stop whose process stays, with why when the stop said
-/// (#2639): "source retained" alone tells a person nothing.
-pub(super) fn source_retained(reason: Option<String>) -> BackendDispatchError {
-    match reason {
-        Some(reason) => terminal(SOURCE_RETAINED_CODE)
-            .with_message(&format!("the Agent's process was not stopped: {reason}"))
-            .with_details(serde_json::json!({ "reasonCode": reason })),
-        None => terminal(SOURCE_RETAINED_CODE),
-    }
 }
 
 async fn advance_close(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
     advance: AgentRuntimeCloseAdvanceV1,
+    resting_turn: Option<&dure_app_sqlite::RestingTurn>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
+    let stopped = matches!(advance, AgentRuntimeCloseAdvanceV1::Stopped);
     let advanced = state
         .store
-        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
-            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
-            operation_id: close.intent.operation_id.clone(),
-            expected_journal_revision: close.journal_revision,
-            advance,
-            advanced_at_ms: clock_at_least(close.updated_at_ms)?,
-        })
+        .advance_close_with_resting_turn(
+            &AgentRuntimeCloseAdvanceRequestV1 {
+                schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+                operation_id: close.intent.operation_id.clone(),
+                expected_journal_revision: close.journal_revision,
+                advance,
+                advanced_at_ms: clock_at_least(close.updated_at_ms)?,
+            },
+            resting_turn,
+        )
         .await
         .map_err(store_error)?;
+    // Nothing of a stopped conversation waits on its login or a person
+    // (#2662).
+    if stopped
+        && let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+            &close.intent.source_authority
+    {
+        state
+            .agent_conversation_runtimes
+            .forget_reattach_failure(&binding.interaction_session_id);
+    }
     crate::agent_runtime_changes::announce(state, &close.intent.source.agent_id).await;
     Ok(advanced)
 }
@@ -245,6 +297,8 @@ pub(super) async fn prepare_close_intent(
         return Ok(existing.intent);
     }
 
+    // May move the Agent to a restarted session, so all below is read after.
+    settle_restart_before_stop(state, &body.agent_id).await?;
     if let Some(existing) = state
         .store
         .effective_agent_runtime_close(&body.agent_id)
@@ -395,38 +449,10 @@ fn retry(code: &'static str) -> BackendDispatchError {
 mod tests {
     use super::*;
 
-    /// A stop whose process stays says why, when the stop said (#2639).
-    #[test]
-    fn a_retained_source_names_its_reason() {
-        let named = source_retained(Some("agent_runtime_workspace_unavailable".into()));
-        assert_eq!(named.code, SOURCE_RETAINED_CODE);
-        assert!(
-            named
-                .message
-                .contains("agent_runtime_workspace_unavailable")
-        );
-        assert_eq!(
-            named.details,
-            Some(serde_json::json!({ "reasonCode": "agent_runtime_workspace_unavailable" }))
-        );
-        assert_eq!(source_retained(None).details, None);
-    }
-
     #[test]
     fn close_identity_is_stable_only_for_the_exact_transport_attempt() {
         let first = close_identity("request-1").unwrap();
         assert_eq!(first, close_identity("request-1").unwrap());
         assert_ne!(first, close_identity("request-2").unwrap());
-    }
-
-    #[test]
-    fn retained_close_attempt_is_terminal_for_transport_replay() {
-        let error = terminal(SOURCE_RETAINED_CODE);
-
-        assert_eq!(error.code, SOURCE_RETAINED_CODE);
-        assert!(matches!(
-            error.disposition,
-            BackendFailureDispositionV1::Terminal
-        ));
     }
 }

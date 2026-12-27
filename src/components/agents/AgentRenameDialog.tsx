@@ -3,6 +3,7 @@
 // so the dialog stays mounted outside the (already unmounted) menu tree.
 
 import { NameEditDialog } from "@/components/workspace/NameEditDialog";
+import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { t } from "@/lib/i18n";
 import type { Agent } from "@/types";
@@ -23,6 +24,7 @@ export function AgentRenameDialog({
       description={t("common.agentRename.description")}
       value={agent.displayName ?? ""}
       placeholder={agent.name}
+      maxLength={MAX_AGENT_DISPLAY_NAME_LENGTH}
       onOpenChange={onOpenChange}
       onSave={(value) => renameAgentDisplayName(agent.id, value)}
     />

@@ -21,6 +21,7 @@ import {
 	rehydrateAppStoreFromDurableStorage,
 	useStore,
 } from "@/store";
+import { agentPinKeyOf, withAgentPanePinsMoved } from "@/lib/agents/agentPin";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
 
@@ -110,6 +111,12 @@ function state(layouts: PersistedAppState["layouts"]): PersistedAppState {
 			),
 		),
 	});
+}
+
+/** The kept pins as the app reads them at a load: a pin on a pane that shows
+ * an agent is the agent's, whichever of the two keys a writer kept it under. */
+function pinsAsLoaded(value: PersistedAppState) {
+	return withAgentPanePinsMoved(value.pinnedPanes, value.layouts, value.agents);
 }
 
 async function writeState(value: PersistedAppState) {
@@ -239,7 +246,7 @@ describe.each(["registered", "already-absent"] as const)(
 
 				const final = readState();
 				expect(final.layouts).toEqual(baseline.layouts);
-				expect(final.pinnedPanes).toEqual(baseline.pinnedPanes);
+				expect(pinsAsLoaded(final)).toEqual(pinsAsLoaded(baseline));
 				expect(final.agents).toEqual([current]);
 				const restored = expectRestored(final.layouts.a, [paneId, "sibling"]);
 				expect(restored.getPanel(paneId)?.api.component).toBe(component);
@@ -307,12 +314,24 @@ describe("durable current-reference removal", () => {
 		expectRestored(final.layouts.a, ["sibling"]);
 		expectRestored(final.layouts.orphan, ["sibling"]);
 		expect(final.layouts.b).toEqual(baseline.layouts.b);
-		expect(final.pinnedPanes).toEqual({
+		expect(pinsAsLoaded(final)).toEqual({
 			[panePinKey("a", "sibling")]: true,
 			[panePinKey("orphan", "sibling")]: true,
-			[panePinKey("b", paneId)]: true,
+			// The pane in the other Space shows the other agent: its pin stays.
+			[agentPinKeyOf(current)]: true,
 			[panePinKey("b", "sibling")]: true,
 		});
+	});
+
+	it("removes the agent's own pin with it, and keeps another agent's", async () => {
+		const baseline = state({ a: layout("launcher:left", "launcher", {}) });
+		baseline.pinnedPanes = {
+			[agentPinKeyOf(former)]: true,
+			[agentPinKeyOf(current)]: true,
+		};
+		await install(baseline);
+		await expect(rollbackCreatedAgentRegistration(former)).resolves.toBe(true);
+		expect(readState().pinnedPanes).toEqual({ [agentPinKeyOf(current)]: true });
 	});
 
 	it("keeps legacy Agent content compatibility without using copied runtime params", async () => {
@@ -339,7 +358,11 @@ describe("durable current-reference removal", () => {
 				mode === "batch" ? { agents, mode, applies: () => true } : { agents },
 			);
 			expect(applied).toBe(mode === "batch");
-			expect(readState()).toEqual(baseline);
+			const final = readState();
+			expect({ ...final, pinnedPanes: pinsAsLoaded(final) }).toEqual({
+				...baseline,
+				pinnedPanes: pinsAsLoaded(baseline),
+			});
 		},
 	);
 
@@ -400,7 +423,11 @@ describe("durable current-reference removal", () => {
 			await rehydrateAppStoreFromDurableStorage();
 			const final = readState();
 			expect(final.layouts).toEqual(replacement.layouts);
-			expect(final.pinnedPanes).toEqual(baseline.pinnedPanes);
+			// The pane keeps its pin, now as the agent's that replaced the other.
+			expect(pinsAsLoaded(final)).toEqual({
+				[panePinKey("a", "sibling")]: true,
+				[agentPinKeyOf(current)]: true,
+			});
 			expect(final.agents).toEqual([current]);
 			expectRestored(final.layouts.a, [paneId, "sibling"]);
 		},

@@ -10,6 +10,7 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_conversation.read_provider_history"
             | "agent_conversation.subscribe"
             | "agent_goal.get"
+            | "agent_lifecycle.get"
             | "agent_manager.changes.subscribe"
             | "agent_manager.links"
             | "agent_mute.changes.subscribe"
@@ -21,12 +22,16 @@ pub fn is_durable_agent_observation(operation: &str) -> bool {
             | "agent_recovery.waits"
             | "agent_runtime.changes.subscribe"
             | "agent_runtime.inspect"
+            | "agent_runtime.keep_awake.get"
             | "agent_runtime.projection.inspect"
+            | "agent_runtime.resting.list"
             | "agent_runtime.conversation_account.inspect"
             | "agent_runtime.conversation.resolve.v1"
+            | "agent_runtime.native_session.list"
             | "agent_runtime.native_session.resolve.v1"
             | "agent_runtime.repair_intent.inspect.v1"
             | "agent_runtime.stake.inspect.v1"
+            | "agent_runtime.turn_model.list"
             | "agent_runtime.final_response.read"
             | "agent_spawn.child_result_policy.get"
             | "work_claim.list"
@@ -46,6 +51,7 @@ mod tests {
             "agent_conversation.read_provider_history",
             "agent_conversation.subscribe",
             "agent_goal.get",
+            "agent_lifecycle.get",
             "agent_manager.changes.subscribe",
             "agent_manager.links",
             "agent_mute.changes.subscribe",
@@ -55,12 +61,16 @@ mod tests {
             "agent_recovery.waits",
             "agent_runtime.changes.subscribe",
             "agent_runtime.inspect",
+            "agent_runtime.keep_awake.get",
             "agent_runtime.projection.inspect",
+            "agent_runtime.resting.list",
             "agent_runtime.conversation_account.inspect",
             "agent_runtime.conversation.resolve.v1",
+            "agent_runtime.native_session.list",
             "agent_runtime.native_session.resolve.v1",
             "agent_runtime.repair_intent.inspect.v1",
             "agent_runtime.stake.inspect.v1",
+            "agent_runtime.turn_model.list",
             "agent_runtime.final_response.read",
             "agent_spawn.child_result_policy.get",
             "work_claim.list",
@@ -72,8 +82,10 @@ mod tests {
             "agent_conversation.start_turn",
             "agent_conversation.continue_turn",
             "agent_goal.put",
+            "agent_lifecycle.put",
             "agent_manager.choose",
             "agent_mute.set",
+            "agent_name.set",
             "agent_read.mark",
             "agent_runtime.transition",
             "provider_credential_profile.register",

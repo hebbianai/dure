@@ -1,4 +1,10 @@
-import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
+import {
+	parkedLaunchReason,
+	sessionExitCopy,
+	sessionExitReason,
+} from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Presentation policy for standalone lifecycle rows. The quiet-normal rule:
  * expected transitions are not announced — a ready session shows itself by
@@ -18,6 +24,55 @@ const HIDDEN_STATES = new Set([
 	"turn_completed",
 	"turn_canceled",
 ]);
+
+/** How long a backend starts nothing for a session whose new runtimes
+ * kept failing to start (the control plane's `FAILED_STARTS_HOLD`). Its
+ * `session_exited` row is written as the hold begins. */
+const STARTS_FAILED_HOLD_MS = 30 * 60 * 1000;
+
+/** Until when the backend starts nothing for a session that ended at
+ * `atMs` for `reason`, or undefined when it holds nothing (#3099). */
+export function sessionHeldUntil(
+	reason: string | null,
+	atMs: number,
+): number | undefined {
+	return reason === "runtime_start_failed"
+		? atMs + STARTS_FAILED_HOLD_MS
+		: undefined;
+}
+
+/** Use the provider's diagnosis when it gave one. A bare runtime code
+ * conveys only that the provider did not start. */
+export function restartDetail(reason: string | null | undefined) {
+	const restart = parkedLaunchReason(reason);
+	if (!restart) return undefined;
+	return restart.detail
+		? t("agents.chat.restartRefused", {
+				provider: restart.provider,
+				reason: restart.detail,
+			})
+		: t("agents.chat.runtimeRepair.startCause");
+}
+
+/** The same explanation in the composer and the timeline. */
+export function sessionExitDetail(
+	reason: string,
+	heldUntilMs: number | undefined,
+): string {
+	if (heldUntilMs !== undefined) {
+		return t("agents.chat.sessionStartsFailed", {
+			time: clockTimeLabel(heldUntilMs, currentLang()),
+		});
+	}
+	const copy = sessionExitCopy(reason);
+	return copy ? t(`agents.chat.sessionExit.${copy}`) : (restartDetail(reason) ?? reason);
+}
+
+/** Keep the original reason selectable. A process status already says it all. */
+export function sessionExitNotice(reason: string, heldUntilMs: number | undefined) {
+	const cause = sessionExitDetail(reason, heldUntilMs);
+	return cause === reason ? { detail: reason } : { detail: reason, cause };
+}
 
 export function presentLifecycleRow(
 	state: string,

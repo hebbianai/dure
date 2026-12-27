@@ -19,7 +19,7 @@ import {
 } from "@/lib/team/milestoneKinds";
 import { clockTime } from "@/lib/ui/moment";
 import { principalName, type TeamMilestone } from "@/lib/team/teamModel";
-import { TeamExternalLink } from "@/components/team/TeamExternalLink";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { cn } from "@/lib/utils";
 
 const GLYPHS: Readonly<Record<MilestoneGlyph, ComponentType<{ className?: string }>>> = {
@@ -58,7 +58,7 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 				{/* Room for the time stays, whatever the words. */}
 				<span className="max-w-[calc(100%-4.5rem)] shrink-0 wrap-anywhere">
 					<span className="font-medium text-foreground/80">
-						<TeamName name={principalName(snapshot.directory, milestone.agent)} />
+						<TeamName name={principalName(snapshot.directory, milestone.agent)} unnamed="agent" />
 					</span>{" "}
 					<span className={shown.tone === "quiet" ? undefined : TONES[shown.tone]}>
 						{t(shown.labelKey)}
@@ -66,9 +66,9 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 					{shown.failureKey && <> · {t(shown.failureKey)}</>}
 				</span>
 				{shown.url && (
-					<TeamExternalLink href={shown.url} className="min-w-0 shrink no-underline">
+					<ExternalTextLink href={shown.url} className="min-w-0 shrink no-underline">
 						<span className="truncate">{shown.url.replace(/^https:\/\/[^/]+\//, "")}</span>
-					</TeamExternalLink>
+					</ExternalTextLink>
 				)}
 				<time className="shrink-0 tabular-nums">{clockTime(milestone.atMs)}</time>
 			</span>

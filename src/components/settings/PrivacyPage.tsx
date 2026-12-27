@@ -95,10 +95,7 @@ function UsageDataControl() {
 export function PrivacyPage() {
 	return (
 		<>
-			<PageTitle
-				title={t("settings.privacy.title")}
-				desc={t("settings.privacy.description")}
-			/>
+			<PageTitle title={t("settings.nav.privacy")} />
 			<div className="flex w-full flex-col">
 				<section className="flex w-full flex-col gap-3 pt-2 pb-6">
 					<UsageDataControl />

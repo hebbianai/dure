@@ -9,6 +9,11 @@
 
 mod route_lab;
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::copy_fixture_executable;
 use route_lab::sshd_lab::{self, current_username};
 use route_lab::{RouteLab, children, gone_by};
 use serde_json::{Value, json};
@@ -526,7 +531,7 @@ fn the_shared_proxy_commands_run_as_written() {
             continue;
         }
         std::fs::create_dir_all(hmux.parent().unwrap()).unwrap();
-        std::fs::copy(HMUX, &hmux).unwrap();
+        copy_fixture_executable(HMUX, &hmux);
         std::fs::create_dir_all(report.parent().unwrap()).unwrap();
         // The vector's alias and address stand for the lab's own: the
         // command is the vector's, with only those words swapped.

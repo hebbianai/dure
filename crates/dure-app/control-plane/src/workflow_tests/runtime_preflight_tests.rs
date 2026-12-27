@@ -78,9 +78,9 @@ impl structured_provider_runtime::StructuredProviderRuntime for PreflightCountin
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(()) })
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -131,14 +131,17 @@ async fn incompatible_structured_target_is_rejected_before_admission_or_effects(
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: None,
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
                 model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
                 effort: None,
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await
@@ -232,14 +235,17 @@ async fn pi_unsupported_permission_preserves_source_before_any_effect() {
                 target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
                 expected_source_revision: Some(source.revision),
                 expected_operation_id: None,
+                expected_journal_revision: None,
                 source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
                 only_if_ended: false,
+                share_conversations: false,
                 target_execution_profile: None,
                 target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
                     model: None,
                     effort: None,
                     permission_mode: Some(permission),
                 }),
+                target_provider_id: None,
             },
         )
         .await

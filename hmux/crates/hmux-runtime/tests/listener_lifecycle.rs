@@ -1,13 +1,12 @@
-#![cfg(all(
-    unix,
-    feature = "terminal-state-stream",
-    debug_assertions,
-    target_pointer_width = "64"
-))]
+#![cfg(all(unix, debug_assertions, target_pointer_width = "64"))]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
@@ -116,15 +115,13 @@ fn assert_listener_recovers(fault_environment: &str, failure_code: &str) {
     .into_iter()
     .map(|(key, value)| format!("export {key}={}\n", shell_quote(&value.to_string_lossy())))
     .collect::<String>();
-    fs::write(
+    write_fixture_executable(
         &wrapper,
         format!(
             "#!/bin/sh\n{environment}exec {} \"$@\"\n",
             shell_quote(env!("CARGO_BIN_EXE_hmux-runtime")),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let created = ManagedSessionCreator::new(&wrapper)
         .with_discovery_root(&discovery)
         .create(

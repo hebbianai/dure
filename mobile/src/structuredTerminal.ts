@@ -45,8 +45,10 @@ import { attachTerminalScroll } from "./terminalScroll";
 import { terminalContentBox } from "./terminalBox";
 import { DRAWER_LIFT_PROPERTY } from "./transcriptLift";
 import { createTerminalPaste, type TerminalPasteContent } from "./terminalPaste";
+import { createTerminalContentNotice } from "./terminalContentNotice";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { terminalViewportSelectionText } from "@/lib/terminal/presentation/terminalViewportSelection";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { hasTerminalTextSelection } from "./terminalTextSelection";
 import {
   observeTerminalResizeGeometry,
@@ -59,6 +61,8 @@ import {
   acknowledgeTerminalIntentReceipt,
   createTerminalIntentReceiptSequence,
   issueTerminalIntentReceipt,
+  issueTerminalUserInputReceipt,
+  terminalIntentReceiptPendingKinds,
 } from "@/lib/terminal/state/terminalIntentReceiptSequence";
 
 type TerminalReceipt = AttachedSession["terminal"];
@@ -164,7 +168,7 @@ export function mountStructuredTerminal(
      * connection went away and a fresh attach may resume, not a reading of
      * the detail.
      */
-    onUnavailable?: (detail: string, connectionLost: boolean) => void;
+    onUnavailable?: (detail: string, connectionLost: boolean, unconfirmed: boolean) => void;
     /**
      * Sits on the one funnel every input leaves through — keys, typed text,
      * paste, the trackpad's arrows, the tray — and decides when `send` runs.
@@ -189,16 +193,20 @@ export function mountStructuredTerminal(
   grid.className = "structured-terminal__grid";
   const input = document.createElement("textarea");
   input.className = "structured-terminal__input";
+  input.setAttribute(TERMINAL_INPUT_ATTRIBUTE, "");
   input.setAttribute("aria-label", t("terminal.input"));
   input.autocapitalize = "off";
   input.autocomplete = "off";
   input.spellcheck = false;
   input.setAttribute("autocorrect", "off");
   input.disabled = !writable;
+  const noticeSlot = document.createElement("div");
+  noticeSlot.className = "structured-terminal__notice-slot";
   const notice = document.createElement("div");
   notice.className = "structured-terminal__notice";
   notice.hidden = true;
-  host.replaceChildren(grid, input, notice);
+  noticeSlot.append(notice);
+  host.replaceChildren(noticeSlot, grid, input);
   const scrollToBottomButton = element("button", "terminal__scroll-to-bottom");
   scrollToBottomButton.type = "button";
   scrollToBottomButton.setAttribute("aria-label", t("terminal.chrome.scrollToBottom"));
@@ -239,29 +247,44 @@ export function mountStructuredTerminal(
 
   /** Transient notices expire; a retired attachment needs an explicit new attach. */
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let noticeKind: "actionable" | "content_reduced" | undefined;
   const clearNotice = () => {
     if (unavailable !== undefined) return;
+    if (noticeTimer !== undefined) {
+      clearTimeout(noticeTimer);
+      noticeTimer = undefined;
+    }
+    noticeKind = undefined;
     notice.hidden = true;
     notice.textContent = "";
   };
-  const writeNotice = (text: string) => {
+  const showNotice = (text: string, kind: "actionable" | "content_reduced") => {
     if (disposed || unavailable !== undefined) return;
+    if (kind === "content_reduced" && noticeKind === "actionable") return;
+    noticeKind = kind;
     notice.textContent = text;
     notice.hidden = false;
     if (noticeTimer !== undefined) clearTimeout(noticeTimer);
     noticeTimer = setTimeout(clearNotice, NOTICE_LINGER_MS);
   };
+  const writeNotice = (text: string) => showNotice(text, "actionable");
+  const contentNotice = createTerminalContentNotice(() =>
+    showNotice(t("terminal.chrome.contentReduced"), "content_reduced"),
+  );
   notice.addEventListener("click", clearNotice);
   const fail = (detail: string, connectionLost = false) => {
     if (disposed || unavailable !== undefined) return;
     unavailable = detail;
+    contentNotice.dispose();
     showScrollControl(false);
     input.disabled = true;
     if (noticeTimer !== undefined) clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    noticeKind = undefined;
     // The caller owns the persistent banner when it projects this failure.
     notice.textContent = options.onUnavailable ? "" : detail;
     notice.hidden = options.onUnavailable !== undefined;
-    options.onUnavailable?.(detail, connectionLost);
+    options.onUnavailable?.(detail, connectionLost, terminalIntentReceiptPendingKinds(receipts).input);
   };
 
   /**
@@ -420,7 +443,10 @@ export function mountStructuredTerminal(
   const admit = options.guardInput ?? ((send: () => void) => send());
   const sendGuarded = (build: Parameters<typeof sendInput>[0]) => {
     if (!writable || disposed || unavailable !== undefined) return;
-    admit(() => sendInput(build));
+    admit(() => sendInput((recordId, fence) => {
+      issueTerminalUserInputReceipt(receipts, recordId);
+      return build(recordId, fence);
+    }));
   };
   const paint = () => {
     // Keep complete pixels during DEC synchronized redraws; the replica still
@@ -487,7 +513,14 @@ export function mountStructuredTerminal(
     );
     if (reduced.status === "applied") {
       replica = reduced.replica;
+      contentNotice.observe(replica.frame?.frame.contentReduced === true);
       paint();
+    } else if (reduced.status === "receipt" && reduced.receipt.kind === "input") {
+      if (reduced.terminalEpoch !== replica.terminalEpoch) return true;
+      const { inReplyToRecordId, outcome } = reduced.receipt.value;
+      if (inReplyToRecordId !== receipts.latestUserInputRecordId) return true;
+      if (terminalIntentReceiptFailure("input", outcome)) writeNotice(t("terminal.inputUnconfirmed"));
+      else acknowledgeTerminalIntentReceipt(receipts, "input", inReplyToRecordId);
     } else if (reduced.status === "receipt" && reduced.receipt.kind === "resize") {
       if (reduced.terminalEpoch !== replica.terminalEpoch) return true;
       const { inReplyToRecordId, outcome } = reduced.receipt.value;
@@ -622,6 +655,7 @@ export function mountStructuredTerminal(
       stopTouchScroll();
       host.removeEventListener("scroll", readScrollPosition);
       scrollToBottomButton.remove();
+      contentNotice.dispose();
       if (noticeTimer !== undefined) clearTimeout(noticeTimer);
       host.removeEventListener("click", focus);
       renderer.clear(grid);

@@ -16,10 +16,10 @@
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
-import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
-import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import { isShownImageFile, splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
-import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
+import { hostTurnRuns } from "@/lib/agents/agentStateModel";
+import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type { AgentRuntimeState } from "./agentRuntimeState";
@@ -29,15 +29,17 @@ import { appendedCalls, callsAfterDropping, placeCalls, type ToolRun, transcript
 import { isCommandError } from "./commandError";
 import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
+import type { ConversationRefusal } from "./conversationRefusalWire";
 import type {
-  AgentPromptAnswer,
   ConversationCursor,
-  ConversationRefusal,
   ConversationTranscriptAnswer,
   HubProbeSession,
 } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { PromptPicture } from "./promptPictures";
+import type { PromptAttachmentReference, WorkMessageReplyQuote } from "../../cli/lib/contracts/prompt-attachments.mjs";
 import type { RemoteSession } from "./sessions";
+import { sessionRestingSince } from "./sessionRows";
 
 export type SessionView = "chat" | "terminal";
 
@@ -101,6 +103,9 @@ export function hubChatOffers(
 }
 
 /**
+ * A computer says which of its sessions it serves. A server is asked
+ * directly when its Host can serve the agent (#384).
+ *
  * Whether a session on a server this phone reaches over SSH opens on Chat: a
  * managed Claude Code or Codex agent whose Host can serve it. Whether the
  * server's own Dure CLI can read the transcript is learned by asking; one that
@@ -126,13 +131,11 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
-/**
- * Whether a computer answers for what this row's agent last said: from the
- * transcript it serves (`conversation`), or from a chat-owned agent's own
- * timeline. `finalResponses.ts` reads either.
- */
-export function servesLastAnswer(session: Pick<HubProbeSession, "conversation" | "agent_chat">): boolean {
-  return session.conversation === true || session.agent_chat === true;
+/** A resting terminal has no prompt. Only its computer's agent ID can open
+ * the person's conversation, whether or not it also serves a transcript. */
+export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {
+  if (!personal || session.ready || session.agent_chat || sessionRestingSince(session) === undefined) return undefined;
+  return session.presentation?.agentId?.trim() || undefined;
 }
 
 /** How often an open chat asks again while nothing else has told it to. */
@@ -167,6 +170,8 @@ export function approvalAnswerProblem(answer: AgentPromptAnswer): string | undef
     case "attention_changed":
     case "identity_changed":
       return "chat.approval.changed";
+    case "phone_not_allowed":
+      return "answer.phoneNotAllowed";
     case "unsupported_runtime":
     case "remote_unsupported":
       return "chat.approval.unavailable";
@@ -183,19 +188,23 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
   // The Host admits a prompt with no attention raised and after a failed
   // turn, never over a question, an approval, a gate or a dialog.
   if (!hostPromptTakesMessage(runtime.attention, runtime.programStatus)) return "attention";
-  return runtime.activity === "working" ? "working" : "idle";
+  // Work the ended turn left running is no turn: the prompt starts the next.
+  return hostTurnRuns(runtime) ? "working" : "idle";
 }
 
 /**
  * What the chat says above its composer about what the agent raised: a turn
  * that ended on an error, which is still news though the composer sends
  * (`error`); unsent text in its terminal holding the messages sent to it,
- * which the person sends or clears there (`held_prompts`); or a question or a
- * dialog it asks in the terminal, which holds the message on the phone
+ * which the person sends or clears there (`held_prompts`); a dialog open in
+ * its terminal, which the person may have opened themselves (`dialog`);
+ * Claude's one-time question whether to turn on Code Mode (`code_mode`); an
+ * agent something in its terminal keeps from starting (`start_held`); or
+ * something else it asks there, which holds the message on the phone
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "error" }
+  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
@@ -203,7 +212,18 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
   if (runtime.attention === "error") return { kind: "error" };
   if (agentReadiness(runtime) !== "attention") return undefined;
   const wait = hostWaitOf(runtime);
-  return wait?.reason === "held_prompts" ? { kind: "held_prompts", count: wait.count } : { kind: "asking" };
+  switch (wait?.reason) {
+    case "held_prompts":
+      return { kind: "held_prompts", count: wait.count };
+    case "terminal_dialog":
+      return { kind: "dialog" };
+    case "first_run_prompt":
+      return { kind: "code_mode" };
+    case "start_held":
+      return { kind: "start_held" };
+    default:
+      return { kind: "asking" };
+  }
 }
 
 /**
@@ -226,8 +246,6 @@ export function promptAdmission(
   const readiness = agentReadiness(runtime);
   if (readiness === "idle") return "idle";
   if (readiness !== "working" || !runtime) return "later";
-  // Work the ended turn left running is no turn: the prompt starts the next.
-  if (!hostTurnRuns(runtime)) return "idle";
   return whileWorking && !unseen && runtime.programStatus === "working" ? "while_working" : "later";
 }
 
@@ -235,13 +253,14 @@ export function promptAdmission(
  * The part of a runtime observation that should make the chat ask again.
  *
  * A completed turn is the issue's trigger; a turn starting is added because it
- * is when the prompt that started it shows. Both are cheap: the computer
+ * is when the prompt that started it shows; a turn that leaves work raises no
+ * count, so the mark reads `hostTurnRuns`. All are cheap: the computer
  * answers `unchanged` from its cursor when nothing it reads moved. Progress
  * inside a turn does not count: where the computer can tell the chat that the
  * transcript grew, its watch asks then (`chatView.ts`).
  */
 export function refreshMark(runtime: AgentRuntimeState | undefined): string | undefined {
-  return runtime ? `${runtime.turnCompletedCount}|${runtime.activity}` : undefined;
+  return runtime ? `${runtime.turnCompletedCount}|${hostTurnRuns(runtime)}` : undefined;
 }
 
 /** What the chat currently shows. */
@@ -545,6 +564,8 @@ export interface ChatRow {
   readonly summary?: ChatSummary;
   /** Dure's inbox wake, drawn as its row (`chatInboxWakeRow.ts`) instead of the prompt. */
   readonly inboxWake?: InboxWake;
+  /** The original quoted above a person's Work reply, separate from the new text. */
+  readonly replyTo?: WorkMessageReplyQuote;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -572,18 +593,24 @@ export interface ChatFile {
 const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
 
 /**
- * The computer numbers a message's files in order (`<index>-<name>`); the
- * number is not part of their name, so it never reaches the screen. A file
- * the computer names as a picture (`named`, by its line's place) carries it.
+ * The computer numbers a message's files as they were attached
+ * (`<number>-<name>`) and writes the pictures' lines first; the number is not
+ * part of their name, so it never reaches the screen. A file sent in Work
+ * (`received`) keeps the name it was sent by. A file the computer names as a
+ * picture (`named`, by its line's place) carries it.
  */
-function attachedFiles(
-  attachments: readonly { readonly path: string; readonly fileName: string }[],
+export function attachedFiles(
+  attachments: readonly PromptAttachmentReference[],
   named: readonly Pick<ConversationImage, "record" | "index">[] = [],
 ): ChatFile[] {
-  const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
+  // The computer's numbers: each file has its own, and they count the message's files.
+  const numbers = attachments.map(({ fileName, received }) => (received ? undefined : /^(?:0|[1-9]\d*)-/.exec(fileName)?.[0]));
+  const numbered =
+    new Set(numbers).size === attachments.length &&
+    numbers.every((number) => number !== undefined && Number.parseInt(number, 10) < attachments.length);
   let pictures = 0;
   return attachments.map(({ path, fileName }, index) => {
-    const name = numbered ? fileName.slice(`${index}-`.length) : fileName;
+    const name = numbered ? fileName.slice(numbers[index]?.length) : fileName;
     if (isShownImageFile(name)) pictures += 1;
     const label = isShownImageFile(name) && PASTED_PICTURE.test(name) ? t("chat.pictures.picture", { n: pictures }) : name;
     const record = named.find((picture) => picture.index === index)?.record;
@@ -649,11 +676,11 @@ function chatRow(entry: ConversationEntry): ChatRow | undefined {
   if (entry.role !== "user") {
     return entry.text.trim() === "" ? undefined : { role: "agent", text: entry.text, truncated, images: [], files: [] };
   }
-  const { body, attachments } = splitPromptAttachments(entry.text);
+  const { body, attachments, replyTo } = splitPromptAttachments(entry.text);
   const { text, images } = presentImages(body, entry.images);
   const files = attachedFiles(attachments, entry.attachments);
   return text.trim() !== "" || images.length > 0 || files.length > 0
-    ? { role: "user", text, truncated, images, files }
+    ? { role: "user", text, truncated, images, files, replyTo }
     : undefined;
 }
 

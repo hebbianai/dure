@@ -1,19 +1,33 @@
-//! Read-only evidence for an exact local Host that lost every socket owner.
+//! Read-only evidence for an exact local Host that no longer owns a socket of
+//! its endpoint.
 
+use std::path::Path;
+
+use crate::held_process::{SocketsAt, sockets_at};
 use crate::{
     EndpointKind, LocalProcessGenerationStatus, SessionDescriptor, probe_local_process_generation,
 };
 
-/// A failed handshake alone cannot authorize replacement. Prove a complete
-/// socket-free descriptor census between two observations of the same live
-/// process generation. Any socket, incomplete census or unsupported platform
-/// preserves the source. This is not a probe of provider activity.
+/// A failed handshake alone cannot authorize replacement. Prove, between two
+/// observations of the same live process generation, a complete census of
+/// the Host's sockets in which none is named by the session's endpoint:
+/// neither the one it listens on nor a connection that one accepted, which
+/// keeps the name. The Host has sockets that reach no session, as when it
+/// serves or asks the process sampler, and those are not the endpoint's. A
+/// socket that cannot be read, open files that changed while they were read,
+/// an incomplete census or an unsupported platform preserves the source.
+/// This is not a probe of provider activity.
 #[must_use]
 pub fn local_host_socket_owner_absent(session: &SessionDescriptor) -> bool {
     session.endpoint.kind == EndpointKind::UnixSocket
         && socket_owner_absent(
             || probe_local_process_generation(&session.host_process).ok(),
-            || process_has_socket(session.host_process.process_id),
+            || {
+                let endpoint = Path::new(&session.endpoint.address);
+                sockets_at(session.host_process.process_id, endpoint)
+                    .ok()
+                    .and_then(owns_endpoint_socket)
+            },
         )
 }
 
@@ -26,43 +40,35 @@ fn socket_owner_absent(
         && generation() == Some(LocalProcessGenerationStatus::Live)
 }
 
-#[cfg(target_os = "macos")]
-fn process_has_socket(pid: u32) -> Option<bool> {
-    let files = crate::held_process::open_files(i32::try_from(pid).ok()?).ok()?;
-    Some(
-        files
-            .iter()
-            .any(|file| file.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32),
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn process_has_socket(pid: u32) -> Option<bool> {
-    let entries = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
-    for (index, entry) in entries.enumerate() {
-        if index >= 16_384 {
-            return None;
-        }
-        let target = std::fs::read_link(entry.ok()?.path()).ok()?;
-        if target
-            .as_os_str()
-            .as_encoded_bytes()
-            .starts_with(b"socket:[")
-        {
-            return Some(true);
-        }
+/// Whether the census found a socket of the endpoint. None when one it could
+/// not read may be that socket.
+fn owns_endpoint_socket(sockets: SocketsAt) -> Option<bool> {
+    if sockets.named {
+        Some(true)
+    } else if sockets.unread {
+        None
+    } else {
+        Some(false)
     }
-    Some(false)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_has_socket(_pid: u32) -> Option<bool> {
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_that_cannot_be_read_may_be_the_endpoints() {
+        let sockets = |named, unread| SocketsAt {
+            listens: false,
+            named,
+            unread,
+        };
+        assert_eq!(owns_endpoint_socket(sockets(false, false)), Some(false));
+        assert_eq!(owns_endpoint_socket(sockets(false, true)), None);
+        for unread in [false, true] {
+            assert_eq!(owns_endpoint_socket(sockets(true, unread)), Some(true));
+        }
+    }
 
     #[test]
     fn only_a_complete_socket_free_live_generation_is_admitted() {

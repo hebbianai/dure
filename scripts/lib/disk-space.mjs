@@ -56,7 +56,12 @@ export const GIB = 1024 ** 3;
  *  `disposable` is a GitHub-hosted runner. It shares its volume with no other
  *  build and is discarded after its job, so a build there keeps no floor and
  *  reserves nothing: a `macos-15` VM has about 46 GiB free, on which the
- *  release build uses under 10 GiB. */
+ *  release build uses under 10 GiB.
+ *
+ *  `nativeBuilds` is how many native builds the host runs at once
+ *  (scripts/lib/native-build-slot.mjs). Shared and personal hosts compile one
+ *  thing at a time. A disposable runner runs two: the release build's
+ *  independent lanes then overlap on its 3 cores (#2866). */
 export const BUILD_HOSTS = Object.freeze({
   shared: buildHost({
     floorBytes: 60 * GIB, goalBytes: 120 * GIB, reclaims: true,
@@ -68,12 +73,12 @@ export const BUILD_HOSTS = Object.freeze({
     reclaims: false,
   }),
   disposable: buildHost({
-    floorBytes: 0, goalBytes: 0, reclaims: false, reserves: false,
+    floorBytes: 0, goalBytes: 0, reclaims: false, reserves: false, nativeBuilds: 2,
   }),
 });
 
 function buildHost({
-  floorBytes, classFloorBytes = {}, goalBytes, reclaims, reserves = true,
+  floorBytes, classFloorBytes = {}, goalBytes, reclaims, reserves = true, nativeBuilds = 1,
 }) {
   return Object.freeze({
     floorBytes,
@@ -81,6 +86,7 @@ function buildHost({
     goalBytes,
     reclaims,
     reserves,
+    nativeBuilds,
   });
 }
 

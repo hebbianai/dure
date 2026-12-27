@@ -164,63 +164,6 @@ async fn redirects_cannot_move_a_session_request_and_its_authorization() {
 }
 
 #[tokio::test]
-#[ignore = "requires the isolated OpenCode HTTP conformance fixture"]
-async fn live_opencode_exact_session_settings_and_reconnect() {
-    let port = std::env::var("DURE_QA_OPENCODE_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let workspace = std::env::var("DURE_QA_OPENCODE_WORKSPACE").unwrap();
-    let client =
-        OpenCodeSessionClient::new(port, "isolated-fixture-token".into(), Path::new(&workspace))
-            .unwrap();
-    assert_eq!(client.health().await.unwrap(), "1.18.29");
-    let session = SessionId::parse("ses_dure_rust_conformance").unwrap();
-    let created = client.create(&session).await.unwrap();
-    assert_eq!(client.create(&session).await.unwrap(), created);
-    client.session(&session).await.unwrap();
-    for (message, model, effort) in [
-        ("msg_dure_first", "fixture-model", "low"),
-        ("msg_dure_second", "fixture-alternate", "high"),
-    ] {
-        assert!(client.message(&session, message).await.unwrap().is_none());
-        client
-            .prompt(
-                &session,
-                message,
-                "한글 입력을 유지하고 같은 대화에서 답해 줘.",
-                Some(&AgentSpawnModelSelectionV1::parse(&format!("fixture/{model}")).unwrap()),
-                Some(&AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
-            )
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let history = client.messages(&session).await.unwrap();
-                if let Some(answer) = history.iter().find(|item| {
-                    item.pointer("/info/parentID").and_then(Value::as_str) == Some(message)
-                        && item.pointer("/info/time/completed").is_some()
-                }) {
-                    assert_eq!(answer["info"]["modelID"], model);
-                    assert_eq!(answer["info"]["variant"], effort);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(client.message(&session, message).await.unwrap().is_some());
-    }
-    let reconnected =
-        OpenCodeSessionClient::new(port, "isolated-fixture-token".into(), Path::new(&workspace))
-            .unwrap();
-    assert_eq!(reconnected.messages(&session).await.unwrap().len(), 4);
-    assert!(!reconnected.is_busy(&session).await.unwrap());
-    reconnected.abort(&session).await.unwrap();
-}
-
-#[tokio::test]
 async fn malformed_runtime_status_cannot_authorize_idle_replacement() {
     let session = SessionId::parse("ses_exact").unwrap();
     for status in [json!({}), json!({"type": "unknown"}), Value::Null] {
@@ -295,6 +238,35 @@ async fn a_message_that_attached_a_file_over_the_record_bound_is_read_with_the_f
     );
     assert!(read == cut_attachment(large, "/parts/0/state/attachments/0/url"));
 
+    server.await.unwrap();
+}
+
+/// Nobody waits longer than usual for the list of models, which only fills the
+/// pickers, however patient the client's other requests are (#2512).
+#[tokio::test]
+async fn the_list_of_models_never_gets_longer() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let asked = tokio::time::Instant::now();
+    let client = OpenCodeSessionClient::new(
+        listener.local_addr().unwrap().port(),
+        "fixture-only".into(),
+        Path::new("/fixture"),
+    )
+    .unwrap()
+    .with_patience(RequestPatience::until(asked + Duration::from_secs(90)));
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0; 1024];
+        assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+        // It says nothing from here on, and the clock jumps ahead.
+        tokio::time::pause();
+        while matches!(socket.read(&mut request).await, Ok(size) if size > 0) {}
+    });
+
+    assert_eq!(client.catalog().await, Err(Error::Unavailable));
+
+    let waited = asked.elapsed().as_secs();
+    assert!((30..40).contains(&waited), "{waited}");
     server.await.unwrap();
 }
 

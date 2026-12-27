@@ -11,7 +11,6 @@ import type { Agent } from "@/types";
 const mocks = vi.hoisted(() => ({
 	dockParams: vi.fn(),
 	bindingFromPane: vi.fn(),
-	localTransaction: vi.fn(),
 	providerInput: vi.fn(),
 	remoteBrokerRehost: vi.fn(),
 	remoteBrokerReconcile: vi.fn(),
@@ -34,9 +33,6 @@ vi.mock("@/lib/ipc", () => ({
 }));
 vi.mock("@/lib/sessions/credentials/remoteManagedCredentialSwitch", () => ({
 	requestRemoteManagedBuildRehost: mocks.remoteRehost,
-}));
-vi.mock("@/lib/sessions/managed/managedAgentRehostTransaction", () => ({
-	runManagedAgentRehostTransaction: mocks.localTransaction,
 }));
 vi.mock("@/lib/terminal/terminalBinding", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/terminal/terminalBinding")>()),
@@ -291,10 +287,6 @@ beforeEach(() => {
 	mocks.bindingFromPane.mockReturnValue(agent.runtimeBinding);
 	mocks.providerInput.mockResolvedValue(undefined);
 	mocks.remoteBrokerReconcile.mockResolvedValue(null);
-	mocks.localTransaction.mockResolvedValue({
-		state: "completed",
-		rehost: { outcome: "rehosted" },
-	});
 	mocks.remoteTrust.mockResolvedValue({
 		schemaVersion: 1,
 		hostId: "host-1",
@@ -368,17 +360,15 @@ beforeEach(() => {
 });
 
 describe("managed build rehost workflow", () => {
-	it("delegates local Agent rehost to the shared transaction", async () => {
+	it("refuses a local Agent, which Update agents moves to the installed Dure", async () => {
 		useStore.setState({ agents: [localAgent()] });
 
-		await rehostManagedBuild("local-agent", "agent:local-agent");
+		await expect(
+			rehostManagedBuild("local-agent", "agent:local-agent"),
+		).rejects.toThrow("native_managed_rehost_source_required");
 
-		expect(mocks.localTransaction).toHaveBeenCalledWith({
-			name: "local-agent",
-			panelId: "agent:local-agent",
-			confirmed: true,
-		});
 		expect(mocks.remoteCatalog).not.toHaveBeenCalled();
+		expect(mocks.remoteRehost).not.toHaveBeenCalled();
 	});
 
 	it.each([

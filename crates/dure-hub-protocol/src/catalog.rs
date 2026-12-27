@@ -10,6 +10,7 @@
 
 use crate::frame::{self, FrameError, MAX_CATALOG_BYTES};
 use crate::offer::HostMachine;
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -79,6 +80,12 @@ pub struct HubCatalogEntry {
     /// never sends the answer to a desktop that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approval_answer: bool,
+    /// This desktop answers `AgentQuestionAnswerV1` for this session: the
+    /// chat may show the options of a question that takes one as buttons. Its
+    /// own flag, so a phone never sends the answer to a desktop that predates
+    /// it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question_answer: bool,
     /// This desktop answers `ConversationWatchV1` for this session and reads
     /// what its transcript appended since a cursor's position: while the
     /// agent works, the chat may follow the transcript as it is written
@@ -141,6 +148,70 @@ pub struct HubCatalogEntry {
     pub box_label: String,
 }
 
+// An unreadable observation must not cost the phone the rest of the catalog.
+fn progress_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?.as_bool())
+}
+
+fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    use crate::notice::{MAX_NOTICE_CODE_POINTS, is_unseen_character};
+    let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    // Match programReport on the desktop, including the cut at a whole code point.
+    let mut line = Vec::new();
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !line.is_empty() && line.last() != Some(&' ') {
+                line.push(' ');
+            }
+        } else if matches!(ch, '\u{fe0e}' | '\u{fe0f}')
+            && (line.is_empty() || line.last() == Some(&' '))
+        {
+            // A selector with nothing to style is invisible on its own.
+            continue;
+        } else if !ch.is_control()
+            && !is_unseen_character(ch)
+            && !matches!(
+                // Keep text and emoji style (FE0E, FE0F). Drop other selectors and blanks
+                // in the desktop's isUnsafeDisplayCharacter (visibleText.ts).
+                u32::from(ch),
+                0x600..=0x605 | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0xfe00..=0xfe0d
+                    | 0x110bd | 0x110cd | 0x13430..=0x1343f | 0xe0100..=0xe01ef
+                    | 0xe00 | 0x181a..=0x181f | 0x1879..=0x187f | 0x18ab..=0x18af
+                    | 0xa48d..=0xa48f | 0xfa2e..=0xfa2f | 0xfb0f | 0xff00 | 0xffbf..=0xffc1
+                    | 0xffc8..=0xffc9 | 0xffd0..=0xffd1 | 0xffd8..=0xffd9 | 0xffdd..=0xffdf
+                    | 0xffe7 | 0xffef | 0xfffc | 0x13441..=0x13442 | 0x16fe4 | 0x1d159
+            )
+        {
+            line.push(ch);
+        }
+        // Only another visible character makes this a cut, not trailing space.
+        if line.len() > MAX_NOTICE_CODE_POINTS && line.last() != Some(&' ') {
+            line.truncate(MAX_NOTICE_CODE_POINTS - 1);
+            if line.last() == Some(&' ') {
+                line.pop();
+            }
+            line.push('…');
+            break;
+        }
+    }
+    if line.last() == Some(&' ') {
+        line.pop();
+    }
+    Ok((!line.is_empty()).then(|| line.into_iter().collect()))
+}
+
+/// Ignore an unfamiliar value without losing the catalog. Match the phone's
+/// date range and reject zero, which conveys no known time.
+pub(crate) fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)))
+}
+
 /// Desktop-owned display observations. Kept out of the persisted placement
 /// cache; absence means the desktop has not observed that field.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,10 +221,18 @@ pub struct SessionPresentation {
     /// ignore it without changing session identity or attach compatibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// Zero-based position among this computer's pinned Work agents.
+    /// Older senders supply only the pin and retain their activity order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_state: Option<String>,
+    /// The project the row's repository is listed under on this desktop: the
+    /// first of its copies, which can be on another computer than the row.
+    /// It keys the phone's heading and filter, and never names a place to run
+    /// something: a start names a target of the launch offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +255,11 @@ pub struct SessionPresentation {
     /// from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_source: Option<String>,
+    /// The Git marks agent rows used to draw (committed and uncommitted
+    /// files, commits ahead and behind). Desktops stopped sending them and
+    /// phones stopped drawing them when the rows lost the marks (#2906); the
+    /// field stays so phones that are out still read an older desktop's
+    /// catalog. It goes in 0.4.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<SessionGitSummary>,
     /// The provider account this session runs on.
@@ -194,6 +278,16 @@ pub struct SessionPresentation {
     /// Absent from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<SessionApproval>,
+    /// The question the agent waits on, while the Host carries what its
+    /// provider asks (#2011). An alert about it says its first line. Absent
+    /// from older desktops, for one that cannot be read, and past a catalog's
+    /// budget; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::question::readable"
+    )]
+    pub question: Option<crate::question::SessionQuestion>,
     /// The person muted this agent's notifications, on the desktop or from
     /// the phone (`SetAgentSettingV1`). The desktop sends no push for it and
     /// the phone sends no local alert; attention and the row itself are
@@ -239,6 +333,61 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
+    /// When the Agent's model group's usage limit resets, in Unix
+    /// milliseconds, while recovery is off and nothing continues it by itself
+    /// (`agent_recovery.waits`'s `limitsReached`). The phone shows it only
+    /// while the reset time is in the future. Absent otherwise and from older
+    /// desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at_ms: Option<u64>,
+    /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
+    /// stopped it while it was idle and kept its conversation, and a message
+    /// wakes it. Its state then says `exited`. Absent for one that ended or
+    /// runs, and from older desktops; an older phone ignores it and shows the
+    /// Agent as ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_since_ms: Option<u64>,
+    /// Start of the working turn in Unix milliseconds, only where Work
+    /// can date it. Both phone views follow the Work row's newest unanswered
+    /// message, even when the desktop conversation counts from the first of
+    /// several unanswered messages. Older peers omit or ignore these observations.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub working_since_ms: Option<u64>,
+    /// The Host can no longer confirm progress on this turn.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "progress_flag"
+    )]
+    pub progress_unconfirmed: Option<bool>,
+    /// One bounded line from the program, quoted only in the conversation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "program_report"
+    )]
+    pub program_report: Option<String>,
+    /// Unix milliseconds of the newest direct message for which desktop
+    /// Work confirmed a normal last turn with nothing still running. The
+    /// phone compares it to that same message. Absent without confirmation
+    /// and from older desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub settled_at_ms: Option<u64>,
+    /// The Agent's open approval or question is still its lead's to answer
+    /// (#4149): the agent that started it has a minute, then the person is
+    /// needed. Its state still says the request. Absent otherwise and from
+    /// older desktops; an older phone ignores it and shows the request as the
+    /// person's at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_for_lead: Option<bool>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
     /// there), `unlisted` (its account is not on the recovery list) or
@@ -299,6 +448,10 @@ pub struct SessionPresentation {
     /// record. An older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<SessionRead>,
+    /// Whether this computer accepts `RemoveAgentV1` for this row's agent.
+    /// Absent or false from older computers; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removable: bool,
 }
 
 /// How far the person has read an agent's turns, in the count its runtime
@@ -460,7 +613,17 @@ pub struct UnreachableBox {
 /// 목록 한 번의 답.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubCatalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_spawn: Option<crate::agent_spawn::AgentSpawnCapability>,
     pub hub_catalog_version: u16,
+    /// The computer's clock in Unix milliseconds as the hub answers.
+    /// Absent on older computers and on the source list before dispatch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub now_unix_ms: Option<u64>,
     pub sessions: Vec<HubCatalogEntry>,
     pub unreachable: Vec<UnreachableBox>,
     /// 사용자가 앱에서 만든 묶음. 화면이 아직 안 보냈으면 없다.
@@ -491,6 +654,15 @@ pub struct HubCatalog {
     /// the desktop app that keeps the asks is there to answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// Starts that wait for the person to trust their folder, for this hub's
+    /// own paired phones only (`folder_question.rs`, #3460). An older phone
+    /// ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
+    /// Whether this hub takes [`crate::hello::HubRequest::FolderAnswerV1`]:
+    /// the desktop app that writes the trust is there to answer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder_answer: bool,
     /// The remote boxes this computer read rows from for this catalog, each
     /// with the account it reached the box as ([`HubBox`], #2247). Absent
     /// from older computers; an older phone ignores it.
@@ -505,6 +677,11 @@ pub struct HubCatalog {
     /// older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_hosts: bool,
+    /// Whether this computer serves what its agents say to the person
+    /// (`personal.rs`, #2824). Absent from an older one, and from one that
+    /// keeps no such messages; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<crate::personal::HubPersonal>,
 }
 
 /// The most boxes a catalog names ([`HubCatalog::boxes`]).
@@ -594,65 +771,23 @@ where
     Ok(boxes)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum CatalogError {
-    Frame(FrameError),
-    /// 폰이 모르는 판. 무시하고 그리지 않는다.
-    UnsupportedVersion {
-        found: u16,
-    },
-}
-
-impl std::fmt::Display for CatalogError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Frame(error) => write!(formatter, "{error}"),
-            Self::UnsupportedVersion { found } => write!(
-                formatter,
-                "이 앱이 읽지 못하는 목록 판입니다: {found} (이 빌드는 \
-                 {HUB_CATALOG_VERSION}). 컴퓨터와 폰 중 한쪽이 낡았습니다"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for CatalogError {}
-
-impl From<FrameError> for CatalogError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
 /// 허브 쪽: 목록을 프레임으로.
 pub fn encode(catalog: &HubCatalog) -> Result<Vec<u8>, FrameError> {
     frame::encode(catalog, MAX_CATALOG_BYTES)
 }
 
-/// 폰 쪽: 목록을 읽는다.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubCatalog, CatalogError> {
-    let payload = frame::read_bytes(reader, MAX_CATALOG_BYTES)?;
-    // 판을 **엄격한 역직렬화보다 먼저** 읽는다. 순서가 반대면, 판이 실제로
-    // 갈린 날 — 필드 이름이 바뀌거나 사라진 날 — 옛 폰은 "이 판의 JSON 이
-    // 아닙니다" 를 받는다. 판 번호를 둔 이유가 그때 "한쪽이 낡았습니다" 를
-    // 말하는 것인데, 정작 그때 말하지 못하게 된다.
-    let probe: VersionProbe = serde_json::from_slice(&payload)
-        .map_err(|_| CatalogError::Frame(FrameError::Malformed("판 번호가 없습니다")))?;
-    if probe.hub_catalog_version != HUB_CATALOG_VERSION {
-        return Err(CatalogError::UnsupportedVersion {
-            found: probe.hub_catalog_version,
-        });
-    }
-    serde_json::from_slice(&payload)
-        .map_err(|_| CatalogError::Frame(FrameError::Malformed("이 판의 JSON 이 아닙니다")))
+/// Phone side: read the list. Another version is refused, with the version it
+/// has.
+pub fn read<R: Read>(reader: &mut R) -> Result<HubCatalog, DocumentError> {
+    DOCUMENT.read(reader, MAX_CATALOG_BYTES)
 }
 
-/// 판만 먼저 읽는 조각. 모르는 필드는 무시되므로 **어떤 판의 문서에서도**
-/// 판 번호를 꺼낼 수 있다.
-#[derive(Deserialize)]
-struct VersionProbe {
-    hub_catalog_version: u16,
-}
+const DOCUMENT: Document = Document {
+    name: "agent list",
+    field: "hub_catalog_version",
+    version: HUB_CATALOG_VERSION,
+    unreadable: "Could not read the agent list",
+};
 
 #[cfg(test)]
 mod tests {
@@ -663,6 +798,7 @@ mod tests {
         let mut current = catalog();
         current.sessions[0].presentation = Some(SessionPresentation {
             pinned: Some(true),
+            pin_order: Some(0),
             activity_at: Some(1_700_000_000_000),
             detail: Some("Working on the session list".into()),
             detail_source: Some("activity".into()),
@@ -690,6 +826,11 @@ mod tests {
         let old_presentation: SessionPresentation =
             serde_json::from_str(r#"{"activityAt":1700000000000}"#).unwrap();
         assert_eq!(old_presentation.pinned, None);
+        assert_eq!(old_presentation.pin_order, None);
+        assert_eq!(
+            serde_json::to_value(&current.sessions[0].presentation).unwrap()["pinOrder"],
+            0
+        );
         assert!(
             serde_json::to_value(old_presentation)
                 .unwrap()
@@ -891,9 +1032,10 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 7] = [
+        let flags: [(&str, Flag); 8] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
+            ("question_answer", |entry| &mut entry.question_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
             ("prompt_while_working", |entry| {
                 &mut entry.prompt_while_working
@@ -992,6 +1134,32 @@ mod tests {
         assert_eq!(older.terminal_dialog, None);
     }
 
+    #[test]
+    fn removable_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            agent_id: Some("agent-1".into()),
+            removable: true,
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "agentId": "agent-1", "removable": true })
+        );
+
+        let older: SessionPresentation = serde_json::from_str(r#"{"agentId":"agent-1"}"#).unwrap();
+        assert!(!older.removable);
+        assert!(
+            serde_json::to_value(older)
+                .unwrap()
+                .get("removable")
+                .is_none()
+        );
+    }
+
     /// The messages unsent text holds travel under the name the phone
     /// reads, and an older desktop's presentation reads as a plain wait.
     #[test]
@@ -1042,6 +1210,220 @@ mod tests {
                 .get("continuesAtMs")
                 .is_none()
         );
+    }
+
+    /// A wait for a lead travels under the name the phone's shared
+    /// presentation type reads, and an older desktop's presentation reads as
+    /// the person's wait.
+    #[test]
+    fn a_wait_for_a_lead_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("blocked".into()),
+            waits_for_lead: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "blocked", "waitsForLead": true })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"blocked"}"#).unwrap();
+        assert_eq!(older.waits_for_lead, None);
+    }
+
+    /// A reached usage limit travels under the name the phone's shared
+    /// presentation type reads, and an older desktop's presentation reads as
+    /// no limit reached.
+    #[test]
+    fn a_reached_limit_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("error".into()),
+            limit_resets_at_ms: Some(1_700_000_900_000),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "error", "limitResetsAtMs": 1_700_000_900_000u64 })
+        );
+
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"error"}"#).unwrap();
+        assert_eq!(older.limit_resets_at_ms, None);
+        assert!(
+            serde_json::to_value(older)
+                .unwrap()
+                .get("limitResetsAtMs")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn catalog_answer_clock_is_optional_and_odd_values_leave_the_list_readable() {
+        let mut wire = serde_json::to_value(catalog()).unwrap();
+        assert!(wire.get("now_unix_ms").is_none());
+        let read_back = |wire: &serde_json::Value| {
+            let frame = frame::encode(wire, MAX_CATALOG_BYTES).unwrap();
+            let listed = read(&mut frame.as_slice()).unwrap();
+            assert_eq!(listed.sessions, catalog().sessions);
+            serde_json::to_value(listed).unwrap()
+        };
+        for odd in serde_json::json!([0, -1, null, true, "42", 0.1, {}, 8640000000000001_u64])
+            .as_array()
+            .unwrap()
+        {
+            wire["now_unix_ms"] = odd.clone();
+            assert!(read_back(&wire).get("now_unix_ms").is_none());
+        }
+        wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
+        assert_eq!(read_back(&wire), wire);
+    }
+
+    #[test]
+    fn working_turn_round_trips_without_requiring_either_peer_to_upgrade() {
+        #[derive(Deserialize)]
+        struct OldPhone {
+            #[serde(rename = "displayState")]
+            state: String,
+        }
+        let old = serde_json::json!({"displayState":"working"});
+        let row: SessionPresentation = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap(), old);
+
+        let wire = serde_json::json!({
+            "displayState":"working", "workingSinceMs":1_700_000_000_000_u64,
+            "progressUnconfirmed":true, "programReport":"Running tests"
+        });
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let decoded = read(&mut encode(&current).unwrap().as_slice()).unwrap();
+        let sent = serde_json::to_value(&decoded.sessions[0].presentation).unwrap();
+        assert_eq!(sent, wire);
+        assert_eq!(
+            serde_json::from_value::<OldPhone>(sent).unwrap().state,
+            "working"
+        );
+    }
+
+    #[test]
+    fn working_turn_preserves_text_and_emoji_style_and_marks_only_a_cut() {
+        let reported = |text: &str| {
+            let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+                "programReport": text
+            }))
+            .unwrap();
+            row.program_report.unwrap()
+        };
+        assert_eq!(reported("⚠️ Retrying ⚠︎"), "⚠️ Retrying ⚠︎");
+        let full = "🌱".repeat(280);
+        assert_eq!(reported(&format!("{full} \n\u{200b}")), full);
+        assert_eq!(
+            reported(&format!("{full}!")),
+            format!("{}…", "🌱".repeat(279))
+        );
+    }
+
+    #[test]
+    fn odd_working_turn_values_never_cost_the_catalog_a_row() {
+        let far = serde_json::json!(8_640_000_000_000_001_u64);
+        for (since, report) in [
+            (serde_json::json!(-1), serde_json::json!({"msg":"odd"})),
+            // The phone would count from 1970.
+            (serde_json::json!(0), serde_json::json!("\u{0600}\u{fe0f}")),
+            (
+                serde_json::json!("soon"),
+                serde_json::json!("\u{fffc}\u{13441}\u{16fe4}"),
+            ),
+            (far, serde_json::json!(" \u{200b}\n ")),
+        ] {
+            let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+                "displayState":"working", "workingSinceMs":since,
+                "progressUnconfirmed":"yes", "programReport":report
+            }))
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(row).unwrap(),
+                serde_json::json!({"displayState":"working"})
+            );
+        }
+        let row: SessionPresentation = serde_json::from_value(serde_json::json!({
+            "programReport": format!("  Run\r\n\"a\"\u{202e}\0\u{200b}\u{2028}{}  ", "🌱".repeat(500))
+        })).unwrap();
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["programReport"],
+            format!("Run \"a\" {}…", "🌱".repeat(271))
+        );
+    }
+
+    #[test]
+    fn settled_message_time_is_optional_in_both_directions() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OlderRow {
+            agent_id: String,
+        }
+
+        let row = serde_json::json!({"agentId": "a", "settledAtMs": 1_700_000_000_123_u64});
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(serde_json::from_value(row.clone()).unwrap());
+        let bytes = encode(&current).unwrap();
+        let received = read(&mut bytes.as_slice()).unwrap();
+        let wire = serde_json::to_value(&received.sessions[0].presentation).unwrap();
+        assert_eq!(wire, row);
+        assert_eq!(
+            serde_json::from_value::<OlderRow>(wire).unwrap().agent_id,
+            "a"
+        );
+        assert_eq!(received.hub_catalog_version, 5);
+        let old = serde_json::json!({"agentId": "a"});
+        let older: SessionPresentation = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(older).unwrap(), old);
+    }
+
+    #[test]
+    fn odd_settled_times_do_not_cost_the_phone_its_catalog() {
+        let mut wire = serde_json::to_value(catalog()).unwrap();
+        for bad in serde_json::json!([null, false, "1", {}, [], -1, 0, 0.5, 9007199254740992_u64])
+            .as_array()
+            .unwrap()
+        {
+            wire["sessions"][0]["presentation"] =
+                serde_json::json!({"agentId": "a", "settledAtMs": bad});
+            let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
+            let received = read(&mut frame.as_slice()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&received.sessions[0].presentation).unwrap(),
+                serde_json::json!({"agentId": "a"})
+            );
+        }
+    }
+
+    /// Since when an Agent rests travels beside `exited`, which every phone
+    /// knows, and an older desktop's row says none (#3928).
+    #[test]
+    fn since_when_an_agent_rests_is_optional_in_both_directions() {
+        let rests = SessionPresentation {
+            display_state: Some("exited".into()),
+            resting_since_ms: Some(1_700_000_000_000),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&rests).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "exited", "restingSinceMs": 1_700_000_000_000u64 })
+        );
+        let read: SessionPresentation = serde_json::from_value(wire).unwrap();
+        assert_eq!(read, rests);
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"exited"}"#).unwrap();
+        assert_eq!(older.resting_since_ms, None);
     }
 
     /// Why recovery holds a waiting Agent, the account it waits for and its
@@ -1210,6 +1592,7 @@ mod tests {
             conversation: false,
             background_work: false,
             approval_answer: false,
+            question_answer: false,
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,
@@ -1226,6 +1609,7 @@ mod tests {
         HubCatalog {
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: vec![entry()],
@@ -1236,6 +1620,10 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
             boxes: Vec::new(),
             held_hosts: false,
         }
@@ -1399,7 +1787,8 @@ mod tests {
         let framed = frame::encode(&future, MAX_CATALOG_BYTES).expect("encodes");
         assert_eq!(
             read(&mut framed.as_slice()).expect_err("unsupported"),
-            CatalogError::UnsupportedVersion {
+            DocumentError::UnsupportedVersion {
+                document: DOCUMENT.name,
                 found: HUB_CATALOG_VERSION + 1
             }
         );

@@ -15,6 +15,7 @@ import {
 	type OnboardingImportDesktopRuntimeReceipt,
 	onboardingImportRuntimeSucceeded,
 } from "@/lib/onboarding/onboardingImportRuntimeReceipt";
+import { asParsedQaFlag } from "@/lib/qa/qaFlag";
 import { qaSshFixture } from "@/lib/qa/qaSshFixture";
 import {
 	finalizeManagedAgentRemoval,
@@ -25,6 +26,7 @@ import { createSshHostDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -84,7 +86,7 @@ export async function seedOnboardingSshHostFromQaFlag(
 }
 
 async function selectQaCrossHostThreePaneDraft(flag: string): Promise<boolean> {
-	if (!flag.includes("onboardingthreepane")) return true;
+	if (!asParsedQaFlag(flag).tokens.has("onboardingthreepane")) return true;
 	const fixture = qaSshFixture(flag, "onboardingssh");
 	if (!fixture) return false;
 	const host = useStore
@@ -272,7 +274,7 @@ export async function runOnboardingImportProbe(
 			return;
 		}
 		const button = setupButton();
-		if (!button || button.disabled) {
+		if (!button || buttonDisabled(button)) {
 			log("onboarding-import", { ok: false, phase: "button_disabled" });
 			return;
 		}

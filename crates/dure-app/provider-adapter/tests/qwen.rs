@@ -43,10 +43,37 @@ fn qwen_default_requires_approval_instead_of_inheriting_auto_mode() {
     assert_eq!(plan.arguments, ["--approval-mode=default"]);
 }
 
+#[test]
+fn managed_briefs_wait_for_the_editor_on_fresh_and_resumed_launches() {
+    use dure_provider_adapter::{
+        NativeProviderLaunch, native_provider_command_with_initial_prompt,
+    };
+    let provider = ProviderIdV1::new("qwen-code").unwrap();
+    for conversation in [None, Some("conversation-1")] {
+        assert_eq!(
+            NativeProviderLaunch::Managed.prompt_target(&provider, conversation),
+            Some(dure_app::AgentProviderPromptTargetV1::ProviderEvent)
+        );
+        let command = vec!["/fixture/launcher".into(), "/fixture/qwen".into()];
+        assert_eq!(
+            native_provider_command_with_initial_prompt(
+                &provider,
+                conversation,
+                command,
+                "Review 'quoted'\n한글"
+            )
+            .unwrap_err()
+            .as_str(),
+            "initial_prompt_launch_unsupported"
+        );
+    }
+}
+
 /// The native smoke consumes actual product launch plans, not duplicated flags.
 #[test]
 #[ignore = "materialized by the isolated Qwen Hmux conformance runner"]
 fn publish_qwen_conformance_launches() {
+    use dure_provider_adapter::NativeProviderLaunch;
     let output = std::env::var("DURE_QA_QWEN_PLANS").expect("fixture-owned output path");
     let provider = ProviderIdV1::new("qwen-code").unwrap();
     let model = "qwen-fixture";
@@ -89,7 +116,11 @@ fn publish_qwen_conformance_launches() {
             "DURE_QWEN_RESUME",
         ),
     ] {
-        let plan = native_provider_launch_plan_with_initial_prompt(
+        assert_eq!(
+            NativeProviderLaunch::Managed.prompt_target(&provider, conversation),
+            Some(dure_app::AgentProviderPromptTargetV1::ProviderEvent)
+        );
+        let plan = dure_provider_adapter::native_provider_launch_plan(
             &provider,
             &permission,
             Some(&dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
@@ -98,7 +129,6 @@ fn publish_qwen_conformance_launches() {
                 NativeProviderConversationReference::Fresh,
                 NativeProviderConversationReference::Exact,
             ),
-            Some(prompt),
         )
         .unwrap()
         .unwrap();

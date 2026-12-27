@@ -129,7 +129,7 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
   delete plan.sessionId;
   delete plan.runtime;
   plan.launch = { interactionProfile: "structured_protocol" };
-  plan.request.executionProfile = { kind: "provider_default" };
+  plan.request.executionProfile ??= { kind: "provider_default" };
   const runtime = {
     runtimeGeneration: "runtime-generation-1",
     providerEpoch: "provider-epoch-1",
@@ -149,9 +149,9 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
       repository_id: plan.authority.repositoryId,
       policy: plan.request.worktree,
     },
-    evidence: {
-      ...dedicatedWorkspaceEvidence(plan),
-    },
+    evidence: plan.request.worktree.kind === "cloud"
+      ? { stage: "worktree", workspace_id: plan.workspaceId, disposition: "adopted_existing" }
+      : dedicatedWorkspaceEvidence(plan),
   };
   const binding = {
     schemaVersion: 1,
@@ -206,6 +206,26 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
   value.lastSequence = 8;
   value.recovery = { kind: "none" };
   value.updatedAtMs += 7;
+  return value;
+}
+
+/** A chat Run whose provider had no usable login at launch. */
+export function loginRefusedStructuredReceipt(
+  spawnIntent = request(),
+  executionProfile = { kind: "provider_default" },
+) {
+  const value = succeededStructuredReceipt(spawnIntent);
+  const [worktreeStage, launchStage] = value.completed;
+  value.plan.request.executionProfile = executionProfile;
+  value.completed = [worktreeStage];
+  value.state = "retry_required";
+  value.recovery = {
+    kind: "retry_required",
+    stage: "structured_launch",
+    failed_attempt: 1,
+    error_code: "codex_app_server_credential_unavailable",
+    inputs: { ...launchStage.inputs, execution_profile: executionProfile },
+  };
   return value;
 }
 

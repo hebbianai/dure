@@ -122,6 +122,14 @@ impl LocalSession {
             .map(crate::project_provider_conversation_identity)
     }
 
+    /// Why an exited session ended, as its record says.
+    pub(crate) fn exit_reason(&self) -> Option<&str> {
+        let DiscoveryManifest::Exited(manifest) = &self.manifest else {
+            return None;
+        };
+        Some(&manifest.tombstone.exit.reason)
+    }
+
     /// Non-secret create identity recorded in the exact Host manifest for a
     /// managed or recovery-created standalone session. Product adapters may
     /// associate resources with this creation; attach capabilities remain opaque.

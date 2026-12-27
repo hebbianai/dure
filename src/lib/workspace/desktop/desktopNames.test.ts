@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { migrateLegacyDesktopName, nextSpaceName } from "@/lib/workspace/desktop/desktopNames";
+import {
+  hasRegularSpace,
+  migrateLegacyDesktopName,
+  nextSpaceName,
+} from "@/lib/workspace/desktop/desktopNames";
+
+describe("a Space a full window can show", () => {
+  it("is any Space but a popout Space", () => {
+    expect(hasRegularSpace([{ kind: "popout" }, {}])).toBe(true);
+    expect(hasRegularSpace([{ kind: "popout" }])).toBe(false);
+    expect(hasRegularSpace([])).toBe(false);
+  });
+});
 
 describe("desktop names", () => {
   it("migrates only legacy generated names", () => {

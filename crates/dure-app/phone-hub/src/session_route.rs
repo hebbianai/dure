@@ -8,6 +8,7 @@
 //! its terminal (`session_file`). Each is fenced to the provider process the
 //! phone was looking at.
 
+use crate::permission::PhonePermission;
 use dure_hub_conversation::paste::NotRouted;
 use hmux_client::LocalSessionCatalog;
 
@@ -26,10 +27,21 @@ pub(crate) fn route_files(
     session_id: &str,
     terminal_epoch: &str,
     paths: Vec<String>,
+    permission: &PhonePermission,
 ) -> Result<Vec<String>, NotRouted> {
-    route(catalog, workspace_id, session_id, terminal_epoch, paths)
-        .map_err(|error| NotRouted::from_route_error(&error))
+    route(
+        catalog,
+        workspace_id,
+        session_id,
+        terminal_epoch,
+        paths,
+        permission,
+    )
+    .map_err(|error| NotRouted::from_route_error(&error))
 }
+
+/// A route's error for a phone that was removed meanwhile.
+pub(crate) const NOT_PAIRED: &str = "session_file_phone_removed";
 
 /// As [`route_files`], with the route's own error.
 #[cfg(unix)]
@@ -39,12 +51,15 @@ pub(crate) fn route(
     session_id: &str,
     terminal_epoch: &str,
     paths: Vec<String>,
+    permission: &PhonePermission,
 ) -> Result<Vec<String>, String> {
-    hmux_client::session_files::route_files(
+    permission.to_write().map_err(|_| NOT_PAIRED)?;
+    hmux_client::session_files::route_files_while(
         catalog,
         &hmux_client::SessionSelector::new(session_id, Some(workspace_id.to_string())),
         terminal_epoch,
         paths,
+        || permission.holds(),
     )
 }
 
@@ -55,6 +70,7 @@ pub(crate) fn route(
     _session_id: &str,
     _terminal_epoch: &str,
     _paths: Vec<String>,
+    _permission: &PhonePermission,
 ) -> Result<Vec<String>, String> {
     Err("session_file_route_unsupported".into())
 }

@@ -1,15 +1,21 @@
 import {
+	agentCredentialReferenceId,
+	loginAccount,
+} from "@/lib/agents/agentLaunchCredential";
+import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { supportsAccounts } from "@/lib/agents/providers";
 import {
 	type AccountChoice,
 	type AccountChoices,
 	accountChoices,
+	accountOfLoginId,
+	registeredLoginChoice,
 } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Agent, Provider } from "@/types";
@@ -31,9 +37,48 @@ export function agentLoginBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
-	return project?.kind === "ssh"
-		? agentRuntimeTransitionBackendProfileId(agent, project)
-		: undefined;
+	// Without a project in this window, a Terminal's binding says whether it
+	// runs on this computer; it and a Chat both name their backend.
+	const source = project?.kind ?? agent.runtimeBinding?.source;
+	if (source === "local") return undefined;
+	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	return profileId === LOCAL_BACKEND_PROFILE ? undefined : profileId;
+}
+
+/** Whether an agent's logins are a remote backend's own
+ * (`agentLoginBackendProfileId`). Its folders are not this computer's, so
+ * this computer's accounts name one of them only by its very ID, never by a
+ * folder of that name. An agent whose session names a Host's backend stays
+ * one while no route to that backend is known. */
+export function agentUsesBackendLogins(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+): boolean {
+	const binding = agent.runtimeBinding;
+	return (
+		agentLoginBackendProfileId(agent, project) !== undefined ||
+		(binding?.runtime === "hmux_managed_v1" &&
+			binding.source === "ssh" &&
+			binding.backendProfileId !== undefined)
+	);
+}
+
+/** This computer's account an agent's login is (`loginAccount`); undefined
+ * for its provider's own login, and for one no account lists. */
+export function agentLoginAccount(
+	agent: Agent,
+	project: AgentRuntimeProjectionProjectV1 | undefined,
+	accounts: readonly AccountProfile[],
+): AccountProfile | undefined {
+	const referenceId = agentCredentialReferenceId(agent);
+	return referenceId === undefined
+		? undefined
+		: loginAccount(
+				agent.provider,
+				referenceId,
+				accounts,
+				agentUsesBackendLogins(agent, project),
+			);
 }
 
 /** The most of a login's ID an unnamed row shows beside its name. */
@@ -62,21 +107,38 @@ export function accountChoiceLabel(choice: AccountChoice): string {
 	return id ? `${name} · ${id}` : name;
 }
 
-/** The command that adds a login to a remote backend from any computer that
- * reaches it, where that backend signs the provider in on its host;
- * undefined for a provider it does not sign in. */
-export function backendAddLoginCommand(
+/**
+ * The label of the login `referenceId` names for `provider`, for a surface
+ * that only names it (a Work list row, its hover card; #3901): the choice
+ * the account control marks for it, from the same pool. On a remote backend
+ * that is its `registry`, as last read; on this computer, this computer's
+ * `accounts`. A login the pool does not list is named as a registered login
+ * nobody named (`registeredLoginChoice`), never as the default and never by
+ * its bare ID.
+ */
+export function loginLabel(
 	provider: Provider,
-	backendProfileId: string,
-): string | undefined {
-	return PROVIDERS[provider].backendSignIn
-		? `dure accounts add ${provider} --backend ${backendProfileId}`
-		: undefined;
+	referenceId: string,
+	accounts: readonly AccountProfile[],
+	registry?: BackendLoginRegistry,
+): string {
+	const pool = registry
+		? registryLoginChoices(provider, registry)
+		: appAccountChoices(provider, accounts);
+	const choice = pool.choices.find(
+		(each) => each.id === pool.choiceOf(referenceId),
+	);
+	return accountChoiceName(
+		choice ?? registeredLoginChoice(provider, referenceId),
+	).name;
 }
 
 /** This computer's accounts of the provider, each under its own ID, with
  * what this computer's backend observed of its login when its `registry` is
- * given (`appAccountReadings`). */
+ * given (`appAccountReadings`). An ID that names an account's folder, as a
+ * login registered from the CLI goes by, is that account's choice
+ * (`accountOfLoginId`): an agent on it is on that account, not on the
+ * default. */
 export function appAccountChoices(
 	provider: Provider,
 	accounts: readonly AccountProfile[],
@@ -90,7 +152,7 @@ export function appAccountChoices(
 		const reading = readings?.get(account.id);
 		return reading ? { ...account, reading } : account;
 	});
-	return { choices, choiceOf: (id) => id };
+	return { choices, choiceOf: (id) => accountOfLoginId(own, id)?.id ?? id };
 }
 
 /** What this computer's backend observed of each of this computer's
@@ -127,5 +189,6 @@ export function registryLoginChoices(
 		policy: snapshot.policy,
 		accounts,
 		readings: snapshot.logins,
+		names: snapshot.names,
 	});
 }

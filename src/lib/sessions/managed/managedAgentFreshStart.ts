@@ -1,3 +1,4 @@
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import {
 	inspectHmuxSessionsExact,
@@ -129,10 +130,7 @@ function selectedAccount(
 	credentialId: string | null,
 ): AccountProfile | undefined {
 	return credentialId
-		? state.accounts.find(
-				(account) =>
-					account.id === credentialId && account.provider === providerId,
-			)
+		? loginAccount(providerId, credentialId, state.accounts, false)
 		: undefined;
 }
 

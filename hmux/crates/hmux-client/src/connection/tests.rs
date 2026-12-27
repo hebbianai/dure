@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "terminal-state-stream")]
+use crate::state_wait::STATE_WAIT;
 use hmux_session_protocol::transport::memory::MemoryEndpoint;
 use hmux_session_protocol::transport::{FrameOutcome, PayloadOutcome, TransportError};
 use hmux_session_protocol::{
@@ -191,15 +193,31 @@ fn attach_handshake_deadline_bounds_a_peer_that_sends_no_first_byte() {
             ..
         }
     ));
+    // The peer may only be busy, so a pane attaches again (#4036).
+    assert_eq!(error.retry_directive(), crate::RetryDirective::Reconnect);
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+/// The HelloAck and the snapshot after it share one absolute handshake
+/// deadline.
+///
+/// The Host sends its HelloAck half a second before the deadline, sends
+/// nothing more, and closes the connection half a second after it. A
+/// handshake that keeps one deadline has given up on the snapshot by then and
+/// reports the timed-out read. One whose snapshot phase re-armed a wait of
+/// its own, for the first byte or for the whole frame, is still waiting when
+/// the Host closes, and reports the closed transport instead.
 #[cfg(all(unix, feature = "local-runtime"))]
 #[test]
 fn hello_ack_and_snapshot_share_one_absolute_handshake_deadline() {
     use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
     use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    const HANDSHAKE_BUDGET: Duration = Duration::from_secs(1);
+    /// How long before the deadline the Host sends its HelloAck, and how long
+    /// after it the Host closes the connection.
+    const MARGIN: Duration = Duration::from_millis(500);
 
     #[derive(Debug)]
     struct NoopInterrupt;
@@ -210,46 +228,63 @@ fn hello_ack_and_snapshot_share_one_absolute_handshake_deadline() {
     let (client, mut host) = UnixStream::pair().unwrap();
     let reader = FdFrameReader::new(client.try_clone().unwrap());
     let writer = UnixSocketFrameWriter::new(client);
+    let deadline = Instant::now() + HANDSHAKE_BUDGET;
     let host_thread = std::thread::spawn(move || {
-        FrameCodec::new(FrameLimits::default())
-            .read_from(&mut host)
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(60));
-        let encoded = codec()
+        // A client held past its deadline before it wrote its hello leaves
+        // nothing to answer.
+        if codec().read_for_dispatch(&mut host).is_err() {
+            return;
+        }
+        let sleep_until = |instant: Instant| {
+            while Instant::now() < instant {
+                std::thread::sleep(instant.saturating_duration_since(Instant::now()));
+            }
+        };
+        let ack = codec()
             .encode(&WireFrame {
                 protocol_version: PROTOCOL_V1,
                 frame_id: 1,
                 body: FrameBody::HelloAck(hello_ack(&["screen_snapshot", "live_output"])),
             })
             .unwrap();
-        host.write_all(&encoded).unwrap();
-        host.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(600));
+        sleep_until(deadline - MARGIN);
+        let _ = host.write_all(&ack);
+        let _ = host.flush();
+        sleep_until(deadline + MARGIN);
     });
 
-    let started = Instant::now();
-    let error = LocalConnection::attach_over_transport(
+    let outcome = LocalConnection::attach_over_transport(
         AttachedTransport::relayed(Box::new(reader), Box::new(writer), Arc::new(NoopInterrupt)),
         fence(),
         "attach-secret".to_string(),
-        ConnectionOptions::new(LocalAttachRole::Observer, None)
-            .with_handshake_completion_timeout(Duration::from_millis(500))
-            .with_handshake_deadline(Instant::now() + Duration::from_millis(500)),
+        ConnectionOptions::new(LocalAttachRole::Observer, None).with_handshake_deadline(deadline),
     )
-    .unwrap_err();
-    let elapsed = started.elapsed();
+    .map(drop);
+    let returned = Instant::now();
     host_thread.join().unwrap();
 
-    assert_eq!(error.code(), "hmux_io_failed");
-    assert!(matches!(
-        error,
-        ClientError::Io {
-            operation: "screen_snapshot",
+    // A client that gave up while the HelloAck was still on its way had not
+    // waited for its deadline.
+    assert!(
+        returned >= deadline - MARGIN,
+        "the handshake gave up {:?} before the HelloAck was due: {outcome:?}",
+        (deadline - MARGIN) - returned
+    );
+    match outcome {
+        Err(
+            error @ ClientError::Io {
+                operation: "screen_snapshot",
+                ..
+            },
+        ) => assert_eq!(error.code(), "hmux_io_failed"),
+        // On a runner that held the Host or the client for half a second
+        // before the HelloAck was read.
+        Err(ClientError::Io {
+            operation: "hello_ack",
             ..
-        }
-    ));
-    assert!(elapsed >= Duration::from_millis(60));
-    assert!(elapsed < Duration::from_millis(800));
+        }) => {}
+        other => panic!("the snapshot did not share the handshake's deadline: {other:?}"),
+    }
 }
 
 /// A flood of frames the reducer discards must not stretch an absolute read
@@ -1320,15 +1355,13 @@ fn detach_handle_releases_a_blocked_surface_only_after_host_cleanup_close() {
             .unwrap();
     });
 
-    read_started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap();
+    read_started_rx.recv_timeout(STATE_WAIT).unwrap();
     assert!(departure.begin_detach().unwrap());
-    detach_seen_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    detach_seen_rx.recv_timeout(STATE_WAIT).unwrap();
     assert!(result_rx.recv_timeout(Duration::from_millis(50)).is_err());
     cleanup_release_tx.send(()).unwrap();
     let (read_error, detach_result) = result_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(STATE_WAIT)
         .expect("blocked read should finish after Host cleanup close");
     assert_eq!(read_error, "hmux_transport_closed");
     detach_result.expect("clean Host close should confirm detach");
@@ -1522,6 +1555,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
             AgentRuntimeActivity::Waiting
         },
         attention: AgentRuntimeAttention::None,
+        attention_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: revision - 7,
@@ -1632,6 +1666,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         lifecycle: AgentRuntimeLifecycle::Running,
         activity: AgentRuntimeActivity::Working,
         attention: AgentRuntimeAttention::None,
+        attention_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: 0,
@@ -1764,6 +1799,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -1867,6 +1903,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
             AgentRuntimeActivity::Waiting
         },
         attention: AgentRuntimeAttention::None,
+        attention_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         turn_completed_count: revision - 7,
@@ -2222,34 +2259,21 @@ fn preferred_width_builder_preserves_metadata_and_is_optional() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-fn default_color_builder_is_always_a_semantic_writer() {
-    use hmux_runtime_contract::{
-        TERMINAL_DEFAULT_COLORS_CAPABILITY, TERMINAL_INPUT_INTENT_CAPABILITY,
-        TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-    };
-
-    let options =
-        ConnectionOptions::new(LocalAttachRole::Observer, None).with_terminal_default_colors();
-    let profile = attach_capability_profile(&options);
-
-    for required in [
-        TERMINAL_STATE_BINARY_CAPABILITY,
-        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-        TERMINAL_INPUT_INTENT_CAPABILITY,
+fn a_terminal_surface_asks_for_no_retired_capability() {
+    for access in [
+        crate::TerminalSurfaceAccess::ReadOnly,
+        crate::TerminalSurfaceAccess::Writer,
     ] {
-        assert!(profile.required.contains(&required));
+        let profile = attach_capability_profile(
+            &crate::TerminalSurfaceAttachment::connection_options(access, None),
+        );
+        for retired in hmux_session_protocol::RETIRED_CAPABILITIES_V1 {
+            assert!(
+                !profile.requested.iter().any(|value| value == retired),
+                "a terminal surface still asks for the retired capability {retired}",
+            );
+        }
     }
-    assert!(
-        profile
-            .requested
-            .iter()
-            .any(|capability| capability == TERMINAL_DEFAULT_COLORS_CAPABILITY)
-    );
-    assert!(
-        !profile
-            .required
-            .contains(&TERMINAL_DEFAULT_COLORS_CAPABILITY)
-    );
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -2511,6 +2535,20 @@ impl<F: Fn() -> Instant> crate::FrameHold for HeldUntil<F> {
     fn due(&self) -> Instant {
         (self.0)()
     }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn delivery_without_frames_returns_the_records_between_them() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_bell(&mut host, 3, 2);
+    write_viewport_revision(&mut host, 4);
+    host.close_write().unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    assert!(surface.read_delivery_record_without_frames().is_err());
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -3293,6 +3331,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         lifecycle: AgentRuntimeLifecycle::Running,
                         activity: AgentRuntimeActivity::Working,
                         attention: AgentRuntimeAttention::None,
+                        attention_since_unix_ms: None,
                         attention_id: None,
                         source: AgentRuntimeStateSource::ProviderEvent,
                         turn_completed_count: 0,
@@ -3807,7 +3846,7 @@ fn agent_prompt_surface_with_capabilities(
 
 #[cfg(feature = "terminal-state-stream")]
 fn read_agent_prompt_payload(host: &mut PeerNotifyingEndpoint) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(payload) = host.try_read_complete_payload(&codec()).unwrap() {
             return payload;
@@ -3829,7 +3868,7 @@ fn read_next_client_payload(
     host: &mut impl hmux_session_protocol::transport::FrameReader,
     what: &str,
 ) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(payload) = host.try_read_complete_payload(&codec()).unwrap() {
             return payload;
@@ -4147,10 +4186,13 @@ fn targeted_agent_prompts_never_fall_back_to_the_legacy_capability() {
 
 /// The person's own prompt and another agent's message, such as an inbox
 /// wake, both carry the exact conversation and declare that its provider
-/// takes input while a turn runs only to a Host that negotiated it.
+/// takes input while a turn runs only to a Host that negotiated it. Neither
+/// asks the Host to wait for admission; only the person's prompt waits for
+/// their own last Enter in the terminal, within its time and the receipt's
+/// margin, and a message from elsewhere is refused at once.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
+fn existing_conversation_agent_prompt_carries_exact_identity_and_its_senders_wait() {
     use hmux_session_protocol::transport::FrameReader;
     use std::thread;
     use terminal_state_protocol::{
@@ -4169,8 +4211,8 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         bool,
     )
         -> Result<crate::TerminalAgentPromptReceipt, crate::TerminalAgentPromptError>;
-    let senders: [(&str, Send); 2] = [
-        ("the person's prompt", |surface, expected, asked| {
+    let senders: [(&str, u32, Send); 2] = [
+        ("the person's prompt", 500, |surface, expected, asked| {
             surface.send_existing_agent_prompt_confirmed(
                 "continue".into(),
                 expected,
@@ -4178,7 +4220,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
                 Duration::from_secs(1),
             )
         }),
-        ("an agent message", |surface, expected, asked| {
+        ("an agent message", 0, |surface, expected, asked| {
             surface.send_existing_agent_message_confirmed(
                 "continue".into(),
                 expected,
@@ -4190,7 +4232,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         }),
     ];
     // The declaration reaches the Host only when the Host negotiated it.
-    for ((sender, send), (asked, negotiated)) in senders
+    for ((sender, own_enter_wait_ms, send), (asked, negotiated)) in senders
         .into_iter()
         .flat_map(|sender| [(false, true), (true, true), (true, false)].map(|case| (sender, case)))
     {
@@ -4232,6 +4274,7 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
                 target.limit_hold_until_unix_ms, 0,
                 "{sender} without a known reset is never held"
             );
+            assert_eq!(target.own_enter_wait_ms, own_enter_wait_ms, "{sender}");
             write_opaque_payload(
                 &mut host,
                 &encode_record(
@@ -4261,6 +4304,87 @@ fn existing_conversation_agent_prompt_carries_exact_identity_without_waiting() {
         let receipt = send(&mut surface, &expected, asked).unwrap();
         assert_eq!(receipt.input_baseline_output_sequence(), 8);
         assert_eq!(receipt.admitted_agent_runtime_revision(), Some(3));
+        host_task.join().unwrap();
+    }
+}
+
+/// A first prompt names to the Host how long it waits for the start: as long
+/// as the Host allows within its sender's time, or the shorter wait a sender
+/// names apart from that time. Either way the Host's answer is what the
+/// sender reads: here, that the Host keeps the prompt.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_fresh_prompt_names_its_start_wait_apart_from_its_senders_time() {
+    use hmux_session_protocol::transport::FrameReader;
+    use std::thread;
+    use terminal_state_protocol::{
+        InputReceipt, InputRefusalReason, InputRefused, TerminalStateRecord,
+        agent_prompt_input_intent, encode_record, input_intent, input_receipt,
+        terminal_state_record,
+    };
+
+    type Send = fn(
+        &mut crate::TerminalSurfaceAttachment,
+    ) -> Result<crate::FreshAgentPromptDelivery, crate::TerminalAgentPromptError>;
+    let senders: [(u32, Send); 2] = [
+        (10_000, |surface| {
+            surface.send_or_hold_fresh_agent_prompt_confirmed(
+                "the brief".into(),
+                Duration::from_secs(30),
+            )
+        }),
+        (2_000, |surface| {
+            surface.send_or_hold_fresh_agent_prompt_within(
+                "the brief".into(),
+                Duration::from_secs(2),
+                Duration::from_secs(30),
+            )
+        }),
+    ];
+    for (start_wait_ms, send) in senders {
+        let (mut surface, mut host) = agent_prompt_surface();
+        let host_task = thread::spawn(move || {
+            let hello = host.read_frame(&codec()).unwrap().unwrap();
+            assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
+            let encoded = read_agent_prompt_payload(&mut host);
+            let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+            let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+                panic!("a fresh prompt did not send an input intent");
+            };
+            let Some(input_intent::Intent::AgentPrompt(prompt)) = intent.intent else {
+                panic!("a fresh prompt used ordinary terminal input");
+            };
+            assert!(matches!(
+                prompt.target,
+                Some(agent_prompt_input_intent::Target::FreshAgent(_))
+            ));
+            assert!(prompt.hold_until_admitted);
+            assert_eq!(prompt.admission_wait_ms, start_wait_ms);
+            write_opaque_payload(
+                &mut host,
+                &encode_record(
+                    101,
+                    &TerminalStateRecord {
+                        schema_minor: u32::from(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
+                        terminal_epoch: fence().terminal_epoch,
+                        through_output_seq: 8,
+                        state_revision: 3,
+                        body: Some(terminal_state_record::Body::InputReceipt(InputReceipt {
+                            in_reply_to_record_id: decoded.metadata.record_id,
+                            outcome: Some(input_receipt::Outcome::Refused(InputRefused {
+                                reason: InputRefusalReason::FreshPromptHeld as i32,
+                                detail: None,
+                            })),
+                        })),
+                    },
+                )
+                .unwrap(),
+            );
+        });
+        assert!(matches!(
+            send(&mut surface).unwrap(),
+            crate::FreshAgentPromptDelivery::Held(_)
+        ));
         host_task.join().unwrap();
     }
 }
@@ -6283,6 +6407,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6399,6 +6524,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             lifecycle: AgentRuntimeLifecycle::Running,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,

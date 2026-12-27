@@ -21,7 +21,7 @@ const settled = () => vi.advanceTimersByTimeAsync(0);
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.spyOn(console, "warn").mockImplementation(() => {});
-	setPrefs({ enabled: true, agentMessage: true, managedAgentDone: false });
+	setPrefs({ enabled: true, agentMessage: true });
 });
 
 afterEach(() => {
@@ -56,12 +56,12 @@ describe("followHostAlertChoices", () => {
 
 		// What changes no rule is not told.
 		useStore.setState({ agents: [...useStore.getState().agents] });
-		setPrefs({ managedAgentDone: false });
+		setPrefs({ approvalRequired: false });
 		await settled();
 		expect(send).not.toHaveBeenCalled();
 
 		choices.withdraw(OTHER);
-		setPrefs({ managedAgentDone: true });
+		setPrefs({ agentMessage: false });
 		await settled();
 		expect(send.mock.calls.map(([to]) => to)).toEqual([SERVER]);
 
@@ -72,7 +72,7 @@ describe("followHostAlertChoices", () => {
 
 		choices.stop();
 		send.mockClear();
-		setPrefs({ managedAgentDone: false });
+		setPrefs({ agentMessage: true });
 		await settled();
 		expect(send).not.toHaveBeenCalled();
 	});
@@ -86,13 +86,14 @@ describe("followHostAlertChoices", () => {
 		const choices = followHostAlertChoices(send);
 		choices.opened(SERVER);
 		setPrefs({ agentMessage: false });
-		setPrefs({ managedAgentDone: true });
+		setPrefs({ agentMessage: true });
+		setPrefs({ agentMessage: false });
 		await settled();
 		expect(send).toHaveBeenCalledTimes(1);
 		answers.shift()?.();
 		await settled();
 		expect(send).toHaveBeenCalledTimes(2);
-		expect(send.mock.calls[1][1]).toEqual({ managedAgentDone: true, agentMessages: false });
+		expect(send.mock.calls[1][1]).toEqual({ managedAgentDone: false, agentMessages: false });
 		answers.shift()?.();
 		await settled();
 		expect(send).toHaveBeenCalledTimes(2);
@@ -104,20 +105,20 @@ describe("followHostAlertChoices", () => {
 		let follows: boolean | undefined;
 		let answers = true;
 		const send = vi.fn(async (_to: string, rules: HubAlertRules) => {
-			follows = rules.managedAgentDone;
+			follows = rules.agentMessages;
 			if (!answers) throw "backend_transport_timeout";
 		});
 		const choices = followHostAlertChoices(send);
 		choices.opened(SERVER);
 		await settled();
 		answers = false;
-		setPrefs({ managedAgentDone: true });
-		await settled();
-		expect(follows).toBe(true);
-		answers = true;
-		setPrefs({ managedAgentDone: false });
+		setPrefs({ agentMessage: false });
 		await settled();
 		expect(follows).toBe(false);
+		answers = true;
+		setPrefs({ agentMessage: true });
+		await settled();
+		expect(follows).toBe(true);
 		choices.stop();
 	});
 
@@ -133,7 +134,7 @@ describe("followHostAlertChoices", () => {
 		expect(send).toHaveBeenCalledTimes(2);
 
 		send.mockRejectedValue("backend_transport_unavailable");
-		setPrefs({ managedAgentDone: true });
+		setPrefs({ agentMessage: false });
 		await settled();
 		expect(send).toHaveBeenCalledTimes(3);
 		choices.withdraw(SERVER);

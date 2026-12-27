@@ -7,17 +7,17 @@ repo_root=$(
 )
 cd "$repo_root"
 
-build_id="0.1.4+runtime-diagnostics-smoke"
-HMUX_BUILD_ID="$build_id" cargo build \
-  --manifest-path hmux/Cargo.toml \
-  --package hmux-cli \
-  --package hmux-runtime
-
 target_triple=${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
 if [ -z "$target_triple" ]; then
   echo "hmux runtime diagnostics smoke: could not determine the Rust target triple" >&2
   exit 1
 fi
+
+build_id="0.1.4+runtime-diagnostics-smoke"
+HMUX_BUILD_ID="$build_id" sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build \
+  --manifest-path hmux/Cargo.toml \
+  --package hmux-cli \
+  --package hmux-runtime
 
 target_root=${CARGO_TARGET_DIR:-"$repo_root/hmux/target"}
 if [ -n "${CARGO_BUILD_TARGET:-}" ]; then

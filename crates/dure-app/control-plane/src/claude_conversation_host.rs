@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast};
 
-use crate::agent_conversation::{AgentConversationService, AgentProviderCommands};
+use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::{
     AgentConversationApiErrorV1, AgentConversationRuntimeRegistry,
 };
@@ -25,7 +25,9 @@ use crate::claude_sdk_host_client::{
 use crate::claude_sdk_host_supervisor::{
     ClaudeSdkHostSupervisor, ClaudeSdkHostSupervisorConfiguration,
 };
-use crate::claude_timeline_bridge::{ClaudeTimelineBridge, ClaudeTimelineBridgeError};
+use crate::claude_timeline_bridge::{
+    ClaudeQueryMoves, ClaudeTimelineBridge, ClaudeTimelineBridgeError,
+};
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
@@ -53,6 +55,7 @@ pub struct ClaudeConversationAttachmentV1 {
     pub binding: AgentInteractionBindingV1,
     pub cwd: PathBuf,
     pub environment: BTreeMap<String, String>,
+    pub launch_settings: Map<String, Value>,
     pub permission_mode: ProviderPermissionModeV1,
     pub model: Option<AgentSpawnModelSelectionV1>,
     pub effort: Option<AgentSpawnEffortSelectionV1>,
@@ -84,6 +87,10 @@ impl fmt::Debug for ClaudeConversationAttachmentV1 {
             .field(
                 "environment_keys",
                 &self.environment.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "launch_settings_keys",
+                &self.launch_settings.keys().collect::<Vec<_>>(),
             )
             .field("permission_mode", &self.permission_mode)
             .field("model", &self.model)
@@ -224,6 +231,11 @@ pub enum ClaudeConversationAttachEffectV1 {
     Unknown,
 }
 
+/// The attach failures whose cause someone must fix first. A launch journal
+/// records them by these reasons.
+pub(crate) const NO_ROOM_REASON: &str = "bind_remote_runtime_provision_no_room";
+pub(crate) const PROGRAM_CHANGED_REASON: &str = "bind_remote_runtime_executable_digest_mismatch";
+
 impl ClaudeConversationHostErrorV1 {
     fn new(reason: impl Into<String>) -> Self {
         Self {
@@ -285,7 +297,12 @@ impl ClaudeConversationHostErrorV1 {
 
     /// The host has no room for Claude's chat runtime; `detail` has the numbers.
     pub fn is_without_room(&self) -> bool {
-        self.reason == "bind_remote_runtime_provision_no_room"
+        self.reason == NO_ROOM_REASON
+    }
+
+    /// Claude's installed program is not the one Dure installed; `detail` says what to do.
+    pub fn is_program_changed(&self) -> bool {
+        self.reason == PROGRAM_CHANGED_REASON
     }
 
     pub fn is_source_busy(&self) -> bool {
@@ -310,10 +327,17 @@ where
     bridge: Arc<ClaudeTimelineBridge<S, ClaudeDch1Client>>,
     interaction_session_id: AgentInteractionSessionIdV1,
     permission_mode: ProviderPermissionModeV1,
-    model: Option<AgentSpawnModelSelectionV1>,
-    effort: Option<AgentSpawnEffortSelectionV1>,
+    /// The model and effort its Query's selection names: what it started
+    /// with, or the pick committed since (#3902).
+    turn_settings: Mutex<TurnSettings>,
     reconcile_lock: AsyncMutex<()>,
 }
+
+/// A Query's model and effort.
+type TurnSettings = (
+    Option<AgentSpawnModelSelectionV1>,
+    Option<AgentSpawnEffortSelectionV1>,
+);
 
 impl<S> ConversationRoute<S>
 where
@@ -331,6 +355,66 @@ where
         let _guard = self.reconcile_lock.lock().await;
         self.bridge.ingest_pushed(frame).await.map(|_| ())
     }
+
+    fn turn_settings(&self) -> std::sync::MutexGuard<'_, TurnSettings> {
+        self.turn_settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `asked` is what its Query's selection names.
+    fn is_selected(&self, asked: &TurnSettings) -> bool {
+        *self.turn_settings() == *asked
+    }
+
+    /// Makes `asked` its Query's selection and has the Query run it without
+    /// a restart. `false` when its host refused or did not answer. A session
+    /// that did not take it is told again by its host when its next turn
+    /// starts.
+    async fn take_turn_settings(
+        &self,
+        identity: &ClaudeDch1QueryIdentity,
+        asked: &TurnSettings,
+    ) -> bool {
+        *self.turn_settings() = asked.clone();
+        request_turn_settings(&self.host.client, identity, asked).await
+    }
+}
+
+/// Asks the host to have `identity`'s Query run `asked` from Claude's next
+/// call to its model. A pick the Query runs already costs its session
+/// nothing.
+async fn request_turn_settings(
+    client: &ClaudeDch1Client,
+    identity: &ClaudeDch1QueryIdentity,
+    asked: &TurnSettings,
+) -> bool {
+    let mut settings = Map::new();
+    if let Some(model) = asked.0.as_ref() {
+        settings.insert("model".into(), Value::String(model.as_str().into()));
+    }
+    if let Some(effort) = asked.1.as_ref() {
+        settings.insert("effort".into(), Value::String(effort.as_str().into()));
+    }
+    client
+        .request(
+            "take_turn_settings",
+            json!({ "identity": identity, "settings": settings }),
+        )
+        .await
+        .is_ok()
+}
+
+/// Whether a host's `snapshot` lists `identity` as a live Query that takes a
+/// pick of its model and effort. A host that predates the pick lists none.
+fn lists_query_that_takes_turn_settings(
+    snapshot: Value,
+    identity: &ClaudeDch1QueryIdentity,
+) -> bool {
+    listed_query(snapshot, identity)
+        .ok()
+        .flatten()
+        .is_some_and(|query| query.is_live() && query.takes_turn_settings)
 }
 
 type RouteMap<S> = BTreeMap<ClaudeDch1QueryIdentity, Arc<ConversationRoute<S>>>;
@@ -357,9 +441,10 @@ where
     client_generation: String,
     predecessors: AsyncMutex<PredecessorHosts>,
     routes: Arc<RwLock<RouteMap<S>>>,
-    runtime_registry: Arc<AgentConversationRuntimeRegistry>,
+    pub(crate) runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     service: Arc<AgentConversationService<S>>,
     supervisor: Mutex<ClaudeSdkHostSupervisor>,
+    moves: Arc<ClaudeQueryMoves>,
 }
 
 impl<S> ClaudeConversationHost<S>
@@ -388,7 +473,13 @@ where
             runtime_registry,
             service,
             supervisor: Mutex::new(ClaudeSdkHostSupervisor::new(configuration)),
+            moves: Arc::default(),
         })
+    }
+
+    /// The Queries that are moving to this build's host (#2553).
+    pub(crate) fn moves(&self) -> &ClaudeQueryMoves {
+        &self.moves
     }
 
     pub fn host_launch_count(&self) -> Result<u32, ClaudeConversationHostErrorV1> {
@@ -461,6 +552,39 @@ where
                 ClaudeConversationHostErrorV1::new(format!("snapshot_{}", error.reason()))
             })?;
         Ok(listed_query(snapshot, identity)?.is_some_and(|query| query.is_live()))
+    }
+
+    /// Whether the live Query this backend attached takes a pick of its
+    /// model and effort without a restart (#3902), as its host says. The
+    /// host refuses a pick that leaves either for the provider's default,
+    /// which admission takes for no pick in place.
+    pub(crate) async fn takes_turn_settings(&self, identity: &ClaudeDch1QueryIdentity) -> bool {
+        let Some(route) = self.routes.read().await.get(identity).cloned() else {
+            return false;
+        };
+        route
+            .host
+            .client
+            .request("snapshot", json!({}))
+            .await
+            .is_ok_and(|snapshot| lists_query_that_takes_turn_settings(snapshot, identity))
+    }
+
+    /// Makes `model` and `effort` the selection of the live Query this
+    /// backend attached and has it run them from Claude's next call to its
+    /// model. `false` when it no longer runs here, or did not take them.
+    pub(crate) async fn take_turn_settings(
+        &self,
+        identity: &ClaudeDch1QueryIdentity,
+        model: &Option<AgentSpawnModelSelectionV1>,
+        effort: &Option<AgentSpawnEffortSelectionV1>,
+    ) -> bool {
+        let Some(route) = self.routes.read().await.get(identity).cloned() else {
+            return false;
+        };
+        route
+            .take_turn_settings(identity, &(model.clone(), effort.clone()))
+            .await
     }
 
     /// What a connected host reports one live Query doing, read without
@@ -536,8 +660,7 @@ where
             let client = route.host.client.clone();
             if route.interaction_session_id != attachment.binding.interaction_session_id
                 || route.permission_mode != attachment.permission_mode
-                || route.model != attachment.model
-                || route.effort != attachment.effort
+                || !route.is_selected(&(attachment.model.clone(), attachment.effort.clone()))
             {
                 return Err(ClaudeConversationHostErrorV1::new("identity_conflict"));
             }
@@ -571,12 +694,7 @@ where
                         .await);
                 }
             };
-            let bridge = Arc::clone(&route.bridge);
-            let commands: Arc<dyn AgentProviderCommands> = bridge;
-            self.runtime_registry
-                .register(binding.clone(), commands)
-                .map_err(registry_error)?;
-            self.retire_route_if_exited(&identity, &route).await;
+            self.register_route(&binding, &identity, &route).await?;
             return Ok(ClaudeConversationAttachmentReceiptV1 {
                 binding,
                 host_process_id: route.host.process_id,
@@ -595,15 +713,15 @@ where
             )
             .map_err(bridge_error)?
             .with_transcript_home(claude_state_directory(&attachment.environment))
-            .with_conversation_observer(attachment.conversation_observer.clone()),
+            .with_conversation_observer(attachment.conversation_observer.clone())
+            .with_moves(Arc::clone(&self.moves)),
         );
         let route = Arc::new(ConversationRoute {
             host: host.clone(),
             bridge: Arc::clone(&bridge),
             interaction_session_id: attachment.binding.interaction_session_id.clone(),
             permission_mode: attachment.permission_mode.clone(),
-            model: attachment.model.clone(),
-            effort: attachment.effort.clone(),
+            turn_settings: Mutex::new((attachment.model.clone(), attachment.effort.clone())),
             reconcile_lock: AsyncMutex::new(()),
         });
         let bound_host_identity = match self
@@ -701,14 +819,20 @@ where
                     .await);
             }
         };
-        let commands: Arc<dyn AgentProviderCommands> = bridge;
-        if let Err(error) = self.runtime_registry.register(binding.clone(), commands) {
-            let reason = registry_error(error).reason;
+        if let Err(error) = self.register_route(&binding, &identity, &route).await {
+            if error.attach_effect == ClaudeConversationAttachEffectV1::Unknown {
+                return Err(error);
+            }
             return Err(self
-                .failed_attachment_error(&client, &attachment.binding, &identity, &route, reason)
+                .failed_attachment_error(
+                    &client,
+                    &attachment.binding,
+                    &identity,
+                    &route,
+                    error.reason,
+                )
                 .await);
         }
-        self.retire_route_if_exited(&identity, &route).await;
         Ok(ClaudeConversationAttachmentReceiptV1 {
             binding,
             host_process_id: host.process_id,
@@ -761,6 +885,17 @@ where
         {
             return Err(ClaudeConversationHostErrorV1::new("identity_conflict"));
         }
+        // A pick of its model or effort that was committed when no controller
+        // could give it is given now. Its host tells a session that does not
+        // take it again when its next turn starts. A Query that takes none is
+        // adopted as it runs, as before.
+        let asked = (attachment.model.clone(), attachment.effort.clone());
+        if query.takes_turn_settings && !request_turn_settings(client, identity, &asked).await {
+            tracing::warn!(
+                runtime_generation = %identity.runtime_generation,
+                "an adopted Claude Query did not take its selection's model and effort"
+            );
+        }
         host_identity_from_snapshot(snapshot).map(Some)
     }
 
@@ -796,6 +931,12 @@ where
             self.service.backend_home(),
         );
         query_binding.insert("env".into(), json!(environment));
+        if !attachment.launch_settings.is_empty() {
+            query_binding.insert(
+                "launchSettings".into(),
+                Value::Object(attachment.launch_settings.clone()),
+            );
+        }
         query_binding.insert(
             "instructions".into(),
             json!(crate::agent_goal::tool_instructions(
@@ -1096,6 +1237,7 @@ where
                 identity.clone(),
             )
             .map_err(bridge_error)?
+            .with_moves(Arc::clone(&self.moves))
             .reconcile_retired_provider_projection()
             .await
             .map_err(bridge_error)?;
@@ -1340,14 +1482,11 @@ where
         &self,
         host: &ClaudeDch1HostIdentity,
     ) -> Result<(), ClaudeConversationHostErrorV1> {
-        let retired = {
-            let mut routes = self.routes.write().await;
-            let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
-                .into_iter()
-                .partition(|(_, route)| route.host.host_identity == *host);
-            *routes = kept;
-            retired
-        };
+        let mut routes = self.routes.write().await;
+        let (retired, kept): (RouteMap<S>, RouteMap<S>) = std::mem::take(&mut *routes)
+            .into_iter()
+            .partition(|(_, route)| route.host.host_identity == *host);
+        *routes = kept;
         for (identity, route) in retired {
             self.runtime_registry
                 .retire(
@@ -1384,6 +1523,11 @@ where
         requested: &AgentInteractionBindingV1,
         identity: &ClaudeDch1QueryIdentity,
     ) -> Result<AgentInteractionBindingV1, ClaudeConversationHostErrorV1> {
+        #[cfg(test)]
+        if let Ok(pause) = tests::BINDING_READ.try_with(Arc::clone) {
+            pause.wait().await;
+            pause.wait().await;
+        }
         let current = self
             .service
             .binding(&requested.interaction_session_id)
@@ -1419,14 +1563,28 @@ where
         }
     }
 
-    /// An exit committed while attaching was not routed: no route was
-    /// registered yet. It leaves the host the same way a routed one does.
-    async fn retire_route_if_exited(
+    /// A host retirement or a routed exit can take the route while attach
+    /// reads the binding. Keep the map locked through registration so either
+    /// retirement sees the commands or they never become available.
+    async fn register_route(
         &self,
+        binding: &AgentInteractionBindingV1,
         identity: &ClaudeDch1QueryIdentity,
         route: &Arc<ConversationRoute<S>>,
-    ) {
-        if route.bridge.query_exited() {
+    ) -> Result<(), ClaudeConversationHostErrorV1> {
+        let routes = self.routes.read().await;
+        if routes
+            .get(identity)
+            .is_some_and(|current| Arc::ptr_eq(current, route))
+        {
+            if !route.bridge.query_exited() {
+                return self
+                    .runtime_registry
+                    .register(binding.clone(), route.bridge.clone())
+                    .map_err(registry_error);
+            }
+            // Reconciliation can commit an exit before events reach this route.
+            drop(routes);
             retire_exited_route(
                 &self.routes,
                 &self.runtime_registry,
@@ -1436,6 +1594,10 @@ where
             )
             .await;
         }
+        // Losing the route does not prove the host stopped the Query.
+        Err(ClaudeConversationHostErrorV1::attach_unknown(
+            "route_retired",
+        ))
     }
 
     async fn remove_route(
@@ -1531,6 +1693,7 @@ fn spawn_event_router<S>(
 /// registry, so the next input finds no runtime and its recovery relaunches
 /// the conversation, and readers are told the runtime changed. Each step is
 /// fenced to this exact route and runtime, so a successor is never touched.
+/// A route that already left still takes its commands out (#3633).
 async fn retire_exited_route<S>(
     routes: &RwLock<RouteMap<S>>,
     runtime_registry: &AgentConversationRuntimeRegistry,
@@ -1540,21 +1703,22 @@ async fn retire_exited_route<S>(
 ) where
     S: AgentTimelineStore + 'static,
 {
-    {
-        let mut routes = routes.write().await;
-        if !routes
-            .get(identity)
-            .is_some_and(|current| Arc::ptr_eq(current, route))
-        {
-            return;
-        }
-        routes.remove(identity);
-    }
     let runtime = AgentProviderRuntimeFenceV1 {
         runtime_generation: identity.runtime_generation.clone(),
         provider_epoch: identity.query_epoch.clone(),
     };
-    let _ = runtime_registry.retire(&route.interaction_session_id, &runtime);
+    {
+        let mut routes = routes.write().await;
+        match routes.get(identity) {
+            Some(current) if Arc::ptr_eq(current, route) => {
+                routes.remove(identity);
+            }
+            // Another attachment of this Query holds the route now.
+            Some(_) => return,
+            None => {}
+        }
+        let _ = runtime_registry.retire(&route.interaction_session_id, &runtime);
+    }
     if let Ok(Some(binding)) = service.binding(&route.interaction_session_id).await
         && binding.runtime == runtime
     {
@@ -1659,12 +1823,17 @@ struct ListedQuery {
     identity: ClaudeDch1QueryIdentity,
     state: String,
     pending_interaction_count: u64,
-    /// A host from before background-work tracking reports none.
+    /// `None` from a host that predates background-work tracking: it can't
+    /// say.
     #[serde(default)]
-    background_task_count: u64,
+    background_task_count: Option<u64>,
     /// `None` until Claude reports its session.
     #[serde(default)]
     provider_session_id: Option<String>,
+    /// Whether it takes a pick of its model and effort without a restart.
+    /// A host that predates the pick doesn't say, and takes none.
+    #[serde(default)]
+    takes_turn_settings: bool,
 }
 
 impl ListedQuery {
@@ -1710,7 +1879,9 @@ fn query_activity_from_snapshot(
     };
     Ok(Some(AgentActivityEvidence {
         attention_required: query.pending_interaction_count > 0,
-        background_work: !working && query.background_task_count > 0,
+        background_work: query
+            .background_task_count
+            .map(|count| !working && count > 0),
         working,
         input_pending: false,
     }))
@@ -1861,6 +2032,7 @@ fn safe_token(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_conversation::AgentProviderCommands;
 
     #[test]
     fn query_environment_names_the_agent_for_its_tool_shells() {
@@ -1935,7 +2107,7 @@ mod tests {
             query_epoch: "query-1".into(),
             relay_id: "relay-1".into(),
         };
-        let activity = |state: &str, pending: u64, background: Option<u64>| {
+        let evidence = |state: &str, pending: u64, background: Option<u64>| {
             let mut query = json!({"identity": identity, "state": state,
                 "pendingInteractionCount": pending, "providerSessionId": null,
                 "replay": {"latestSequence": 3}});
@@ -1951,7 +2123,9 @@ mod tests {
                 &identity,
             )
             .unwrap()
-            .and_then(AgentActivityEvidence::busy_reason)
+        };
+        let activity = |state: &str, pending: u64, background: Option<u64>| {
+            evidence(state, pending, background).and_then(AgentActivityEvidence::busy_reason)
         };
         use crate::hmux_session_inspection::AgentBusyReason as Reason;
 
@@ -1970,11 +2144,331 @@ mod tests {
             None,
             "a host without the fact reports no background work"
         );
+        // ...and says nothing about it, where one that has the fact says none.
+        let background_work = |background| {
+            evidence("waiting_for_input", 0, background).map(|evidence| evidence.background_work)
+        };
+        assert_eq!(background_work(None), Some(None));
+        assert_eq!(background_work(Some(0)), Some(Some(false)));
+        assert_eq!(background_work(Some(2)), Some(Some(true)));
         assert_eq!(activity("exited", 0, Some(2)), None);
         assert_eq!(
             query_activity_from_snapshot(json!({"queries": []}), &identity).unwrap(),
             None
         );
         assert!(query_activity_from_snapshot(json!({}), &identity).is_err());
+    }
+
+    /// A route of `binding`'s Query, the commands it would register and
+    /// the host end of the connection. Drop the latter for a host gone.
+    fn route_with_peer(
+        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
+        binding: &AgentInteractionBindingV1,
+        identity: &ClaudeDch1QueryIdentity,
+    ) -> (
+        Arc<ConversationRoute<crate::SqliteDomainStore>>,
+        Arc<dyn AgentProviderCommands>,
+        tokio::net::UnixStream,
+    ) {
+        let (stream, peer) = tokio::net::UnixStream::pair().unwrap();
+        let (client, _events, _terminal) = ClaudeDch1Client::from_stream(stream, "host-1");
+        let bridge = Arc::new(
+            ClaudeTimelineBridge::new(
+                Arc::clone(service),
+                client.clone(),
+                binding.interaction_session_id.clone(),
+                identity.clone(),
+            )
+            .unwrap(),
+        );
+        let route = Arc::new(ConversationRoute {
+            host: ConnectedClaudeSdkHost {
+                client,
+                host_identity: ClaudeDch1HostIdentity {
+                    host_generation: "host-1".into(),
+                    host_instance_id: "instance-1".into(),
+                },
+                process_id: 1,
+            },
+            bridge: Arc::clone(&bridge),
+            interaction_session_id: binding.interaction_session_id.clone(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            turn_settings: Mutex::new((None, None)),
+            reconcile_lock: AsyncMutex::new(()),
+        });
+        let commands: Arc<dyn AgentProviderCommands> = bridge;
+        (route, commands, peer)
+    }
+
+    fn query_of(binding: &AgentInteractionBindingV1) -> ClaudeDch1QueryIdentity {
+        ClaudeDch1QueryIdentity {
+            runtime_generation: binding.runtime.runtime_generation.clone(),
+            query_epoch: binding.runtime.provider_epoch.clone(),
+            relay_id: "relay-1".into(),
+        }
+    }
+
+    tokio::task_local! {
+        pub(super) static BINDING_READ: Arc<tokio::sync::Barrier>;
+    }
+
+    /// Replay either an empty history or the Query's exit during attachment.
+    async fn answer_reattach(peer: &mut tokio::net::UnixStream, events: &[Value]) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for sequence in 1_u64.. {
+            let mut header = [0; 8];
+            peer.read_exact(&mut header).await.unwrap();
+            let mut body = vec![0; u32::from_be_bytes(header[4..].try_into().unwrap()) as usize];
+            peer.read_exact(&mut body).await.unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let action = request["action"].as_str().unwrap();
+            let result = match action {
+                "snapshot" => json!({"hostGeneration": "host-1", "hostInstanceId": "instance-1"}),
+                "ack_history" | "ack" => json!({}),
+                "replay" => {
+                    json!({"events": events, "latestSequence": events.len(), "hasMore": false})
+                }
+                "pending_snapshot" => {
+                    json!({"observedThroughSequence": events.len(), "requests": []})
+                }
+                action => panic!("unexpected request: {action}"),
+            };
+            let response = serde_json::to_vec(&json!({
+                "hostGeneration": "host-1", "kind": "response", "ok": true,
+                "requestSequence": request["requestSequence"], "serverSequence": sequence,
+                "result": result,
+            }))
+            .unwrap();
+            peer.write_all(b"DCH1").await.unwrap();
+            peer.write_u32(response.len() as u32).await.unwrap();
+            peer.write_all(&response).await.unwrap();
+            if action == "ack" || (events.is_empty() && action == "pending_snapshot") {
+                break;
+            }
+        }
+    }
+
+    async fn reattachment(
+        root: &Path,
+        service: &Arc<crate::timeline_bridge_test_support::ConversationService>,
+        binding: &AgentInteractionBindingV1,
+        route: &Arc<ConversationRoute<crate::SqliteDomainStore>>,
+    ) -> (
+        ClaudeConversationHost<crate::SqliteDomainStore>,
+        ClaudeConversationAttachmentV1,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let identity = route.bridge.identity();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let shell = std::fs::canonicalize("/bin/sh").unwrap();
+        let configuration = ClaudeSdkHostSupervisorConfiguration::new(
+            &shell,
+            &shell,
+            root,
+            root,
+            "host-1",
+            Vec::new(),
+        )
+        .unwrap();
+        let host = ClaudeConversationHost::new(
+            configuration,
+            "client-1",
+            Arc::clone(service),
+            Arc::default(),
+        )
+        .unwrap();
+        host.routes
+            .write()
+            .await
+            .insert(identity.clone(), Arc::clone(route));
+        let attachment = ClaudeConversationAttachmentV1 {
+            binding: binding.clone(),
+            cwd: root.to_owned(),
+            environment: BTreeMap::new(),
+            launch_settings: Map::new(),
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            process: None,
+            relay_id: identity.relay_id.clone(),
+            replacement_authority: None,
+            conversation_observer: None,
+        };
+        (host, attachment)
+    }
+
+    #[tokio::test]
+    async fn an_exit_replayed_during_attach_leaves_no_route_or_commands() {
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let exit = [json!({
+            "sequence": 1,
+            "kind": "query_exited",
+            "payload": { "code": 0, "signal": null }
+        })];
+        let attaching = host.attach(attachment);
+        tokio::pin!(attaching);
+        let result = tokio::select! {
+            result = &mut attaching => result,
+            _ = answer_reattach(&mut peer, &exit) => attaching.await,
+        };
+
+        assert!(route.bridge.query_exited());
+        assert_eq!(
+            result.unwrap_err().attach_effect(),
+            &ClaudeConversationAttachEffectV1::Unknown
+        );
+        assert!(!host.routes.read().await.contains_key(&identity));
+        assert!(host.runtime_registry.for_stop(&binding).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_host_retired_while_attach_reads_the_binding_leaves_no_commands() {
+        use crate::timeline_bridge_test_support::conversation_with_reference;
+
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let registry = &host.runtime_registry;
+        let pause = Arc::new(tokio::sync::Barrier::new(2));
+        let attaching = BINDING_READ.scope(Arc::clone(&pause), host.attach(attachment.clone()));
+        tokio::pin!(attaching);
+        tokio::select! {
+            result = &mut attaching => panic!("attach ended before the binding read: {result:?}"),
+            _ = async {
+                answer_reattach(&mut peer, &[]).await;
+                pause.wait().await;
+            } => {}
+        }
+        drop(peer);
+        host.retire_routes(&route.host.host_identity).await.unwrap();
+        let (result, _) = tokio::join!(attaching, pause.wait());
+
+        assert!(!host.routes.read().await.contains_key(&identity));
+        assert!(
+            registry.for_stop(&binding).is_err(),
+            "stale commands: {result:?}"
+        );
+        assert_eq!(
+            result.unwrap_err().attach_effect(),
+            &ClaudeConversationAttachEffectV1::Unknown
+        );
+
+        // A fresh connection can attach the same Query immediately.
+        let (current, commands, mut peer) = route_with_peer(&service, &binding, &identity);
+        host.routes
+            .write()
+            .await
+            .insert(identity.clone(), Arc::clone(&current));
+        let retry = host.attach(attachment);
+        tokio::pin!(retry);
+        tokio::select! {
+            result = &mut retry => result,
+            _ = answer_reattach(&mut peer, &[]) => retry.await,
+        }
+        .unwrap();
+        assert!(Arc::ptr_eq(
+            &registry.for_stop(&binding).unwrap(),
+            &commands
+        ));
+
+        // An older attachment finishing late cannot overwrite its successor.
+        assert!(
+            host.register_route(&binding, &identity, &route)
+                .await
+                .is_err()
+        );
+        assert!(Arc::ptr_eq(&host.routes.read().await[&identity], &current));
+        assert!(Arc::ptr_eq(
+            &registry.for_stop(&binding).unwrap(),
+            &commands
+        ));
+    }
+
+    /// Even when the route has already left the map, retiring an exited
+    /// Query removes its commands and tells readers the runtime changed (#3633).
+    #[tokio::test]
+    async fn an_exited_route_that_already_left_still_takes_its_commands_out() {
+        use crate::agent_conversation::AgentConversationNotificationKindV1;
+        use crate::timeline_bridge_test_support::conversation_fixture;
+
+        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
+        let identity = query_of(&binding);
+        let (route, commands, _) = route_with_peer(&service, &binding, &identity);
+        let routes = RwLock::new(RouteMap::new());
+        let registry = AgentConversationRuntimeRegistry::default();
+        registry.register(binding.clone(), commands).unwrap();
+        let mut told = service.subscribe();
+
+        retire_exited_route(&routes, &registry, &service, &identity, &route).await;
+
+        assert!(
+            registry.for_stop(&binding).is_err(),
+            "an ended Query's commands stayed registered"
+        );
+        assert!(
+            told.try_recv().is_ok_and(|notification| notification
+                .kinds
+                .contains(&AgentConversationNotificationKindV1::Runtime)),
+            "readers were not told that the runtime changed"
+        );
+    }
+
+    /// The other side of the fence: a route another attachment of the Query
+    /// holds, and the commands it registered, are not this route's to take.
+    #[tokio::test]
+    async fn an_exited_route_leaves_another_attachments_route_and_commands() {
+        use crate::timeline_bridge_test_support::conversation_fixture;
+
+        let (_home, service, binding) = conversation_fixture("claude", "session-1").await;
+        let identity = query_of(&binding);
+        let (exited, _, _) = route_with_peer(&service, &binding, &identity);
+        let (current, commands, _) = route_with_peer(&service, &binding, &identity);
+        let routes = RwLock::new(RouteMap::from([(identity.clone(), Arc::clone(&current))]));
+        let registry = AgentConversationRuntimeRegistry::default();
+        registry.register(binding.clone(), commands).unwrap();
+        let mut told = service.subscribe();
+
+        retire_exited_route(&routes, &registry, &service, &identity, &exited).await;
+
+        assert!(
+            routes
+                .read()
+                .await
+                .get(&identity)
+                .is_some_and(|held| Arc::ptr_eq(held, &current))
+        );
+        assert!(registry.for_stop(&binding).is_ok());
+        assert!(told.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_host_that_predates_the_pick_lists_no_query_that_takes_one() {
+        let identity = ClaudeDch1QueryIdentity {
+            runtime_generation: "runtime-1".into(),
+            query_epoch: "query-1".into(),
+            relay_id: "relay-1".into(),
+        };
+        let takes = |state: &str, said: Option<bool>| {
+            let mut query = json!({"identity": identity, "state": state,
+                "pendingInteractionCount": 0, "providerSessionId": null});
+            if let Some(said) = said {
+                query["takesTurnSettings"] = json!(said);
+            }
+            lists_query_that_takes_turn_settings(json!({"queries": [query]}), &identity)
+        };
+
+        assert!(takes("waiting_for_input", Some(true)));
+        assert!(takes("running", Some(true)));
+        assert!(!takes("waiting_for_input", Some(false)));
+        assert!(!takes("waiting_for_input", None));
+        assert!(!takes("exited", Some(true)));
     }
 }

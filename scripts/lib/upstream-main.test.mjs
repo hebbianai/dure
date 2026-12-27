@@ -8,6 +8,7 @@ import { fixtureGitArguments } from "./git-test-fixture.mjs";
 import {
   upstreamForkPoint,
   upstreamMainRef,
+  upstreamMainTip,
   upstreamRemoteCandidates,
 } from "./upstream-main.mjs";
 
@@ -106,6 +107,10 @@ describe("upstream main", () => {
       ref: "refs/remotes/upstream/main",
       sha: forkPoint,
     });
+    expect(upstreamMainTip(root)).toEqual({
+      ref: "refs/remotes/upstream/main",
+      sha: movedMain,
+    });
 
     // A local branch with the remote ref's short name does not stand in for it.
     git("branch", "upstream/main", "HEAD");
@@ -118,10 +123,12 @@ describe("upstream main", () => {
   test("says why there is no fork point", () => {
     const { root, git, commit, addRemote } = repository();
     commit("base");
-    expect(upstreamForkPoint(root)).toEqual({
-      sha: null,
-      reason: "no fetched main of a hebbianai/dure remote or of origin",
-    });
+    for (const find of [upstreamForkPoint, upstreamMainTip]) {
+      expect(find(root)).toEqual({
+        sha: null,
+        reason: "no fetched main of a hebbianai/dure remote or of origin",
+      });
+    }
 
     // A root commit of its own: no parent, so no history in common with HEAD.
     const unrelated = git("commit-tree", git("write-tree"), "-m", "unrelated");

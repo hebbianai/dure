@@ -20,14 +20,8 @@
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
-.account-sheet__notice--done {
-  color: var(--status-run);
-}
-
-.account-sheet__notice--waiting {
-  color: var(--status-warn);
-}
-
+/* Only a failure is coloured. A change that was made is quiet, and one that
+ * waits is waiting for the agent, not for the person (design/SOUL.md §5). */
 .account-sheet__notice--error {
   color: var(--destructive);
 }
@@ -95,11 +89,26 @@ button.account-sheet__row:disabled {
   color: var(--destructive);
 }
 
+/* The account in use, or the one a switch waits for: a choice, not work
+ * going on, so neither mark is coloured. */
 .account-sheet__mark {
   flex: none;
-  color: var(--status-run);
+  color: var(--foreground);
 }
 
-.account-sheet__mark--pending {
-  color: var(--status-warn);
+/* What a press on the account a switch waits for does. The plain card
+ * button's look (`workWaits.css`), as a span: the row stays the one target.
+ * It keeps its width, and the name and its line wrap beside it. */
+.account-sheet__cancel {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 9999px;
+  background: var(--glass-chip);
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+  white-space: nowrap;
 }

@@ -106,7 +106,6 @@ export interface SshConnectOpts {
 	knownHostsName?: string;
 	/** How the alias reached that machine then. */
 	routeDigest?: string;
-	passphrase?: string;
 	/** 원격 hebbian-session 데몬 경로(있으면 지속). 없으면 생 셸. */
 	sessionBin?: string;
 	/** 데몬 세션 id */
@@ -141,10 +140,26 @@ export async function prepareTrustedSshTarget(
 
 export type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 
+function withReadableRecord<T extends ShownConversation>(
+	record: T | null,
+): T | null {
+	if (!record) return null;
+	return withReadableTurns(withReadableTitles([record]))[0] ?? null;
+}
+
 export const listProviderConversationRecords = <T extends ShownConversation>() =>
 	invoke<T[]>("list_provider_conversations")
 		.then(withReadableTitles<T>)
 		.then(withReadableTurns<T>);
+
+export const getProviderConversationRecord = <T extends ShownConversation>(
+	provider: string,
+	conversationId: string,
+) =>
+	invoke<T | null>("provider_conversation_record", {
+		provider,
+		conversationId,
+	}).then(withReadableRecord<T>);
 
 export const getProviderConversationDetails = <T>(
 	provider: string,
@@ -154,6 +169,21 @@ export const getProviderConversationDetails = <T>(
 		provider,
 		conversationId,
 	});
+
+export const getRemoteProviderConversationRecord = <
+	T extends ShownConversation,
+>(
+	hostId: string,
+	opts: SshConnectOpts,
+	provider: string,
+	conversationId: string,
+) =>
+	invoke<T | null>("remote_provider_conversation_record", {
+		hostId,
+		opts,
+		provider,
+		conversationId,
+	}).then(withReadableRecord<T>);
 
 export const getRemoteProviderConversationDetails = <T>(
 	hostId: string,
@@ -377,6 +407,9 @@ export async function remoteHmuxManagedStop(
 			sessionId: input.sessionId,
 			workspaceId: input.workspaceId,
 			expectedFence: input.expectedFence,
+			...(input.expectedConversation
+				? { expectedConversation: input.expectedConversation }
+				: {}),
 		},
 	});
 	if (
@@ -856,7 +889,9 @@ export type SshKeyCheck =
 			reason: "changed" | "revoked" | "moved";
 			advice: string;
 	  }
-	| { state: "unchecked"; advice: string; detail: string | null };
+	/** `unreached` only where no TCP connection to the server stood; without it,
+	 *  something else kept the key from being read, or nothing says what. */
+	| { state: "unchecked"; advice: string; detail: string | null; unreached?: true };
 
 export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
 	invoke<SshTrustedKeys>("ssh_host_trusted_keys", { question });

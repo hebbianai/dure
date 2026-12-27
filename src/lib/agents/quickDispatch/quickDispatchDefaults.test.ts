@@ -75,6 +75,24 @@ describe("resolveQuickDispatchProject", () => {
 		});
 		expect(project?.id).toBe("p2");
 	});
+	it("keeps No project when New has no open project", () => {
+		expect(
+			resolveQuickDispatchProject({
+				focusCtx: null,
+				agents,
+				projects,
+				allowFallback: false,
+			}),
+		).toBeNull();
+		expect(
+			resolveQuickDispatchProject({
+				focusCtx: { cwd: "/repo/b/src", source: "local", label: "b" },
+				agents,
+				projects,
+				allowFallback: false,
+			})?.id,
+		).toBe("p2");
+	});
 	it("falls back to the first local project, then null", () => {
 		expect(
 			resolveQuickDispatchProject({ focusCtx: null, agents: [], projects })?.id,

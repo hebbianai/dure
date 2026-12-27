@@ -1,6 +1,7 @@
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef } from "react";
+import { readQaFlag } from "@/lib/qa/qaFlag";
 import {
 	currentWindowIsFocused,
 	currentWindowIsInputReady,
@@ -26,14 +27,8 @@ export function PaneFocusHistoryQaRoot() {
 			const deadline = performance.now() + 180_000;
 			let admitted = false;
 			while (!disposed && performance.now() < deadline) {
-				const response = await fetch("/__qa_flag", {
-					cache: "no-store",
-					signal: AbortSignal.timeout(2_000),
-				});
-				if (
-					response.ok &&
-					(await response.text()) === `pane-focus-history:${runId}`
-				) {
+				const flag = await readQaFlag({ fresh: true, timeoutMs: 2_000 });
+				if (flag.directives.get("pane-focus-history") === runId) {
 					admitted = true;
 					break;
 				}

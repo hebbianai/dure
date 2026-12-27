@@ -9,21 +9,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointObservationV1,
-    AgentCheckpointRecordV1, AgentCheckpointWriteReceiptV1, AgentCheckpointWriteRequestV1,
-    AgentDispatchStopStore, AgentIdV1, AgentRecordV1, AgentRuntimeTransitionStore,
-    AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
-    AgentSpawnPlanIntentDraftV1, AgentSpawnPlanV1, AgentTimelineStore, ClientViewAuthorityV1,
-    ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1, ClientViewIdentityV1,
-    ClientViewNamespaceV1, ClientViewRecordV1, ClientViewWriteReceiptV1, ClientViewWriteRequestV1,
-    DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
-    DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
-    DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
-    DomainStore, DomainStoreErrorV1, DomainStoreFuture, OperationEventIdV1, OperationEventV1,
-    OperationIdV1, OperationReceiptV1, PluginApplyJournalEventV2, PluginApplyJournalReceiptV2,
-    PluginApplyJournalStore, PluginNativeApplyAuthorityStore, PluginNativeOwnershipKeyV2,
-    PluginNativeOwnershipReceiptV2, PluginNativePhysicalTargetBindingV2, ProjectIdV1,
-    ProjectRecordV1, ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
+    AgentCheckpointBindingAuthorityV1, AgentDispatchStopStore, AgentIdV1, AgentRecordV1,
+    AgentRuntimeTransitionStore, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStore, AgentSpawnPlanIntentDraftV1, AgentSpawnPlanV1, AgentTimelineStore,
+    ClientViewAuthorityV1, ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1,
+    ClientViewIdentityV1, ClientViewNamespaceV1, ClientViewRecordV1, ClientViewWriteReceiptV1,
+    ClientViewWriteRequestV1, DelegateOncePromptActivityRequestV1,
+    DelegateOncePromptClaimRequestV1, DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1,
+    DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1,
+    DispatchIdV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture, OperationEventIdV1,
+    OperationEventV1, OperationIdV1, OperationReceiptV1, PluginApplyJournalEventV2,
+    PluginApplyJournalReceiptV2, PluginApplyJournalStore, PluginNativeApplyAuthorityStore,
+    PluginNativeOwnershipKeyV2, PluginNativeOwnershipReceiptV2,
+    PluginNativePhysicalTargetBindingV2, ProjectIdV1, ProjectRecordV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
     ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
     ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1, ReviewIdV1, ReviewTargetRecordV1,
     ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1,
@@ -35,38 +34,51 @@ use sqlx::SqlitePool;
 mod agent_bootstrap;
 mod agent_dispatch_stop;
 mod agent_goals;
+mod agent_kept_awake;
+mod agent_last_starts;
+mod agent_lifecycle;
 mod agent_manager_choices;
 mod agent_mutes;
+mod agent_names;
 mod agent_person_inputs;
 mod agent_queue;
+mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;
+mod agent_runtime_at_rest;
 mod agent_runtime_checkout;
 mod agent_runtime_close;
 mod agent_runtime_dispatch;
 mod agent_runtime_rehost;
 mod agent_runtime_removal;
 mod agent_runtime_transition;
+mod agent_sent_inputs;
 mod agent_spawn;
+mod agent_spawn_lookup;
 mod agent_stake;
+mod agent_start_names;
 mod agent_timeline;
+mod agent_turn_stop;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
-mod checkpoints;
 mod child_result_notices;
 mod child_result_policies;
+mod child_result_refused;
 mod client_link_consents;
 mod client_link_delivery;
 mod client_outbox;
 mod client_views;
 mod conversation_account;
 mod error;
+mod held_agent_starts;
 mod operations;
 mod orchestration;
+mod personal_nudges;
 mod plugin_apply;
 mod plugin_native_target_binding;
+mod provider_account_names;
 mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
@@ -74,24 +86,33 @@ mod provider_recovery_usage;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;
+mod remote_servers;
 mod schedule_occurrences;
 mod schedule_runs;
 mod schedule_schema;
 mod schedules;
 mod schema;
+pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod tool_call_input;
 mod work_claims;
 mod workflow;
 mod workflow_effect_bindings;
 mod workflow_graph;
 mod workspace_catalog;
+mod write_receipts;
 
+pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
-pub use agent_spawn::AgentSpawnListing;
+pub use agent_runtime_close::RestingTurn;
+pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
+pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
+pub use session_agents::sole_lead;
 pub use session_checkout::SessionCheckoutAdmission;
+pub use write_receipts::{KEPT_SOURCE_RECEIPTS, WriteReceiptTrim, WriteReceiptTrimStep};
 
 pub use orchestration::{
     ExistingSessionRunAuthority, MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS,
@@ -99,6 +120,7 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
+    SESSION_REBOUND_WAKE_REASON, message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
     wake_retries::QueuedOrchestrationWakeV1,
 };
@@ -119,6 +141,16 @@ impl SqliteDomainStore {
     /// creating or mutating the database.
     pub async fn preflight(path: impl AsRef<Path>) -> Result<(), DomainStoreErrorV1> {
         schema::preflight_database(path.as_ref()).await
+    }
+
+    /// Reports whether an existing store at `path` still has a committed
+    /// schema older than the current store schema version.
+    ///
+    /// Opens read-only with a short busy timeout so startup observers can tell
+    /// an active schema upgrade apart from a generic slow start without
+    /// creating or mutating the database.
+    pub async fn needs_schema_upgrade(path: impl AsRef<Path>) -> bool {
+        schema::database_needs_schema_upgrade(path.as_ref()).await
     }
 
     /// Opens or creates a domain database at `path`.
@@ -155,26 +187,6 @@ impl SqliteDomainStore {
             return Err(error);
         }
         Ok(store)
-    }
-
-    /// Whether a delegate-once Dispatch launched its worker in this runtime
-    /// Session: that worker's lead follows its turns and questions, so the
-    /// person is not alerted to them.
-    pub async fn delegate_once_worker_session(
-        &self,
-        session_id: &str,
-        workspace_id: &str,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        workflow::launched_worker_in(&self.pool, session_id, workspace_id).await
-    }
-
-    /// [`Self::delegate_once_worker_session`] for an Agent that may have left
-    /// the Session its Dispatch launched, as one switched to chat did.
-    pub async fn delegate_once_worker_agent(
-        &self,
-        agent_id: &AgentIdV1,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        workflow::launched_worker(&self.pool, agent_id).await
     }
 
     /// When a row of a conversation's timeline was written, in Unix
@@ -246,8 +258,15 @@ impl SqliteDomainStore {
         agent_spawn::list_receipts(&self.pool, after, listing).await
     }
 
-    /// Succeeded Runs with a recorded parent Session or parent Agent, paged
-    /// by operation ID.
+    /// Change watermark `(count, max_updated_at_ms)` for the Runs
+    /// [`Self::parent_linked_agent_spawn_operations`] lists, so periodic link
+    /// refreshers can skip listing them when idle.
+    pub async fn launched_agent_spawn_watermark(&self) -> Result<(i64, i64), DomainStoreErrorV1> {
+        agent_spawn::launched_watermark(&self.pool).await
+    }
+
+    /// Runs with a recorded parent whose launch left a child running, also one
+    /// whose first prompt failed, paged by operation ID.
     pub async fn parent_linked_agent_spawn_operations(
         &self,
         after: Option<&OperationIdV1>,
@@ -260,8 +279,32 @@ impl SqliteDomainStore {
         &self.path
     }
 
+    /// Takes `trim` one short batch further.
+    pub async fn trim_write_receipts(
+        &self,
+        trim: &mut WriteReceiptTrim,
+        now_ms: i64,
+    ) -> Result<WriteReceiptTrimStep, DomainStoreErrorV1> {
+        write_receipts::trim_batch(&self.pool, trim, now_ms).await
+    }
+
+    /// Removes the upgrade backups this store no longer needs.
+    pub async fn remove_spent_migration_backups(&self) -> Result<(), DomainStoreErrorV1> {
+        schema::remove_spent_backups(&self.pool, &self.path).await
+    }
+
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Reads an Agent's durable runtime state in a single `BEGIN DEFERRED`
+    /// transaction so close, transition, selection and binding always come
+    /// from one commit (#2946).
+    pub async fn agent_runtime_state_snapshot(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<AgentRuntimeStateSnapshotV1, DomainStoreErrorV1> {
+        agent_runtime_transition::read_runtime_state_snapshot(&self.pool, agent_id).await
     }
 
     pub async fn commit_agent_runtime_native_rehost(
@@ -548,6 +591,14 @@ impl SqliteDomainStore {
     ) -> Result<ExistingSessionRunAuthority, DomainStoreErrorV1> {
         orchestration::run_authority_for_exact_session(&self.pool, session).await
     }
+
+    pub async fn has_pending_native_transition_for_session(
+        &self,
+        session: &dure_app::WorkflowSessionGenerationV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        agent_runtime_transition::has_pending_native_transition_for_session(&self.pool, session)
+            .await
+    }
 }
 
 impl AgentSpawnJournalStore for SqliteDomainStore {
@@ -717,6 +768,22 @@ impl AgentTimelineStore for SqliteDomainStore {
         Box::pin(agent_timeline::record_provider_gap(&self.pool, gap))
     }
 
+    fn backfill_agent_timeline_assistant_message<'a>(
+        &'a self,
+        interaction_session_id: &'a dure_app::AgentInteractionSessionIdV1,
+        timeline_epoch: &'a dure_app::AgentTimelineEpochV1,
+        item_id: &'a dure_app::AgentTimelineItemIdV1,
+        markdown: &'a str,
+    ) -> DomainStoreFuture<'a, Option<dure_app::AgentTimelineCursorV1>> {
+        Box::pin(agent_timeline::backfill_assistant_message(
+            &self.pool,
+            interaction_session_id,
+            timeline_epoch,
+            item_id,
+            markdown,
+        ))
+    }
+
     fn agent_history_hydration_authority<'a>(
         &'a self,
         interaction_session_id: &'a dure_app::AgentInteractionSessionIdV1,
@@ -769,21 +836,42 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn record_agent_steer_intent<'a>(
+    fn record_agent_steer_intent_from<'a>(
         &'a self,
         intent: &'a dure_app::AgentStartTurnIntentV1,
         origin: Option<dure_app::AgentInputOriginV1>,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::record_steer_intent(
-            &self.pool, intent, origin,
+            &self.pool, intent, origin, notice,
         ))
     }
 
-    fn complete_agent_turn_effect<'a>(
+    fn record_agent_background_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a dure_app::AgentStartTurnIntentV1,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::record_background_steer_intent(
+            &self.pool, intent, notice,
+        ))
+    }
+
+    fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
+        deferred: Option<dure_app::AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
-        Box::pin(agent_timeline::complete_turn_effect(&self.pool, completion))
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, deferred,
+        ))
+    }
+
+    fn record_agent_turn_stop_asked<'a>(
+        &'a self,
+        request: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(agent_turn_stop::record(&self.pool, request))
     }
 
     fn prepare_agent_pending_answer<'a>(
@@ -868,6 +956,18 @@ impl ProviderCredentialProfileStore for SqliteDomainStore {
             profile_directory_name,
         ))
     }
+
+    fn forget_provider_credential_profile_reference<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+        reference_id: &'a str,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(provider_credential_profiles::forget_reference(
+            &self.pool,
+            provider_id,
+            reference_id,
+        ))
+    }
 }
 
 impl DomainStore for SqliteDomainStore {
@@ -950,27 +1050,6 @@ impl DomainStore for SqliteDomainStore {
             expected,
             provider_conversation_id,
         ))
-    }
-
-    fn agent_checkpoint_observations<'a>(
-        &'a self,
-        agent_ids: &'a [AgentIdV1],
-    ) -> DomainStoreFuture<'a, Vec<AgentCheckpointObservationV1>> {
-        Box::pin(checkpoint_bindings::observations(&self.pool, agent_ids))
-    }
-
-    fn agent_checkpoint<'a>(
-        &'a self,
-        identity: &'a AgentCheckpointIdentityV1,
-    ) -> DomainStoreFuture<'a, Option<AgentCheckpointRecordV1>> {
-        Box::pin(checkpoints::checkpoint(&self.pool, identity))
-    }
-
-    fn write_agent_checkpoint<'a>(
-        &'a self,
-        request: &'a AgentCheckpointWriteRequestV1,
-    ) -> DomainStoreFuture<'a, AgentCheckpointWriteReceiptV1> {
-        Box::pin(checkpoints::write_checkpoint(&self.pool, request))
     }
 
     fn client_view_authority<'a>(

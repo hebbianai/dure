@@ -87,6 +87,12 @@ export function panelsFromLayout(layout: unknown): readonly SerializedPanelRef[]
   });
 }
 
+/** Whether this is a readable saved layout that holds no pane. A layout that
+ *  is missing or cannot be read is not known to be empty. */
+export function isLayoutWithoutPanes(layout: unknown): boolean {
+  return isSerializedDockviewLayout(layout) && panelsFromLayout(layout).length === 0;
+}
+
 function cleanGroupState(value: unknown, panelIds: ReadonlySet<string>): boolean {
   const group = recordOf(value);
   if (!group || !Array.isArray(group.views)) return true;

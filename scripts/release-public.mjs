@@ -8,11 +8,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  BETA_METADATA_PATH,
-  BETA_UPDATER_URL,
-  planBetaMetadataUpdate,
-} from "./lib/beta-release-metadata.mjs";
+  RELEASE_FEEDS, STABLE_BLOCKER_LABEL, awaitServedFeed, stableAdmission, stableManifest, writeFeed,
+} from "./lib/release-feed.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { download, duration, emptyDirectory, sleep } from "./lib/release-download.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
@@ -20,11 +19,8 @@ import {
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
-import {
-  ciEvidenceGaps,
-  exactCiEvidenceRuns,
-  normalizeFullCommitSha,
-} from "./lib/release-gate.mjs";
+import { normalizeFullCommitSha } from "./lib/release-gate.mjs";
+import { BETA_SOURCE_DEPTH, releaseSourceChecks } from "./lib/release-source-checks.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -62,49 +58,6 @@ const run = (bin, argv, options = {}) =>
   });
 const git = (...argv) => run("git", argv).trim();
 const gh = (...argv) => run("gh", argv);
-const sleep = (milliseconds) =>
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-// Waits are configurable only so fixtures need not spend real time on them.
-function duration(name, fallback) {
-  const source = process.env[name];
-  if (source === undefined || source === "") return fallback;
-  const value = Number(source);
-  if (!Number.isSafeInteger(value) || value < 0)
-    throw new Error(`${name} must be a nonnegative integer`);
-  return value;
-}
-
-const DOWNLOAD_ATTEMPTS = 3;
-// gh reports Go network errors and HTTP status lines; curl reports exit codes.
-const TRANSPORT_FAILURE =
-  /operation timed out|i\/o timeout|TLS handshake timeout|connection (?:reset|refused)|broken pipe|unexpected EOF|context deadline exceeded|Client\.Timeout|no such host|stream error|GOAWAY|HTTP (?:429|5\d\d)\b|returned error:? (?:429|5\d\d)\b/i;
-const CURL_TRANSPORT_EXIT = new Set([5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92]);
-
-/** Repeat a read-only download after a transport failure only. `reset`
- * restores an empty destination first, so each attempt yields complete files
- * for the unchanged comparison that follows. */
-function download(label, fetch, { reset = () => {}, curl = false } = {}) {
-  const delay = duration("DURE_RELEASE_DOWNLOAD_RETRY_MS", 5_000);
-  for (let attempt = 1; ; attempt++) {
-    reset();
-    try {
-      return fetch();
-    } catch (error) {
-      const transport =
-        (curl && CURL_TRANSPORT_EXIT.has(error.status)) ||
-        TRANSPORT_FAILURE.test(String(error.stderr ?? ""));
-      if (!transport || attempt === DOWNLOAD_ATTEMPTS) throw error;
-      console.warn(
-        `${label}: transport failure on attempt ${attempt} of ${DOWNLOAD_ATTEMPTS}; retrying`,
-      );
-      sleep(delay * 2 ** (attempt - 1));
-    }
-  }
-}
-const emptyDirectory = (directory) => () => {
-  fs.rmSync(directory, { recursive: true, force: true });
-  fs.mkdirSync(directory);
-};
 function api(route, { absent = false, input, compatibility = false } = {}) {
   try {
     const env =
@@ -209,46 +162,9 @@ function requireReleaseAdmin() {
   }
 }
 
-function exactCi(sha) {
-  const runs = JSON.parse(
-    gh(
-      "run",
-      "list",
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--commit",
-      sha,
-      "--workflow",
-      "public-repository.yml",
-      "--limit",
-      "30",
-      "--json",
-      "headSha,status,conclusion,databaseId,event,headBranch",
-    ),
-  );
-  // Any of these runs may carry the evidence; one can conclude success with its
-  // code jobs skipped, as a documentation-only push run does.
-  const observed = [];
-  for (const candidate of exactCiEvidenceRuns(sha, runs)) {
-    assert(
-      Number.isSafeInteger(candidate.databaseId) && candidate.databaseId > 0,
-      "release_exact_ci_run_id_invalid",
-    );
-    const gaps = ciEvidenceGaps(
-      api(
-        `repos/${RELEASE_REPOSITORY}/actions/runs/${candidate.databaseId}/jobs?filter=latest&per_page=100`,
-      ),
-    );
-    if (gaps.length === 0) return;
-    observed.push(`run ${candidate.databaseId}: ${gaps.join(", ")}`);
-  }
-  throw new Error(
-    `release_exact_ci_required: ${sha} (${observed.join("; ") || "no successful run"}); ` +
-      "run public-repository.yml on a ref at this commit and wait for it to succeed, " +
-      `for example \`gh workflow run public-repository.yml --repo ${RELEASE_REPOSITORY} --ref main\` ` +
-      "while main points at it",
-  );
-}
+const { exactCi, newestBetaSource, releaseCommitsCi, firstParents, sourceCi } = releaseSourceChecks({
+  gh, api, git, run, repository: RELEASE_REPOSITORY,
+});
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
   const version = releaseVersion(tag);
@@ -298,17 +214,31 @@ function preflight() {
     "release_selection_rerun_forbidden: rerun failed jobs or start a new unused version",
   );
   const ref = sourceRef();
-  const sourceSha = ["main", "refs/heads/main"].includes(ref)
-    ? workflowSha
-    : normalizeFullCommitSha(
-        api(`repos/${RELEASE_REPOSITORY}/commits/${encodeURIComponent(ref)}`).sha,
-      );
+  const versionsAt = (sha) => VERSION_FILES.map((file) =>
+    readVersionText(file, run("git", ["show", `${sha}:${file.path}`])),
+  );
+  let sourceSha;
+  if (!["main", "refs/heads/main"].includes(ref)) {
+    sourceSha = normalizeFullCommitSha(
+      api(`repos/${RELEASE_REPOSITORY}/commits/${encodeURIComponent(ref)}`).sha,
+    );
+  } else if (process.env.RELEASE_VERIFICATION === "beta") {
+    // A Beta of main builds main's newest checked commit, so no merge waits
+    // for a release (#2866). The version a Beta follows decides whether the
+    // checks changed since: the published one main's head follows, as its
+    // commits do, or else the commit's own.
+    const { published } = admission(workflowSha, versionsAt(workflowSha)[0]);
+    sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
+      since: (sha) => `v${published ?? versionsAt(sha)[0]}`,
+      log: (line) => console.error(line),
+    });
+  } else {
+    sourceSha = workflowSha;
+  }
   git(
     "fetch", "--no-tags", `https://github.com/${RELEASE_REPOSITORY}.git`, sourceSha,
   );
-  const versions = VERSION_FILES.map((file) =>
-    readVersionText(file, run("git", ["show", `${sourceSha}:${file.path}`])),
-  );
+  const versions = versionsAt(sourceSha);
   assert.equal(new Set(versions).size, 1, "release_source_inventory_mismatch");
   const selected = { ...admission(sourceSha, versions[0]), sourceRef: ref };
   assert.equal(
@@ -316,7 +246,11 @@ function preflight() {
     "",
     "release_clean_source_required",
   );
-  for (const sha of new Set([sourceSha, workflowSha])) exactCi(sha);
+  sourceCi({
+    beta: selected.verification === "beta", since: `v${selected.published ?? versions[0]}`, sourceSha, workflowSha,
+  });
+  // A release of main's own history hands its compiled dependencies on (#2866).
+  const releaseOfMain = firstParents(workflowSha).includes(sourceSha);
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {
     for (const route of [
       `git/ref/tags/${selected.tag}`,
@@ -345,7 +279,7 @@ function preflight() {
       process.env.GITHUB_STEP_SUMMARY,
       `Source ref: ${ref}\n\nFrozen source: ${sourceSha}\n\nProtected workflow: ${workflowSha}\n\nVersion: ${selected.tag}; verification: ${selected.verification}\n`,
     );
-  output({ ...selected, published: selected.published ?? "" });
+  output({ ...selected, published: selected.published ?? "", releaseOfMain });
 }
 
 function version() {
@@ -619,7 +553,7 @@ function createdRelease(tag) {
   throw new Error("release_draft_not_observed");
 }
 
-function anonymous(url, file) {
+function anonymous(url, file, limit) {
   return run(
     "curl",
     [
@@ -635,52 +569,37 @@ function anonymous(url, file) {
       ...(file ? ["--output", file] : []),
       url,
     ],
-    { encoding: file ? "utf8" : null },
+    { encoding: file ? "utf8" : null, ...limit },
   );
 }
 
-function updateMetadata(tag, files) {
-  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${BETA_METADATA_PATH}`;
-  const read = () =>
-    api(`${route}?ref=main`, { absent: true, compatibility: true });
-  const plan = (previous) =>
-    planBetaMetadataUpdate({
-      tag,
-      bytes: files.bytes,
-      signature: files.signature,
-      previous,
-    });
-  const update = plan(read());
-  if (update) {
-    try {
-      api(route, { input: update, compatibility: true });
-    } catch (error) {
-      if (plan(read()) !== null) throw error;
-    }
-  }
-  if (plan(read()) !== null) throw new Error("beta_metadata_readback_mismatch");
-  // raw.githubusercontent.com caches the feed for up to five minutes. Poll the
-  // exact client URL for a bounded time; disagreement after that stays red.
+/** The `channel` feed as the contents API holds it, or null before it exists. */
+function readFeed(channel) {
+  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${RELEASE_FEEDS[channel].path}`;
+  return api(`${route}?ref=main`, { absent: true, compatibility: true });
+}
+
+/** Move the `channel` feed to `bytes`, the manifest of `tag`. */
+function updateFeed(channel, tag, { bytes, signature }) {
+  const feed = RELEASE_FEEDS[channel];
+  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${feed.path}`;
+  writeFeed({ channel, tag, bytes, signature }, {
+    read: () => readFeed(channel),
+    write: (input) => api(route, { input, compatibility: true }),
+    interval: duration("DURE_RELEASE_FEED_READBACK_POLL_MS", 2_000),
+    wait: duration("DURE_RELEASE_FEED_READBACK_WAIT_MS", 60_000),
+    sleep,
+  });
   const interval = duration("DURE_RELEASE_FEED_POLL_MS", 20_000);
   const polls = Math.floor(
     duration("DURE_RELEASE_FEED_WAIT_MS", 360_000) / Math.max(interval, 1),
   );
-  for (let poll = 0; ; poll++) {
-    const served = download(
-      "anonymous compatibility feed",
-      () => anonymous(BETA_UPDATER_URL),
-      { curl: true },
-    );
-    if (served.equals(files.bytes)) return;
-    if (poll >= polls)
-      throw new Error(
-        "beta_metadata_anonymous_readback_mismatch: resume metadata-only; do not recreate assets",
-      );
-    console.warn(
-      `Anonymous compatibility feed still serves other bytes; checking again (${poll + 1} of ${polls})`,
-    );
-    sleep(interval);
-  }
+  awaitServedFeed(channel, bytes, {
+    fetchServed: () => download(`anonymous ${channel} feed`, (limit) => anonymous(feed.url, undefined, limit), { curl: true }),
+    interval,
+    polls,
+    sleep,
+  });
 }
 
 // A promotion's copies of the release files, by folder in its evidence
@@ -696,7 +615,7 @@ function comparedDraft({ tag, proof, current, linux, recovery, recovering, publi
   const copy = (name) => path.join(work, COPIES[name]);
   const artifact = (name, directory) => download(
     `${name} artifact`,
-    () => gh("run", "download", proof.runId, "--repo", RELEASE_REPOSITORY, "--name", name, "--dir", directory),
+    (limit) => run("gh", ["run", "download", proof.runId, "--repo", RELEASE_REPOSITORY, "--name", name, "--dir", directory], limit),
     { reset: emptyDirectory(directory) },
   );
   artifact(`release-assets-${tag}`, copy("macos"));
@@ -714,7 +633,7 @@ function comparedDraft({ tag, proof, current, linux, recovery, recovering, publi
   else missingReleaseAssets(expected.assets, current.assets, { complete: true });
   download(
     `${tag} release assets`,
-    () => gh("release", "download", tag, "--repo", RELEASE_REPOSITORY, "--dir", copy("draft")),
+    (limit) => run("gh", ["release", "download", tag, "--repo", RELEASE_REPOSITORY, "--dir", copy("draft")], limit),
     { reset: emptyDirectory(copy("draft")) },
   );
   assert.deepEqual(
@@ -742,6 +661,15 @@ function promote() {
   if (recovering) assert.equal(current.draft, true, "release_recovery_requires_draft");
   if (command === "metadata-only")
     assert.equal(current.draft, false, "metadata_only_requires_public_release");
+  if (command === "stable") {
+    // Stable gets the versions that have proved themselves on Beta (#2865):
+    // each refusal names what it has seen.
+    assert.equal(current.draft, false, "stable_requires_public_release: a draft has not been on Beta");
+    stableAdmission(current, proof, {
+      openReports: () => api(`repos/${RELEASE_REPOSITORY}/issues?state=open&labels=${encodeURIComponent(STABLE_BLOCKER_LABEL)}&per_page=100`),
+      betaFeed: () => readFeed("beta"),
+    });
+  }
   if (command === "publish")
     assert.equal(
       current.draft,
@@ -819,8 +747,7 @@ function promote() {
     proof.sourceSha,
   );
   checkVersionCommit(proof.tagSha, proof.sourceSha, tag);
-  for (const sha of new Set([proof.sourceSha, proof.workflowSha, proof.tagSha]))
-    exactCi(sha);
+  releaseCommitsCi(proof);
   const publicKey = JSON.parse(
     run("git", ["show", `${proof.tagSha}:src-tauri/tauri.conf.json`]),
   ).plugins.updater.pubkey;
@@ -831,10 +758,10 @@ function promote() {
   const selection = path.join(work, "selection");
   download(
     "release-selection artifact",
-    () => gh(
+    (limit) => run("gh", [
       "run", "download", proof.runId, "--repo", RELEASE_REPOSITORY,
       "--name", "release-selection", "--dir", selection,
-    ),
+    ], limit),
     { reset: emptyDirectory(selection) },
   );
   assert.deepEqual(
@@ -907,16 +834,18 @@ function promote() {
       const file = path.join(publicDirectory, asset.name);
       download(
         `anonymous ${asset.name}`,
-        () => anonymous(
+        (limit) => anonymous(
           `https://github.com/${RELEASE_REPOSITORY}/releases/download/${tag}/${asset.name}`,
           file,
+          limit,
         ),
         { reset: () => fs.rmSync(file, { force: true }), curl: true },
       );
     }
     const served = inspectReleaseFiles(publicDirectory, tag, publicKey);
     assert.deepEqual(served.assets, assets);
-    if (command !== "verify") updateMetadata(tag, served);
+    if (command === "stable") updateFeed("stable", tag, { ...served, bytes: stableManifest(served.bytes) });
+    else if (command !== "verify") updateFeed("beta", tag, served);
   }
   const receipt = releaseReceipt({
     command, tag, proof, release: current, assets, recovery,
@@ -944,10 +873,10 @@ try {
   if (command === "preflight") preflight();
   else if (command === "version") version();
   else if (command === "stage") stage();
-  else if (["verify", "publish", "metadata-only", "recover-draft"].includes(command)) promote();
+  else if (["verify", "publish", "metadata-only", "recover-draft", "stable"].includes(command)) promote();
   else
     throw new Error(
-      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft TAG | publish TAG [VERIFY_RECEIPT]",
+      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft|stable TAG | publish TAG [VERIFY_RECEIPT]",
     );
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

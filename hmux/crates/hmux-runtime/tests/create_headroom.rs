@@ -1,5 +1,13 @@
 #![cfg(unix)]
 
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use fs2::FileExt;
 use hmux_client::recovery_journal::managed_create_ledger::{self, ManagedCreateLedgerState};
 use hmux_client::{
@@ -12,12 +20,18 @@ use hmux_host::local_discovery::{
     DiscoveryGcMode, DiscoveryGcPolicy, DiscoveryGcSelection, DiscoveryKey, DiscoveryRoot,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const WAIT: Duration = Duration::from_secs(5);
+/// Every wait here ends on a state: the creation finishing while the test
+/// holds an unrelated lock, a process exiting, or deferred cleanup bringing
+/// the registrations back under the limit. Maintenance skips a ledger lock
+/// it cannot take at once; the only other way to take one is a blocking
+/// wait, so a creation that waited on the test's lock could not finish while
+/// the test holds it, however long the wait. The waits bound only a test
+/// that hangs, not how fast a runner starts a session.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
@@ -25,7 +39,7 @@ fn quote(path: &Path) -> String {
 
 fn isolated_runtime(state: &Path, home: &Path) -> PathBuf {
     let runtime = state.join("runtime");
-    fs::write(
+    write_fixture_executable(
         &runtime,
         format!(
             "#!/bin/sh\nexport HOME={} DURE_HOME={} ZDOTDIR={}\nexport HMUX_RUNTIME_TEST_CAPACITY_STDERR={}\nexec {} \"$@\"\n",
@@ -35,9 +49,7 @@ fn isolated_runtime(state: &Path, home: &Path) -> PathBuf {
             quote(&state.join("maintenance.log")),
             quote(Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     runtime
 }
 
@@ -213,7 +225,7 @@ fn assert_create_during_maintenance(managed: bool, pressure: bool, full_gc: bool
         session.descriptor().provider_process,
     );
     let maintenance_finished = if pressure && completed_before_unlock {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + WAIT;
         loop {
             let capacity = root.registration_capacity().unwrap();
             if capacity.used <= 384 {
@@ -285,9 +297,15 @@ fn stop_fixture(
             .stop(request)
             .expect("exact fixture managed stop");
     } else {
+        let catalog = LocalSessionCatalog::new(discovery);
         session
-            .terminate_standalone(&LocalSessionCatalog::new(discovery), WAIT)
-            .expect("exact fixture standalone stop");
+            .terminate_standalone(&catalog, WAIT)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "exact fixture standalone stop: {error:?}\n{}",
+                    exit_evidence::report(&catalog, descriptor)
+                )
+            });
     }
     let deadline = Instant::now() + WAIT;
     for process in [&descriptor.host_process, &descriptor.provider_process] {
@@ -333,9 +351,10 @@ fn standalone_create_during_full_gc_does_not_wait_for_unrelated_admission() {
     assert_create_during_maintenance(false, false, true);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn standalone_create_completes_before_prepared_cold_sweep() {
+    use std::os::unix::fs::PermissionsExt;
+
     use hmux_host::local_discovery::DiscoveryGcProcessStatus;
     use std::collections::BTreeSet;
 

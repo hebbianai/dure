@@ -16,6 +16,7 @@ pub mod test_grant;
 mod test_service;
 
 pub use address::{OVERRIDE_FILE, ServiceInUse};
+pub use https::tls_config;
 pub(crate) use record::expires_at as grant_expires_at;
 pub use record::{AlertRoute, AlertState, PushApi};
 use registration::ask_v1;
@@ -26,6 +27,7 @@ use sign::{V2, sign_request};
 
 use super::devices::DeviceRegistry;
 use super::identity;
+use super::trouble::HubTrouble;
 use address::{Address, Api, Resolved, Route};
 use dure_hub_protocol::push::{
     PushApproval, PushGrant, PushId, PushKind, PushReply, PushSubscription,
@@ -166,10 +168,20 @@ impl PushEvent {
         if self.session_id.is_none() || self.kind != PushKind::Done || !serves {
             self.reply = None;
         }
-        // The service names a notice only beside its agent.
-        if self.session_id.is_none() || self.kind != PushKind::Message {
+        // A command's message names its notice without an agent.
+        if self.kind != PushKind::Message {
             self.notice = None;
         }
+    }
+
+    /// The same message without its notice, when it names one and no agent:
+    /// the alert as a service from before that shape takes it (#1297). None
+    /// for any other event.
+    fn without_agentless_notice(&self) -> Option<Self> {
+        (self.session_id.is_none() && self.notice.is_some()).then(|| Self {
+            notice: None,
+            ..self.clone()
+        })
     }
 }
 
@@ -250,6 +262,8 @@ pub enum Delivery {
     /// Refused for good: sending the same alert again changes nothing. No
     /// push service on this computer, or the service's 403 or 422.
     Refused(String),
+    /// The relay does not serve this kind. Keep the registration for other alerts.
+    UnsupportedKind,
     /// Not now. Try again, not before `retry_after` when the service said.
     Later {
         retry_after: Option<Duration>,
@@ -274,12 +288,38 @@ impl Delivery {
         !matches!(self, Self::Later { .. })
     }
 
+    /// A permanent refusal for this event, if any.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&str> {
+        match self {
+            Self::Refused(why) => Some(why),
+            Self::UnsupportedKind => {
+                Some("Phone notification service does not support this alert kind (422)")
+            }
+            _ => None,
+        }
+    }
+
+    /// Why this send failed, whether permanently or for now.
+    #[must_use]
+    pub fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Later { why, .. } => Some(why),
+            _ => self.refusal(),
+        }
+    }
+
     fn of(answer: Result<Answer, Unreachable>) -> Self {
         match answer {
             Ok(Answer {
                 status: 200 | 202, ..
             }) => Self::Delivered,
             Ok(Answer { status: 410, .. }) => Self::Retired,
+            Ok(Answer {
+                status: 422,
+                said: Some(kind),
+                ..
+            }) if kind == "unsupported_kind" => Self::UnsupportedKind,
             Ok(Answer {
                 status: status @ (408 | 429 | 500..),
                 retry_after,
@@ -408,6 +448,43 @@ impl PushService {
         self.post_to(service, certificate, route, subscription, event, grant)
     }
 
+    /// Post the alert `event` to `service`, and say what the service made of
+    /// it. A service from before a notice could go without an agent forbids
+    /// such a message, and its bare 403 says nothing of the phone. So that
+    /// message goes once more without the notice, as the service's own
+    /// sentence, and only the answer to that one tells whether the service
+    /// still takes the phone (#1297).
+    fn post_alert(
+        &self,
+        service: Resolved,
+        certificate: &identity::HubCertificate,
+        subscription: &PushSubscription,
+        event: &PushEvent,
+        grant: Option<&PushGrant>,
+    ) -> Result<Result<Answer, Unreachable>, String> {
+        let post = |service, event| {
+            self.post_to(
+                service,
+                certificate,
+                Route::Send,
+                subscription,
+                Some(event),
+                grant,
+            )
+        };
+        let posted = post(service, event)?;
+        match (&posted.answer, event.without_agentless_notice()) {
+            (Ok(Answer { status: 403, .. }), Some(plain)) => {
+                // Told to the log, so that a person who runs their own
+                // service can see why phones show only the sentence.
+                let why = "the push service takes no notice without an agent";
+                super::trouble::report(HubTrouble::NoticeSentPlain, None, &why);
+                Ok(post(posted.service, &plain)?.answer)
+            }
+            _ => Ok(posted.answer),
+        }
+    }
+
     /// As [`Self::post`], to `service`: a request that follows another one
     /// goes to the same service, whatever the Dure home names meanwhile.
     fn post_to(
@@ -465,10 +542,7 @@ pub async fn send_agent_notification(
     deliver_alert(registry, push, event, provider, Some(only))
         .await?
         .into_iter()
-        .find_map(|(_, delivery)| match delivery {
-            Delivery::Refused(why) | Delivery::Later { why, .. } => Some(why),
-            Delivery::Delivered | Delivery::Retired => None,
-        })
+        .find_map(|(_, delivery)| delivery.failure().map(str::to_owned))
         .map_or(Ok(()), Err)
 }
 
@@ -606,16 +680,7 @@ fn deliver_v1(
             .map_err(|error| error.to_string())?;
         return Ok(Some(Delivery::not_taken()));
     }
-    let answer = push
-        .post_to(
-            service,
-            certificate,
-            Route::Send,
-            subscription,
-            Some(event),
-            None,
-        )?
-        .answer;
+    let answer = push.post_alert(service, certificate, subscription, event, None)?;
     // It may no longer take this computer, or not this one alert: a bare 403
     // does not say. Refused as a whole, the phone is sent nothing more until
     // the service takes it again.
@@ -675,15 +740,8 @@ fn deliver_v2(
             "This phone's alert grant has ended. It renews when Dure opens on the phone".into(),
         )));
     }
-    let answer = push
-        .post(
-            certificate,
-            Route::Send,
-            subscription,
-            Some(event),
-            Some(grant),
-        )?
-        .answer;
+    let service = push.address.resolve()?;
+    let answer = push.post_alert(service, certificate, subscription, event, Some(grant))?;
     // The service no longer takes this grant from this computer, or serves
     // no v2: the phone is sent nothing more until it registers again.
     let lost = matches!(
@@ -1067,7 +1125,7 @@ mod tests {
             }))
         };
         assert!(read("message").is_err());
-        for kind in ["approval", "done", "input"] {
+        for kind in ["approval", "done", "input", "failure"] {
             assert!(read(kind).is_ok(), "{kind}");
         }
     }
@@ -1096,9 +1154,16 @@ mod tests {
                 "notice": "n.0123456789abcdef",
             })
         );
-        for kind in [PushKind::Approval, PushKind::Done, PushKind::Input] {
+        for kind in [
+            PushKind::Approval,
+            PushKind::Done,
+            PushKind::Input,
+            PushKind::Failure,
+        ] {
             assert!(signed(kind).get("notice").is_none(), "{kind:?}");
         }
+        // A command's message names its notice without an agent (#1297),
+        // and is the plain message for a service that forbids that.
         let mut without_agent = PushEvent::new(
             PushKind::Message,
             "notify:n.1".into(),
@@ -1108,7 +1173,30 @@ mod tests {
             Some(notice.clone()),
         );
         without_agent.offer_only_answerable(None);
-        assert!(without_agent.notice.is_none());
+        assert_eq!(
+            serde_json::to_value(&without_agent).unwrap(),
+            serde_json::json!({
+                "kind": "message",
+                "eventId": "notify:n.1",
+                "notice": "n.0123456789abcdef",
+            })
+        );
+        let plain = without_agent.without_agentless_notice().unwrap();
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::json!({ "kind": "message", "eventId": "notify:n.1" })
+        );
+        // No other event has a plainer shape to fall back to.
+        assert!(plain.without_agentless_notice().is_none());
+        let with_agent = PushEvent::new(
+            PushKind::Message,
+            "notify:n.1".into(),
+            Some("managed_1".to_string().try_into().unwrap()),
+            None,
+            None,
+            Some(notice),
+        );
+        assert!(with_agent.without_agentless_notice().is_none());
     }
 
     #[test]
@@ -1310,6 +1398,281 @@ mod tests {
                 (registered, wish),
                 "{send}, {register:?}"
             );
+        }
+    }
+
+    /// A service that says `named` to a message that names a notice and no
+    /// agent, and `plain` to any other alert: None is no answer at all. One
+    /// from before such a message could go forbids it (#1297). It keeps the
+    /// path and the event of each request.
+    struct BeforeAgentlessNotices {
+        named: Option<u16>,
+        plain: Option<u16>,
+        sent: Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl BeforeAgentlessNotices {
+        fn answering(plain: u16) -> Arc<Self> {
+            Self::saying(Some(403), Some(plain))
+        }
+
+        fn saying(named: Option<u16>, plain: Option<u16>) -> Arc<Self> {
+            Arc::new(Self {
+                named,
+                plain,
+                sent: Mutex::default(),
+            })
+        }
+
+        fn take(&self) -> Vec<(String, serde_json::Value)> {
+            std::mem::take(&mut self.sent.lock().unwrap())
+        }
+    }
+
+    impl PushHttp for BeforeAgentlessNotices {
+        fn post(&self, url: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+            let message = STANDARD.decode(&request.message).unwrap();
+            let message: serde_json::Value = serde_json::from_slice(&message).unwrap();
+            let event = message["event"].clone();
+            let path = url.path().to_owned();
+            let status = match path.as_str() {
+                "/v1/register" | "/v2/register" => Some(200),
+                _ if event.get("notice").is_some() && event.get("sessionId").is_none() => {
+                    self.named
+                }
+                _ => self.plain,
+            };
+            self.sent.lock().unwrap().push((path, event));
+            let status = status.ok_or(Unreachable)?;
+            Ok(Answer::saying(
+                status,
+                if status == 200 {
+                    "registered"
+                } else {
+                    "refused"
+                },
+            ))
+        }
+    }
+
+    /// A command's message that names its notice, as the hub sends one whose
+    /// words it keeps.
+    fn command_notice(id: &str) -> (PushEvent, [serde_json::Value; 2]) {
+        let event = PushEvent::new(
+            PushKind::Message,
+            format!("notify:n.{id}"),
+            None,
+            None,
+            None,
+            Some(format!("n.{id}").try_into().unwrap()),
+        );
+        let plain = serde_json::json!({ "kind": "message", "eventId": format!("notify:n.{id}") });
+        let mut named = plain.clone();
+        named["notice"] = serde_json::json!(format!("n.{id}"));
+        (event, [named, plain])
+    }
+
+    /// A phone the service `http` took over v1 or v2, with the hub's phones
+    /// and its way to that service. The folder lives as long as the test.
+    fn phone_registered_over(
+        v2: bool,
+        http: &Arc<BeforeAgentlessNotices>,
+    ) -> (
+        tempfile::TempDir,
+        Arc<DeviceRegistry>,
+        Arc<PushService>,
+        PushSubscription,
+    ) {
+        use dure_hub_protocol::push::PushRegistration;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("phone-hub");
+        std::fs::create_dir(&root).unwrap();
+        let hub = identity::load_or_create_certificate(&root)
+            .unwrap()
+            .fingerprint();
+        let registry = Arc::new(DeviceRegistry::new(&root));
+        let phone = registry.register("Phone".into()).unwrap();
+        let wish = subscription("aaaa");
+        let push = if v2 {
+            let address = Address::Home(home.path().to_path_buf());
+            let push = Arc::new(PushService::at(address, http.clone()));
+            let grant = test_grant::TestPhoneKey::default().grant(&hub, &wish, 1, 1, u64::MAX / 2);
+            let registration = PushRegistration {
+                subscription: wish.clone(),
+                grant,
+            };
+            answer_registration(&registry, Some(&push), &phone, Some(registration));
+            push
+        } else {
+            let endpoint = Some("https://push.invalid/".into());
+            let push = Arc::new(PushService::reached_through(endpoint, http.clone()));
+            answer_subscription(&registry, Some(&push), &phone, Some(wish.clone()));
+            push
+        };
+        assert_eq!(http.take().len(), 1, "registered once");
+        (home, registry, push, wish)
+    }
+
+    /// Only a 403 for a message that names a notice and no agent is sent
+    /// once more. Any other first answer is read as ever. When the second
+    /// send gets no clear answer the alert waits, and the phone keeps its
+    /// alerts, over v1 and over v2 (#1297).
+    #[tokio::test]
+    async fn only_a_forbidden_notice_without_an_agent_is_sent_once_more() {
+        for v2 in [false, true] {
+            let send = if v2 { "/v2/send" } else { "/v1/send" };
+            for (named, plain, sends, later) in [
+                (Some(404), Some(202), 1, false),
+                (Some(429), Some(202), 1, true),
+                (None, Some(202), 1, true),
+                (Some(403), Some(503), 2, true),
+                (Some(403), None, 2, true),
+            ] {
+                let said = format!("v2 {v2}: {named:?} then {plain:?}");
+                let service = BeforeAgentlessNotices::saying(named, plain);
+                let (_home, registry, push, _) = phone_registered_over(v2, &service);
+                let (event, _) = command_notice("1");
+                let result = deliver_alert(Arc::clone(&registry), push, event, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    matches!(result[..], [(_, Delivery::Later { .. })]),
+                    later,
+                    "{said}: {result:?}"
+                );
+                assert_eq!(
+                    matches!(result[..], [(_, Delivery::Refused(_))]),
+                    !later,
+                    "{said}: {result:?}"
+                );
+                // Nothing was sent again, and the service was not asked
+                // about the phone.
+                let sent = service.take();
+                assert_eq!(sent.len(), sends, "{said}: {sent:?}");
+                assert!(
+                    sent.iter().all(|(path, _)| path == send),
+                    "{said}: {sent:?}"
+                );
+                // An alert that waits has cost the phone nothing. A 404 is
+                // read as ever: over v2 the service serves the phone no more.
+                let stored = registry.load().unwrap().remove(0);
+                assert_eq!(stored.alert_route().is_some(), later || !v2, "{said}");
+            }
+        }
+    }
+
+    /// The resend is told to the log, with no id and no words, and only the
+    /// resend: an alert that goes as it is tells nothing (#1297).
+    #[test]
+    fn a_message_that_went_without_its_notice_is_reported() {
+        let old = BeforeAgentlessNotices::answering(202);
+        let root = tempfile::tempdir().unwrap();
+        let certificate = identity::load_or_create_certificate(root.path()).unwrap();
+        let endpoint = Some("https://push.invalid/".into());
+        let push = PushService::reached_through(endpoint, old.clone());
+        let post = |event: &PushEvent| {
+            let service = push.address.resolve().unwrap();
+            push.post_alert(service, &certificate, &subscription("aaaa"), event, None)
+                .unwrap()
+                .map(|answer| answer.status)
+        };
+        let turn = "hmux:pane-1:7:turn:1".to_owned();
+        let finished = PushEvent::new(PushKind::Done, turn, None, None, None, None);
+        crate::trouble::take_reported();
+        assert_eq!(post(&finished), Ok(202));
+        assert!(crate::trouble::take_reported().is_empty());
+        let (event, _) = command_notice("1");
+        assert_eq!(post(&event), Ok(202));
+        assert_eq!(
+            crate::trouble::take_reported(),
+            vec![(HubTrouble::NoticeSentPlain, None)]
+        );
+    }
+
+    /// A service that forbids a notice without an agent does not cost a v1
+    /// phone its alerts: the message goes once more as the plain sentence,
+    /// and only a refusal of that one has the registration asked again. This
+    /// service still takes the registration, so the phone stays registered.
+    #[tokio::test]
+    async fn a_v1_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
+        for (plain, delivered) in [(202, true), (403, false)] {
+            let old = BeforeAgentlessNotices::answering(plain);
+            let (_home, registry, service, wish) = phone_registered_over(false, &old);
+            let wish = Some(wish);
+            let (event, [named, sentence]) = command_notice("1");
+            let result = deliver_alert(
+                Arc::clone(&registry),
+                Arc::clone(&service),
+                event,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                matches!(result[..], [(_, Delivery::Delivered)]),
+                delivered,
+                "{plain}: {result:?}"
+            );
+            let sent = old.take();
+            let sends: Vec<_> = (sent.iter())
+                .filter(|(path, _)| path == "/v1/send")
+                .map(|(_, event)| event.clone())
+                .collect();
+            assert_eq!(sends, [named, sentence], "{plain}");
+            // Asked about the phone again only when the plain alert is refused.
+            let asked = sent
+                .iter()
+                .filter(|(path, _)| path == "/v1/register")
+                .count();
+            assert_eq!(asked, usize::from(!delivered), "{plain}");
+            let stored = registry.load().unwrap().remove(0);
+            assert_eq!((stored.registered, stored.push), (true, wish), "{plain}");
+        }
+    }
+
+    /// The same for a phone registered over v2, whose refusal is otherwise a
+    /// lost registration at once.
+    #[tokio::test]
+    async fn a_v2_phone_keeps_its_alerts_when_the_service_forbids_a_notice_without_an_agent() {
+        for (plain, delivered) in [(202, true), (403, false)] {
+            let old = BeforeAgentlessNotices::answering(plain);
+            let (_home, registry, push, _) = phone_registered_over(true, &old);
+            let (event, [named, sentence]) = command_notice("1");
+            let result = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                matches!(result[..], [(_, Delivery::Delivered)]),
+                delivered,
+                "{plain}: {result:?}"
+            );
+            let sent = old.take();
+            assert_eq!(
+                sent,
+                [
+                    ("/v2/send".to_owned(), named),
+                    ("/v2/send".to_owned(), sentence)
+                ],
+                "{plain}"
+            );
+            // Still registered, so the next alert goes: only a refused plain
+            // alert is a lost registration.
+            let finished = serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": "hmux:pane-1:7:turn:1",
+            }))
+            .unwrap();
+            deliver_alert(
+                Arc::clone(&registry),
+                Arc::clone(&push),
+                finished,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(old.take().len(), usize::from(delivered), "{plain}");
         }
     }
 
@@ -1598,6 +1961,21 @@ mod tests {
         assert_eq!(sent[0].1["grant"], serde_json::to_value(&grant).unwrap());
         assert_eq!(sent[0].1["audience"], "https://push.dureai.dev/");
 
+        // An older relay drops this event. It gets no second request under
+        // another kind, and the same registration still serves the next turn.
+        service.answer("/v2/send", Ok(Answer::saying(422, "unsupported_kind")));
+        let failure = serde_json::json!({
+            "kind": "failure", "sessionId": "managed_1", "eventId": "hmux:pane-1:7:attention:f-1"
+        });
+        let event = serde_json::from_value(failure.clone()).unwrap();
+        let result = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+            .await
+            .unwrap();
+        assert!(matches!(result[..], [(_, Delivery::UnsupportedKind)]));
+        let sent = service.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["event"], failure);
+
         // A refusal ends it, and nothing asks the service again.
         service.answer("/v2/send", Ok(Answer::saying(403, "refused")));
         assert!(matches!(
@@ -1718,121 +2096,26 @@ mod tests {
         assert!(registry.load().unwrap()[0].push.is_some());
     }
 
-    /// A running hub with one paired phone that has alerts on, reached over
-    /// TLS as any device token.
-    struct PairedHub {
-        server: crate::server::HubServer,
-        registry: std::sync::Arc<super::super::devices::DeviceRegistry>,
-        phone: String,
-        /// The certificate's fingerprint, as the phone pins it.
-        fingerprint: String,
-        port: u16,
-        config: std::sync::Arc<rustls::ClientConfig>,
-        _root: tempfile::TempDir,
+    /// A running hub whose one paired phone has alerts on.
+    fn paired_hub() -> crate::test_hub::TestHub {
+        let hub = crate::test_hub::TestHub::start(|services| services);
+        hub.registry()
+            .set_push(hub.token(), Some(subscription("aaaa")))
+            .unwrap();
+        hub
     }
 
-    impl PairedHub {
-        fn start() -> Self {
-            use crate::{
-                catalog::{HUB_CATALOG_VERSION, HubCatalog},
-                server::{CatalogSource, HubServer, HubServices},
-            };
-            use std::sync::Arc;
-
-            struct Catalog;
-            impl CatalogSource for Catalog {
-                fn catalog(&self) -> HubCatalog {
-                    HubCatalog {
-                        boxes: Vec::new(),
-                        held_hosts: false,
-                        chat_sessions: Vec::new(),
-                        hub_catalog_version: HUB_CATALOG_VERSION,
-                        layout: None,
-                        push_registration: None,
-                        sessions: vec![],
-                        unreachable: vec![],
-                        ssh_key_asks: Vec::new(),
-                        ssh_key_answer: false,
-                    }
-                }
-            }
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let root = tempfile::tempdir().unwrap();
-            let certificate = identity::load_or_create_certificate(root.path()).unwrap();
-            let fingerprint = certificate.fingerprint();
-            let registry = Arc::new(super::super::devices::DeviceRegistry::new(root.path()));
-            let phone = registry.register("Phone".into()).unwrap().token;
-            registry
-                .set_push(&phone, Some(subscription("aaaa")))
-                .unwrap();
-            let server = HubServer::default();
-            let port = server
-                .start_with_gateway(
-                    "127.0.0.1",
-                    0,
-                    &certificate,
-                    registry.clone(),
-                    HubServices::catalog_only(Arc::new(Catalog)),
-                )
-                .unwrap()
-                .port
-                .unwrap();
-            let mut roots = rustls::RootCertStore::empty();
-            roots
-                .add(rustls::pki_types::CertificateDer::from(certificate.der))
-                .unwrap();
-            let config = Arc::new(
-                rustls::ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
-            );
-            Self {
-                server,
-                registry,
-                phone,
-                fingerprint,
-                port,
-                config,
-                _root: root,
-            }
-        }
-
-        /// Connects and greets the hub with `request` as `token`.
-        fn ask(
-            &self,
-            token: &str,
-            request: dure_hub_protocol::hello::HubRequest,
-        ) -> rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream> {
-            let socket = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            socket
-                .set_write_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut tls = rustls::StreamOwned::new(
-                rustls::ClientConnection::new(
-                    self.config.clone(),
-                    "hebbian-hub.local".try_into().unwrap(),
-                )
-                .unwrap(),
-                socket,
-            );
-            tls.write_all(&dure_hub_protocol::hello::encode_hello_for(token, request).unwrap())
-                .unwrap();
-            tls.flush().unwrap();
-            tls
-        }
-
-        fn stored(&self) -> Option<PushSubscription> {
-            self.registry.load().unwrap()[0].push.clone()
-        }
+    /// Connects and greets `hub` with `request` as `token`.
+    fn ask(
+        hub: &crate::test_hub::TestHub,
+        token: &str,
+        request: dure_hub_protocol::hello::HubRequest,
+    ) -> crate::test_hub::PhoneStream {
+        hub.send(&dure_hub_protocol::hello::encode_hello_for(token, request).unwrap())
     }
 
-    impl Drop for PairedHub {
-        fn drop(&mut self) {
-            self.server.stop();
-        }
+    fn stored(hub: &crate::test_hub::TestHub) -> Option<PushSubscription> {
+        hub.registry().load().unwrap()[0].push.clone()
     }
 
     #[test]
@@ -1842,23 +2125,25 @@ mod tests {
             push::{MAX_RESULT_BYTES, PushSubscriptionResult},
         };
 
-        let hub = PairedHub::start();
+        let hub = paired_hub();
         // An unpaired peer cannot remove or replace another device's consent.
-        let mut unpaired = hub.ask(
+        let mut unpaired = ask(
+            &hub,
             "unregistered-token",
             hello::HubRequest::UpdatePushSubscriptionV1 { subscription: None },
         );
         assert!(hello::read_ack(&mut unpaired).is_err());
-        assert!(hub.stored().is_some());
+        assert!(stored(&hub).is_some());
 
-        let mut paired = hub.ask(
-            &hub.phone,
+        let mut paired = ask(
+            &hub,
+            hub.token(),
             hello::HubRequest::UpdatePushSubscriptionV1 { subscription: None },
         );
         hello::read_ack(&mut paired).unwrap();
         let result: PushSubscriptionResult = frame::read(&mut paired, MAX_RESULT_BYTES).unwrap();
         assert_eq!(result, PushSubscriptionResult::Saved);
-        assert!(hub.stored().is_none());
+        assert!(stored(&hub).is_none());
     }
 
     /// A paired phone's V2 request is answered with a registration result
@@ -1874,24 +2159,26 @@ mod tests {
             },
         };
 
-        let hub = PairedHub::start();
+        let hub = paired_hub();
         let wish = subscription("bbbb");
-        let grant = test_grant::TestPhoneKey::default().grant(&hub.fingerprint, &wish, 1, 1, 2);
+        let grant = test_grant::TestPhoneKey::default().grant(hub.fingerprint(), &wish, 1, 1, 2);
         let registration = Some(PushRegistration {
             subscription: wish.clone(),
             grant: grant.clone(),
         });
-        let mut unpaired = hub.ask(
+        let mut unpaired = ask(
+            &hub,
             "unregistered-token",
             hello::HubRequest::UpdatePushSubscriptionV2 {
                 registration: registration.clone(),
             },
         );
         assert!(hello::read_ack(&mut unpaired).is_err());
-        assert_eq!(hub.stored(), Some(subscription("aaaa")));
+        assert_eq!(stored(&hub), Some(subscription("aaaa")));
 
-        let mut paired = hub.ask(
-            &hub.phone,
+        let mut paired = ask(
+            &hub,
+            hub.token(),
             hello::HubRequest::UpdatePushSubscriptionV2 { registration },
         );
         hello::read_ack(&mut paired).unwrap();
@@ -1902,18 +2189,19 @@ mod tests {
                 ..
             }
         ));
-        let stored = hub.registry.load().unwrap().remove(0);
-        assert_eq!(stored.push, Some(wish));
+        let kept = hub.registry().load().unwrap().remove(0);
+        assert_eq!(kept.push, Some(wish));
         assert_eq!(
-            stored.push_api,
+            kept.push_api,
             Some(PushApi::V2 {
                 grant: Some(grant),
                 registered: false
             })
         );
 
-        let mut off = hub.ask(
-            &hub.phone,
+        let mut off = ask(
+            &hub,
+            hub.token(),
             hello::HubRequest::UpdatePushSubscriptionV2 { registration: None },
         );
         hello::read_ack(&mut off).unwrap();
@@ -1921,6 +2209,6 @@ mod tests {
             read_registration_result(&mut off).unwrap(),
             PushRegistrationResult::Saved { expires_at: None }
         );
-        assert_eq!(hub.stored(), None);
+        assert_eq!(stored(&hub), None);
     }
 }

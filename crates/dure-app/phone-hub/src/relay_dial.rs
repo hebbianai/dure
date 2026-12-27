@@ -1,20 +1,18 @@
 //! 허브가 릴레이로 **나가** 붙는 쪽.
 //!
-//! 폰이 같은 와이파이 밖에 있을 때의 유일한 길이다. 리스너는 `0.0.0.0` 에
-//! 바인딩해도 캐리어 NAT 뒤의 폰에서 갈 길이 없고, 집 공유기에 포트를 여는 것은
-//! 이 제품이 없애려는 바로 그 요구다(`hub/mod.rs` 머리말).
+//! The hub's only way to its phones: it dials out to the relay, and a phone
+//! reaches it there. A listener would not do. A phone behind a carrier's NAT
+//! has no way to it, and opening a port on a home router is the very thing this
+//! product asks nobody to do.
 //!
 //! # 이 파일이 새 프로토콜을 만들지 않는다
 //!
-//! 릴레이가 이어 준 폰의 소켓은 [`super::server::serve_one`] 으로
-//! 그대로 들어간다 — 리스너가 `accept` 한 소켓과 **같은 길**이다. TLS, 기기 토큰,
-//! 카탈로그 허용 목록, 앞으로 붙을 attach 규칙까지 한 벌만 존재한다.
+//! The socket of a phone the relay pairs with this hub goes to
+//! [`super::server::serve_one`]. TLS, the device token, the catalog's allow
+//! list and the attach rules exist there once; the relay only carries the TLS.
 //!
 //! The link itself does not know whom it serves: [`start_link`] takes that as a
 //! value. Team members come on a link of their own (`team_gate`).
-//!
-//! 두 벌이 되는 순간 "직결에서는 되는데 릴레이에서만 안 되는" 부류가 생기고,
-//! 그 부류는 집에서는 재현되지 않는다.
 //!
 //! # 무엇을 릴레이에게 주는가
 //!
@@ -249,10 +247,9 @@ impl RelayLink {
     /// switch on again meanwhile, a new loop runs, and the old one then wakes
     /// and writes `RelayStatus::default()`.
     ///
-    /// 화면이 "꺼짐" 으로 돌아가는 것만이 아니다. `hub_pairing_offer` 가
-    /// `registered` 를 보고 QR 에 릴레이 주소를 실을지 정하므로, 그 순간 만든 QR
-    /// 은 **릴레이 없이 나간다** — 스캔한 폰은 집 밖에서 조용히 못 붙고, 그
-    /// 이유는 QR 안에 있어서 어디에도 드러나지 않는다.
+    /// Not only would the screen go back to "off": pairing reads `registered`
+    /// before it draws a code, and would wait for a link that is in fact
+    /// registered.
     fn set_for(&self, generation: usize, status: RelayStatus) {
         if self.current.load(Ordering::Acquire) != generation {
             return;
@@ -359,6 +356,24 @@ impl RelayLink {
         }
     }
 
+    /// For tests of a hub's host: whether a phone's permission to write ends as its
+    /// request comes ([`crate::permission`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn permit_nothing(&self, nothing: bool) {
+        let connections = self.connections.lock().unwrap();
+        connections
+            .as_ref()
+            .expect("a link")
+            .permit_nothing(nothing);
+    }
+
+    /// What the latest `start` holds open.
+    #[cfg(test)]
+    pub(crate) fn connections(&self) -> Arc<LiveConnections> {
+        let connections = self.connections.lock().unwrap();
+        Arc::clone(connections.as_ref().expect("a link"))
+    }
+
     /// Cut the connections of a paired phone.
     pub fn disconnect_device(&self, device_id: &str) {
         if let Ok(connections) = self.connections.lock()
@@ -421,7 +436,7 @@ pub fn start_with_gateway(
     );
 }
 
-/// `pre_auth_budget` is the listener's ([`PRE_AUTH_BUDGET`]) outside tests.
+/// `pre_auth_budget` is [`PRE_AUTH_BUDGET`] outside tests.
 fn start_inner(
     link: &Arc<RelayLink>,
     registration: RelayRegistration,
@@ -436,12 +451,11 @@ fn start_inner(
         ..LinkLimits::new(places::PHONES, pre_auth_budget, REGISTER_TIMEOUT)
     };
     let serve = move |paired, connection: ConnectionRegistration| {
-        // 여기서부터는 리스너가 받은 소켓과 구별되지 않는다.
         serve_one(
             paired,
             Arc::clone(&tls),
             &registry,
-            services.served(),
+            services.served(&connection),
             &connection,
         );
     };
@@ -466,7 +480,7 @@ pub(super) fn start_link(
         *slot = Some(Arc::clone(&connections));
     }
     // Without the sweeper nothing would end a connection that proves nothing, so
-    // the link does not start, as the listener does not.
+    // the link does not start.
     if let Err(error) = connections.enforce_deadlines() {
         link.set(RelayStatus {
             detail: Some(format!(
@@ -789,6 +803,7 @@ mod tests {
     use crate::identity::{load_or_create_certificate, load_or_create_server_id};
     use crate::listener::server_config;
     use crate::team_gate::{self, Admission, TeamGate, TeamHello};
+    use crate::test_phone::wait_registered;
     use dure_hub_protocol::hello;
     use std::net::TcpListener;
 
@@ -801,12 +816,17 @@ mod tests {
                 held_hosts: false,
                 chat_sessions: Vec::new(),
                 hub_catalog_version: HUB_CATALOG_VERSION,
+                now_unix_ms: None,
                 layout: None,
                 push_registration: None,
                 sessions: Vec::new(),
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
+                personal: None,
+                agent_spawn: None,
             }
         }
     }
@@ -910,12 +930,67 @@ mod tests {
         (ack, catalog)
     }
 
+    /// Stopping cuts a phone that is already connected.
+    ///
+    /// The failure this catches: `stop` ends the link's loop and leaves the
+    /// connections it serves alone. A phone whose access was taken back would
+    /// then be served after its hub was turned off, until the process ended.
+    ///
+    /// The phone does no TLS: what is checked is whether a stop closes an open
+    /// socket, however far its handshake got.
+    #[test]
+    fn stopping_closes_a_connection_that_is_already_open() {
+        let root = tempfile::tempdir().unwrap();
+        let certificate = Arc::new(load_or_create_certificate(root.path()).unwrap());
+        let server_id = load_or_create_server_id(root.path()).unwrap();
+        let relay_endpoint = real_relay();
+        let link = Arc::new(RelayLink::default());
+        start(
+            &link,
+            relay_endpoint.clone(),
+            server_id.clone(),
+            Arc::clone(&certificate),
+            server_config(&certificate).unwrap(),
+            Arc::new(DeviceRegistry::new(root.path())),
+            Arc::new(EmptyCatalog),
+        );
+        wait_registered(&link);
+
+        let mut phone = crate::test_phone::through_relay(&relay_endpoint, &server_id).unwrap();
+        // Watched until the hub holds it. A stop before that would close
+        // nothing of the hub's, and the read below would prove nothing.
+        let connections = link.connections();
+        let until = Instant::now() + Duration::from_secs(5);
+        while connections.len() == 0 {
+            assert!(Instant::now() < until, "the hub never held the connection");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        link.stop();
+
+        // A closed socket reads 0 (EOF) or an error. An open one blocks until
+        // the read timeout.
+        phone
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let outcome = std::io::Read::read(&mut phone, &mut [0_u8; 1]);
+        let closed = match &outcome {
+            Ok(read) => *read == 0,
+            Err(error) => !matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        };
+        assert!(closed, "the connection is open after the stop: {outcome:?}");
+        link.join();
+    }
+
     /// A phone through the relay has its 30 s pre-auth budget from the moment
-    /// the relay paired it with this hub, as a phone the listener accepted has
-    /// it from `accept`, never from its first byte. A phone on a slow link
-    /// that authenticates inside the budget is served. One that has not
-    /// authenticated when the budget ends is closed, however early its first
-    /// bytes came. The budget is shortened to 2 s here, through the same path.
+    /// the relay paired it with this hub, never from its first byte. A phone
+    /// on a slow link that authenticates inside the budget is served. One that
+    /// has not authenticated when the budget ends is closed, however early its
+    /// first bytes came: silent, or with its TLS handshake done and no hello.
+    /// The budget is shortened to 2 s here, through the same path.
     #[test]
     fn a_relayed_phone_has_its_budget_from_pairing_and_a_slow_one_inside_it_is_served() {
         let budget = Duration::from_secs(2);
@@ -1266,16 +1341,6 @@ mod tests {
         endpoint
     }
 
-    fn wait_registered(link: &RelayLink) {
-        for _ in 0..100 {
-            if link.status().registered {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("the link never registered: {:?}", link.status());
-    }
-
     /// A catalog that names which host answered it.
     struct Answering(&'static str);
 
@@ -1286,6 +1351,7 @@ mod tests {
                 held_hosts: false,
                 chat_sessions: Vec::new(),
                 hub_catalog_version: HUB_CATALOG_VERSION,
+                now_unix_ms: None,
                 layout: None,
                 push_registration: None,
                 sessions: Vec::new(),
@@ -1296,6 +1362,10 @@ mod tests {
                 }],
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
+                personal: None,
+                agent_spawn: None,
             }
         }
     }
@@ -1401,33 +1471,43 @@ mod tests {
         // own), with some 20 registrations.
         std::thread::sleep(Duration::from_secs(8));
         let settled = registrations();
+        // Six seconds by the clock, not as a count of short sleeps: a hosted
+        // Mac lets a 25 ms sleep last several times as long (#2862).
+        let sampling = Instant::now();
         let mut held = [0usize; 2];
-        let samples = 240;
-        for _ in 0..samples {
+        let mut samples = 0;
+        while sampling.elapsed() < Duration::from_secs(6) {
             for (hub, held) in hubs.iter().zip(&mut held) {
                 *held += usize::from(hub.status().registered);
             }
+            samples += 1;
             std::thread::sleep(Duration::from_millis(25));
         }
         let window = registrations() - settled;
+        let sampled = sampling.elapsed();
         for hub in &hubs {
             hub.stop();
             hub.join();
         }
 
+        // Fewer samples would make the share below mean nothing.
+        assert!(
+            samples >= 20,
+            "{samples} samples in {sampled:?}: the test barely ran"
+        );
         // The copy that waits takes the route and the other takes it back: two
         // registrations every 1.5 s to 3 s.
         assert!(
             window >= 2,
-            "no hub replaced the other in 6 s: the relay keeps both"
+            "no hub replaced the other in {sampled:?}: the relay keeps both"
         );
         assert!(
             window <= 8,
-            "{window} registrations in 6 s: the hubs keep replacing each other"
+            "{window} registrations in {sampled:?}: the hubs keep replacing each other"
         );
         let most = held.iter().max().copied().unwrap_or_default();
         assert!(
-            most >= samples * 9 / 10,
+            most * 10 >= samples * 9,
             "neither hub held the route: {held:?} of {samples}"
         );
     }
@@ -1600,9 +1680,9 @@ mod tests {
     /// the switch on again meanwhile, a new loop runs, and the old one then
     /// wakes and writes the default.
     ///
-    /// 화면이 "꺼짐" 으로 돌아가는 것만이 아니다. `hub_pairing_offer` 가
-    /// `registered` 를 보고 QR 에 릴레이 주소를 실을지 정하므로, 그 순간 만든
-    /// QR 은 릴레이 없이 나가고 스캔한 폰은 집 밖에서 조용히 못 붙는다.
+    /// Not only would the screen go back to "off": pairing reads `registered`
+    /// before it draws a code, and would wait for a link that is in fact
+    /// registered.
     #[test]
     fn a_stale_loop_cannot_overwrite_a_newer_links_status() {
         let link = Arc::new(RelayLink::default());

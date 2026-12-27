@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const gitStatusMock = vi.fn();
 const gitExecLocalMock = vi.fn();
-const codexTrustMock = vi.fn();
+const trustProjectMock = vi.fn();
 const inspectDirectoryMock = vi.fn();
 
 vi.mock("@/lib/ipc", () => ({
 	gitStatus: (path: string) => gitStatusMock(path),
 	gitExecLocal: (path: string, args: string[]) => gitExecLocalMock(path, args),
-	codexTrustWorkspace: (path: string) => codexTrustMock(path),
+	trustProjectFolder: (path: string) => trustProjectMock(path),
 	inspectLocalDirectory: (path: string) => inspectDirectoryMock(path),
 }));
 
@@ -17,6 +17,9 @@ import {
 	inspectLocalProject,
 	projectNameForPath,
 	applyProjectRepositoryObservation,
+	planProjectRegistration,
+	repositoryOriginFacts,
+	withRepositoryKey,
 } from "@/lib/spaces/projectAdd";
 import type { Project } from "@/types";
 
@@ -35,6 +38,37 @@ describe("repository observation", () => {
 	});
 });
 
+describe("repository key", () => {
+	const KEY = "git.example.com/owner/app";
+	const unkeyed: Project = { id: "repo", name: "app", path: "/repo", kind: "ssh", sshHostId: "h", isRepo: true };
+	const keyed: Project = { ...unkeyed, repositoryKey: KEY };
+
+	it("says nothing of the key when the origin could not be read", () => {
+		expect(repositoryOriginFacts("/a/app", undefined)).toEqual({ name: "app" });
+		expect(repositoryOriginFacts("/a/app", null).repositoryKey).toBeNull();
+		expect(
+			repositoryOriginFacts("/a/app", "https://user:pw@git.example.com/owner/app.git"),
+		).toEqual({ name: "app", repositoryKey: KEY });
+	});
+
+	it("takes, changes and drops a key, and leaves the record alone otherwise", () => {
+		expect(withRepositoryKey(unkeyed, KEY)).toEqual(keyed);
+		expect(withRepositoryKey(keyed, null)).toEqual(unkeyed);
+		expect(withRepositoryKey(keyed, KEY)).toBe(keyed);
+		expect(withRepositoryKey(keyed, undefined)).toBe(keyed);
+		expect(withRepositoryKey(unkeyed, null)).toBe(unkeyed);
+	});
+
+	it("gives an older record its key when the same folder is added again", () => {
+		const { projects, project } = planProjectRegistration([unkeyed], {
+			...keyed,
+			id: "again",
+		});
+		expect(project).toEqual(keyed);
+		expect(projects).toEqual([keyed]);
+	});
+});
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	gitStatusMock.mockResolvedValue({ isRepo: true });
@@ -43,7 +77,7 @@ beforeEach(() => {
 		stderr: "",
 		code: 1,
 	});
-	codexTrustMock.mockResolvedValue(true);
+	trustProjectMock.mockResolvedValue(true);
 	inspectDirectoryMock.mockImplementation(async (path: string) => path);
 });
 
@@ -70,12 +104,12 @@ describe("inspectLocalProject", () => {
 		await expect(createLocalProject("/missing")).rejects.toThrow(
 			"No such file or directory",
 		);
-		expect(codexTrustMock).not.toHaveBeenCalled();
+		expect(trustProjectMock).not.toHaveBeenCalled();
 		expect(gitStatusMock).not.toHaveBeenCalled();
 	});
 	it("does not trust a folder during inspection", async () => {
 		await inspectLocalProject("/Users/jwan");
-		expect(codexTrustMock).not.toHaveBeenCalled();
+		expect(trustProjectMock).not.toHaveBeenCalled();
 	});
 });
 
@@ -100,6 +134,7 @@ describe("createLocalProject", () => {
 		const project = await createLocalProject("/a/b/HebbianIDE");
 
 		expect(project.name).toBe("dure-internal");
+		expect(project.repositoryKey).toBe("github.com/hebbianai/dure-internal");
 	});
 
 	it("linked worktree를 공통 저장소의 primary Project로 정규화한다", async () => {
@@ -123,13 +158,14 @@ describe("createLocalProject", () => {
 			"/a/b/HebbianIDE/.worktrees/patric",
 			["worktree", "list", "--porcelain", "-z"],
 		);
-		expect(codexTrustMock).toHaveBeenCalledWith("/a/b/HebbianIDE");
+		// What was picked, not what Git reports there.
+		expect(trustProjectMock.mock.calls).toEqual([["/a/b/HebbianIDE/.worktrees/patric"]]);
 	});
 
 	it("추가한 경로만 Codex 신뢰에 넣는다 — 넓히지 않는다", async () => {
 		await createLocalProject("/a/b/proj");
-		expect(codexTrustMock).toHaveBeenCalledTimes(1);
-		expect(codexTrustMock).toHaveBeenCalledWith("/a/b/proj");
+		expect(trustProjectMock).toHaveBeenCalledTimes(1);
+		expect(trustProjectMock).toHaveBeenCalledWith("/a/b/proj");
 	});
 
 	it("git 상태를 프로젝트에 반영한다", async () => {
@@ -147,7 +183,7 @@ describe("createLocalProject", () => {
 	// 신뢰 등록이 실패해도 결과는 "modal이 뜬다"일 뿐이다 — 그것 때문에
 	// 프로젝트를 못 여는 게 더 나쁘다.
 	it("신뢰 등록이 실패해도 프로젝트 추가를 막지 않는다", async () => {
-		codexTrustMock.mockRejectedValue(new Error("no codex home"));
+		trustProjectMock.mockRejectedValue(new Error("no codex home"));
 		await expect(createLocalProject("/a/b/proj")).resolves.toMatchObject({
 			path: "/a/b/proj",
 		});
@@ -159,7 +195,7 @@ describe("createLocalProject", () => {
 		const trustStarted = new Promise<void>((resolve) => {
 			markTrustStarted = resolve;
 		});
-		codexTrustMock.mockImplementationOnce(
+		trustProjectMock.mockImplementationOnce(
 			() =>
 				new Promise<boolean>((resolve) => {
 					resolveTrust = resolve;
@@ -189,7 +225,7 @@ describe("createLocalProject", () => {
 			isRepo: false,
 		});
 		expect(inspectDirectoryMock).toHaveBeenCalledWith("/a/b/proj");
-		expect(codexTrustMock).toHaveBeenCalledWith("/a/b/proj");
+		expect(trustProjectMock).toHaveBeenCalledWith("/a/b/proj");
 	});
 
 	it("uses the inspected canonical folder when Git cannot normalize an alias", async () => {
@@ -202,6 +238,6 @@ describe("createLocalProject", () => {
 			isRepo: false,
 		});
 		expect(gitStatusMock).toHaveBeenCalledWith("/private/tmp/workspace");
-		expect(codexTrustMock).toHaveBeenCalledWith("/private/tmp/workspace");
+		expect(trustProjectMock).toHaveBeenCalledWith("/private/tmp/workspace");
 	});
 });

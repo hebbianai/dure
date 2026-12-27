@@ -1,5 +1,5 @@
-import { reportManagedHook, sendManagedReport } from "./managed-hook-report.mjs";
-import { execFile } from "node:child_process";
+import { managedFence, managedStateReport, reportManagedHook, sendManagedReport } from "./managed-hook-report.mjs";
+import { enrollManagedLaunch } from "./managed-orchestration-launch.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,11 +7,11 @@ import { basename, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
-const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
-  "channel_epoch", "host_instance_id", "terminal_epoch"];
 const conversationIdPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu;
-/** The `terminationReason`s agy (1.5.30) is known to end a turn with. */
-const knownTerminations = new Set(["NO_TOOL_CALL", "ERROR", "USER_CANCELED", "MAX_INVOCATIONS"]);
+/** Every Stop `terminationReason` Antigravity documents (antigravity.google/docs/hooks). */
+const knownTerminations = new Set(["NO_TOOL_CALL", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS",
+  "MAX_TOKEN_BUDGET_EXCEEDED", "ERROR", "USER_CANCELED", "TERMINAL_STEP_TYPE", "TERMINAL_CUSTOM_HOOK",
+  "INJECTED_RESPONSE"]);
 
 /** A `terminationReason` as a diagnostic may name it: agy's identifier, never
  * other text. */
@@ -101,56 +101,55 @@ function askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) {
 /** What a turn that ended leaves for the person. One whose artifacts ask for
  * nothing is named: the Host takes agy's "Approve plan" for that turn's end
  * only then, and for a dialog that holds the keys after any other. So a
- * report that can't tell, or an earlier version of this hook, frees no plan. */
+ * report that can't tell, or an earlier version of this hook, frees no plan.
+ * When background work (such as a scheduled timer, background command, or
+ * subagent) still runs (`fullyIdle !== true`), the foreground turn has ended
+ * and the prompt accepts input: unless the turn ended in an error or an open
+ * plan approval, report `background_work: true` so the session reads as
+ * waiting and admits messages while idle-only operations still protect the
+ * running background work. */
 function endOfTurn(input, note) {
-  const completed = input.terminationReason === "NO_TOOL_CALL";
-  if (input.terminationReason === "ERROR") return { attention: "error", turn_completed: completed };
+  const idle = input.fullyIdle === true;
+  const completed = idle && input.terminationReason === "NO_TOOL_CALL";
+  if (input.terminationReason === "ERROR") return { attention: "error", turn_completed: false };
   let asked;
   try {
     asked = askedOfArtifacts(input);
   } catch (error) {
     note(`Dure Antigravity lifecycle: the turn's transcript could not be read (${error?.code ?? error?.name})`);
   }
+  if (asked === "approval") return { attention: "approval_required", turn_completed: completed };
+  if (!idle) return { attention: "none", turn_completed: false, background_work: true };
   return {
-    attention: asked === "approval" ? "approval_required" : "none",
+    attention: "none",
     turn_completed: completed,
     ...(completed && asked === "nothing" ? { turn_completion_id: randomUUID() } : {}),
   };
 }
 
-/** The Host's session this process runs in, or undefined outside one. */
-function sessionFence(environment) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  return fenceKeys.every((key) => typeof fence[key] === "string" && fence[key]) ? fence : undefined;
-}
-
-const stateReport = (fence, report) => ({
-  schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-  report: { request_id: randomUUID(), identity_only: false, ...report },
-});
-
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends
  * every event `conversationId` and, for a subagent, the `rootConversationId`
  * of the conversation that started it. `Stop` ends the execution loop with a
  * `terminationReason`; `fullyIdle` is false while background work it started
- * still runs. A turn that ended in `ERROR` is an error the Host keeps, which
- * Dure reads beside the account's usage to tell a used-up quota (#1925). A
- * reason Dure does not know is noted by its name alone, so a later version
- * can read a quota stop from agy itself. A turn that asks for an artifact's
- * approval waits for it, until the agent's next turn. */
+ * still runs, which reports `background_work: true` beside a ready prompt
+ * instead of leaving the session stuck as working. A turn that ended in
+ * `ERROR` is an error the Host keeps, which Dure reads beside the account's
+ * usage to tell a used-up quota (#1925). A reason Dure does not know is noted
+ * by its name alone, so a later version can read a quota stop from agy itself.
+ * A turn that asks for an artifact's approval waits for it, until the agent's
+ * next turn. */
 export function normalizeAntigravityReport(input, environment, note = (line) => process.stderr.write(`${line}\n`)) {
-  const fence = sessionFence(environment);
+  const fence = managedFence(environment);
   if (!fence) return;
   if (!input || typeof input.conversationId !== "string" || !conversationIdPattern.test(input.conversationId)) return;
   // A subagent runs in the same terminal; only the root conversation is the agent's.
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
-  let outcome = { activity: "working", attention: "none", turn_completed: false, working_ttl_ms: "86400000" };
+  let outcome = { activity: "working", attention: "none", turn_completed: false };
   switch (input.hookEventName) {
     case "PreInvocation":
     case "PostToolUse":
       break;
     case "Stop":
-      if (input.fullyIdle !== true) return;
       outcome = { activity: "waiting", ...endOfTurn(input, note) };
       if (!knownTerminations.has(input.terminationReason)) {
         note(`Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: ${terminationName(input.terminationReason)}`);
@@ -159,8 +158,9 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
     default:
       return;
   }
-  return stateReport(fence, {
-    ...outcome, conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
+  return managedStateReport(fence, {
+    request_id: randomUUID(), ...outcome,
+    conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
   });
 }
 
@@ -173,13 +173,14 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
  * says so: nobody waiting for one wakes. `folder` is the one the launcher has
  * agy use, or empty for its own. */
 export function resumedTurnReport(conversationId, folder, environment) {
-  const fence = sessionFence(environment);
+  const fence = managedFence(environment);
   if (!fence || !conversationIdPattern.test(conversationId ?? "")) return;
   const home = folder || join(environment.HOME || os.homedir(), ".gemini");
   const artifactDirectoryPath = join(home, "antigravity-cli", "brain", conversationId);
   const transcriptPath = join(artifactDirectoryPath, ".system_generated", "logs", "transcript_full.jsonl");
   if (askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) !== "nothing") return;
-  return stateReport(fence, { activity: "waiting", attention: "none", turn_completed: false, turn_completion_id: randomUUID() });
+  return managedStateReport(fence, { request_id: randomUUID(), activity: "waiting", attention: "none",
+    turn_completed: false, turn_completion_id: randomUUID() });
 }
 
 /** When a resuming launch reports: as agy starts, and once more when a long
@@ -205,35 +206,6 @@ export async function reportResumedTurn(conversationId, folder, environment,
   }
 }
 
-/** The orchestration commands Dure's launcher selected for this launch
- * (`dure integration launch --provider antigravity`); none outside one. */
-export function antigravityOrchestrationLaunch(environment) {
-  const value = environment.DURE_ANTIGRAVITY_ORCHESTRATION;
-  if (typeof value !== "string" || value === "") return undefined;
-  const launch = JSON.parse(value);
-  const command = (entry) => typeof entry?.command === "string" && isAbsolute(entry.command)
-    && Array.isArray(entry.args) && entry.args.every((argument) => typeof argument === "string");
-  if (launch?.schemaVersion !== 1 || !command(launch.mcp) || !command(launch.lifecycle)) {
-    throw new Error("DURE_ANTIGRAVITY_ORCHESTRATION does not name the orchestration commands");
-  }
-  return launch;
-}
-
-function runLifecycle(command, args, environment) {
-  return new Promise((resolve, reject) => {
-    execFile(command, args, { env: environment, timeout: 25_000, maxBuffer: 1024 * 1024 }, (error, _output, diagnostics) => {
-      // Only the first line: the failure, never the context it carried.
-      if (error) reject(new Error(String(diagnostics).trim().split("\n")[0] || error.message));
-      else resolve();
-    });
-  });
-}
-
-/** The waits between a launch's attempts to open its inbox, 60.5 s in all;
- * with each attempt capped at 25 s, a launch gives up within about four and a
- * half minutes. A restart's new Session is bound to its agent only after its
- * launch has started, so the first attempts can come too early. */
-const LAUNCH_RETRY_MS = Object.freeze([500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]);
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /** Open the Session's durable inbox the way Claude Code's session-start hook
@@ -244,25 +216,14 @@ const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
  * messages before anyone types to it. Enrolling is idempotent, so trying
  * again, or a new conversation's `SessionStart` opening it too, changes
  * nothing. */
-export async function enrollAntigravityLaunch(environment, run = runLifecycle,
-  waits = LAUNCH_RETRY_MS, sleep = wait) {
-  const launch = antigravityOrchestrationLaunch(environment);
-  if (!launch) return;
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await run(launch.lifecycle.command, launch.lifecycle.args, environment);
-      return;
-    } catch (error) {
-      if (attempt >= waits.length) throw error;
-      await sleep(waits[attempt]);
-    }
-  }
+export async function enrollAntigravityLaunch(environment, run, waits, sleep) {
+  await enrollManagedLaunch("DURE_ANTIGRAVITY_ORCHESTRATION", environment, run, waits, sleep);
 }
 
 /** At the start of a new conversation, open the inbox again, once: a
  * conversation started inside a running agy has no launch of its own. A
  * subagent's session is the agent's own and opens nothing. */
-export async function enrollAntigravitySession(input, environment, run = runLifecycle) {
+export async function enrollAntigravitySession(input, environment, run) {
   if (input?.hookEventName !== "SessionStart") return;
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
   await enrollAntigravityLaunch(environment, run, []);

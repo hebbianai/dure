@@ -9,19 +9,18 @@ import {
 } from "@/lib/hmux/remote/remoteHmuxBroker";
 import { remoteHmuxCatalog, remoteHmuxKnownHostTrust } from "@/lib/ipc";
 import { requestRemoteManagedBuildRehost } from "@/lib/sessions/credentials/remoteManagedCredentialSwitch";
-import { runManagedAgentRehostTransaction } from "@/lib/sessions/managed/managedAgentRehostTransaction";
 import { shortManagedRuntimeDigest } from "@/lib/sessions/managed/managedAgentRuntimeState";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
 import {
 	type ManagedBuildRehostPreviewV1,
 	managedBuildRehostPreview,
 } from "@/lib/sessions/managed/managedBuildRehostPreview";
-import { projectRemoteAutomaticManagedRehostSession } from "@/lib/sessions/managed/remoteAutomaticManagedRehost";
 import {
 	executeRemoteManagedRehostBroker,
 	type RemoteManagedRehostBrokerReceipt,
 	reconcileRemoteManagedRehostBroker,
 } from "@/lib/sessions/managed/remoteManagedRehostBroker";
+import { projectRemoteManagedRehostSession } from "@/lib/sessions/managed/remoteManagedRehostProjection";
 import {
 	sameRemoteManagedBinding,
 	sameRemoteManagedLaunchAcrossBridges,
@@ -176,7 +175,7 @@ async function inspectRemoteManagedBuildRehost(
 	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 	const catalog = await remoteHmuxCatalog(target);
-	const projected = projectRemoteAutomaticManagedRehostSession(
+	const projected = projectRemoteManagedRehostSession(
 		agent,
 		attached,
 		catalog,
@@ -557,8 +556,9 @@ async function executeRemoteBuildRehost(
 	});
 }
 
-/** Execute one user-requested build rehost. Local Agent panes delegate to the
- * same receipt transaction as the CLI; SSH sources retain their remote broker. */
+/** Execute one user-requested build rehost of an SSH source through its
+ * remote broker. A local agent moves to the installed Dure through the Update
+ * agents run instead, and is refused here. */
 export async function rehostManagedBuild(
 	source: string | RemoteHmuxManagedPaneBindingV1,
 	panelId: string,
@@ -570,26 +570,13 @@ export async function rehostManagedBuild(
 		const binding = agent?.runtimeBinding;
 		if (
 			managedAgentBuildRehostSource(agent) !== source ||
-			binding?.runtime !== "hmux_managed_v1"
+			binding?.runtime !== "hmux_managed_v1" ||
+			binding.source === "local"
 		) {
 			throw new PaneCommandError(
 				"invalid_request",
 				"native_managed_rehost_source_required",
 			);
-		}
-		if (binding.source === "local") {
-			const result = await runManagedAgentRehostTransaction({
-				name: source,
-				panelId,
-				confirmed: true,
-			});
-			if (result.state === "confirmation_required") {
-				throw new PaneCommandError(
-					"invalid_request",
-					"managed rehost confirmation was not carried to the transaction",
-				);
-			}
-			return;
 		}
 		await executeRemoteBuildRehost(
 			await inspectRemoteBuildRehost(source, panelId),

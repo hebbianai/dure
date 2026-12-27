@@ -45,7 +45,7 @@ fn refused_fresh_switch_keeps_source_available_for_a_new_operation() {
         )
         .unwrap();
     let source = created.session().descriptor().clone();
-    ManagedAgentStateReporter::new(runtime, &root)
+    ManagedAgentStateReporter::new(runtime, &root, ReportWait::Patient)
         .with_discovery_root(&discovery)
         .report_agent_state(
             ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
@@ -145,12 +145,16 @@ fn fresh_start_after_listener_loss(reconcile_pending: bool, guarded: bool) {
     fs::create_dir(&sockets).unwrap();
     let quote =
         |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    fs::write(&runtime, format!(
-        "#!/bin/sh\nexport HOME={home} DURE_HOME={home} ZDOTDIR={home}\nexport HMUX_RUNTIME_ROOT={sockets} HMUX_RUNTIME_TEST_LISTENER_EXIT={fault}\nexec {runtime} \"$@\"\n",
-        home = quote(&home), sockets = quote(&sockets), fault = quote(&fault),
-        runtime = quote(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
-    )).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexport HOME={home} DURE_HOME={home} ZDOTDIR={home}\nexport HMUX_RUNTIME_ROOT={sockets} HMUX_RUNTIME_TEST_LISTENER_EXIT={fault}\nexec {runtime} \"$@\"\n",
+            home = quote(&home),
+            sockets = quote(&sockets),
+            fault = quote(&fault),
+            runtime = quote(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
+        ),
+    );
     let source_request = ManagedCreateRequest::new(
         "fresh-unreachable-create",
         "fresh-unreachable-source",
@@ -178,7 +182,7 @@ fn fresh_start_after_listener_loss(reconcile_pending: bool, guarded: bool) {
 
     fs::write(&fault, "exit only this fixture listener").unwrap();
     drop(std::os::unix::net::UnixStream::connect(&source.endpoint.address).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while !local_host_socket_owner_absent(&source) {
         assert!(Instant::now() < deadline, "fixture listener did not exit");
         thread::sleep(Duration::from_millis(20));

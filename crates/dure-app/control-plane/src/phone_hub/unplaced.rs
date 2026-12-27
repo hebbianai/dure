@@ -3,8 +3,9 @@
 //!
 //! A terminal agent is found by the Hmux session its current binding names
 //! (`agent_runtime_session_lookup`), a chat agent by its id. Each is
-//! described from this backend's records: the name its Run was given, its
-//! project, and who manages it (`agent_manager`).
+//! described from this backend's records: the name somebody gave it, else the
+//! one its Run was given, its project, and who manages it (`agent_manager`).
+//! The seats a screen left take the names given since from here too.
 
 use super::chats::BackendChats;
 use crate::ServiceState;
@@ -15,6 +16,7 @@ use dure_app::{AgentIdV1, DomainStore as _, WorkspaceIdV1, is_agent_bootstrap_pr
 use dure_phone_hub::host::UnplacedAgents;
 use dure_phone_hub::layout::ChatAgent;
 use dure_phone_hub::seats::{self, SessionKey, UnplacedAgent};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -30,6 +32,23 @@ impl UnplacedAgents for BackendChats {
         };
         self.wait(within, unplaced(&backend, sessions, chats))
             .unwrap_or_default()
+    }
+
+    fn given_names(&self, agents: &[String], within: Duration) -> HashMap<String, String> {
+        let Ok(backend) = self.backend() else {
+            return HashMap::new();
+        };
+        let agents: Vec<_> = agents
+            .iter()
+            .filter_map(|id| AgentIdV1::new(id).ok())
+            .collect();
+        let given = self.wait(within, backend.store.given_agent_names(&agents));
+        given
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(agent_id, name)| Some((agent_id.to_string(), name?)))
+            .collect()
     }
 }
 
@@ -86,14 +105,15 @@ async fn describe(
             RowManager::Agent(manager) => seats::RowManager::Agent(manager.to_string()),
             RowManager::Session(session) => seats::RowManager::Session(session),
         });
+    let created_at_ms = agent.created_at_ms;
     Some((
-        agent.created_at_ms,
+        created_at_ms,
         UnplacedAgent {
             key,
             agent_id: agent_id.to_string(),
-            title: agent.display_name,
-            project,
             provider: agent.provider_id.as_str().to_string(),
+            title: backend.phone_hub.agent_name(&backend.store, agent).await,
+            project,
             manager,
         },
     ))

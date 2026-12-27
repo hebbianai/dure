@@ -1,4 +1,10 @@
 use super::*;
+use dure_provider_profile::login_usage::{
+    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
+    CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
+    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
+    UsageSourceV1, UsageWindowV1,
+};
 use serde_json::json;
 
 const NOW_MS: i64 = 2_000_000_000_000;
@@ -36,7 +42,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     let profile = application_home.join("accounts/claude-work");
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-work.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 30.0, "resets_at": NOW_S + 600},
@@ -48,7 +54,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 99.0, "resets_at": NOW_S - 1},
@@ -76,6 +82,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
         ProviderLoginObservationV1 {
             usage: LoginUsageV1 {
                 captured_at_ms: Some((NOW_S - 60) * 1000),
+                source: Some(UsageSourceV1::StatusLine),
                 five_hour: Some(window(30.0, Some(NOW_S + 600), NOW_S - 60)),
                 weekly: Some(window(72.5, Some(NOW_S + 6000), NOW_S - 60)),
                 ..LoginUsageV1::default()
@@ -122,14 +129,14 @@ fn claude_reads_the_statusline_cache_from_the_application_home() {
     };
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &reading(25.0),
     );
     write(
         &home
             .join(".dure")
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &reading(90.0),
     );
@@ -182,7 +189,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &json!({"captured_at": NOW_S - 600, "rate_limits": {
             "seven_day": {"used_percentage": 70.0, "resets_at": NOW_S + 6000}}}),
@@ -207,6 +214,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
         work.usage,
         LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
+            source: Some(UsageSourceV1::Check),
             five_hour: None,
             weekly: Some(window(40.0, Some(NOW_S + 6000), captured)),
             model_weekly: [
@@ -284,7 +292,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     // Without a check the statusLine reading still answers.
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-other.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 55.0, "resets_at": NOW_S + 6000}}}),
@@ -398,7 +406,7 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
     // so the check's resets of them no longer stand.
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-idle.json"),
         &json!({"captured_at": NOW_S - 120, "rate_limits": {
             "seven_day": {"used_percentage": 5.0, "resets_at": NOW_S + 6 * 86_400}}}),
@@ -421,7 +429,7 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
     let line_captured = NOW_S - 2 * 86_400;
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-idle.json"),
         &json!({"captured_at": line_captured, "rate_limits": {
             "five_hour": {"used_percentage": 30.0, "resets_at": line_captured + 3600},
@@ -528,7 +536,7 @@ fn a_newer_status_line_reading_gives_the_windows_over_every_model() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-busy.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 64.0, "resets_at": NOW_S + 3600},
@@ -608,7 +616,7 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-line.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 100.0, "resets_at": NOW_S + 6000}}}),
@@ -638,6 +646,10 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
         );
         assert_eq!(login.limit_resets_at_ms(), None, "{id}");
         assert_eq!(login.used_up_until(NOW_MS), None, "{id}");
+        assert_eq!(
+            login.launch_window(Some("opus")).unwrap().used_percent,
+            100.0
+        );
         // The full window still shows; it just does not stop the login.
         assert_eq!(
             login.usage.weekly.map(|window| window.used_percent),
@@ -678,12 +690,13 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let application_home = home.join(".dure");
     let profile = application_home.join("accounts/codex-work");
     let limit = |five: f64, weekly: f64, credits: Value| {
-        json!([{"limitId": "codex-model", "usedPercent": 99.0, "resetsAt": NOW_S + 60},
+        json!([{"limitId": "codex_spark", "limitName": "GPT-5.3-Codex-Spark",
+            "usedPercent": 100.0, "resetsAt": NOW_S + 60},
             {"limitId": "codex", "usedPercent": five, "resetsAt": NOW_S + 60,
             "usedPercentWeekly": weekly, "weeklyResetsAt": NOW_S + 600, "credits": credits}])
     };
     write(
-        &application_home.join(CODEX_USAGE_CACHE),
+        &application_home.join(CODEX_USAGE_CHECK),
         &json!({"schemaVersion": 1, "snapshots": [
             {"credentialId": "acc-work", "capturedAt": NOW_S - 100, "attemptedAt": NOW_S - 100,
                 "error": null, "rateLimits": limit(12.0, 40.0, Value::Null)},
@@ -729,8 +742,14 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
         ProviderLoginObservationV1 {
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
+                source: Some(UsageSourceV1::Check),
                 five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
                 weekly: Some(window(20.0, Some(NOW_S + 600), captured)),
+                separate_limits: vec![SeparateLimitV1 {
+                    name: Some("GPT-5.3-Codex-Spark".into()),
+                    five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
+                    weekly: None,
+                }],
                 credits: Some(UsageCreditsV1 {
                     unlimited: false,
                     balance: Some(12.5),
@@ -754,10 +773,15 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
             signed_in: None,
         }
     );
-    assert_eq!(
-        observe_at(Some(&profile), &["acc-work", "acc-work-alias"]).limit_reading(),
-        Some((None, captured * 1000))
-    );
+    let alias = observe_at(Some(&profile), &["acc-work", "acc-work-alias"]);
+    assert_eq!(alias.limit_reading(), Some((None, captured * 1000)));
+    // A full limit of Codex's own for some models sets the login aside for
+    // no model: Codex names the limit, not the models it covers, and its
+    // name's words are in every model of the family.
+    for model in ["gpt-5.3-codex-spark", "gpt-5.5"] {
+        assert!(!alias.exhausted_for_model(Some(model)));
+        assert_eq!(alias.used_up_group(Some(model), NOW_MS), None);
+    }
     let work = observe_at(Some(&profile), &["acc-work"]);
     assert_eq!(
         work.limit_reading(),
@@ -835,7 +859,7 @@ fn a_window_read_before_it_started_is_unknown_one_length_after_the_reading() {
     };
     let ages = [HOUR_S, 6 * HOUR_S, 8 * 24 * HOUR_S];
     write(
-        &application_home.join(CODEX_USAGE_CACHE),
+        &application_home.join(CODEX_USAGE_CHECK),
         &json!({"schemaVersion": 1, "snapshots": ages.map(codex)}),
     );
     write(
@@ -888,9 +912,11 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let login = RegisteredLoginObservationV1 {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
+        confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
+            source: Some(UsageSourceV1::Check),
             five_hour: None,
             weekly: Some(window(40.0, None, captured)),
             model_weekly: vec![ModelUsageWindowV1 {
@@ -903,6 +929,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             }],
             group_windows: Vec::new(),
             quota_groups: Vec::new(),
+            separate_limits: Vec::new(),
             reset_windows: vec![ResetUsageWindowV1 {
                 kind: ResetWindowKindV1::ModelWeekly,
                 name: Some("Opus".into()),
@@ -938,37 +965,6 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     ))
     .unwrap();
     assert_eq!(serde_json::to_value(&login).unwrap(), served);
-}
-
-#[test]
-fn equally_full_windows_reset_when_the_later_one_does() {
-    let window = |used_percent, resets_at_ms| {
-        Some(UsageWindowV1 {
-            used_percent,
-            resets_at_ms,
-            captured_at_ms: NOW_MS,
-        })
-    };
-    assert_eq!(
-        fuller([
-            window(100.0, Some(NOW_MS + 600)),
-            window(100.0, Some(NOW_MS + 60))
-        ]),
-        window(100.0, Some(NOW_MS + 600))
-    );
-    assert_eq!(
-        fuller([
-            window(99.0, Some(NOW_MS + 600)),
-            window(100.0, Some(NOW_MS + 60))
-        ]),
-        window(100.0, Some(NOW_MS + 60))
-    );
-    // A window that reports no reset never hides one that does.
-    assert_eq!(
-        fuller([window(100.0, None), window(100.0, Some(NOW_MS + 60))]),
-        window(100.0, Some(NOW_MS + 60))
-    );
-    assert_eq!(fuller([None, None]), None);
 }
 
 #[test]
@@ -1032,6 +1028,52 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
     assert!(login.exhausted_for_model(Some("claude-opus-4-1")));
     assert!(login.exhausted_for_model(Some("sonnet[1m]")));
     assert!(!login.exhausted_for_model(Some("fable")));
+    assert_eq!(
+        login.launch_window(Some("fable")).unwrap().used_percent,
+        90.0
+    );
+    assert_eq!(
+        login.launch_window(Some("opus")).unwrap().used_percent,
+        100.0
+    );
+    let mut limit = super::LaunchLimit {
+        window: "weekly",
+        identity: Some(("model", "Fable".into())),
+        scope: Some("Fable".into()),
+        resets_at_ms: NOW_MS + 1000,
+    };
+    assert_eq!(
+        login
+            .move_window(&limit, &[Some("fable".into())])
+            .unwrap()
+            .used_percent,
+        90.
+    );
+    assert_eq!(
+        login
+            .move_window(&limit, &[Some("fable".into()), Some("opus".into())])
+            .unwrap()
+            .used_percent,
+        100.
+    );
+    let mut mixed = login.clone();
+    let mut general = mixed.usage.model_weekly[0].window;
+    general.used_percent = 99.;
+    mixed.usage.weekly = Some(general);
+    let older = NOW_MS - 40 * 60_000;
+    for model in &mut mixed.usage.model_weekly {
+        model.window.captured_at_ms = older;
+    }
+    limit.identity = None;
+    let room = mixed.move_window(&limit, &[Some("fable".into())]).unwrap();
+    assert_eq!((room.used_percent, room.captured_at_ms), (99., older));
+    limit.identity = Some(("model", "Unknown".into()));
+    assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
+    assert_eq!(login.launch_window(None), None);
+    assert_eq!(
+        json!(login.launch_limit(Some("opus"), NOW_MS)),
+        json!({"window":"weekly","scope":"this model","resetsAtMs":(NOW_S + 6000) * 1000})
+    );
     let served = serde_json::to_value(&login.usage).unwrap();
     assert_eq!(
         served["modelWeekly"],
@@ -1303,6 +1345,7 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         ProviderLoginObservationV1 {
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
+                source: Some(UsageSourceV1::Check),
                 group_windows: vec![
                     GroupUsageWindowV1 {
                         group: "Gemini Models".into(),
@@ -1334,6 +1377,11 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         json!({"group": "Gemini Models", "window": "5h", "usedPercent": 30.0,
             "resetsAtMs": (NOW_S + 60) * 1000, "capturedAtMs": captured * 1000})
     );
+    // Its group is still served: the app reads a model's group over them all.
+    assert_eq!(
+        served["quotaGroups"],
+        json!(["Claude and GPT models", "Gemini Models"])
+    );
     // A quota of one group of models never stands for the whole account.
     assert_eq!(
         observe_at(Some(&profile), &["acc-work"]).limit_reading(),
@@ -1343,12 +1391,107 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         observe_at(Some(&profile), &["acc-out"]).signed_in,
         Some(false)
     );
-    // A login in the account's folder now is a sign-in since that check.
+    // A login in the account's folder now is a sign-in since that check, only
+    // once both of agy's unified login files are present (#2645).
     let login = profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
     fs::create_dir_all(login.parent().unwrap()).unwrap();
     fs::write(&login, b"fixture").unwrap();
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-out"]).signed_in,
+        Some(false)
+    );
+    fs::write(
+        profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified-session"),
+        b"",
+    )
+    .unwrap();
     assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
+}
+
+/// #2859: the app can keep a login under an ID of its own that this backend
+/// never registered, as it does for one it added or one added by a name. The
+/// login's folder is the same for both, so a reading that names it is read.
+#[test]
+fn a_reading_is_the_logins_by_its_registered_id_or_its_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    for (provider, file, reading) in [
+        (
+            "claude",
+            CLAUDE_USAGE_CHECK,
+            json!({"windows": [{"id": "w", "kind": "weekly", "model": null,
+                "usedPercent": 40.0, "resetsAt": NOW_S + 600}]}),
+        ),
+        (
+            "codex",
+            CODEX_USAGE_CHECK,
+            json!({"rateLimits": [{"limitId": "codex",
+                "usedPercentWeekly": 40.0, "weeklyResetsAt": NOW_S + 600}]}),
+        ),
+        (
+            "antigravity",
+            ANTIGRAVITY_USAGE_CHECK,
+            json!({"buckets": [{"id": "g", "name": "Quota", "group": "Gemini Models",
+                "window": "weekly", "usedPercent": 40.0, "resetsAt": NOW_S + 600}]}),
+        ),
+    ] {
+        let entry = |id: Value, folder: Value, captured_at: i64| {
+            let mut entry = reading.clone();
+            entry["credentialId"] = id;
+            entry["profileDirectoryName"] = folder;
+            entry["capturedAt"] = json!(captured_at);
+            entry["attemptedAt"] = json!(captured_at);
+            entry["error"] = Value::Null;
+            entry
+        };
+        let folder = |name: &str| format!("{provider}-{name}");
+        write(
+            &application_home.join(file),
+            &json!({"schemaVersion": 1, "snapshots": [
+                entry(json!("acc-app"), json!(folder("named")), NOW_S - 100),
+                // From an app that did not record the folder.
+                entry(json!("acc-earlier"), Value::Null, NOW_S - 200),
+                entry(json!("acc-both"), json!(folder("both")), NOW_S - 300),
+            ]}),
+        );
+        let captured_at = |name: &str, id: &str| {
+            let directory = application_home.join("accounts").join(folder(name));
+            observe(
+                provider,
+                &ProviderLoginLocationV1 {
+                    application_home: &application_home,
+                    platform_home: home,
+                    profile_directory: Some(&directory),
+                    reference_ids: &[id.to_owned()],
+                },
+                NOW_MS,
+            )
+            .usage
+            .captured_at_ms
+            .map(|at| NOW_S - at / 1000)
+        };
+        // Registered under its folder's name alone.
+        assert_eq!(
+            captured_at("named", &folder("named")),
+            Some(100),
+            "{provider}"
+        );
+        assert_eq!(
+            captured_at("earlier", "acc-earlier"),
+            Some(200),
+            "{provider}"
+        );
+        assert_eq!(captured_at("both", "acc-both"), Some(300), "{provider}");
+        // Another login's reading is never borrowed.
+        assert_eq!(captured_at("other", &folder("other")), None, "{provider}");
+        assert_eq!(
+            captured_at("earlier", &folder("earlier")),
+            None,
+            "{provider}"
+        );
+    }
 }
 
 /// #1925: a model's quota group is used up while one of its windows reads
@@ -1382,6 +1525,19 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         group("Gemini Models", "weekly", 100.0, Some(NOW_S + 7_200)),
         group("Claude and GPT models", "5h", 40.0, Some(NOW_S + 600)),
     ]);
+    assert_eq!(
+        full.launch_window(Some("gemini-4-neon"))
+            .unwrap()
+            .used_percent,
+        100.0
+    );
+    assert_eq!(
+        full.launch_window(Some("claude-sonnet-5"))
+            .unwrap()
+            .used_percent,
+        40.0
+    );
+    assert_eq!(full.launch_window(Some("llama-5")), None);
     // Both Gemini windows are full: the group runs again once both reset.
     assert_eq!(
         full.used_up_group(Some("gemini-4-neon"), NOW_MS),
@@ -1414,6 +1570,20 @@ fn a_models_group_is_used_up_until_its_last_full_window_resets() {
         unknown_reset.used_up_group(Some("gemini-4-neon"), NOW_MS),
         None
     );
+    let mut reversed = unknown_reset.clone();
+    reversed.usage.group_windows.reverse();
+    for reading in [unknown_reset, reversed] {
+        assert!(
+            reading
+                .launch_limit(Some("gemini-4-neon"), NOW_MS)
+                .is_none()
+        );
+    }
+    assert_eq!(
+        json!(full.launch_limit(Some("gemini-4-neon"), NOW_MS)),
+        json!({"window":"weekly","scope":"Gemini Models","resetsAtMs":(NOW_S + 7200) * 1000})
+    );
+    assert!(full.launch_limit(Some("claude-sonnet-5"), NOW_MS).is_none());
     // A reset already passed is no wait; the group has room since.
     let passed = reading(vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))]);
     assert_eq!(

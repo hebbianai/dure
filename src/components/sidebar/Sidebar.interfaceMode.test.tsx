@@ -4,6 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { t } from "@/lib/i18n";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
@@ -17,8 +18,13 @@ vi.mock("@/components/automations/AutomationsPane", () => ({
 
 beforeEach(() => {
 	useWindowSidebarStore.setState({ open: true, tab: "automations" });
+	// An install that keeps every icon (#2847): the rail shows what it folds.
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "pro",
+			railViews: normalizeRailViewMarks(undefined, true),
+		},
 	}));
 });
 
@@ -88,7 +94,7 @@ it("unmounts Automations in Basic and restores its selection in Pro", async () =
 	).toBe("true");
 });
 
-it("shows Automations and Dure Tag in production Beta", async () => {
+it("shows Automations in production Beta", async () => {
 	vi.stubEnv("PROD", true);
 	render(<Sidebar />);
 
@@ -98,5 +104,4 @@ it("shows Automations and Dure Tag in production Beta", async () => {
 	expect(
 		screen.getByRole("button", { name: t("automations.title") }),
 	).toBeTruthy();
-	expect(screen.getByRole("button", { name: t("tag.title") })).toBeTruthy();
 });

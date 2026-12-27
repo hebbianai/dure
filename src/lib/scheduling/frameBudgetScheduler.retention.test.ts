@@ -1,22 +1,21 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { expect, it } from "vitest";
+import {
+	allowProcessTestTime,
+	PROCESS_TEST_CHILD_TIMEOUT_MS,
+} from "@/test/processTests";
+import { transpileSource } from "../../../scripts/lib/typescript-source.mjs";
+
+// The case runs in a node process of its own.
+allowProcessTestTime();
 
 function compiledModuleUrl(
 	name: string,
 	dependencies: Record<string, string> = {},
 ) {
-	let code = ts.transpileModule(
-		readFileSync(new URL(name, import.meta.url), "utf8"),
-		{
-			compilerOptions: {
-				target: ts.ScriptTarget.ES2022,
-				module: ts.ModuleKind.ESNext,
-			},
-		},
-	).outputText;
+	let code = transpileSource(name, readFileSync(new URL(name, import.meta.url), "utf8"));
 	for (const [specifier, url] of Object.entries(dependencies)) {
 		code = code.replace(JSON.stringify(specifier), JSON.stringify(url));
 	}
@@ -35,7 +34,7 @@ it("releases retired callbacks without another wake, even when callers retain ca
 		["--expose-gc", "--input-type=module"],
 		{
 			encoding: "utf8",
-			timeout: 10_000,
+			timeout: PROCESS_TEST_CHILD_TIMEOUT_MS,
 			input: `
 import { setImmediate } from "node:timers/promises";
 const { FrameBudgetScheduler } = await import(${JSON.stringify(scheduler)});

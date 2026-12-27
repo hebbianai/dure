@@ -7,19 +7,23 @@
  */
 
 /**
- * Who serves the phones.
- * - `in_app`: this app hosts the hub itself, as every release did.
- * - `moving`: the app is handing its phone connection to the backend.
- * - `backend`: handed over. The Dure backend hosts the hub.
+ * Who serves the phones. The app hosts no hub of its own.
+ * - `waiting`: nothing yet. The host task has not said whose the phones are,
+ *   an earlier version's phone connection is on its way to the backend, or the
+ *   backend's hub is another app's.
+ * - `backend`: the Dure backend hosts the hub.
  */
-type HubRoute = "in_app" | "moving" | "backend";
+type HubRoute = "waiting" | "backend";
 
-/** Why phones cannot connect. Each cause has one action (`HUB_NOTICE_ACTION`). */
+/** Why phones cannot connect. Each cause has one action, or none while the
+ *  backend goes on trying by itself (`HUB_NOTICE_ACTION`). */
 export type HubHostNotice =
 	| { cause: "copied" }
 	| { cause: "broken"; reason: string }
 	| { cause: "backend_unsupported" }
-	| { cause: "handover_failed"; reason: string };
+	| { cause: "handover_failed"; reason: string }
+	| { cause: "lock_failed"; file: string; reason: string }
+	| { cause: "mutes_unreadable"; reason: string };
 
 export interface HubHostState {
 	route: HubRoute;
@@ -33,41 +37,52 @@ export type HubHostAction =
 	| "use_this_apps_backend"
 	| "try_again";
 
-export const HUB_NOTICE_ACTION: Record<HubHostNotice["cause"], HubHostAction> =
+export const HUB_NOTICE_ACTION: Record<HubHostNotice["cause"], HubHostAction | null> =
 	{
 		copied: "turn_on_here",
 		broken: "start_over",
 		backend_unsupported: "use_this_apps_backend",
 		handover_failed: "try_again",
+		lock_failed: null,
+		mutes_unreadable: null,
 	};
 
-/** The state before the host task says anything: the app hosts, as always. */
-export const IN_APP_HOST: HubHostState = { route: "in_app", notice: null };
+/** The state before the host task says anything. */
+export const WAITING_HOST: HubHostState = { route: "waiting", notice: null };
 
-const ROUTES: readonly HubRoute[] = ["in_app", "moving", "backend"];
+const ROUTES: readonly HubRoute[] = ["waiting", "backend"];
 
 /**
  * The published state, read from an unchecked payload. Anything this build
- * does not know reads as `in_app` with no notice, which draws the page as it
- * has always been drawn.
+ * does not know reads as `waiting` with no notice: nothing is offered that
+ * might not be served.
  */
 export function readHubHostState(payload: unknown): HubHostState {
-	if (typeof payload !== "object" || payload === null) return IN_APP_HOST;
+	if (typeof payload !== "object" || payload === null) return WAITING_HOST;
 	const { route, notice } = payload as { route?: unknown; notice?: unknown };
-	if (!ROUTES.includes(route as HubRoute)) return IN_APP_HOST;
+	if (!ROUTES.includes(route as HubRoute)) return WAITING_HOST;
 	return { route: route as HubRoute, notice: readNotice(notice) };
 }
 
 function readNotice(notice: unknown): HubHostNotice | null {
 	if (typeof notice !== "object" || notice === null) return null;
-	const { cause, reason } = notice as { cause?: unknown; reason?: unknown };
+	const { cause, reason, file } = notice as {
+		cause?: unknown;
+		reason?: unknown;
+		file?: unknown;
+	};
 	switch (cause) {
 		case "copied":
 		case "backend_unsupported":
 			return { cause };
 		case "broken":
 		case "handover_failed":
+		case "mutes_unreadable":
 			return typeof reason === "string" ? { cause, reason } : null;
+		case "lock_failed":
+			return typeof reason === "string" && typeof file === "string"
+				? { cause, file, reason }
+				: null;
 		default:
 			return null;
 	}

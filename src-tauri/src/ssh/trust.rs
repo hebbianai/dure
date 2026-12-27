@@ -26,17 +26,17 @@ use super::accepted::asks::{self, Ask, AskReceipt};
 use super::accepted::{is_sha256_fingerprint, AcceptedLine, Locked, Said, Via};
 use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
-use super::route::{
-    asked_key_types, known_algorithm, open_stream, open_stream_for_type, saved_alias, saved_host,
-    Local,
-};
-use super::SESSION_TIMEOUT_MS;
+use super::route::{saved_alias, saved_host, Local};
 use hmux_ssh_transport::{
-    HostKey, KnownHost, Located, RejectedKey, RouteProcess,
-    SavedHost, ShownKey, SshEndpoint, Untrusted,
+    host_key_algorithms, key_type_of, read_server_host_key, HostKey, KnownHost, Located,
+    RejectedKey, SavedHost, ServerConnection, ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
-use ssh2::Session;
+use std::time::Duration;
+
+/// How long a server may take to show its key: through a route, that also
+/// covers the proxy reaching the server.
+const KEY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A Host as a question about its key sees it: where it is and how it is
 /// reached, never how it logs in.
@@ -157,16 +157,19 @@ pub(crate) enum KeyCheck {
         advice: String,
     },
     /// Its key could not be read. `detail` is what the route printed, as it
-    /// printed it.
+    /// printed it. `unreached` is there only where no TCP connection to the
+    /// server stood ([`ServerConnection::NeverStood`]).
     Unchecked {
         advice: String,
         detail: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unreached: bool,
     },
 }
 
 impl KeyCheck {
     fn unchecked(advice: String, detail: Option<String>) -> Self {
-        Self::Unchecked { advice, detail }
+        Self::Unchecked { advice, detail, unreached: false }
     }
 
     /// What this answer says about the Host's name, to keep.
@@ -237,15 +240,20 @@ pub(crate) enum AskAnswer {
 }
 
 /// Who answers a card, and what the answer must still match.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) enum Answerer<'a> {
     /// The main window's card.
     Card,
     /// The person's own paired phone. The ask must still be the one it
     /// showed: under `name`, since `since`, and accepted in one press. The
+    /// phone must still be paired (`may_write`) when the answer is written. The
     /// Windows build has no phone hub.
     #[cfg_attr(windows, allow(dead_code))]
-    Phone { name: &'a str, since: &'a str },
+    Phone {
+        name: &'a str,
+        since: &'a str,
+        may_write: &'a dyn Fn() -> bool,
+    },
 }
 
 /// What became of a fingerprint given on the command line.
@@ -602,7 +610,13 @@ impl Local {
         let endpoint = question.endpoint();
         let saved = question.saved(&endpoint);
         let mut also_read = Vec::new();
-        for key_type in asked_key_types() {
+        let algorithms = host_key_algorithms(&[]);
+        let mut key_types = algorithms
+            .iter()
+            .map(|name| key_type_of(name))
+            .collect::<Vec<_>>();
+        key_types.dedup();
+        for key_type in key_types {
             // Each step takes what is left, and none starts with too little.
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left < std::time::Duration::from_secs(2) {
@@ -616,10 +630,11 @@ impl Local {
                 break;
             };
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let opened = |session: &mut Session, located: &mut Located| {
-                open_stream_for_type(session, &mut located.destination, key_type, left)
-            };
-            let Ok((key, asked)) = read_key(&mut located, opened, deadline) else {
+            let of_type = algorithms
+                .iter()
+                .filter(|name| key_type_of(name) == key_type);
+            let asked = of_type.copied().collect::<Vec<_>>();
+            let Ok(key) = read_key(&mut located, &asked, left.min(KEY_TIMEOUT)) else {
                 continue;
             };
             if key.fingerprint != given {
@@ -666,16 +681,19 @@ impl Local {
         self.retire_superseded(&located.known_host);
         let trusted = located.trusted_keys().unwrap_or_default();
         let known_types = trusted.iter().map(|key| key.key_type.clone()).collect::<Vec<_>>();
-        let (key, asked) = match shown_key(&mut located, &known_types) {
-            Ok(shown) => shown,
-            Err(detail) => {
-                return unseen(KeyCheck::unchecked(
-                    format!(
+        // As a connection asks: for the types on file first.
+        let asked = host_key_algorithms(&known_types);
+        let key = match read_key(&mut located, &asked, KEY_TIMEOUT) {
+            Ok(key) => key,
+            Err((detail, connection)) => {
+                return unseen(KeyCheck::Unchecked {
+                    advice: format!(
                         "{} could not be reached, so its host key was not read.",
                         question.name()
                     ),
                     detail,
-                ))
+                    unreached: connection == ServerConnection::NeverStood,
+                })
             }
         };
         let check = if trusted.contains(&key) {
@@ -755,6 +773,14 @@ impl KeyQuestion {
 }
 
 impl Answerer<'_> {
+    /// Whether the answer may still be written.
+    fn may_write(&self) -> bool {
+        match self {
+            Self::Card => true,
+            Self::Phone { may_write, .. } => may_write(),
+        }
+    }
+
     /// How an answer's advice names the Host. A phone is told the
     /// known_hosts name it showed, never the SSH config alias or the address
     /// the main window keeps.
@@ -798,9 +824,16 @@ impl Local {
         if !accept {
             let exact = match answerer {
                 Answerer::Card => None,
-                Answerer::Phone { name, since } => Some((name, since)),
+                Answerer::Phone { name, since, .. } => Some((name, since)),
             };
-            return match keys.lock().and_then(|locked| locked.decline(host_id, fingerprint, exact)) {
+            let decline = |locked: Locked<'_>| {
+                // Waiting for the lock takes as long as whoever holds it.
+                if !answerer.may_write() {
+                    return Ok(false);
+                }
+                locked.decline(host_id, fingerprint, exact)
+            };
+            return match keys.lock().and_then(decline) {
                 Ok(true) => AskAnswer::Declined,
                 Ok(false) => AskAnswer::Stale,
                 Err(failure) => {
@@ -853,6 +886,9 @@ fn accept_asked(
     answerer: Answerer<'_>,
 ) -> Result<AskAnswer, String> {
     let name = located.known_host.entry.clone();
+    if !answerer.may_write() {
+        return Ok(AskAnswer::Stale);
+    }
     // A phone names the ask it showed: the Host is looked up under that name
     // still, and the ask is the same one.
     if matches!(answerer, Answerer::Phone { name: shown, .. } if shown != name) {
@@ -877,7 +913,10 @@ fn accept_asked(
         locked.settle(&name)?;
         return Ok(AskAnswer::Stale);
     };
-    let asked = ask.asked.iter().filter_map(|algorithm| known_algorithm(algorithm)).collect();
+    // In the order the check asked for them.
+    let algorithms = host_key_algorithms(&[]);
+    let known = |asked: &String| algorithms.iter().copied().find(|name| name == asked);
+    let asked = ask.asked.iter().filter_map(known).collect();
     let seen = Seen { located, key, asked };
     // As the check would read it now, with the files as they are.
     let now_read = recheck(&seen);
@@ -922,6 +961,10 @@ fn accept_asked(
             })
         }
     };
+    // Reading the key back and the Host's files took a moment.
+    if !answerer.may_write() {
+        return Ok(AskAnswer::Stale);
+    }
     // Kept as trusted first, so a failure from here on errs closed.
     locked.keep(&mut record, &name, Said::Trusted(&[fingerprint.to_string()]))?;
     let before = locked.add_line(&line)?;
@@ -1061,53 +1104,17 @@ fn given_answer(
     }
 }
 
-/// The key the server shows, asked for the types on file first as a
-/// connection asks, and the algorithms asked for. The session ends after the
-/// key exchange, before any authentication. A failure says nothing of a direct
-/// socket, so a refused port and a silent one read alike; through a route it
-/// carries what the route's proxy printed.
-fn shown_key(
-    located: &mut Located,
-    known_types: &[String],
-) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
-    let deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(u64::from(SESSION_TIMEOUT_MS));
-    read_key(
-        located,
-        |session, located| open_stream(session, &mut located.destination, known_types),
-        deadline,
-    )
-}
-
-/// The key the server shows on a stream `open` gives the session, read by a
-/// handshake that ends before any authentication, by `deadline`.
+/// The key the server shows when it is asked for `algorithms`, within
+/// `limit`. A failure says no more of a direct socket than whether a connection
+/// stood; through a route it carries what the route's proxy printed.
 fn read_key(
     located: &mut Located,
-    open: impl FnOnce(
-        &mut Session,
-        &mut Located,
-    ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String>,
-    deadline: std::time::Instant,
-) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
+    algorithms: &[&str],
+    limit: Duration,
+) -> Result<HostKey, (Option<String>, ServerConnection)> {
     let routed = located.destination.proxy().is_some();
-    let detail = |failure: String| routed.then_some(failure);
-    let mut session = Session::new().map_err(|error| detail(error.to_string()))?;
-    let (proxy, asked) = open(&mut session, located).map_err(detail)?;
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
-    let left = u32::try_from(left.as_millis()).unwrap_or(SESSION_TIMEOUT_MS);
-    session.set_timeout(left.clamp(1, SESSION_TIMEOUT_MS));
-    let handshake = session.handshake().map_err(|error| {
-        let failure = format!("handshake: {error}");
-        proxy.as_ref().map_or(failure.clone(), |proxy| proxy.explain(failure))
-    });
-    let key = handshake.and_then(|()| {
-        let (key, _) = session
-            .host_key()
-            .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
-        HostKey::from_wire(key).ok_or_else(|| "the server's host key could not be read".to_string())
-    });
-    let _ = session.disconnect(None, "host key checked", None);
-    Ok((key.map_err(detail)?, asked))
+    read_server_host_key(&mut located.destination, algorithms, limit)
+        .map_err(|unread| (routed.then(|| unread.error.to_string()), unread.connection))
 }
 
 /// What a key that is not among the trusted ones for `name` means.

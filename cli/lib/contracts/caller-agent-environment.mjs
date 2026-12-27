@@ -20,3 +20,9 @@ export function callerClaim(environment = process.env) {
   const session = callerSession(environment);
   return session ? { session } : null;
 }
+
+/** Only a person typing at a terminal gets the person mark. Unidentified
+ * jobs and piped commands keep no origin, just as agent tool calls do. */
+export function personAtTerminal(environment = process.env, input = process.stdin, output = process.stdout) {
+  return callerClaim(environment) === null && input.isTTY === true && output.isTTY === true;
+}

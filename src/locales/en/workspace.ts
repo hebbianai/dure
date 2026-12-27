@@ -31,7 +31,6 @@ export const workspaceEnglishTranslations = {
 	"workspace.quickCommands.enterFailed": "Text was inserted, but Enter was not sent. Review the pane before submitting.",
 	"workspace.paneClose.pinnedConfirm": "The '{name}' pane is pinned. Close it?",
 	"workspace.desktopClose.confirm": "Close desktop '{name}'?",
-	"workspace.pane.gitStatusRefreshFailed": "Failed to refresh Git status: {error}",
 	"workspace.runtime.hmuxSession": "Hmux session",
 	"workspace.paneMenu.copyTranscript": "Copy transcript",
 	"workspace.paneMenu.copyTranscriptLastEntries": "Last {count} entries",
@@ -133,6 +132,8 @@ export const workspaceEnglishTranslations = {
 	"workspace.agentWindow.forkPresentationFailed": "The fork was created, but the source window could not open its Agent pane",
 	"workspace.popout.returnAction": "Return",
 	"workspace.popout.returnToOrigin": "Return to original position",
+	"workspace.paneMove.failed": "Couldn't move the pane, so it stays where it is. Try again.",
+	"workspace.paneMove.failedMany": "Couldn't move the panes, so they stay in place. Try again.",
 	"workspace.paneDrop.splitUp": "Split Up",
 	"workspace.health.notResponding": "Not responding",
 	"workspace.paneRename.description": "This applies only to this pane. The session, working directory, and agent name stay unchanged.",
@@ -173,4 +174,5 @@ export const workspaceEnglishTranslations = {
 	"workspace.rehost.action": "Rehost on current build",
 	"workspace.rehost.progress": "Rehosting…",
 	"workspace.rehost.progressDescription": "This pane will reconnect automatically.",
+	"workspace.rehost.accountRemoved": "This Agent's account was removed from Dure, so it can't restart on it. Nothing was restarted. Add the account again, or switch the Agent to another account.",
 } satisfies EnglishTranslationDictionary;

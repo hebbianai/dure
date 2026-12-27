@@ -1,6 +1,13 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { runCanonicalAddAgentPresenting } from "@/lib/agents/addAgentCanonicalRun";
 import {
+	cutName,
+	MAX_AGENT_DISPLAY_NAME_LENGTH,
+} from "@/lib/agents/agentDisplayName";
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import { agentNameGiven } from "@/lib/agents/agentNameGiven";
+import {
 	conversationHistorySourceAuthority,
 	sameConversationHistorySourceAuthority,
 } from "@/lib/agents/agentConversationHistory";
@@ -15,11 +22,14 @@ import {
 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import {
 	ProviderExplicitResumeUnsupportedError,
 	providerSupportsExplicitResume,
 } from "@/lib/agents/providers";
+import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntime";
 import { isDureProviderConversationRefV1 } from "@/lib/ipc/dureProtocolIdentity";
 import {
@@ -31,16 +41,24 @@ import {
 	assertManagedConversationLaunchPermit,
 	type ManagedConversationOwnership,
 	ManagedConversationOwnershipUnavailableError,
+	ManagedConversationUnlistedHolderError,
+	otherConversationHolder,
 	resolveManagedConversationOwnership,
 	revalidateManagedConversationLaunchPermit,
 } from "@/lib/sessions/managed/managedConversationOwnership";
 import { admitManagedCreateRegistration } from "@/lib/sessions/managed/managedCreateRegistrationAdmission";
+import {
+	resumeEndedRemoteAgent,
+	startEndedRemoteAgentFresh,
+} from "@/lib/sessions/managed/endedRemoteAgentResume";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
+import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
 import { useStore } from "@/store";
-import { type Agent, PROVIDERS } from "@/types";
+import type { Agent } from "@/types";
 
 export class ManagedConversationAlreadyActiveError extends Error {
 	readonly code = "conversation_already_active";
@@ -82,7 +100,8 @@ type ExitedManagedConversationRecoveryInput =
  * selected conversation must stay exact across concurrent panes. */
 export async function launchManagedConversationTargetInSibling(input: {
 	sourceAgentId: string;
-	desktopId: string;
+	desktopId: string | null;
+	existingOwner?: "reject" | "return";
 	referencePanelId?: string;
 	target: ManagedConversationMenuTarget;
 }): Promise<Agent> {
@@ -92,6 +111,7 @@ export async function launchManagedConversationTargetInSibling(input: {
 	return launchManagedConversationPane({
 		sourceAgentId: input.sourceAgentId,
 		desktopId: input.desktopId,
+		...(input.existingOwner ? { existingOwner: input.existingOwner } : {}),
 		...(input.referencePanelId
 			? { referencePanelId: input.referencePanelId }
 			: {}),
@@ -100,11 +120,12 @@ export async function launchManagedConversationTargetInSibling(input: {
 }
 
 /** Persist exact launch input before the Host side effect, but commit a pane
- * only after managed create admission succeeds. A rejected create rolls back
- * only this transaction's registration; it never stops or mutates a source. */
+ * only after managed create admission succeeds; without a desktop, none. A
+ * rejected create rolls back only this transaction's registration; it never
+ * stops or mutates a source. */
 export async function launchPreparedManagedConversationPane(
 	agent: Agent,
-	desktopId: string,
+	desktopId: string | null,
 	options: {
 		existingOwner?: "reject" | "return";
 		ownership?: ManagedConversationOwnership;
@@ -118,6 +139,10 @@ export async function launchPreparedManagedConversationPane(
 			? await resolveManagedConversationOwnership({
 					providerId: agent.provider,
 					conversationId,
+					backendProfileId: agentTargetBackendProfileId(
+						agent,
+						useStore.getState().projects,
+					),
 				})
 			: undefined);
 	if (ownership?.state === "active") {
@@ -170,11 +195,13 @@ export async function launchPreparedManagedConversationPane(
 	}
 	if (admission.state === "retained") throw admission.error;
 	const launched = admission.value.agent;
-	const paneOpened = options.position
-		? openAgentPanel(desktopId, launched, options.position)
-		: openAgentPanel(desktopId, launched);
-	if (!paneOpened) {
-		throw new Error("managed conversation target desktop is not mounted");
+	if (desktopId !== null) {
+		const paneOpened = options.position
+			? openAgentPanel(desktopId, launched, options.position)
+			: openAgentPanel(desktopId, launched);
+		if (!paneOpened) {
+			throw new Error("managed conversation target desktop is not mounted");
+		}
 	}
 	useStore.setState((current) => ({
 		stats: {
@@ -188,7 +215,10 @@ export async function launchPreparedManagedConversationPane(
 export function managedConversationLaunchFailureMessage(
 	error: unknown,
 ): string {
-	if (error instanceof ManagedConversationPresentedInBackgroundError) {
+	if (
+		error instanceof ManagedConversationPresentedInBackgroundError ||
+		error instanceof ManagedConversationUnlistedHolderError
+	) {
 		return error.message;
 	}
 	if (error instanceof ManagedConversationOwnershipUnavailableError) {
@@ -196,38 +226,55 @@ export function managedConversationLaunchFailureMessage(
 			reason: error.reason,
 		});
 	}
-	if (
-		error instanceof ProviderPreflightError &&
-		error.preflight.status === "not_found"
-	) {
-		return t("sessions.launch.providerCliMissing", {
-			provider: PROVIDERS[error.preflight.provider].label,
-			command: error.preflight.command,
-		});
+	if (error instanceof ProviderPreflightError) {
+		const { detail, message } = preflightDisplay(error.preflight);
+		if (detail) return message ? `${detail}\n${message}` : detail;
+		return error.message;
 	}
+	// Only a local agent's conversation starts here.
+	if (error instanceof DureAgentRunError) return quickDispatchFailureMessage(error, null);
 	if (!(error instanceof ManagedRecoveryRefusedError)) return String(error);
 	return t("sessions.launch.recoveryRefused", {
 		reason: error.message,
 	});
 }
 
-function nextResumeName(
-	agents: readonly Pick<Agent, "name" | "projectId">[],
-	projectId: string,
-	sourceName: string,
+/** What the Agent of a conversation started beside the one called `followed`
+ * is called: "docs-new", or "docs-resume" for an earlier conversation, with a
+ * number where `taken` has that. A new one beside "docs-new" is of the same
+ * family, "docs-new-2": clearing again and again does not grow the name.
+ * Within `length` characters where one is given: a long name gives way to
+ * what tells the two apart. */
+function followingName(
+	taken: ReadonlySet<string | undefined>,
+	followed: string,
 	fresh: boolean,
+	length?: number,
 ): string {
-	const names = new Set(
-		agents
-			.filter((agent) => agent.projectId === projectId)
-			.map((agent) => agent.name),
-	);
-	const base = `${sourceName}-${fresh ? "new" : "resume"}`;
-	let name = base;
-	for (let suffix = 2; names.has(name); suffix += 1) {
-		name = `${base}-${suffix}`;
+	const kind = fresh ? "-new" : "-resume";
+	const first = fresh ? followed.replace(/-new(?:-\d+)?$/, "") : followed;
+	for (let number = 1; ; number += 1) {
+		const rest = number === 1 ? kind : `${kind}-${number}`;
+		const kept =
+			length === undefined
+				? first
+				: cutName(first, length - rest.length).trimEnd();
+		if (!taken.has(kept + rest)) return kept + rest;
 	}
-	return name;
+}
+
+/** The name `agent` goes by that a new conversation started beside it is told
+ * from the project's other agents by (#3650): its Run's, or one a person gave
+ * it. A title Dure wrote itself names that conversation, not the next one. */
+function followedName(
+	agent: Agent,
+	agents: readonly Agent[],
+): string | undefined {
+	const title = chosenAgentTitle(agent);
+	const { continued } = useContinuedConversations.getState();
+	return title === agent.name || agentNameGiven(agent, agents, continued)
+		? title
+		: undefined;
 }
 
 function conversationRunPermissionOverride(
@@ -250,7 +297,8 @@ function conversationRunPermissionOverride(
  */
 export async function launchManagedConversationPane(input: {
 	sourceAgentId: string;
-	desktopId: string;
+	/** The Space its pane opens in; null where it opens none, as in Work. */
+	desktopId: string | null;
 	conversationId?: string;
 	/** Recent Sessions may focus a current exact owner instead of duplicating it. */
 	existingOwner?: "reject" | "return";
@@ -284,8 +332,8 @@ export async function launchManagedConversationPane(input: {
 		initialSource,
 		initialProject,
 	);
-	const desktopId = input.desktopId.trim();
-	if (!desktopId)
+	const desktopId = input.desktopId?.trim() ?? null;
+	if (desktopId === "")
 		throw new Error("managed conversation target desktop is required");
 
 	const conversationId = input.conversationId;
@@ -315,6 +363,10 @@ export async function launchManagedConversationPane(input: {
 		? await resolveManagedConversationOwnership({
 				providerId: initialSource.provider,
 				conversationId,
+				backendProfileId: agentTargetBackendProfileId(
+					initialSource,
+					initialState.projects,
+				),
 			})
 		: undefined;
 	if (ownership?.state === "active") {
@@ -376,12 +428,18 @@ export async function launchManagedConversationPane(input: {
 			"conversation source project changed during exact ownership resolution",
 		);
 	}
-	const agentName = nextResumeName(
-		state.agents,
-		project.id,
-		source.name,
-		!conversationId,
+	const fresh = !conversationId;
+	// What the project's agents are called: their Runs' names, and the names
+	// they go by.
+	const taken = new Set(
+		state.agents
+			.filter((agent) => agent.projectId === project.id)
+			.flatMap((agent) => [agent.name, chosenAgentTitle(agent)]),
 	);
+	const agentName = followingName(taken, source.name, fresh);
+	// An earlier conversation has a title of its own: its provider's, or the
+	// name of the ended Agent that held it.
+	const followed = fresh ? followedName(source, state.agents) : undefined;
 	const presentation = await runCanonicalAddAgentPresenting(
 		{
 			project,
@@ -389,6 +447,8 @@ export async function launchManagedConversationPane(input: {
 				? `managed-conversation:${exactConversationActionDigest.slice("sha256:".length)}`
 				: `managed-conversation:${project.id}:${agentName}`,
 			agentName,
+			// The source goes by its Run's name, so this Run's name follows it.
+			...(followed === source.name ? { agentNameSupplied: true as const } : {}),
 			provider: source.provider,
 			accountId: null,
 			useWorktree: false,
@@ -411,21 +471,32 @@ export async function launchManagedConversationPane(input: {
 				routeAuthority: projection.routeAuthority,
 			},
 		},
-		{
-			spaceId: desktopId,
-			windowLabel: getCurrentWebviewWindow().label,
-			...(input.position ? { position: input.position } : {}),
-			...(!input.position && input.referencePanelId
-				? { referencePanelId: input.referencePanelId }
-				: {}),
-		},
+		desktopId === null
+			? null
+			: {
+					spaceId: desktopId,
+					windowLabel: getCurrentWebviewWindow().label,
+					...(input.position ? { position: input.position } : {}),
+					...(!input.position && input.referencePanelId
+						? { referencePanelId: input.referencePanelId }
+						: {}),
+				},
 	);
+	// A name a person gave the source is not its Run's, so neither is the one
+	// that follows it. It stands as the source's does, a person's: phones show
+	// it and the next conversation follows it.
+	if (presentation && followed !== undefined && followed !== source.name) {
+		renameAgentDisplayName(
+			presentation.run.agentId,
+			followingName(taken, followed, true, MAX_AGENT_DISPLAY_NAME_LENGTH),
+		);
+	}
 	const launched = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === presentation?.run.agentId);
 	if (!presentation || !launched)
 		throw new Error("agent_run_presentation_missing");
-	if (presentation.disposition === "background") {
+	if (desktopId !== null && presentation.disposition === "background") {
 		throw new ManagedConversationPresentedInBackgroundError(launched.id);
 	}
 	return launched;
@@ -433,7 +504,9 @@ export async function launchManagedConversationPane(input: {
 
 /** Resolve an exited-pane action without treating the dead source Host as
  * conversation authority. Pane-scoped actions replace that pane; recovery
- * actions without a pane reference open or attach an owner in the desktop. */
+ * actions without a pane reference open or attach an owner in the desktop. A
+ * conversation another Agent holds rejects with that Agent
+ * (`ManagedConversationAlreadyActiveError`), and nothing starts. */
 export async function recoverExitedManagedConversationPane(
 	input: ExitedManagedConversationRecoveryInput,
 	lease?: { checkpoint(): void },
@@ -445,19 +518,30 @@ export async function recoverExitedManagedConversationPane(
 		const agent = useStore.getState().agents.find(
 			(candidate) => candidate.id === input.agentId,
 		);
-		const { managedAgentAwaitsFirstStart, startManagedAgentFirstSession } =
-			await import("@/lib/sessions/launch/managedAgentFirstStart");
+		const {
+			managedAgentAwaitsFirstStart,
+			remoteAgentStartsFreshHere,
+			startEndedRemoteAgent,
+			startAgentFirstSessionInPane,
+		} = await import("@/lib/sessions/launch/managedAgentFirstStart");
 		if (agent && managedAgentAwaitsFirstStart(agent)) {
 			// A start that never reached the Host (a failed preflight, a login
 			// it waited for) still owns its original Agent and create key.
 			lease?.checkpoint();
-			await startManagedAgentFirstSession(agent.id);
+			await startAgentFirstSessionInPane(agent.id, input.panelId);
+			return null;
+		}
+		// The journaled replacement below is for this computer's sessions.
+		if (agent && remoteAgentStartsFreshHere(agent)) {
+			lease?.checkpoint();
+			await startEndedRemoteAgent(agent.id, input.panelId);
 			return null;
 		}
 		const { startFreshManagedAgentPane } = await import(
 			"@/lib/sessions/managed/managedAgentFreshStart"
 		);
 		lease?.checkpoint();
+		if (await startEndedRemoteAgentFresh(input.agentId)) return null;
 		await startFreshManagedAgentPane(input.agentId, input.panelId);
 		return null;
 	}
@@ -465,14 +549,27 @@ export async function recoverExitedManagedConversationPane(
 		throw new Error("managed_exact_or_fresh_conversation_required");
 	}
 	if (input.panelId) {
-		const committed = await resumeExactManagedAgentPane(
-			input.agentId,
-			input.panelId,
-			input.target.id,
-		).catch((cause: unknown) => {
+		const { panelId, target } = input;
+		const agent = useStore
+			.getState()
+			.agents.find((candidate) => candidate.id === input.agentId);
+		const holder = agent && (await otherConversationHolder(agent, target.id));
+		if (holder) throw new ManagedConversationAlreadyActiveError(holder.id);
+		const failed = (cause: unknown): never => {
 			recordManagedRecoveryFailure("exact_resume", input.agentId, cause);
 			throw cause;
-		});
+		};
+		const remote = await resumeEndedRemoteAgent(
+			input.agentId,
+			panelId,
+			target.id,
+		).catch(failed);
+		if (remote) return target.id.trim();
+		const committed = await resumeExactManagedAgentPane(
+			input.agentId,
+			panelId,
+			target.id,
+		).catch(failed);
 		return committed.payload.conversationId ?? input.target.id.trim();
 	}
 	const initialState = useStore.getState();

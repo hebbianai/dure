@@ -1,9 +1,21 @@
+import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
-import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
-import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
+import { exitedAtSignIn, useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
+import {
+	managedAgentAwaitsFirstStart,
+	startAgentFirstSessionInPane,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
+import {
+	canResumeEndedAgent,
+	chatProfileOf,
+} from "@/lib/sessions/managed/endedAgentResumability";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
+import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
+import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { useStore } from "@/store";
@@ -15,10 +27,33 @@ export interface EndedSessionSurface {
 	readonly paneId?: string;
 	/** Shows the Agent the conversation goes on in. */
 	readonly showAgent: (agentId: string) => void;
-	/** Signing in runs in a terminal of the Agent's pane, which says the same
-	 * and has the account choice beside it. Absent when there is none. */
+	/** Signs the Agent's account in where the surface shows it. Absent when it
+	 * has no place for that. */
 	readonly signIn?: () => void;
 	readonly close: () => void;
+}
+
+/** The one Resume of an ended Agent, with or without its pane: one whose
+ * session was never created starts, as does one that stopped at its provider's
+ * sign-in before it had a conversation (#4173), a Chat runs its own Resume, which has no
+ * terminal session to bring back (#3631), and any other resumes its exact
+ * conversation. Every Resume outside the pane runs it: the end bar, a
+ * conversation's About, its Work row and the line above its box (#3407). */
+export function resumeEndedAgent(
+	agent: Agent,
+	panelId = `agent:${agent.id}`,
+): Promise<unknown> {
+	if (managedAgentAwaitsFirstStart(agent))
+		return startAgentFirstSessionInPane(agent.id, panelId);
+	const chat = chatProfileOf(agent);
+	if (chat) return resumeAgentChat(agent.id, chat);
+	if (!managedConversationId(agent) && exitedAtSignIn(useStore.getState(), agent))
+		return recoverExitedManagedConversationPane({ agentId: agent.id, panelId, target: { kind: "fresh" } });
+	return recoverManagedConversationPane(
+		agent.id,
+		panelId,
+		managedConversationId(agent) ?? "",
+	);
 }
 
 /** The way on from an ended Agent in a Work column or a large window: the
@@ -29,18 +64,20 @@ export function useEndedSessionRecovery(
 	{ paneId, showAgent, signIn, close }: EndedSessionSurface,
 ): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
 	const signInRequired = useExitedAtSignIn(agent);
-	const accountName = useStore((state) =>
-		agentAccountName(agent, state.accounts),
-	);
+	const accountName = useAgentAccountName(agent);
 	const continuation = useConversationContinuation(agent);
-	const project = useStore((state) =>
-		state.projects.find(({ id }) => id === agent.projectId),
-	);
+	const projects = useStore((state) => state.projects);
+	const project = projects.find(({ id }) => id === agent.projectId);
 	const conversationId = managedConversationId(agent) ?? "";
+	const resumable = canResumeEndedAgent(agent, projects) || (signInRequired && !conversationId && project !== undefined);
 	const panelId = paneId ?? `agent:${agent.id}`;
+	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
+	const restingSinceMs = useAgentAttention((state) => state.restingSince[agent.id]);
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
+		...(resumable ? {} : { unresumable: true }),
+		remote: agent.runtimeBinding?.source === "ssh",
 		worktree: managedAgentWorktreeRecovery(agent, project),
 		...(signIn
 			? { signIn: { ...(accountName ? { accountName } : {}), signIn } }
@@ -53,6 +90,23 @@ export function useEndedSessionRecovery(
 		}),
 		checkingContinuation: continuation.state === "checking",
 		heldElsewhere: continuation.state === "held",
+		...(continuation.checkRevision !== undefined
+			? { continuationCheckRevision: continuation.checkRevision }
+			: {}),
+		...(continuation.state === "held" && continuation.holder && conversationId
+			? {
+					openHeldSession: () => {
+						const holder = continuation.holder;
+						if (!holder) return;
+						void openConversationInSessions({
+							provider: agent.provider,
+							conversationId,
+							sessionId: holder.sessionId,
+							workspaceId: holder.workspaceId,
+						});
+					},
+				}
+			: {}),
 		...("agentId" in continuation
 			? {
 					continuation: {
@@ -62,8 +116,11 @@ export function useEndedSessionRecovery(
 				}
 			: {}),
 		close,
-		resume: () =>
-			recoverManagedConversationPane(agent.id, panelId, conversationId),
+		resume: () => resumeEndedAgent(agent, panelId),
+		...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+		...(awaitsFirstStart
+			? { startSession: () => startAgentFirstSessionInPane(agent.id, panelId) }
+			: {}),
 	};
 	return { recovery, signInRequired };
 }

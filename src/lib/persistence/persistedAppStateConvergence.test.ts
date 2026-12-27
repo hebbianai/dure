@@ -14,10 +14,29 @@ import {
 	panelsFromLayout,
 	removePanelIdsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentPinKey } from "@/lib/agents/agentPin";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 type CommitOrder = "removal-first" | "change-first";
+
+describe("first-start invitations across concurrent clients", () => {
+	it("keeps the union of retired cards when two preference writers converge", () => {
+		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: [] } });
+		const local = { ...base, uiPrefs: { ...base.uiPrefs, firstStartHintsSeen: ["new" as const], onboardingDismissed: true } };
+		const remote = { ...base, uiPrefs: { ...base.uiPrefs, firstStartHintsSeen: ["phone" as const], onboardingDismissed: true } };
+		expect(convergePersistedAppState(base, local, remote).uiPrefs.firstStartHintsSeen).toEqual(["new", "phone"]);
+	});
+	it("keeps the legacy dismissal when a downgraded client drops the optional field", () => {
+		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: ["new"], onboardingDismissed: true } });
+		const older = normalizePersistedState({ uiPrefs: { onboardingDismissed: true } });
+		expect(convergePersistedAppState(base, base, older).uiPrefs.firstStartHintsSeen).toEqual(["new", "reply", "phone"]);
+	});
+});
 
 function project(
 	id: string,
@@ -347,6 +366,30 @@ describe("persisted app field convergence policies", () => {
 		expect(merged.savedPortForwards).toEqual({ "dev:8000": forward(8000) });
 	});
 
+	it("keeps the quick message shortcut one window chose while another changed something else", () => {
+		const base = appState({ quickMessageShortcut: null });
+		const chosen = { ...base, quickMessageShortcut: "Control+Alt+KeyK" };
+		const other = { ...base, language: "ko" as const };
+
+		expect(convergePersistedAppState(base, chosen, other)).toMatchObject({
+			quickMessageShortcut: "Control+Alt+KeyK",
+			language: "ko",
+		});
+		expect(convergePersistedAppState(base, other, chosen)).toMatchObject({
+			quickMessageShortcut: "Control+Alt+KeyK",
+			language: "ko",
+		});
+		// Two windows that both chose: the one written last stands.
+		const cleared = appState({ quickMessageShortcut: "Control+Alt+KeyK" });
+		expect(
+			convergePersistedAppState(
+				cleared,
+				{ ...cleared, quickMessageShortcut: "Super+Shift+KeyM" },
+				{ ...cleared, quickMessageShortcut: null },
+			).quickMessageShortcut,
+		).toBeNull();
+	});
+
 	it("preserves independent fields on the same id entity", () => {
 		expect(
 			convergeDurableIdEntities(
@@ -406,6 +449,7 @@ describe("persisted app field convergence policies", () => {
 				managerChoice: { agentId: "agent-lead" },
 				nameSupplied: true,
 				suggestedName: "Fix the login",
+				nameHeld: null,
 				notificationsMuted: true,
 				muteHeld: false,
 			} satisfies Partial<Agent>;
@@ -471,6 +515,201 @@ it.each(["session-a", "session-rehosted"])(
 		}
 	},
 );
+
+describe("managed conversation identity convergence (#3459)", () => {
+	const oldFence = stopFenceFixture({
+		hostInstanceId: "host-1",
+		terminalEpoch: "terminal-1",
+	});
+	const newFence = stopFenceFixture({
+		hostInstanceId: "host-2",
+		terminalEpoch: "terminal-2",
+	});
+	const oldIdentity = {
+		schemaVersion: 1 as const,
+		sessionId: "session-1",
+		workspaceId: "workspace-1",
+		...oldFence,
+		revision: "1",
+		observedThroughOutputSeq: "8",
+		providerId: "claude" as const,
+		conversationId: "conv-1",
+		source: "provider_event" as const,
+	};
+	const newIdentity = (revision: "1" | "2", source: "launch_request" | "provider_event") => ({
+		schemaVersion: 1 as const,
+		sessionId: "session-2",
+		workspaceId: "workspace-1",
+		...newFence,
+		revision,
+		observedThroughOutputSeq: revision === "1" ? "0" : "12",
+		providerId: "claude" as const,
+		conversationId: "conv-1",
+		source,
+	});
+
+	it.each(["local", "remote"] as const)(
+		"preserves the new Host conversation identity when both sides wrote the same Refresh successor over a predecessor ancestor (%s has identity)",
+		(identitySide) => {
+			const before = agentFixture({
+				id: "agent-refresh",
+				name: "third",
+				provider: "claude",
+				projectId: "project-a",
+				sessionId: "session-1",
+				conversationId: "conv-1",
+				runtimeBinding: managedBindingFixture({
+					sessionId: "session-1",
+					workspaceId: "workspace-1",
+					stopFence: oldFence,
+					conversationIdentity: oldIdentity,
+				}),
+			});
+			const successorWithoutIdentity = agentFixture({
+				...before,
+				sessionId: "session-2",
+				conversationId: "conv-1",
+				runtimeBinding: managedBindingFixture({
+					sessionId: "session-2",
+					workspaceId: "workspace-1",
+					createIdempotencyKey: "create-2",
+					stopFence: newFence,
+				}),
+			});
+			const rev1 = newIdentity("1", "launch_request");
+			const successorWithIdentity = {
+				...successorWithoutIdentity,
+				conversationIdentity: { state: "ready" as const, conversationId: "conv-1" },
+				runtimeBinding: {
+					...successorWithoutIdentity.runtimeBinding!,
+					conversationIdentity: rev1,
+				},
+			};
+			const base = appState({ agents: [before] });
+			const local = {
+				...base,
+				agents: [
+					identitySide === "local"
+						? successorWithIdentity
+						: successorWithoutIdentity,
+				],
+			};
+			const remote = {
+				...base,
+				agents: [
+					identitySide === "remote"
+						? successorWithIdentity
+						: successorWithoutIdentity,
+				],
+			};
+
+			const merged = convergePersistedAppState(base, local, remote);
+			const binding = merged.agents[0]?.runtimeBinding;
+			expect(binding?.runtime).toBe("hmux_managed_v1");
+			if (binding?.runtime === "hmux_managed_v1") {
+				expect(binding.conversationIdentity).toEqual(rev1);
+			}
+			expect(merged.agents[0]?.conversationId).toBe("conv-1");
+		},
+	);
+
+	it("keeps the higher revision conversation identity and concurrent client edits on the same exact generation", () => {
+		const rev1 = newIdentity("1", "launch_request");
+		const rev2 = newIdentity("2", "provider_event");
+		const baseAgent = agentFixture({
+			id: "agent-refresh",
+			name: "third",
+			provider: "claude",
+			projectId: "project-a",
+			sessionId: "session-2",
+			conversationId: "conv-1",
+			canonicalSpawn: {
+				schemaVersion: 1,
+				backendProfileId: "local",
+				operationId: "op-1",
+			},
+			executionProfile: { kind: "provider_default" },
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-2",
+				workspaceId: "workspace-1",
+				createIdempotencyKey: "create-2",
+				backendProfileId: "local",
+				stopFence: newFence,
+			}),
+		});
+		const withRev2 = {
+			...baseAgent,
+			conversationIdentity: { state: "ready" as const, conversationId: "conv-1" },
+			runtimeBinding: {
+				...baseAgent.runtimeBinding!,
+				conversationIdentity: rev2,
+			},
+		};
+		const withRev1AndRename = {
+			...baseAgent,
+			displayName: "Renamed agent",
+			conversationIdentity: { state: "ready" as const, conversationId: "conv-1" },
+			runtimeBinding: {
+				...baseAgent.runtimeBinding!,
+				conversationIdentity: rev1,
+			},
+		};
+		const base = appState({ agents: [baseAgent] });
+
+		const merged = convergePersistedAppState(
+			base,
+			{ ...base, agents: [withRev2] },
+			{ ...base, agents: [withRev1AndRename] },
+		);
+		expect(merged.agents[0]?.displayName).toBe("Renamed agent");
+		const binding = merged.agents[0]?.runtimeBinding;
+		expect(binding?.runtime).toBe("hmux_managed_v1");
+		if (binding?.runtime === "hmux_managed_v1") {
+			expect(binding.conversationIdentity).toEqual(rev2);
+		}
+	});
+
+	it("never carries a predecessor generation conversation identity onto a successor generation", () => {
+		const before = agentFixture({
+			id: "agent-refresh",
+			name: "third",
+			provider: "claude",
+			projectId: "project-a",
+			sessionId: "session-1",
+			conversationId: "conv-1",
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				stopFence: oldFence,
+				conversationIdentity: oldIdentity,
+			}),
+		});
+		const successor = agentFixture({
+			...before,
+			sessionId: "session-2",
+			conversationId: "conv-1",
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-2",
+				workspaceId: "workspace-1",
+				createIdempotencyKey: "create-2",
+				stopFence: newFence,
+			}),
+		});
+		const base = appState({ agents: [before] });
+
+		const merged = convergePersistedAppState(
+			base,
+			{ ...base, agents: [before] },
+			{ ...base, agents: [successor] },
+		);
+		const binding = merged.agents[0]?.runtimeBinding;
+		expect(binding?.runtime).toBe("hmux_managed_v1");
+		if (binding?.runtime === "hmux_managed_v1") {
+			expect(binding.sessionId).toBe("session-2");
+			expect(binding.conversationIdentity).toBeUndefined();
+		}
+	});
+});
 
 describe("serialized layout convergence", () => {
 	it.each(["placement-first", "semantic-first"] as const)(
@@ -1736,6 +1975,44 @@ describe("Project and SSH-host removal convergence", () => {
 				"space-a:file:unrelated": true,
 			});
 			expect(merged.stats.agentsStarted).toBe(base.stats.agentsStarted + 1);
+		},
+	);
+});
+
+describe("agent pin convergence", () => {
+	const home = project("project-home", "/repo/home");
+	const first = agent("agent-first", home.id, "session-first");
+	const second = agent("agent-second", home.id, "session-second");
+
+	it("keeps the pins two windows made on different agents", () => {
+		const base = appState({ projects: [home], agents: [first, second] });
+		const one = { ...base, pinnedPanes: { [agentPinKey("local", first.id)]: true } };
+		const other = { ...base, pinnedPanes: { [agentPinKey("local", second.id)]: true } };
+
+		expect(convergePersistedAppState(base, one, other).pinnedPanes).toEqual({
+			[agentPinKey("local", first.id)]: true,
+			[agentPinKey("local", second.id)]: true,
+		});
+	});
+
+	it.each(["removal-first", "change-first"] as const)(
+		"drops the pin another window made on an agent that was removed: %s",
+		(order) => {
+			const base = appState({
+				projects: [home],
+				agents: [first, second],
+				pinnedPanes: { [agentPinKey("local", second.id)]: true },
+			});
+			const removal = { ...base, agents: [second] };
+			const change = {
+				...base,
+				pinnedPanes: { ...base.pinnedPanes, [agentPinKey("local", first.id)]: true },
+			};
+
+			const merged = convergeOrder(base, change, removal, order);
+
+			expect(merged.agents).toEqual([second]);
+			expect(merged.pinnedPanes).toEqual({ [agentPinKey("local", second.id)]: true });
 		},
 	);
 });

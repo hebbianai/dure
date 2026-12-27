@@ -2,6 +2,7 @@ import {
 	type AgentExecutionProfileV1,
 	sameAgentExecutionProfileV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import {
@@ -201,10 +202,11 @@ function localTargetCredential(
 			? (payload.binding.credentialId ?? null)
 			: payload.targetCredentialId;
 	if (targetCredentialId === null) return { kind: "provider_default" };
-	const account = context.accounts.find(
-		(candidate) =>
-			candidate.id === targetCredentialId &&
-			candidate.provider === payload.providerId,
+	const account = loginAccount(
+		payload.providerId,
+		targetCredentialId,
+		context.accounts,
+		false,
 	);
 	return {
 		kind: "credential_reference",

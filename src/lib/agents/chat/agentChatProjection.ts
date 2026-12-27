@@ -7,6 +7,8 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
+import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
+import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	isTurnFailureCauseRow,
@@ -25,7 +27,10 @@ type AgentChatTurnState =
 	| "completed"
 	| "failed"
 	| "canceled"
-	| "interrupted";
+	| "interrupted"
+	/** Dure lost its client of a cloud turn, which may still run. The row
+	 * after the turn says so; the turn itself claims no outcome. */
+	| "contact_lost";
 
 export interface AgentChatTurnBlock {
 	kind: "turn";
@@ -53,6 +58,10 @@ export interface AgentChatProjectedRow {
 	key: string;
 	revision: string;
 	timeline: AgentTimelineRowV1;
+	/** The row is the failure of a turn whose message Dure queued again, and
+	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
+	 * messages were. */
+	queuedAgain?: number;
 }
 
 export type AgentChatRowSegment =
@@ -283,6 +292,27 @@ function rowMatchesTurn(row: AgentTimelineRowV1, turn: PendingTurn): boolean {
 	);
 }
 
+/** How a turn shows whose session ended under it. The row that ends it comes
+ * after, when Dure replaces the runtime: a turn its person had asked to stop
+ * ends there as stopped (#3633), and shows as any stopped turn does. */
+function interruptedTurnState(
+	later: readonly AgentTimelineRowV1[],
+	turn: PendingTurn,
+): "canceled" | "interrupted" {
+	// Its start written again is the turn running again: what ends it there
+	// is not how it ended here.
+	const next = later.find(
+		(row) =>
+			rowMatchesTurn(row, turn) &&
+			(terminalTurnState(row) !== undefined ||
+				(row.item.body.type === "lifecycle" &&
+					row.item.body.state === "turn_started")),
+	);
+	return next && terminalTurnState(next) === "canceled"
+		? "canceled"
+		: "interrupted";
+}
+
 function repeatsActiveTurnStart(
 	row: AgentTimelineRowV1,
 	turn: PendingTurn,
@@ -359,6 +389,25 @@ function foldToolSnapshots(
 	return projected;
 }
 
+/** Whether a turn's loaded rows show all of it, and it holds only the one
+ * message that opened it. Sending that message again would otherwise repeat
+ * work the agent had begun, or leave out what else the turn was given. Any
+ * row this does not know counts as work. */
+function onlyItsMessage(
+	{ startedAtMs }: PendingTurn,
+	rows: readonly AgentChatProjectedRow[],
+): boolean {
+	const held = rows
+		.map(({ timeline }) => timeline.item.body)
+		.filter(({ type }) => type !== "lifecycle");
+	return (
+		startedAtMs !== null &&
+		held.length === 1 &&
+		held[0]?.type === "message" &&
+		held[0].role === "user"
+	);
+}
+
 /** `timeline` is the whole projected page: a failed turn's cause rows
  * include provider evidence, which never joins a turn's rows. */
 function finishTurn(
@@ -375,17 +424,23 @@ function finishTurn(
 	const failedMessageId = failureReason
 		? (terminalRow?.item.clientMessageId ?? null)
 		: null;
-	const failure = failureReason &&
-		terminalRow && {
-			itemId: terminalRow.item.itemId,
-			...presentTurnFailure(
-				failureReason,
-				turnFailureCause(timeline, failedMessageId),
-			),
-		};
 	const rows = foldToolSnapshots(
 		turn.rows.filter((row) => !isTurnFailureCauseRow(row, failedMessageId)),
 	);
+	const presented =
+		failureReason &&
+		presentTurnFailure(
+			failureReason,
+			turnFailureCause(timeline, failedMessageId),
+		);
+	const failure = presented &&
+		terminalRow && {
+			itemId: terminalRow.item.itemId,
+			...presented,
+			recoveries: onlyItsMessage(turn, rows)
+				? presented.recoveries
+				: presented.recoveries.filter((recovery) => recovery !== "retry"),
+		};
 	return {
 		kind: "turn",
 		key: turn.key,
@@ -432,11 +487,12 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 /** `row` as a notice of its own, outside any turn. */
 function standaloneBlocks(
 	row: AgentTimelineRowV1,
+	queuedAgain?: number,
 ): AgentChatStandaloneRowBlock[] {
 	return foldToolSnapshots([row]).map((projected) => ({
 		kind: "row",
 		key: `standalone:${projected.key}`,
-		row: projected,
+		row: queuedAgain ? { ...projected, queuedAgain } : projected,
 		partial: false,
 	}));
 }
@@ -448,8 +504,10 @@ function standaloneBlocks(
  * remains durable but is intentionally absent from the transcript, except for
  * the hooks that don't run now (`currentSkippedHooksRow`). */
 export function projectAgentChatTranscript(
-	rows: readonly AgentTimelineRowV1[],
+	journal: readonly AgentTimelineRowV1[],
+	queued: readonly { clientMessageId: string }[] = [],
 ): AgentChatTranscriptBlock[] {
+	const { rows, queuedAgainRows } = showInputOnce(journal, queued);
 	const blocks: AgentChatTranscriptBlock[] = [];
 	let active: PendingTurn | undefined;
 	let sessionUp = false;
@@ -472,15 +530,30 @@ export function projectAgentChatTranscript(
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
 	const skippedHooks = currentSkippedHooksRow(rows);
-	for (const row of rows) {
+	for (const [at, row] of rows.entries()) {
 		const body = row.item.body;
+		// The turn this row failed left the page with its message, which Dure
+		// queued again: what else that turn held stands before the row.
+		const queuedAgain = queuedAgainRows.get(row.item.itemId);
+		if (queuedAgain) {
+			flushPartialRows();
+			blocks.push(...standaloneBlocks(row, queuedAgain));
+			partialAnchor = timelineRevision(row);
+			continue;
+		}
 		// Codex may say which hooks it skips while its first turn runs: that row
 		// stands before the turn, and never splits it.
 		if (row === skippedHooks) {
 			blocks.push(...standaloneBlocks(row));
 			continue;
 		}
-		if (body.type === "provider_evidence" || summarized(row.item)) continue;
+		// A queue's state row draws nothing: `showInputOnce` has read it.
+		if (
+			body.type === "provider_evidence" ||
+			body.type === "queued_input" ||
+			summarized(row.item)
+		)
+			continue;
 
 		if (body.type === "lifecycle" && body.state === "turn_started") {
 			if (active && repeatsActiveTurnStart(row, active)) continue;
@@ -502,7 +575,14 @@ export function projectAgentChatTranscript(
 				active &&
 				sessionTransitionInterruptsTurn(body.state, active.session)
 			) {
-				blocks.push(finishTurn(active, "interrupted"));
+				blocks.push(
+					finishTurn(
+						active,
+						cloudContactLost(body)
+							? "contact_lost"
+							: interruptedTurnState(rows.slice(at + 1), active),
+					),
+				);
 				active = undefined;
 			} else if (active) {
 				active.session.sawSpawn = true;
@@ -635,6 +715,25 @@ function sameAsSent(left: unknown, right: unknown): boolean {
 	return left === right || JSON.stringify(left) === JSON.stringify(right);
 }
 
+/** `row` without its input when it is a running call's. */
+function withoutRunningInput(row: AgentTimelineRowV1): AgentTimelineRowV1 {
+	const { body } = row.item;
+	return body.type === "tool" && body.state === "running"
+		? { ...row, item: { ...row.item, body: { ...body, input: null } } }
+		: row;
+}
+
+/** The one row that two reads of the same sequence say, or undefined when they
+ * contradict each other. The backend clears a running call's input once the
+ * ended call has it, so a later read may lack it; the copy with it is kept. */
+function agreedRow(left: AgentTimelineRowV1, right: AgentTimelineRowV1): AgentTimelineRowV1 | undefined {
+	if (sameAsSent(left, right)) return left;
+	const cleared = withoutRunningInput(left);
+	if (!sameAsSent(cleared, withoutRunningInput(right))) return undefined;
+	if (sameAsSent(cleared, right)) return left;
+	return sameAsSent(cleared, left) ? right : undefined;
+}
+
 /** Prepends one authoritative `before` page without letting the historical
  * read replace a newer live head. `requested` is the snapshot whose oldest
  * cursor formed the request; retaining it closes the seam if an `after` read
@@ -678,10 +777,9 @@ export function convergeAgentChatHistory(
 	const bySequence = new Map<number, AgentTimelineRowV1>();
 	for (const row of [...older.rows, ...requested.rows, ...current.rows]) {
 		const existing = bySequence.get(row.cursor.sequence);
-		if (existing && !sameAsSent(existing, row)) {
-			throw new Error("agent_chat_history_row_conflict");
-		}
-		bySequence.set(row.cursor.sequence, existing ?? row);
+		const agreed = existing ? agreedRow(existing, row) : row;
+		if (!agreed) throw new Error("agent_chat_history_row_conflict");
+		bySequence.set(row.cursor.sequence, agreed);
 	}
 	const rows = [...bySequence.values()].sort(
 		(left, right) => left.cursor.sequence - right.cursor.sequence,

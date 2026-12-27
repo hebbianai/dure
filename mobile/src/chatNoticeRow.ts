@@ -1,18 +1,22 @@
 /**
- * Dure's notice in a chat-owned agent's conversation (#2012, #1799), as the
- * desktop draws it (`ChatNotice`): one quiet line in the agent's turn, never
- * the person's bubble. What became of a Chat lead's child Runs opens onto
- * what the lead was told; a message from an agent on another backend says
- * who it is from and its first line, in two lines at most, and opens onto the
- * whole message when there is more. Never the frame the agent read, which
- * names the sender by ID.
+ * Dure's notice in a chat-owned agent's conversation (#2012, #1799, #2790),
+ * as the desktop draws it (`ChatNotice`): one quiet line in the agent's turn,
+ * never the person's bubble. What became of a Chat lead's child Runs, a move
+ * to another account and a kind the phone doesn't know open onto what the
+ * agent was told; a message from an agent on another backend says who it is
+ * from and its first line, in two lines at most, and opens onto the whole
+ * message when there is more. Never the frame the agent read, which names
+ * the sender by ID.
  */
 
 import { agentNoticeGroups, agentNoticeTone } from "@/lib/agents/chat/agentNotice";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import { framedMessagePreview, remoteQuote } from "@/lib/interactions/framedMessage";
+import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellRing from "./assets/icon-bell-ring.svg";
 import iconInbox from "./assets/icon-inbox.svg";
+import iconInfo from "./assets/icon-info.svg";
 import type { AgentChatItemNotice } from "./agentChatItemNotice";
 import type { CopyText } from "./chatCodeBlock";
 import { markdownBlocks } from "./chatMessageRow";
@@ -23,6 +27,7 @@ import { labelSenderName, remoteSenderName } from "./messageSender";
 
 type ChildResults = Extract<AgentChatItemNotice, { kind: "child_results" }>;
 type RemoteMessage = Extract<AgentChatItemNotice, { kind: "remote_message" }>;
+type Sentence = Extract<AgentChatItemNotice, { kind: "account_move" | "other" }>;
 
 /** The message a notice is, as the computer sent it. */
 interface Told {
@@ -34,7 +39,7 @@ interface Told {
 /**
  * The row for `notice`, the message `told` is. `opened` holds the keys of the
  * rows the person opened, so one stays open when the log draws it again;
- * `key` names this one.
+ * `key` names this one; `messageIcon` is a remote message's icon.
  */
 export function noticeRow(
   notice: AgentChatItemNotice,
@@ -42,11 +47,35 @@ export function noticeRow(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  messageIcon = iconInbox,
 ): HTMLElement {
   const row = element("div", "chat__notice");
   row.dataset.notice = notice.kind;
-  if (notice.kind === "remote_message") drawRemoteMessage(row, notice, told, copyText, opened, key);
-  else row.append(childResults(notice, told, copyText, opened, key));
+  if (notice.kind === "remote_message") drawRemoteMessage(row, notice, told, copyText, opened, key, messageIcon);
+  else if (notice.kind === "child_results") row.append(childResults(notice, told, copyText, opened, key));
+  else row.append(sentence(notice, told, copyText, opened, key));
+  return row;
+}
+
+/** How much of a queued input the computer sends: `PREVIEW_CHARS` in its
+ * store. One that long was cut there. */
+const QUEUED_PREVIEW_CHARS = 512;
+
+/**
+ * The row for a notice that waits for the running turn to end (#2340): the
+ * same quiet row, with the desktop's bell for a message no agent has read
+ * yet. It is not the person's own message, so nothing in it edits it.
+ */
+export function queuedNoticeRow(
+  notice: AgentChatItemNotice,
+  preview: string,
+  copyText: CopyText,
+  opened: Set<string>,
+  key: string,
+): HTMLElement {
+  const told: Told = { markdown: preview, truncated: [...preview].length >= QUEUED_PREVIEW_CHARS };
+  const row = noticeRow(notice, told, copyText, opened, key, iconBell);
+  row.dataset.queuedNotice = notice.kind;
   return row;
 }
 
@@ -60,10 +89,18 @@ function drawRemoteMessage(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  icon: string,
 ): void {
   let cut = false;
-  const draw = () => row.replaceChildren(remoteMessage(notice, told, cut, copyText, opened, key));
-  draw();
+  const drawn = () => remoteMessage(notice, told, cut, copyText, opened, key, icon);
+  let message = drawn();
+  row.append(message);
+  // In its place: a line under it, such as what it waits for, stays.
+  const draw = () => {
+    const next = drawn();
+    message.replaceWith(next);
+    message = next;
+  };
   if (typeof ResizeObserver === "undefined") return;
   new ResizeObserver(() => {
     const line = row.querySelector<HTMLElement>(".chat__notice-quote");
@@ -117,6 +154,31 @@ function childResults(
   );
 }
 
+/** A notice of one sentence: a move to another account, by why its turn
+ * had stopped and never by an account's name, and a kind the phone doesn't
+ * know by the computer's own sentence. */
+function sentence(
+  notice: Sentence,
+  told: Told,
+  copyText: CopyText,
+  opened: Set<string>,
+  key: string,
+): HTMLElement {
+  const said =
+    notice.kind === "other"
+      ? notice.summary
+      : t(stoppedAtLimit(notice.stoppedBy) ? "agentChat.notice.accountMove.limit" : "agentChat.notice.accountMove.other");
+  return foldedRow(
+    {
+      icon: glyph(notice.kind === "other" ? iconInfo : iconArrowLeftRight, 14, "chat__summary-icon"),
+      parts: [element("span", "chat__summary-part", said)],
+      body: opensOnto(told.markdown, told.truncated, copyText),
+    },
+    opened,
+    key,
+  );
+}
+
 /** Who a remote message is from, as the app names it (a relayed sender is a
  * claim, quoted), and the first line of what was written. It opens onto the
  * whole message when that line is `cut` or there is more after it. */
@@ -127,13 +189,14 @@ function remoteMessage(
   copyText: CopyText,
   opened: Set<string>,
   key: string,
+  icon: string,
 ): HTMLElement {
   const { remote, label } = notice.sender;
   const from = remote ? remoteSenderName(remote) : labelSenderName(label);
   const { title, text } = framedMessagePreview(told.markdown);
   return foldedRow(
     {
-      icon: glyph(iconInbox, 14, "chat__summary-icon"),
+      icon: glyph(icon, 14, "chat__summary-icon"),
       parts: [element("span", "chat__summary-part", t("agentChat.notice.remoteMessage", { sender: from }))],
       under: title ? withMessageLang(element("span", "chat__notice-quote", title), title) : undefined,
       body: cut || text ? opensOnto(remoteQuote(told.markdown)?.text ?? "", told.truncated, copyText) : [],

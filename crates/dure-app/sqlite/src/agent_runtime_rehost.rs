@@ -22,19 +22,9 @@ fn dispatch_rebind_request(
     request: &AgentRuntimeNativeRehostCommitV1,
     target_selection: &AgentRuntimeSelectionV1,
 ) -> Result<OrchestrationDispatchSessionRebindMutationV1, DomainStoreErrorV1> {
-    OrchestrationDispatchSessionRebindMutationV1::try_new(
-        agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
-        request.operation_id.as_str().to_owned(),
-        WorkflowSessionGenerationV1::from_checkpoint_authority(
-            &request.source_authority,
-            &request.source_selection.provider_id,
-        ),
-        WorkflowSessionGenerationV1::from_checkpoint_authority(
-            &request.target_authority,
-            &target_selection.provider_id,
-        ),
-        Some(request.target_launch_idempotency_key.as_str().to_owned()),
-        request.committed_at_ms,
+    OrchestrationDispatchSessionRebindMutationV1::from_native_rehost_commit(
+        request,
+        target_selection,
     )
 }
 
@@ -216,9 +206,8 @@ pub(crate) async fn commit(
                 "native rehost source selection changed before commit",
             ));
         }
-        if authority_on(&mut connection, agent_id).await?.as_ref()
-            != Some(&request.source_authority)
-        {
+        let current_authority = request.expected_current_authority();
+        if authority_on(&mut connection, agent_id).await?.as_ref() != Some(current_authority) {
             return Err(identity_conflict(
                 "agent checkpoint binding authority",
                 agent_id.as_str(),
@@ -239,7 +228,7 @@ pub(crate) async fn commit(
         .await?;
         replace_exact_on(
             &mut connection,
-            &request.source_authority,
+            current_authority,
             &request.target_authority,
         )
         .await?;

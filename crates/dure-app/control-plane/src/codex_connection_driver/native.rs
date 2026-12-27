@@ -10,7 +10,8 @@ mod tests;
 
 use super::*;
 use hmux_client::{
-    AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, SessionFence,
+    AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest, ReportWait,
+    SessionFence,
 };
 use lifecycle::Lifecycle;
 use std::sync::Arc;
@@ -250,7 +251,10 @@ pub async fn run_from_arguments(
         crate::primary_checkout::PRIMARY_CHECKOUT_QUERY_TIMEOUT,
     )
     .await;
-    let mut reporter = ManagedAgentStateReporter::new(&options.runtime, &cwd);
+    // Every connection waits behind a report, and with them what the person
+    // types, an interrupt included. So a report gets one try, and what a Host
+    // did not take in time is for the recovery to tell it.
+    let mut reporter = ManagedAgentStateReporter::new(&options.runtime, &cwd, ReportWait::OneTry);
     if let Some(root) = std::env::var_os("HMUX_DISCOVERY_ROOT") {
         reporter = reporter.with_discovery_root(root);
     }
@@ -278,7 +282,7 @@ pub async fn run_from_arguments(
         .map_err(|_| CodexConnectionDriverError::new("upstream_launch_failed"))?;
     let (tui_arguments, resume_permissions) = options.tui_arguments();
     let result = async {
-        let upstream = connect_upstream(&upstream_path, &mut server).await?;
+        let upstream = connect_upstream(&upstream_path, &mut server, MAX_MESSAGE_BYTES).await?;
         let mut tui = Command::new(&options.executable)
             .arg("--remote")
             .arg(format!("unix://{}", endpoint.display()))

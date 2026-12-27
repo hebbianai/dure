@@ -145,10 +145,10 @@ describe("split pane launcher", () => {
 				within(screen.getByRole("tabpanel")).getByRole("status").textContent,
 			).toBe(t("common.opening"));
 			expect(
-				screen.getByRole<HTMLButtonElement>("button", {
+				screen.getByRole("button", {
 					name: t("common.location"),
-				}).disabled,
-			).toBe(true);
+				}).getAttribute("aria-disabled"),
+			).toBe("true");
 			expect(
 				screen.getByRole<HTMLButtonElement>("button", {
 					name: t("spaces.repository.addWithOptions"),

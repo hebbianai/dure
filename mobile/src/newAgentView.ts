@@ -1,0 +1,862 @@
+/** New uses the same persistent chat frame as every phone conversation. */
+import "./newAgentView.css";
+import { newActionId } from "./actionId";
+import { renderAgentChatScreen } from "./agentChatView";
+import { createChatFrame } from "./chatFrame";
+import { element, glyph, sheetShell } from "./dom";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
+import {
+	createFolderBrowserFlow,
+	type FolderBrowserScreen,
+} from "./folderBrowserFlow";
+import { folderName } from "./folderBrowser";
+import { t } from "./i18n";
+import type { FolderBrowserOutcome } from "./ipc";
+import { awaitsStart, createStartFollower, startedSince } from "./newAgentFollow";
+import { type NewTrouble, startNotice, troubleDetails } from "./newAgentTrouble";
+import {
+	askStatus,
+	changedRunSettings,
+	currentLead,
+	emptyNew,
+	finished,
+	freezeNew,
+	keepNew,
+	lastNewProvider,
+	NEW_DRAFT_KEY,
+	preselectProvider,
+	readNew,
+	recoverNew,
+	rememberNewProvider,
+	removed,
+	type NewAnswer,
+	type NewAttempt,
+	type NewComputer,
+	type NewDraft,
+	type NewFailure,
+	type NewInput,
+	type NewOffer,
+	type NewResult,
+	type NewStatus,
+} from "./newAgent";
+import { drawParts, partsAround } from "./textParts";
+
+export { opensOnNew } from "./newAgentFollow";
+
+export interface NewAgentPorts {
+	storage: Storage;
+	computers(): readonly NewComputer[];
+	refresh(failedStartHub?: string): Promise<void>;
+	offer(
+		hubId: string,
+		input: {
+			schemaVersion: 1;
+			providerId?: string;
+			executionProfile?: NewInput["executionProfile"];
+		},
+	): Promise<NewAnswer<NewOffer>>;
+	start(hubId: string, input: NewInput): Promise<NewAnswer<NewResult>>;
+	status: NewStatus;
+	browse(hubId: string, path?: string): Promise<FolderBrowserOutcome>;
+	createFolder(
+		hubId: string,
+		parent: string,
+		name: string,
+	): Promise<FolderBrowserOutcome>;
+	opened(hubId: string, result: NewResult): Promise<void>;
+	/** Shows the card that asks whether to trust the start's folder. */
+	showQuestion(hubId: string, operationId: string): void;
+	moveToLead(hubId: string, agentId: string, note: string, target: { name: string; label: string }): Promise<void>;
+	close(): void;
+	changed(): void;
+	back?(action: () => void): () => void;
+}
+
+type Sheet =
+	| "place"
+	| "run"
+	| "computer"
+	| "provider"
+	| "account"
+	| "model"
+	| "effort"
+	| "permissions"
+	| "reports";
+export function createNewAgentView(ports: NewAgentPorts) {
+	let kept = emptyNew("");
+	let offer: NewOffer | undefined;
+	let sheet: Sheet | undefined;
+	let folders: FolderBrowserScreen | undefined;
+	let busy = false;
+	let loading = false;
+	let generation = 0;
+	let failure: NewFailure | undefined;
+	let notice: string | NewTrouble | undefined;
+	let detailsOpen = false;
+	let unreadable = false;
+	let nameEditing = false;
+	/** The provider is still to be preselected for this New on its computer. */
+	let preselect = false;
+	const to = element("button", "new-agent__to");
+	to.type = "button";
+	const named = element("div", "new-agent__named");
+	const run = element("button", "new-agent__run");
+	run.type = "button";
+	const lead = element("button", "new-agent__lead");
+	lead.type = "button";
+	const feedback = element("div", "new-agent__feedback");
+	feedback.setAttribute("role", "status");
+	const address = element("div", "new-agent__address");
+	address.append(to, named);
+	// Who the note is to and how it runs are quiet lines over the field; the
+	// field holds only the note and Send, as every conversation's does.
+	const head = element("div", "new-agent__head");
+	head.append(address, run);
+	const frame = createChatFrame({
+		className: "new-agent",
+		top: element("div"),
+		aboveComposer: [lead, feedback, head],
+		refresh: () => void refresh(),
+	});
+	frame.input.placeholder = t("new.placeholder");
+	frame.send.setAttribute("aria-label", t("new.send"));
+	const frozen = () => !!kept.attempt;
+	const trouble = () => (typeof notice === "object" ? notice : undefined);
+	const follow = createStartFollower({
+		status: ports.status,
+		following: () =>
+			!busy && feedback.isConnected && awaitsStart(trouble()) ? kept.attempt : undefined,
+		said: (next) => {
+			if (trouble()?.folderQuestion === next.folderQuestion) return;
+			notice = next;
+			redraw();
+		},
+		settled: () => void send(),
+	});
+	const canEditRefusal = () =>
+		kept.attempt?.uncertain === false && !!kept.attempt.refusal;
+	const computer = () =>
+		ports.computers().find(({ id }) => id === kept.draft.hubId);
+	const defaulted = <K extends keyof NewOffer["defaults"]>(key: K) =>
+		kept.draft[key] ?? offer?.defaults[key];
+	const inherit = () => t("new.inherited");
+	const placeLabel = () => {
+		const place = kept.draft.place;
+		return place.kind === "no_project"
+			? t("new.noProject")
+			: place.kind === "folder"
+				? folderName(place.path)
+				: (offer?.projects.find(
+						({ projectId }) => projectId === place.projectId,
+					)?.name ??
+					kept.draft.placeLabel ??
+					t("new.project"));
+	};
+	function save(): boolean {
+		try {
+			keepNew(ports.storage, kept);
+			return true;
+		} catch {
+			notice = t("new.storageFailed");
+			return false;
+		}
+	}
+	function edit(change: Partial<NewDraft>): void {
+		if (frozen() || unreadable) return;
+		kept = { ...kept, draft: { ...kept.draft, ...change } };
+		failure = undefined;
+		notice = undefined;
+		save();
+		paint();
+	}
+	function redraw(): void {
+		paint();
+		ports.changed();
+	}
+	function show(next: Sheet | undefined): void {
+		sheet = next;
+		frame.release();
+		redraw();
+	}
+	const accountName = (account: NewOffer["accounts"][number]) =>
+		account.executionProfile.kind === "provider_default"
+			? t("new.providerDefault")
+			: account.label;
+	function accountLabel(): string {
+		const profile = defaulted("executionProfile");
+		const account = offer?.accounts.find(
+			(account) =>
+				JSON.stringify(account.executionProfile) === JSON.stringify(profile),
+		);
+		return account
+			? accountName(account)
+			: profile?.kind === "credential_reference"
+				? profile.reference_id
+				: profile
+					? t("new.providerDefault")
+					: inherit();
+	}
+	function permissionLabel(value: NewInput["permissionOverride"]): string {
+		return value ? t(`new.permission.${value}`) : inherit();
+	}
+	const providerLabel = () =>
+		offer?.providers.find(
+			({ providerId }) => providerId === defaulted("providerId"),
+		)?.label ??
+		defaulted("providerId") ??
+		inherit();
+	const modelLabel = () =>
+		offer?.models.find(({ id }) => id === defaulted("model"))?.label ??
+		defaulted("model") ??
+		inherit();
+	const reportsTo = () =>
+		offer?.agents.find(
+			({ agentId }) => agentId === kept.draft.parentClaim?.agentId,
+		)?.name;
+	/**
+	 * One line naming only what differs from the computer's defaults, or that
+	 * none does; an action when there is nothing to run on yet.
+	 */
+	function runLine(hub: NewComputer | undefined): {
+		text: string;
+		action: boolean;
+	} {
+		if (!hub) return { text: t("new.chooseComputer"), action: true };
+		if (!offer) return { text: hub.label, action: false };
+		if (!defaulted("providerId"))
+			return {
+				text: `${hub.label} · ${t("new.chooseProvider")}`,
+				action: true,
+			};
+		const labels = {
+			providerId: providerLabel,
+			executionProfile: accountLabel,
+			model: modelLabel,
+			effort: () => defaulted("effort") ?? inherit(),
+			permissionOverride: () =>
+				permissionLabel(defaulted("permissionOverride")),
+		};
+		const parent = reportsTo();
+		const changed = [
+			...changedRunSettings(kept.draft, offer.defaults).map((key) =>
+				labels[key](),
+			),
+			...(parent ? [t("new.reportsTo", { name: parent })] : []),
+		];
+		return {
+			text: [
+				hub.label,
+				...(changed.length ? changed : [t("new.defaultSettings")]),
+			].join(" · "),
+			action: false,
+		};
+	}
+	/** Once per opened New or changed computer: the provider it starts with. */
+	function preselectOnce(next: NewOffer): boolean {
+		if (!preselect || frozen() || unreadable) return false;
+		preselect = false;
+		if (kept.draft.providerId) return false;
+		const providerId = preselectProvider(
+			next,
+			lastNewProvider(ports.storage, kept.draft.hubId),
+		);
+		if (!providerId || providerId === next.defaults.providerId) return false;
+		kept = { ...kept, draft: { ...kept.draft, providerId } };
+		return true;
+	}
+	function paint(): void {
+		frame.input.placeholder = t("new.placeholder");
+		frame.send.setAttribute("aria-label", t("new.send"));
+		const hub = computer();
+		const locked = busy || frozen() || unreadable;
+		to.textContent = t("new.to", { place: placeLabel() });
+		to.disabled = locked;
+		if (!nameEditing) {
+			const name = kept.draft.name ?? "";
+			const button = element(
+				"button",
+				"new-agent__name",
+				name ? t("new.named", { name }) : t("new.nameAction"),
+			);
+			button.type = "button";
+			button.disabled = locked;
+			button.onclick = () => {
+				nameEditing = true;
+				const field = element("input", "new-agent__name-input");
+				field.value = name;
+				field.setAttribute("aria-label", t("new.name"));
+				field.oninput = () => edit({ name: field.value || undefined });
+				field.onblur = () => {
+					nameEditing = false;
+					paint();
+				};
+				named.replaceChildren(field);
+				field.focus();
+			};
+			named.replaceChildren(button);
+		}
+		const line = runLine(hub);
+		run.textContent = line.text;
+		run.classList.toggle("new-agent__run--action", line.action);
+		run.hidden = !!hub?.reachable && !hub.offered;
+		const target =
+			hub?.reachable && hub.offered
+				? currentLead(offer, kept.draft.place)
+				: undefined;
+		lead.hidden = !target;
+		lead.disabled = locked;
+		lead.textContent = target
+			? t("new.lead", { name: target.name, place: placeLabel() })
+			: "";
+		frame.input.readOnly = locked;
+		if (frame.input.value !== kept.draft.note)
+			frame.input.value = kept.draft.note;
+		frame.send.disabled =
+			locked ||
+			!kept.draft.note.trim() ||
+			!hub?.reachable ||
+			!hub.offered ||
+			loading ||
+			!defaulted("providerId");
+		feedback.replaceChildren();
+		const said = trouble();
+		const text =
+			said?.next ??
+			(typeof notice === "string" ? notice : undefined) ??
+			failure?.message ??
+			kept.attempt?.refusal?.message ??
+			(busy
+				? t("new.checking")
+				: !hub?.reachable
+					? t("new.offline")
+					: !hub.offered
+						? t("new.updateBackend")
+						: loading
+							? t("new.loading")
+							: undefined);
+		if (said?.said) feedback.append(element("p", undefined, said.said));
+		const elsewhere = hub?.server && said?.folderQuestion ? hub.label : undefined;
+		if (elsewhere) {
+			const waits = element("p");
+			waits.append(...drawParts(partsAround("new.folderWaitingServer", "server", elsewhere)));
+			feedback.append(waits);
+		} else if (text) feedback.append(element("p", undefined, text));
+		if (said?.details)
+			feedback.append(
+				troubleDetails(said.details, detailsOpen, (open) => {
+					detailsOpen = open;
+				}),
+			);
+		const question = hub?.reachable && !elsewhere ? said?.folderQuestion : undefined;
+		if (!busy && question) {
+			feedback.append(
+				button(t("new.showQuestion"), () =>
+					ports.showQuestion(kept.draft.hubId, question),
+				),
+			);
+		} else if (!busy && (frozen() || !hub?.reachable)) {
+			feedback.append(
+				button(
+					t(frozen() ? "new.checkAgain" : "new.reconnect"),
+					() => void (frozen() ? send() : refresh()),
+				),
+			);
+		}
+		if (failure && !frozen() && !busy && hub?.reachable) {
+			feedback.append(button(t("new.checkAgain"), () => void refresh()));
+		}
+		if (canEditRefusal() && !busy) {
+			feedback.append(
+				button(t("new.changeSettings"), () => void editAfterRefusal()),
+			);
+		}
+		frame.fitInput();
+		if (awaitsStart(said)) follow();
+	}
+	/** Goes on with a kept start as the computer's answer says. */
+	async function goOn({ hubId }: NewAttempt, result: NewResult): Promise<void> {
+		if (finished(result)) {
+			await ports.opened(hubId, result);
+			ports.storage.removeItem(NEW_DRAFT_KEY);
+			kept = emptyNew(hubId);
+			failure = undefined;
+			notice = undefined;
+		} else {
+			notice = startNotice(result.receipt, computer()?.label ?? "");
+			// The first conversation on a computer has no watch yet.
+			if (result.receipt && !awaitsStart(notice)) void ports.refresh(hubId);
+		}
+	}
+	async function editAfterRefusal(): Promise<void> {
+		const attempt = kept.attempt;
+		if (!attempt || !canEditRefusal() || busy) return;
+		busy = true;
+		redraw();
+		try {
+			const answer = await askStatus(attempt, ports.status);
+			if (
+				"result" in answer &&
+				(answer.result.receipt === null || removed(answer.result))
+			) {
+				kept = { version: 1, draft: kept.draft };
+				failure = undefined;
+				notice = undefined;
+				save();
+				sheet = "run";
+			} else if ("result" in answer) {
+				kept = { ...kept, attempt: { ...attempt, result: answer.result } };
+				save();
+				await goOn(attempt, answer.result);
+			} else {
+				notice = t("new.runBlocked");
+			}
+		} catch {
+			notice = t("new.unknown");
+		} finally {
+			busy = false;
+			redraw();
+		}
+	}
+	function button(label: string, action: () => void): HTMLButtonElement {
+		const node = element("button", "new-agent__choice", label);
+		node.type = "button";
+		node.onclick = action;
+		return node;
+	}
+	async function loadOffer(): Promise<void> {
+		const mine = ++generation;
+		const selection = JSON.stringify([
+			kept.draft.providerId,
+			kept.draft.executionProfile,
+		]);
+		const cached =
+			kept.offer?.hubId === kept.draft.hubId ? kept.offer : undefined;
+		offer =
+			cached?.selection === selection
+				? cached.value
+				: cached
+					? {
+							...cached.value,
+							accounts: [],
+							models: [],
+							efforts: [],
+							defaults: {},
+						}
+					: undefined;
+		if (!computer()?.reachable || !computer()?.offered) {
+			if (computer()?.reachable) offer = undefined;
+			loading = false;
+			redraw();
+			return;
+		}
+		loading = true;
+		redraw();
+		let preselected = false;
+		try {
+			const answer = await ports.offer(kept.draft.hubId, {
+				schemaVersion: 1,
+				providerId: kept.draft.providerId,
+				executionProfile: kept.draft.executionProfile,
+			});
+			if (mine !== generation) return;
+			if ("result" in answer) {
+				failure = undefined;
+				offer = answer.result;
+				kept = {
+					...kept,
+					offer: { hubId: kept.draft.hubId, selection, value: offer },
+				};
+				preselected = preselectOnce(offer);
+				save();
+			} else failure = answer.error;
+		} catch {
+			if (mine === generation) notice = t("new.offline");
+		} finally {
+			if (mine === generation) {
+				loading = false;
+				redraw();
+			}
+		}
+		// The preselected provider's own accounts, models and defaults.
+		if (preselected) await loadOffer();
+	}
+	async function refresh(): Promise<void> {
+		try {
+			await ports.refresh();
+			if (!awaitsStart(trouble())) notice = undefined;
+		} catch {
+			notice = t("new.offline");
+		}
+		await loadOffer();
+	}
+	async function startAttempt(
+		attempt: NewAttempt,
+	): Promise<NewAnswer<NewResult>> {
+		// Older saved attempts without this field may already be in flight.
+		const earlierUncertainty = attempt.uncertain !== false;
+		kept = {
+			...kept,
+			attempt: { ...attempt, uncertain: true, refusal: undefined },
+		};
+		// A crash or lost response from here onward must retain the same request.
+		if (!save()) throw new Error("new.storageFailed");
+		const answer = await ports.start(attempt.hubId, attempt.input);
+		if (
+			"error" in answer &&
+			answer.error.disposition === "terminal" &&
+			!earlierUncertainty
+		) {
+			kept = {
+				...kept,
+				attempt: { ...attempt, uncertain: false, refusal: answer.error },
+			};
+			save();
+		}
+		return answer;
+	}
+	async function send(): Promise<void> {
+		if (busy || unreadable) return;
+		const recovering = !!kept.attempt;
+		if (computer()?.reachable && !computer()?.offered) {
+			notice = t("new.updateBackend");
+			redraw();
+			return;
+		}
+		if (
+			!recovering &&
+			(!kept.draft.note.trim() ||
+				!computer()?.offered ||
+				!computer()?.reachable ||
+				!defaulted("providerId"))
+		)
+			return;
+		notice = undefined;
+		failure = undefined;
+		try {
+			if (!kept.attempt) {
+				detailsOpen = false;
+				kept = {
+					...kept,
+					attempt: freezeNew(
+						{ ...kept.draft, providerId: defaulted("providerId") },
+						newActionId(),
+					),
+				};
+			}
+			if (!save()) {
+				redraw();
+				return;
+			}
+			const attempt = kept.attempt;
+			if (!attempt) return;
+			busy = true;
+			redraw();
+			const answer = recovering
+				? await recoverNew(attempt, {
+						status: ports.status,
+						start: () => startAttempt(attempt),
+					})
+				: await startAttempt(attempt);
+			if ("error" in answer) failure = answer.error;
+			else if (removed(answer.result)) {
+				kept = { version: 1, draft: kept.draft };
+				save();
+				notice = t("new.notStarted");
+			} else {
+				if (attempt.input.providerId)
+					rememberNewProvider(
+						ports.storage,
+						attempt.hubId,
+						attempt.input.providerId,
+					);
+				kept = {
+					...kept,
+					attempt: {
+						...kept.attempt!,
+						result: answer.result,
+						refusal: undefined,
+					},
+				};
+				if (!save()) return;
+				await goOn(attempt, answer.result);
+			}
+		} catch (error) {
+			notice =
+				error instanceof Error &&
+				["new.tooLarge", "new.storageFailed"].includes(error.message)
+					? t(error.message)
+					: t("new.unknown");
+		} finally {
+			busy = false;
+			redraw();
+		}
+	}
+	const browser = createFolderBrowserFlow({
+		back: ports.back,
+		browse: ports.browse,
+		create: ports.createFolder,
+		close: () => {
+			folders = undefined;
+			show("place");
+		},
+		choose: (hubId, path) => {
+			const changed = hubId !== kept.draft.hubId;
+			edit({
+				hubId,
+				place: { kind: "folder", path },
+				...(changed
+					? {
+							providerId: undefined,
+							executionProfile: undefined,
+							model: undefined,
+							effort: undefined,
+							permissionOverride: undefined,
+							parentClaim: undefined,
+						}
+					: {}),
+			});
+			folders = undefined;
+			show(undefined);
+			if (changed) {
+				preselect = true;
+				void loadOffer();
+			}
+		},
+		show: (next) => {
+			folders = next;
+			ports.changed();
+		},
+		remember: (next) => {
+			folders = next;
+		},
+		current: () => folders,
+		describeError: () => t("폴더를 열지 못했습니다"),
+	});
+	to.onclick = () => show("place");
+	run.onclick = () => show("run");
+	frame.input.oninput = () => edit({ note: frame.input.value });
+	frame.send.onclick = () => void send();
+	lead.onclick = () => {
+		const hub = computer();
+		if (!hub?.reachable) return;
+		const target = currentLead(offer, kept.draft.place);
+		if (!target || frozen() || busy) return;
+		busy = true;
+		paint();
+		void ports
+			.moveToLead(hub.id, target.agentId, kept.draft.note, { name: target.name, label: hub.label })
+			.then(() => {
+				ports.storage.removeItem(NEW_DRAFT_KEY);
+				kept = { ...kept, draft: { ...kept.draft, note: "" } };
+			})
+			.catch(() => {
+				notice = t("new.moveFailed");
+			})
+			.finally(() => {
+				busy = false;
+				redraw();
+			});
+	};
+	function renderSheet(): HTMLElement | undefined {
+		if (!sheet) return undefined;
+		const active = sheet;
+		const dismiss =
+			ports.back?.(() =>
+				show(active === "run" || active === "place" ? undefined : "run"),
+			) ?? (() => show(undefined));
+		const { host, panel } = sheetShell(
+			t(`new.${active}`),
+			dismiss,
+			"new-agent-sheet",
+		);
+		panel.setAttribute("role", "dialog");
+		panel.setAttribute("aria-label", t(`new.${active}`));
+		const choose = (label: string, action: () => void) => {
+			const row = button(label, action);
+			row.disabled = frozen() || busy || unreadable;
+			panel.append(row);
+		};
+		const selected = (change: Partial<NewDraft>, reload = false) => {
+			edit(change);
+			show("run");
+			if (reload) void loadOffer();
+		};
+		if (
+			["account", "model", "effort"].includes(active) &&
+			!defaulted("providerId")
+		) {
+			choose(t("new.chooseProvider"), () => show("provider"));
+		}
+		if (active === "place") {
+			choose(t("new.noProject"), () => {
+				edit({ place: { kind: "no_project" } });
+				show(undefined);
+			});
+			for (const project of offer?.projects ?? [])
+				choose(project.name, () => {
+					edit({
+						place: { kind: "project", projectId: project.projectId },
+						placeLabel: project.name,
+					});
+					show(undefined);
+				});
+			choose(t("new.chooseFolder"), () => {
+				sheet = undefined;
+				browser.open(
+					{ hubId: kept.draft.hubId, boxLabel: computer()?.label ?? "" },
+					ports.computers().map(({ id, label }) => ({ id, label })),
+				);
+			});
+		} else if (active === "run") {
+			const rows: [Sheet, string][] = [
+				["computer", computer()?.label ?? t("new.chooseComputer")],
+				["account", accountLabel()],
+				["provider", providerLabel()],
+				["model", modelLabel()],
+				["effort", defaulted("effort") ?? inherit()],
+				["permissions", permissionLabel(defaulted("permissionOverride"))],
+				["reports", reportsTo() ?? t("new.nobody")],
+			];
+			for (const [key, value] of rows) {
+				const row = button("", () => show(key));
+				const change = element("span", "new-agent__change");
+				change.append(
+					element("span", "new-agent__value", value),
+					glyph(iconChevronRight, 16),
+				);
+				row.append(element("span", undefined, t(`new.${key}`)), change);
+				row.disabled = frozen() || busy;
+				panel.append(row);
+			}
+		} else if (active === "computer") {
+			for (const hub of ports.computers())
+				choose(hub.label, () => {
+					preselect = true;
+					selected(
+						{
+							hubId: hub.id,
+							place: { kind: "no_project" },
+							providerId: undefined,
+							executionProfile: undefined,
+							model: undefined,
+							effort: undefined,
+							permissionOverride: undefined,
+							parentClaim: undefined,
+						},
+						true,
+					);
+				});
+		} else if (active === "provider") {
+			if (offer?.defaults.providerId)
+				choose(inherit(), () =>
+					selected(
+						{
+							providerId: undefined,
+							executionProfile: undefined,
+							model: undefined,
+							effort: undefined,
+						},
+						true,
+					),
+				);
+			for (const provider of offer?.providers ?? [])
+				choose(provider.label, () =>
+					selected(
+						{
+							providerId: provider.providerId,
+							executionProfile: undefined,
+							model: undefined,
+							effort: undefined,
+						},
+						true,
+					),
+				);
+		} else if (active === "account") {
+			choose(inherit(), () => selected({ executionProfile: undefined }, true));
+			for (const account of offer?.accounts ?? [])
+				choose(
+					[
+						accountName(account),
+						account.usage,
+						account.availability && account.availability !== "unknown"
+							? t(`new.account.${account.availability}`)
+							: undefined,
+					]
+						.filter(Boolean)
+						.join(" · "),
+					() => selected({ executionProfile: account.executionProfile }, true),
+				);
+		} else if (active === "model") {
+			choose(inherit(), () => selected({ model: undefined }));
+			for (const model of offer?.models ?? [])
+				choose(model.label, () => selected({ model: model.id }));
+		} else if (active === "effort") {
+			choose(inherit(), () => selected({ effort: undefined }));
+			for (const effort of offer?.efforts ?? [])
+				choose(effort, () => selected({ effort }));
+		} else if (active === "permissions") {
+			choose(inherit(), () => selected({ permissionOverride: undefined }));
+			for (const permission of offer?.permissions ?? [])
+				choose(permissionLabel(permission), () =>
+					selected({ permissionOverride: permission }),
+				);
+		} else {
+			choose(t("new.nobody"), () => selected({ parentClaim: undefined }));
+			for (const agent of offer?.agents.filter(({ current }) => current) ?? [])
+				choose(agent.name, () =>
+					selected({ parentClaim: { agentId: agent.agentId } }),
+				);
+		}
+		if (offer?.truncated)
+			panel.append(element("p", "new-agent__truncated", t("new.truncated")));
+		return host;
+	}
+	function open(initial?: {
+		hubId: string;
+		projectId?: string;
+		projectName?: string;
+	}): void {
+		try {
+			kept =
+				readNew(ports.storage) ??
+				emptyNew(initial?.hubId ?? ports.computers()[0]?.id ?? "", initial);
+		} catch {
+			unreadable = true;
+			notice = t("new.storageFailed");
+		}
+		preselect = true;
+		frame.input.value = kept.draft.note;
+		// Still in the tap that opened New: iOS raises the keyboard only for a
+		// focus the person's own tap caused.
+		if (!frozen() && !unreadable) frame.input.focus({ preventScroll: true });
+		void refresh().then(async () => {
+			const { attempt } = kept;
+			if (!attempt) return;
+			const started = await startedSince(attempt, ports.status);
+			if (kept.attempt !== attempt) return;
+			if (!started) return void send();
+			ports.storage.removeItem(NEW_DRAFT_KEY);
+			notice = undefined;
+			open(initial);
+			redraw();
+		});
+	}
+	return {
+		open,
+		render(): HTMLElement {
+			if (folders) return browser.render(folders);
+			paint();
+			const screen = renderAgentChatScreen(
+				{ title: t("new.title"), machine: "" },
+				{
+					back: ports.back?.(ports.close) ?? ports.close,
+					chat: (container) => frame.mount(container),
+				},
+			);
+			const overlay = renderSheet();
+			if (overlay) screen.append(overlay);
+			return screen;
+		},
+		release: () => frame.release(),
+	};
+}

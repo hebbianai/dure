@@ -252,11 +252,6 @@ export async function runAttachments(
 			referenceText: bubble?.textContent?.includes("Read the attached") ?? null,
 			chipsLeft: chips().length,
 			draft: column(agentId).input?.value ?? null,
-			// The card's line that says what the agent was asked.
-			card:
-				document.querySelector(
-					`[data-work-column="${CSS.escape(agentId)}"] header [data-slot="agent-row"]`,
-				)?.textContent ?? null,
 		};
 	};
 	await waitFor(

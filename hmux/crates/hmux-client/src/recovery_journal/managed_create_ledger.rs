@@ -41,7 +41,9 @@ pub use cleanup::{
     close_abandoned_create, close_exact_create, close_retired_create, closed_retired_chain,
     closed_retired_chain_receipt, resolve_create_origin,
 };
-pub use conversation_continuation::{ConversationContinuationClaim, claim_continued_conversation};
+pub use conversation_continuation::{
+    ConversationContinuationClaim, claim_continued_conversation, claim_first_observed_conversation,
+};
 use conversation_handoff::ManagedConversationWriterHandoff;
 pub use conversation_handoff::{
     ConversationWriterHandoffPreparation, ConversationWriterHandoffRelease,
@@ -57,6 +59,7 @@ pub use request_admission::{
     reserve_with_rehost_recipe_and_conversation,
 };
 use reservation::reserve_with_lineage_admission;
+use retirement::read_retirement_record;
 pub use retirement::{
     ManagedSessionRetirementObservation, final_stop_receipt, observe_session_retirement,
     retiring_stop_receipt,
@@ -91,6 +94,13 @@ const CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 2;
 /// only while that handoff is pending; older runtimes refuse the whole shard
 /// meanwhile rather than rewrite it without the handoff.
 const HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 3;
+/// Writer claims of conversations whose owner's create named none: its Host
+/// observed the conversation first, and the owner's record keeps that
+/// observation. They live beside the ordinary claims of the same shard, under
+/// its lock, in a file older runtimes never open: to them such a record names
+/// no conversation, and a claim on it would read as a changed owner.
+const CONVERSATION_WRITER_FILE: &str = "conversation_writer";
+const OBSERVED_CONVERSATION_WRITER_FILE: &str = "conversation_writer_observed";
 /// What a runtime says of conversation writer records a newer one wrote.
 const MANAGED_CONVERSATION_WRITER_NEWER: &str = "hmux_managed_conversation_writer_newer: a newer Hmux on this computer recorded who writes this conversation; update Dure here to continue it";
 const PROVIDER_RELEASE_GUARD_SCHEMA_VERSION: u16 = 1;
@@ -840,6 +850,18 @@ struct ManagedCreateSuccessorRecord {
     created_unix_ms: u64,
 }
 
+/// Bounded history of prior conversations a fresh session observed before
+/// switching away (`#3454`), kept on its create record so older records remain
+/// ordered after the session switches or stops (`#3427`).
+const MAX_PRIOR_OBSERVED_CONVERSATIONS: usize = 32;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PriorObservedConversation {
+    conversation_identity: ProviderConversationIdentitySeed,
+    observed_order: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ManagedCreateLedgerRecord {
@@ -857,8 +879,111 @@ struct ManagedCreateLedgerRecord {
     created_unix_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authority: Option<ManagedCreateLedgerAuthorityV3>,
+    /// The conversation the Host currently (or most recently) observed in a
+    /// session whose create named none. Updated when the session switches
+    /// conversations. Every shipped reader ignores it; one that rewrites the
+    /// record drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_conversation_identity: Option<ProviderConversationIdentitySeed>,
+    /// Monotonic nanosecond stamp when this record claimed
+    /// `observed_conversation_identity`. Optional so shipped readers ignore it
+    /// and v0.3.11 records fall back to `created_unix_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_conversation_order: Option<u64>,
+    /// Earlier conversations this fresh session observed before switching away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    prior_observed_conversations: Vec<PriorObservedConversation>,
     #[serde(flatten)]
     state: ManagedCreateLedgerRecordState,
+}
+
+impl ManagedCreateLedgerRecord {
+    /// The conversation this record's writer claim is about: the one its
+    /// create named, or else the one its Host observed most recently.
+    fn claimed_conversation(&self) -> Option<&ProviderConversationIdentitySeed> {
+        self.conversation_identity
+            .as_ref()
+            .or(self.observed_conversation_identity.as_ref())
+    }
+
+    /// Monotonic order at which this fresh record observed `identity`, if ever.
+    fn observed_order_of(&self, identity: &ProviderConversationIdentitySeed) -> Option<u64> {
+        if self.conversation_identity.is_some() {
+            return None;
+        }
+        if self.observed_conversation_identity.as_ref() == Some(identity) {
+            return Some(
+                self.observed_conversation_order
+                    .unwrap_or_else(|| self.created_unix_ms.saturating_mul(1_000_000)),
+            );
+        }
+        self.prior_observed_conversations
+            .iter()
+            .find(|entry| &entry.conversation_identity == identity)
+            .map(|entry| entry.observed_order)
+    }
+
+    /// Whether this record ever claimed or observed `identity`.
+    fn claimed_or_observed(&self, identity: &ProviderConversationIdentitySeed) -> bool {
+        self.conversation_identity.as_ref() == Some(identity)
+            || self.observed_order_of(identity).is_some()
+    }
+
+    /// Update the fresh record's current observed conversation to `observed`
+    /// at `order`, retaining any previous observation in bounded history so
+    /// older records remain ordered after the switch or stop (`#3427`).
+    /// Returns the superseded observation, if any.
+    fn set_observed_conversation(
+        &mut self,
+        observed: ProviderConversationIdentitySeed,
+        order: u64,
+    ) -> Option<ProviderConversationIdentitySeed> {
+        self.prior_observed_conversations
+            .retain(|entry| entry.conversation_identity != observed);
+        let previous = self
+            .observed_conversation_identity
+            .replace(observed.clone());
+        let previous_order = self.observed_conversation_order.replace(order);
+        let previous = previous.filter(|prev| prev != &observed);
+        if let Some(prev) = previous.as_ref() {
+            self.prior_observed_conversations
+                .retain(|entry| &entry.conversation_identity != prev);
+            self.prior_observed_conversations
+                .push(PriorObservedConversation {
+                    conversation_identity: prev.clone(),
+                    observed_order: previous_order
+                        .unwrap_or_else(|| self.created_unix_ms.saturating_mul(1_000_000)),
+                });
+            if self.prior_observed_conversations.len() > MAX_PRIOR_OBSERVED_CONVERSATIONS {
+                let overflow =
+                    self.prior_observed_conversations.len() - MAX_PRIOR_OBSERVED_CONVERSATIONS;
+                self.prior_observed_conversations.drain(..overflow);
+            }
+        }
+        previous
+    }
+}
+
+fn next_observed_conversation_order() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_ORDER: AtomicU64 = AtomicU64::new(0);
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |duration| {
+            u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+        })
+        .max(1);
+    let mut previous = LAST_ORDER.load(Ordering::Relaxed);
+    loop {
+        let next = now_ns.max(previous.saturating_add(1));
+        match LAST_ORDER.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return next,
+            Err(observed) => previous = observed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -937,14 +1062,38 @@ struct ManagedConversationWriterClaim {
     /// The one create the owner hands this conversation to, while pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<ManagedConversationWriterHandoff>,
+    /// The owner's create named no conversation. Its record keeps the one its
+    /// Host observed first, which is this claim's conversation. Set by the
+    /// file the claim is in, never written into it.
+    #[serde(skip)]
+    observed: bool,
 }
 
 impl ManagedConversationWriterClaim {
-    /// The conversation the owner's create record names.
+    /// The conversation the owner's create record names, or for an observed
+    /// claim, the one its Host observed first.
     fn owner_conversation(&self) -> &ProviderConversationIdentitySeed {
         self.continued_from
             .as_ref()
             .unwrap_or(&self.conversation_identity)
+    }
+
+    /// Whether `record` is still this claim's owner record as to its
+    /// conversation. An observed claim needs a record whose create named none
+    /// and whose latest recorded observation, if still present, matches this
+    /// claim: an older runtime that rewrote the record dropped the field
+    /// without changing the owner, whereas a different observation proves the
+    /// fresh session moved on to another conversation (#3454).
+    fn owner_record_names_conversation(&self, record: &ManagedCreateLedgerRecord) -> bool {
+        if self.observed {
+            record.conversation_identity.is_none()
+                && record
+                    .observed_conversation_identity
+                    .as_ref()
+                    .is_none_or(|observed| observed == &self.conversation_identity)
+        } else {
+            record.conversation_identity.as_ref() == Some(self.owner_conversation())
+        }
     }
 
     /// The schema version this claim's optional parts require.
@@ -968,11 +1117,18 @@ struct ManagedConversationWriterOwner {
     request_digest: String,
 }
 
+/// One conversation's writer claims, read under its shard lock: the ordinary
+/// file every runtime reads, and the observed file beside it.
 struct ManagedConversationWriterAdmission {
     directory: PathBuf,
     shard_path: PathBuf,
     claim_key: String,
     shard: ManagedConversationWriterShard,
+    observed_path: PathBuf,
+    observed: ManagedConversationWriterShard,
+    /// Conversations whose observed claim outranks the ordinary one, read
+    /// under the lock before any record lock is taken.
+    observed_first: BTreeSet<String>,
     _lock: RecoveryLock,
 }
 
@@ -3373,6 +3529,9 @@ pub fn claim_unborn_successor_cleanup(
         request_digest: expected.request_digest.clone(),
         conversation_identity: None,
         conversation_writer_released: false,
+        observed_conversation_identity: None,
+        observed_conversation_order: None,
+        prior_observed_conversations: Vec::new(),
         canonical_rehost_recipe: None,
         created_unix_ms: unix_time_ms(),
         authority: None,
@@ -3515,7 +3674,7 @@ where
 {
     let directory = discovery_root.join(LEDGER_DIRECTORY);
     before_conversation_lock();
-    let conversation_writer_admission = conversation_identity
+    let mut conversation_writer_admission = conversation_identity
         .map(|identity| begin_conversation_writer_admission(&directory, identity))
         .transpose()?;
     let released_claim = released_successor_conversation_writer_claim(
@@ -3564,6 +3723,12 @@ where
                         error: Box::new(error),
                     });
                 }
+                reserve_observed_conversation_for_successor(
+                    conversation_writer_admission.as_mut(),
+                    conversation_identity,
+                    &source_record,
+                    &successor,
+                )?;
                 if !successor_has_direct_lineage(discovery_root, source, &successor)? {
                     let mut predecessor = reserve_successor_predecessor_projection(
                         &discovery_root.join(LEDGER_DIRECTORY),
@@ -3599,6 +3764,12 @@ where
         &successor,
     )?;
     publish_successor_candidate(&mut reservation, source, &successor, || Ok(()))?;
+    reserve_observed_conversation_for_successor(
+        conversation_writer_admission.as_mut(),
+        conversation_identity,
+        &reservation.source_record,
+        &successor,
+    )?;
     Ok(ManagedCreateSuccessorLedgerState::Created(successor))
 }
 
@@ -3653,7 +3824,7 @@ where
     G: FnOnce() -> Result<(), ManagedCreateAdmissionError>,
 {
     let directory = discovery_root.join(LEDGER_DIRECTORY);
-    let conversation_writer_admission = conversation_identity
+    let mut conversation_writer_admission = conversation_identity
         .map(|identity| begin_conversation_writer_admission(&directory, identity))
         .transpose()?;
     let released_claim = released_successor_conversation_writer_claim(
@@ -3698,6 +3869,12 @@ where
                         error: Box::new(error),
                     });
                 }
+                reserve_observed_conversation_for_successor(
+                    conversation_writer_admission.as_mut(),
+                    conversation_identity,
+                    &source_record,
+                    &successor,
+                )?;
                 if !successor_has_direct_lineage(discovery_root, source, &successor)? {
                     let mut predecessor = reserve_successor_predecessor_projection(
                         &discovery_root.join(LEDGER_DIRECTORY),
@@ -3737,6 +3914,12 @@ where
         &successor,
     )?;
     publish_successor_candidate(&mut reservation, source, &successor, after_atomic_publish)?;
+    reserve_observed_conversation_for_successor(
+        conversation_writer_admission.as_mut(),
+        conversation_identity,
+        &reservation.source_record,
+        &successor,
+    )?;
     Ok(ManagedCreateSuccessorLedgerState::Created(successor))
 }
 
@@ -3822,6 +4005,9 @@ where
             request_digest: successor_canonical_request_digest(successor).to_string(),
             conversation_identity,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
+            observed_conversation_order: None,
+            prior_observed_conversations: Vec::new(),
             canonical_rehost_recipe,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -4467,6 +4653,7 @@ impl ManagedCreateLedgerReservation {
         let current = shard.records.get(&self.record_key).ok_or_else(|| {
             "hmux_managed_create_ledger_invalid: reserved record disappeared".to_string()
         })?;
+        let current = &with_observation_of(&mut self.record, current)?;
         if current != &self.record {
             match &current.state {
                 ManagedCreateLedgerRecordState::Completed {
@@ -4530,7 +4717,9 @@ impl ManagedCreateLedgerReservation {
         let mut next = self.record.clone();
         next.conversation_writer_released = next.conversation_identity.is_some();
         next.state = ManagedCreateLedgerRecordState::AbandonedBeforeCreateCompletion;
-        self.publish(next)
+        self.publish(next)?;
+        forget_released_observation(&self.directory, &self.record);
+        Ok(())
     }
 
     /// Publishes the same terminal tombstone after the runtime retired the
@@ -4559,7 +4748,9 @@ impl ManagedCreateLedgerReservation {
         let mut next = self.record.clone();
         next.conversation_writer_released = next.conversation_identity.is_some();
         next.state = ManagedCreateLedgerRecordState::AbandonedBeforeCreateCompletion;
-        self.publish(next)
+        self.publish(next)?;
+        forget_released_observation(&self.directory, &self.record);
+        Ok(())
     }
 
     fn publish(&mut self, next: ManagedCreateLedgerRecord) -> Result<(), String> {
@@ -4582,6 +4773,11 @@ impl ManagedCreateLedgerReservation {
         let current = shard.records.get(&self.record_key).ok_or_else(|| {
             "hmux_managed_create_ledger_invalid: reserved record disappeared".to_string()
         })?;
+        let current = &with_observation_of(&mut self.record, current)?;
+        let mut next = next;
+        next.observed_conversation_identity = current.observed_conversation_identity.clone();
+        next.observed_conversation_order = current.observed_conversation_order;
+        next.prior_observed_conversations = current.prior_observed_conversations.clone();
         if current == &next {
             self.record = next;
             return Ok(());
@@ -4727,6 +4923,27 @@ fn matching_provider_release_guard(
     Ok(guard.launch_fingerprint == provider_release_launch_fingerprint(record)?)
 }
 
+/// The current record as a create that reserved `reserved` compares it. The
+/// Host may record or advance its observed conversation while the create still
+/// advances its record, and an older runtime that rewrites the shard drops
+/// it; neither is a conflict, and the latest observation is kept.
+fn with_observation_of(
+    reserved: &mut ManagedCreateLedgerRecord,
+    current: &ManagedCreateLedgerRecord,
+) -> Result<ManagedCreateLedgerRecord, String> {
+    let mut current = current.clone();
+    if current.observed_conversation_identity.is_some() {
+        reserved.observed_conversation_identity = current.observed_conversation_identity.clone();
+        reserved.observed_conversation_order = current.observed_conversation_order;
+        reserved.prior_observed_conversations = current.prior_observed_conversations.clone();
+    } else if reserved.observed_conversation_identity.is_some() {
+        current.observed_conversation_identity = reserved.observed_conversation_identity.clone();
+        current.observed_conversation_order = reserved.observed_conversation_order;
+        current.prior_observed_conversations = reserved.prior_observed_conversations.clone();
+    }
+    Ok(current)
+}
+
 /// The managed Host is the only writer allowed to add this exact checkpoint
 /// after the broker released launch. Let the broker consume that additive
 /// evidence when it completes the same launch, while every other concurrent
@@ -4823,6 +5040,24 @@ pub fn finalize_retirement_exact(
 }
 
 fn update_retirement_exact(
+    discovery_root: &Path,
+    receipt: &ManagedStopReceipt,
+    finalize: bool,
+) -> Result<ManagedCreateRetirement, String> {
+    let retirement = update_retirement_record(discovery_root, receipt, finalize)?;
+    // A retired record no longer writes the conversation its Host observed.
+    // Read again without the record's lock, so that the conversation shard
+    // is taken first; a retry after a crash forgets it then.
+    if finalize
+        && let Ok(Some(record)) =
+            read_retirement_record(discovery_root, receipt.workspace_id(), receipt.session_id())
+    {
+        forget_released_observation(&discovery_root.join(LEDGER_DIRECTORY), &record);
+    }
+    Ok(retirement)
+}
+
+fn update_retirement_record(
     discovery_root: &Path,
     receipt: &ManagedStopReceipt,
     finalize: bool,
@@ -5133,23 +5368,129 @@ fn begin_conversation_writer_admission(
 ) -> Result<ManagedConversationWriterAdmission, String> {
     let claim_key = conversation_writer_key(identity);
     let index = shard_index(&claim_key)?;
-    let lock_path = directory.join(format!("conversation_writer_{index:02x}.lock"));
-    let shard_path = directory.join(format!("conversation_writer_{index:02x}.json"));
-    let lock = acquire_shard_lock(&lock_path)?;
-    let shard = read_conversation_writer_shard_or_default(&shard_path)?;
-    validate_conversation_writer_shard(&shard, index)?;
+    let paths = ConversationWriterPaths::new(directory, index);
+    let lock = acquire_shard_lock(&paths.lock)?;
+    let (shard, observed) = read_conversation_writer_shards(&paths, index)?;
+    let observed_first = observed_claims_outranking_ordinary(directory, &shard, &observed);
     Ok(ManagedConversationWriterAdmission {
         directory: directory.to_path_buf(),
-        shard_path,
+        shard_path: paths.ordinary,
         claim_key,
         shard,
+        observed_path: paths.observed,
+        observed,
+        observed_first,
         _lock: lock,
     })
 }
 
+/// The conversations of one shard whose observed claim outranks the ordinary
+/// claim: that owner released it while the observed claim's session still
+/// runs. Both files hold a conversation only after a move was cut short, or
+/// once an older runtime claimed it where it can't see the observed claim.
+/// An unreleased ordinary claim wins, and so does one whose owner this
+/// runtime can't read. Read under the shard's lock, before any record lock,
+/// the order every admission keeps.
+fn observed_claims_outranking_ordinary(
+    directory: &Path,
+    ordinary: &ManagedConversationWriterShard,
+    observed: &ManagedConversationWriterShard,
+) -> BTreeSet<String> {
+    let Some(discovery_root) = directory.parent() else {
+        return BTreeSet::new();
+    };
+    let released = |claim: &ManagedConversationWriterClaim| {
+        conversation_writer_owner_is_released(discovery_root, directory, claim)
+    };
+    observed
+        .claims
+        .iter()
+        .filter(|(key, observed_claim)| {
+            ordinary.claims.get(*key).is_some_and(|ordinary_claim| {
+                matches!(released(ordinary_claim), Ok(true))
+                    && matches!(released(observed_claim), Ok(false))
+            })
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The claim of each conversation in one shard, ordered as
+/// [`ManagedConversationWriterAdmission::claim`] orders them.
+fn conversation_writer_claims<'a>(
+    ordinary: &'a ManagedConversationWriterShard,
+    observed: &'a ManagedConversationWriterShard,
+    observed_first: &'a BTreeSet<String>,
+) -> impl Iterator<Item = &'a ManagedConversationWriterClaim> {
+    ordinary
+        .claims
+        .iter()
+        .filter(|(key, _)| !observed_first.contains(*key))
+        .chain(observed.claims.iter().filter(|(key, _)| {
+            observed_first.contains(*key) || !ordinary.claims.contains_key(*key)
+        }))
+        .map(|(_, claim)| claim)
+}
+
+/// The files of one conversation writer shard. Both are read and written
+/// only under `lock`.
+struct ConversationWriterPaths {
+    lock: PathBuf,
+    ordinary: PathBuf,
+    observed: PathBuf,
+}
+
+impl ConversationWriterPaths {
+    fn new(directory: &Path, index: usize) -> Self {
+        Self {
+            lock: directory.join(format!("{CONVERSATION_WRITER_FILE}_{index:02x}.lock")),
+            ordinary: directory.join(format!("{CONVERSATION_WRITER_FILE}_{index:02x}.json")),
+            observed: directory.join(format!(
+                "{OBSERVED_CONVERSATION_WRITER_FILE}_{index:02x}.json"
+            )),
+        }
+    }
+}
+
+/// Both files of one shard, validated, under its lock. An observed claim
+/// never continues another conversation.
+fn read_conversation_writer_shards(
+    paths: &ConversationWriterPaths,
+    index: usize,
+) -> Result<
+    (
+        ManagedConversationWriterShard,
+        ManagedConversationWriterShard,
+    ),
+    String,
+> {
+    let shard = read_conversation_writer_shard_or_default(&paths.ordinary)?;
+    validate_conversation_writer_shard(&shard, index)?;
+    let mut observed = read_conversation_writer_shard_or_default(&paths.observed)?;
+    validate_conversation_writer_shard(&observed, index)?;
+    for claim in observed.claims.values_mut() {
+        if claim.continued_from.is_some() {
+            return Err(
+                "hmux_managed_conversation_writer_invalid: an observed claim continues another"
+                    .to_string(),
+            );
+        }
+        claim.observed = true;
+    }
+    Ok((shard, observed))
+}
+
 impl ManagedConversationWriterAdmission {
+    /// The conversation's claim. An ordinary claim wins over an observed one,
+    /// as every runtime reads it, unless its owner released it while the
+    /// observed claim's session still runs: that session still writes the
+    /// conversation, so a new create of it is refused.
     fn claim(&self) -> Option<&ManagedConversationWriterClaim> {
-        self.shard.claims.get(&self.claim_key)
+        let observed = self.observed.claims.get(&self.claim_key);
+        if self.observed_first.contains(&self.claim_key) {
+            return observed;
+        }
+        self.shard.claims.get(&self.claim_key).or(observed)
     }
 
     fn commit(
@@ -5168,24 +5509,206 @@ impl ManagedConversationWriterAdmission {
             owner,
             continued_from: None,
             handoff: None,
+            observed: false,
         };
         self.write_claim(claim)
     }
 
+    /// Write the conversation's claim into the file its kind belongs in. The
+    /// new claim is written first, and only then is the other file's claim
+    /// of the same conversation removed: an ordinary claim replaces an
+    /// observed one when a create that names the conversation takes it, and
+    /// an observed claim replaces an ordinary one only once that owner has
+    /// released it with no successor. A crash between leaves both, which
+    /// reads as the observed claim while its session runs, and as the
+    /// ordinary one once it stops. Every write also drops observed claims
+    /// that an ordinary one in this shard outranks.
     fn write_claim(&mut self, claim: ManagedConversationWriterClaim) -> Result<(), String> {
         if self.claim() == Some(&claim) {
             return Ok(());
         }
-        if !self.shard.claims.contains_key(&self.claim_key)
-            && self.shard.claims.len() >= MAX_SHARD_RECORDS
-        {
-            return Err(format!(
-                "hmux_managed_conversation_writer_capacity: shard reached {MAX_SHARD_RECORDS} exact conversations"
-            ));
+        let key = self.claim_key.clone();
+        if claim.observed {
+            insert_conversation_writer_claim(&mut self.observed, &key, claim)?;
+            self.drop_outranked_observations(Some(&key));
+            write_conversation_writer_shard(&self.directory, &self.observed_path, &self.observed)?;
+            if self.shard.claims.remove(&key).is_some() {
+                write_conversation_writer_shard(&self.directory, &self.shard_path, &self.shard)?;
+            }
+        } else {
+            insert_conversation_writer_claim(&mut self.shard, &key, claim)?;
+            write_conversation_writer_shard(&self.directory, &self.shard_path, &self.shard)?;
+            self.observed_first.remove(&key);
+            if self.drop_outranked_observations(None) {
+                write_conversation_writer_shard(
+                    &self.directory,
+                    &self.observed_path,
+                    &self.observed,
+                )?;
+            }
         }
-        self.shard.claims.insert(self.claim_key.clone(), claim);
-        write_conversation_writer_shard(&self.directory, &self.shard_path, &self.shard)
+        Ok(())
     }
+
+    /// Drop observed claims of conversations the ordinary file also claims
+    /// and outranks, except `keep`. Whether any went.
+    fn drop_outranked_observations(&mut self, keep: Option<&String>) -> bool {
+        let before = self.observed.claims.len();
+        let ordinary = &self.shard.claims;
+        let observed_first = &self.observed_first;
+        self.observed.claims.retain(|key, _| {
+            Some(key) == keep || !ordinary.contains_key(key) || observed_first.contains(key)
+        });
+        self.observed.claims.len() != before
+    }
+
+    /// Drop this shard's observed claims whose owners retired or abandoned
+    /// their records, or no longer own them, and that reserve nothing for a
+    /// successor. A claim whose owner hands the conversation to a switch's
+    /// target, or names a successor that takes it, stays until that successor
+    /// takes it or closes, as an ordinary released claim does. Takes each
+    /// owner's record locks after this shard's, the order every admission
+    /// keeps.
+    fn prune_released_observations(&mut self) -> Result<(), String> {
+        let directory = &self.directory;
+        let before = self.observed.claims.len();
+        self.observed.claims.retain(|_, claim| {
+            !observed_owner_is_gone(directory, claim)
+                || !matches!(
+                    conversation_writer_successor_owner(directory, claim),
+                    Ok(None)
+                )
+        });
+        if self.observed.claims.len() == before {
+            return Ok(());
+        }
+        write_conversation_writer_shard(&self.directory, &self.observed_path, &self.observed)
+    }
+}
+
+fn insert_conversation_writer_claim(
+    shard: &mut ManagedConversationWriterShard,
+    key: &str,
+    claim: ManagedConversationWriterClaim,
+) -> Result<(), String> {
+    if !shard.claims.contains_key(key) && shard.claims.len() >= MAX_SHARD_RECORDS {
+        return Err(format!(
+            "hmux_managed_conversation_writer_capacity: shard reached {MAX_SHARD_RECORDS} exact conversations"
+        ));
+    }
+    shard.claims.insert(key.to_string(), claim);
+    Ok(())
+}
+
+/// Whether an observed claim's owner no longer writes its conversation: its
+/// record retired or abandoned, or is no longer the claim's owner. A record
+/// this runtime can't read keeps the claim.
+fn observed_owner_is_gone(directory: &Path, claim: &ManagedConversationWriterClaim) -> bool {
+    let record_key = logical_key(&claim.owner.workspace_id, &claim.owner.session_id);
+    let record = (|| -> Result<Option<ManagedCreateLedgerRecord>, String> {
+        let (lock_path, shard_path) = shard_paths(directory, &record_key)?;
+        if !private_path_exists(&shard_path)? {
+            return Ok(None);
+        }
+        let _lock = acquire_shard_lock(&lock_path)?;
+        let mut shard = read_shard_or_default(&shard_path)?;
+        validate_shard(&shard, shard_index(&record_key)?)?;
+        Ok(shard.records.remove(&record_key))
+    })();
+    match record {
+        Ok(None) => true,
+        Ok(Some(record)) => {
+            record.idempotency_key != claim.owner.idempotency_key
+                || record.request_digest != claim.owner.request_digest
+                || !claim.owner_record_names_conversation(&record)
+                || conversation_writer_is_released(&record)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Drop the observed claim of `record`, which retired or abandoned, from the
+/// shard of the conversation its Host observed first, unless it reserves
+/// that conversation for a successor. The caller holds no
+/// ledger lock: this takes the conversation shard's and then the record's.
+/// It is best effort, as the record's own transition is already durable: a
+/// claim it leaves (a crash, a shard this runtime can't read, or a record an
+/// older runtime rewrote without its observation) goes with the next
+/// observed claim written in its shard.
+fn forget_released_observation(directory: &Path, record: &ManagedCreateLedgerRecord) {
+    let Some(observed) = record.observed_conversation_identity.as_ref() else {
+        return;
+    };
+    if record.conversation_identity.is_some() || !conversation_writer_is_released(record) {
+        return;
+    }
+    forget_superseded_observation(directory, observed);
+}
+
+/// Drop any released or superseded observed claims from `observed`'s writer
+/// shard. Caller holds no ledger lock, so lock order stays conversation shard
+/// first, then record shard.
+fn forget_superseded_observation(directory: &Path, observed: &ProviderConversationIdentitySeed) {
+    if let Ok(mut admission) = begin_conversation_writer_admission(directory, observed) {
+        let _ = admission.prune_released_observations();
+    }
+}
+
+/// A source whose create named no conversation reserves the one its Host
+/// observed for the successor it now names, as an ordinary claim does. Its
+/// own claim went when it retired or abandoned, so with no claim left it
+/// writes it again, under the conversation shard lock the successor's
+/// reservation holds. The successor's own claim replaces it.
+///
+/// Only a successor not yet admitted needs it. Once the successor was
+/// admitted it held the conversation itself, under this lock, so no claim
+/// left means it let the conversation go, and a replayed Resume must not
+/// reserve it again.
+fn reserve_observed_conversation_for_successor(
+    admission: Option<&mut ManagedConversationWriterAdmission>,
+    identity: Option<&ProviderConversationIdentitySeed>,
+    source_record: &ManagedCreateLedgerRecord,
+    successor: &ManagedCreateSuccessorIdentity,
+) -> Result<(), String> {
+    let (Some(admission), Some(identity)) = (admission, identity) else {
+        return Ok(());
+    };
+    if admission.claim().is_some()
+        || source_record.conversation_identity.is_some()
+        || source_record.observed_conversation_identity.as_ref() != Some(identity)
+    {
+        return Ok(());
+    }
+    let target = ManagedCreateReconcileRequest::new(
+        successor.idempotency_key(),
+        successor.session_id(),
+        &source_record.workspace_id,
+    )
+    .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
+    let awaits_admission = read_lineage_create_record_from_directory(&admission.directory, &target)
+        .map_err(|error| error.to_string())?
+        .is_some_and(|record| {
+            matches!(
+                record.state,
+                ManagedCreateLedgerRecordState::SuccessorLineagePending
+            )
+        });
+    if !awaits_admission {
+        return Ok(());
+    }
+    admission.write_claim(ManagedConversationWriterClaim {
+        schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
+        conversation_identity: identity.clone(),
+        owner: ManagedConversationWriterOwner {
+            workspace_id: source_record.workspace_id.clone(),
+            session_id: source_record.session_id.clone(),
+            idempotency_key: source_record.idempotency_key.clone(),
+            request_digest: source_record.request_digest.clone(),
+        },
+        continued_from: None,
+        handoff: None,
+        observed: true,
+    })
 }
 
 fn ensure_successor_conversation_identity(
@@ -5255,8 +5778,7 @@ fn ensure_successor_conversation_writer_available(
     {
         return Err(handoff.refusal(claim, released_claim.is_some()));
     }
-    if (claim.owner == source_owner
-        && source_record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
+    if (claim.owner == source_owner && claim.owner_record_names_conversation(source_record))
         || claim.owner == target_owner
     {
         return Ok(());
@@ -5410,7 +5932,7 @@ fn conversation_writer_claim_matches_owner_record(
         && record.session_id == claim.owner.session_id
         && record.idempotency_key == claim.owner.idempotency_key
         && record.request_digest == claim.owner.request_digest
-        && record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
+        && claim.owner_record_names_conversation(record))
 }
 
 fn conversation_writer_owner_is_released(
@@ -5436,8 +5958,18 @@ fn conversation_writer_owner_is_released(
         || record.session_id != claim.owner.session_id
         || record.idempotency_key != claim.owner.idempotency_key
         || record.request_digest != claim.owner.request_digest
-        || record.conversation_identity.as_ref() != Some(claim.owner_conversation())
     {
+        return Err(
+            "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
+        );
+    }
+    if !claim.owner_record_names_conversation(&record) {
+        if claim.observed && record.conversation_identity.is_none() {
+            // The fresh session moved on to another observed conversation;
+            // this superseded claim is released even if a crash left it before
+            // pruning.
+            return Ok(true);
+        }
         return Err(
             "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
         );
@@ -5447,6 +5979,12 @@ fn conversation_writer_owner_is_released(
     }
     if !completed_conversation_writer_has_exited(discovery_root, &record)? {
         return Ok(false);
+    }
+    // Every shipped reader refuses the release flag on a record whose create
+    // named no conversation. An observed claim is released by the same exit
+    // proof each time, until retirement retires the record with its tombstone.
+    if record.conversation_identity.is_none() {
+        return Ok(true);
     }
     let mut released = record;
     released.conversation_writer_released = true;
@@ -5540,6 +6078,126 @@ pub fn conversation_writer_holder(
             .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
         })
         .transpose()
+}
+
+/// The session that wrote this exact conversation after `source` did: the
+/// claim's owner, or once that owner exited, the one create it hands the
+/// conversation to or continues it into, when that is not `source`. Unlike
+/// [`conversation_writer_holder`], an owner that exited without a successor
+/// still counts: no session wrote the conversation after it.
+///
+/// Only a source that claimed this conversation is ordered by the claim: its
+/// create named it, or its create named none and its Host observed this one
+/// first. For any other source, and when nobody ever claimed the
+/// conversation, the answer is `None`. So is it for a source whose record an
+/// older runtime rewrote without its observation.
+pub fn conversation_writer_after(
+    discovery_root: &Path,
+    identity: &ProviderConversationIdentitySeed,
+    source_workspace_id: &str,
+    source_session_id: &str,
+) -> Result<Option<ManagedCreateReconcileRequest>, String> {
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(None);
+    };
+    let source_key = logical_key(source_workspace_id, source_session_id);
+    let (lock_path, shard_path) = shard_paths(&directory, &source_key)?;
+    if !private_path_exists(&shard_path)? {
+        return Ok(None);
+    }
+    let source_claimed_it = {
+        let _lock = acquire_shard_lock(&lock_path)?;
+        let shard = read_shard_or_default(&shard_path)?;
+        validate_shard(&shard, shard_index(&source_key)?)?;
+        shard
+            .records
+            .get(&source_key)
+            .is_some_and(|record| record.claimed_or_observed(identity))
+    };
+    if !source_claimed_it {
+        return Ok(None);
+    }
+    let admission = begin_conversation_writer_admission(&directory, identity)?;
+    let writer = if let Some(claim) = admission.claim() {
+        if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
+            conversation_writer_successor_owner(&directory, claim)?
+                .unwrap_or_else(|| claim.owner.clone())
+        } else {
+            claim.owner.clone()
+        }
+    } else {
+        // When a fresh session took over `identity` and later stopped (or
+        // switched away), its live observed claim was pruned to keep the
+        // observed file bounded. Create records retain the observation and
+        // its monotonic order so older records stay ordered against it (#3427).
+        let Some(latest) = latest_observed_conversation_writer(&directory, identity)? else {
+            return Ok(None);
+        };
+        latest
+    };
+    if writer.workspace_id == source_workspace_id && writer.session_id == source_session_id {
+        return Ok(None);
+    }
+    ManagedCreateReconcileRequest::new(
+        writer.idempotency_key,
+        writer.session_id,
+        writer.workspace_id,
+    )
+    .map(Some)
+    .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+}
+
+/// The most recent fresh session whose create record observed `identity`.
+/// Called under `identity`'s conversation shard lock when no live or ordinary
+/// claim remains in the shard; scans existing create shards one lock at a time,
+/// preserving the ledger's conversation-first lock order.
+fn latest_observed_conversation_writer(
+    directory: &Path,
+    identity: &ProviderConversationIdentitySeed,
+) -> Result<Option<ManagedConversationWriterOwner>, String> {
+    let mut latest: Option<(u64, u64, ManagedConversationWriterOwner)> = None;
+    for index in 0..LEDGER_SHARDS {
+        let lock_path = directory.join(format!("shard_{index:02x}.lock"));
+        let shard_path = directory.join(format!("shard_{index:02x}.json"));
+        if !private_path_exists(&shard_path)? {
+            continue;
+        }
+        let _lock = acquire_shard_lock(&lock_path)?;
+        let shard = read_shard_or_default(&shard_path)?;
+        validate_shard(&shard, index)?;
+        for record in shard.records.values() {
+            let Some(order) = record.observed_order_of(identity) else {
+                continue;
+            };
+            let candidate = ManagedConversationWriterOwner {
+                workspace_id: record.workspace_id.clone(),
+                session_id: record.session_id.clone(),
+                idempotency_key: record.idempotency_key.clone(),
+                request_digest: record.request_digest.clone(),
+            };
+            let supersedes = latest
+                .as_ref()
+                .is_none_or(|(best_order, best_created, best)| {
+                    (
+                        order,
+                        record.created_unix_ms,
+                        candidate.workspace_id.as_str(),
+                        candidate.session_id.as_str(),
+                        candidate.idempotency_key.as_str(),
+                    ) > (
+                        *best_order,
+                        *best_created,
+                        best.workspace_id.as_str(),
+                        best.session_id.as_str(),
+                        best.idempotency_key.as_str(),
+                    )
+                });
+            if supersedes {
+                latest = Some((order, record.created_unix_ms, candidate));
+            }
+        }
+    }
+    Ok(latest.map(|(_, _, owner)| owner))
 }
 
 /// The private ledger directory, when one was ever created; never creates it.
@@ -6112,7 +6770,24 @@ fn validate_record(
             );
         }
     }
-    if let Some(identity) = &record.conversation_identity {
+    if record.prior_observed_conversations.len() > MAX_PRIOR_OBSERVED_CONVERSATIONS {
+        return Err(
+            "hmux_managed_create_ledger_invalid: prior observed conversations exceed capacity"
+                .to_string(),
+        );
+    }
+    for identity in [
+        &record.conversation_identity,
+        &record.observed_conversation_identity,
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        record
+            .prior_observed_conversations
+            .iter()
+            .map(|entry| &entry.conversation_identity),
+    ) {
         identity
             .validate()
             .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;

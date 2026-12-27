@@ -1,14 +1,15 @@
-// 관리 세션 서비스들의 공유 컨트롤플레인 관측 소스.
+// The control-plane observation the managed session services share.
 //
-// rehost·shell 두 서비스가 같은 5초 주기로 동일 관측(exact session batch + 전체
-// 창 isVisible/isMinimized 순회 + 세션 메타데이터 store 쓰기)을 각자 수행해
-// 2배의 IPC·store churn을 만들었다(2026-08-04 전수조사). 이 소스는 짧은
-// TTL 캐시 + 단일 비행으로 주기 패스들이 한 관측을 공유하게 한다.
+// The reboot recovery and shell services each ran the same observation every
+// five seconds (an exact session batch, every window's isVisible/isMinimized
+// and session metadata writes to the store), which doubled IPC and store
+// churn. A short TTL cache and one fetch in flight let the periodic passes
+// share one observation.
 //
-// 파괴 경계의 재검증(rehost의 assertStillEligible, shell의 promote 재확인)은
-// maxAgeMs: 0으로 호출해야 하며, 이때는 캐시·진행 중 fetch를 재사용하지 않고
-// 항상 새로 관측한다 — "검사 이후에 표본화된 신선한 exact 조회로 재계산"이라는
-// 경계 보증(AGENTS 검토 기준)이 캐시로 약화되면 안 된다.
+// A re-check at a destructive boundary (reboot recovery's fresh observation,
+// the shell's promote re-check) passes maxAgeMs: 0, which never reuses the
+// cache or a fetch in flight: the boundary is recomputed from a fresh exact
+// lookup sampled after the check, and a cache must not weaken that.
 
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
 import { isRuntimeStateInBindingGeneration } from "@/lib/agents/agentRuntimeLiveness";

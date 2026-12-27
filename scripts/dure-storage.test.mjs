@@ -82,13 +82,18 @@ function cutOff() {
   return result;
 }
 
-function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1"], deadlineMs = 185_000 } = {}) {
-  const profile = { id: "local", deadlineMs, expected: { capabilities } };
+function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1", "projects.list"], deadlineMs = 185_000 } = {}) {
+  const profile = { id: "local", transport: { kind: "local" }, deadlineMs, expected: { capabilities } };
   const transportOptions = { resolveSshReferences: () => [] };
   const requests = [];
+  // Projects as projects.list gives them, for a --project given by name.
+  const projects = result.repositories.flatMap((repository) => repository.projects)
+    .map((project) => ({ ...project, rootId: `root_${"0".repeat(32)}`, repositoryId: `repo_${"0".repeat(32)}` }))
+    .sort((one, other) => one.id.localeCompare(other.id));
   const requestBackend = vi.fn(async (_profile, request) => {
     requests.push(request);
     if (request.operation === "storage.inspect") return { result };
+    if (request.operation === "projects.list") return { result: { schemaVersion: 1, complete: true, projects } };
     return {
       result: {
         schemaVersion: 1,
@@ -142,12 +147,14 @@ describe("dure storage", () => {
     expect(() => parseStorageCommand(["prune"])).toThrow(/Unknown argument prune/u);
   });
 
-  it("asks the selected backend once, to answer within the long storage deadline", async () => {
+  it("measures once on the selected backend, within the long storage deadline", async () => {
     const fake = backend();
     const { status } = await run(["--project", "app", "--backend", "local"], fake);
     expect(status).toBe(0);
     expect(fake.resolveBackend).toHaveBeenCalledWith({ backend: "local", backendSpecified: true });
-    expect(fake.requestBackend).toHaveBeenCalledExactlyOnceWith(
+    // The projects are read first, for a project given by name (project-selector.mjs).
+    expect(fake.requests.map(({ operation }) => operation)).toEqual(["projects.list", "storage.inspect"]);
+    expect(fake.requestBackend).toHaveBeenLastCalledWith(
       fake.profile,
       {
         operation: "storage.inspect",
@@ -183,14 +190,14 @@ describe("dure storage", () => {
         "      12.0 GiB  .worktrees/running  in use",
         "       8.0 GiB  (main checkout)",
         "  Reclaimable 1 worktree, 31.0 GiB",
-        "  Measure it alone: dure storage --project app --backend local",
+        "  Measure it alone: dure storage --project App --backend local",
         "",
         "Tools",
         "  /work/tools",
         "  Build output unknown; 2 of 2 checkouts not measured in time",
-        "  Measure it alone: dure storage --project tools --backend local",
+        "  Measure it alone: dure storage --project Tools --backend local",
         "",
-        "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).",
+        "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).",
       ].join("\n"),
     );
     const all = (await run(["--all"], backend(cutOff()))).text;
@@ -245,7 +252,7 @@ describe("dure storage", () => {
         "Notes",
         "  Not measured: not a git repository (worktree_git_failed)",
         "",
-        "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).",
+        "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).",
       ].join("\n"),
     );
   });
@@ -310,6 +317,37 @@ describe("dure storage", () => {
     expect((await run([], build)).text).toContain("remove it with dure remove agent-lead --backend build");
   });
 
+  // A hint must work when the person runs it (#2924, lead-agents).
+  it("names a stopped holder by 8 characters only where dure remove resolves them as here", async () => {
+    const part = "970661a0".repeat(4);
+    const id = `agent-${part}`;
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: [{ agentId: id, name: "lead", stopped: true }], more: 0 } });
+    const record = { agentId: id, operationId: `spawn-${part}`, name: "lead", providerId: "codex",
+      workspaceId: "workspace-1", projectId: "app", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1 };
+    const hint = async ({ state = "available", runs = [record] } = {}) => {
+      const fake = backend(held);
+      const answer = fake.requestBackend.getMockImplementation();
+      fake.requestBackend.mockImplementation(async (profile, request) => {
+        if (request.operation !== "agent_spawn.list") return answer(profile, request);
+        fake.requests.push(request);
+        return { result: { schemaVersion: 1, nextCursor: null,
+          runs: runs.filter(({ agentId }) => agentId === request.body.selector) } };
+      });
+      const { text } = await run([], { ...fake, loadRegistry: () => ({ state, agents: [] }) });
+      return { said: text.match(/remove it with (.+)$/mu)?.[1], asked: fake.requests.map(({ operation }) => operation) };
+    };
+    expect(await hint()).toEqual({ said: "dure remove 970661a0 --backend local",
+      asked: ["storage.inspect", "agent_spawn.list"] });
+    // No Run record, or the app's list read in part or not at all: the whole
+    // ID, which always works; the list is not asked for a record.
+    expect((await hint({ runs: [] })).said).toBe(`dure remove ${id} --backend local`);
+    for (const state of ["partial", "absent", "invalid"]) {
+      expect(await hint({ state })).toEqual({ said: `dure remove ${id} --backend local`, asked: ["storage.inspect"] });
+    }
+  });
+
   it("prints the backend's answer unchanged with --json", async () => {
     const { text } = await run(["--json"]);
     expect(JSON.parse(text)).toEqual(inspected);
@@ -341,7 +379,7 @@ describe("dure storage reclaim", () => {
   });
 
   it.each([
-    [["--project", "app", "--backend", "build"], "--project app --backend build"],
+    [["--project", "app", "--backend", "build"], "--project App --backend build"],
     [["--project", "app docs"], "--project 'app docs' --backend build"],
     [["--backend", "build"], "--backend build"],
   ])("keeps the preview scope in the removal command for %j", async (args, scope) => {
@@ -355,8 +393,8 @@ describe("dure storage reclaim", () => {
     const unchecked = [
       "",
       "Not checked, because time ran out:",
-      "  2 worktrees of App, App docs: dure storage reclaim --project app --backend local",
-      "  1 worktree of Tools: dure storage reclaim --project tools --backend local",
+      "  2 worktrees of App, App docs: dure storage reclaim --project App --backend local",
+      "  1 worktree of Tools: dure storage reclaim --project Tools --backend local",
     ];
     expect((await run(["reclaim"], backend(cutOff()))).text.split("\n").slice(-4)).toEqual(unchecked);
     expect((await run(["reclaim", "--yes"], backend(cutOff()))).text).toBe(
@@ -536,7 +574,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID; dure projects list shows the IDs.",
+      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project PROJECT; dure projects list shows them.",
     );
   });
 
@@ -550,7 +588,7 @@ describe("dure storage refusals", () => {
       const fake = backend();
       fake.requestBackend.mockRejectedValue(failure);
       expect((await run([], fake)).errors).toBe(
-        "Measuring every project on this host took too long. Measure one with --project ID; dure projects list shows the IDs.",
+        "Measuring every project on this host took too long. Measure one with --project PROJECT; dure projects list shows them.",
       );
       expect((await run(["--project", "app"], fake)).errors).toMatch(/^Could not measure storage: /u);
     }
@@ -574,7 +612,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).",
+      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).",
     );
   });
 
@@ -585,9 +623,72 @@ describe("dure storage refusals", () => {
         details: { code: "backend_project_not_found", disposition: "terminal" },
       }),
     );
-    expect((await run(["--project", "gone"], fake)).errors).toMatch(/^No project with that ID/u);
+    expect((await run(["--project", "gone"], fake)).errors).toMatch(/^No project with that name or ID/u);
     const { status, text } = await run(["--project", "gone", "--json"], fake);
     expect(status).toBe(2);
     expect(JSON.parse(text).error.remoteCode).toBe("backend_project_not_found");
+  });
+
+  it("reports store migration backup space when present (#1997)", () => {
+    const withBackups = {
+      ...inspected,
+      storeBackups: { count: 2, bytes: 4.5 * GIB },
+    };
+    const text = formatStorage(withBackups, { backendId: "local" });
+    expect(text).toContain("Store backups 4.5 GiB in 2 migration backups");
+
+    const emptyProjectsWithBackup = {
+      schemaVersion: 1,
+      repositories: [],
+      storeBackups: { count: 1, bytes: 512 * 1024 * 1024 },
+    };
+    expect(formatStorage(emptyProjectsWithBackup, { backendId: "local" })).toBe(
+      "Store backups 512 MiB in 1 migration backup\nNo projects are registered on this backend.",
+    );
+  });
+
+  it("offers and reclaims ignored CACHEDIR.TAG build outputs of merged unused worktrees (#2685)", async () => {
+    const withBuildOutput = structuredClone(inspected);
+    const byHand = withBuildOutput.repositories[0].storage.checkouts.find((c) => c.branch === "by-hand");
+    byHand.reclaimableBuildOutputs = [
+      { checkoutPath: "/work/app/.worktrees/by-hand", relativePath: "target", sizeBytes: 24 * GIB },
+    ];
+    const fake = backend(withBuildOutput);
+    fake.requestBackend = vi.fn(async (_profile, request) => {
+      fake.requests.push(request);
+      if (request.operation === "storage.inspect") return { result: withBuildOutput };
+      if (request.operation === "storage.reclaim" && request.body.buildOutputs) {
+        return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 24 * GIB }] } };
+      }
+      return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 31 * GIB }] } };
+    });
+
+    expect(formatStorage(withBuildOutput, { backendId: "local" })).toContain(
+      "Reclaimable build output 1 folder, 24.0 GiB (merged, unused; code stays)",
+    );
+
+    const preview = await run(["reclaim"], fake);
+    expect(preview.status).toBe(0);
+    expect(preview.text).toContain("Reclaimable build output 1 folder, 24.0 GiB");
+    expect(preview.text).toContain(".worktrees/by-hand/target");
+    expect(preview.text).toContain("build output only · merged (code and commits stay)");
+
+    const previewJson = await run(["reclaim", "--json"], fake);
+    expect(previewJson.status).toBe(0);
+    expect(JSON.parse(previewJson.text).reclaimableBuildOutputs).toEqual([
+      {
+        projectId: "app",
+        checkoutPath: "/work/app/.worktrees/by-hand",
+        relativePath: "target",
+        branch: "by-hand",
+        sizeBytes: 24 * GIB,
+      },
+    ]);
+
+    const applied = await run(["reclaim", "--yes"], fake);
+    expect(applied.status).toBe(0);
+    expect(applied.text).toContain("removed .worktrees/by-hand/target (24.0 GiB)");
+    expect(applied.text).toContain("Removed 2 worktrees and 1 build output folder");
+    expect(fake.requests.some((request) => request.operation === "storage.reclaim" && request.body.buildOutputs?.length === 1)).toBe(true);
   });
 });

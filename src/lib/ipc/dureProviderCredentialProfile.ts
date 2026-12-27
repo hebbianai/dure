@@ -71,6 +71,18 @@ export async function publishDureSelectedAccounts(
 	if (response.result.schemaVersion !== 1) throw contractError();
 }
 
+export function validateCredentialProfileRegistration(
+	request: DureProviderCredentialProfileRegistrationV1,
+): void {
+	if (
+		!isAgentCredentialReferenceV1(request.referenceId) ||
+		!DIRECTORY_NAME.test(request.profileDirectoryName) ||
+		!request.profileDirectoryName.startsWith(`${request.providerId}-`)
+	) {
+		throw contractError();
+	}
+}
+
 export async function registerDureProviderCredentialProfile(
 	request: DureProviderCredentialProfileRegistrationV1,
 	options?: {
@@ -79,13 +91,7 @@ export async function registerDureProviderCredentialProfile(
 		invokeCommand?: DureBackendInvoke;
 	},
 ): Promise<Extract<AgentExecutionProfileV1, { kind: "credential_reference" }>> {
-	if (
-		!isAgentCredentialReferenceV1(request.referenceId) ||
-		!DIRECTORY_NAME.test(request.profileDirectoryName) ||
-		!request.profileDirectoryName.startsWith(`${request.providerId}-`)
-	) {
-		throw contractError();
-	}
+	validateCredentialProfileRegistration(request);
 	const backendRequest = createCredentialProfileRequester(options);
 	const response = await backendRequest(
 		"provider_credential_profile.register",

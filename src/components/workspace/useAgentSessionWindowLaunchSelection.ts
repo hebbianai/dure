@@ -8,8 +8,12 @@ import {
 	type AgentRuntimeLaunchFailure,
 	agentRuntimeLaunchFailure,
 } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { t } from "@/lib/i18n";
 import type { AgentSessionWindowRoute } from "@/lib/workspace/window/agentSessionWindowCommand";
-import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
+import {
+	type AgentSessionLaunchSelectionMirror,
+	publishAgentSessionLaunchSelection,
+} from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { agentSessionWindowLaunchSelection } from "@/lib/workspace/window/agentSessionWindowPaneMirrors";
 
 /** Source pane side: publishes the launch pills this pane owns to the large
@@ -26,8 +30,7 @@ export function useAgentSessionLaunchSelectionPublication(
 }
 
 /** Large window side: the source pane's launch pills. The presentation is
- * the one the source pane publishes, and every command runs there. Only a
- * command this window could not deliver is reported here. */
+ * the one the source pane publishes, and every command runs there. */
 export function useAgentSessionWindowLaunchSelection(
 	route: AgentSessionWindowRoute,
 ): AgentLaunchSelectionSurface | undefined {
@@ -41,6 +44,14 @@ export function useAgentSessionWindowLaunchSelection(
 			}),
 		[agentId, sourceWindowLabel, sourcePaneOwnerId],
 	);
+	return useMirroredLaunchSelection(mirror);
+}
+
+/** A pane's launch pills as a mirror follows them. Only a command the mirror
+ * could not deliver is reported here; the pane reports its own failures. */
+function useMirroredLaunchSelection(
+	mirror: AgentSessionLaunchSelectionMirror | undefined,
+): AgentLaunchSelectionSurface | undefined {
 	const presentation = useAgentSessionPaneMirror(mirror);
 	const [undelivered, setUndelivered] = useState<{
 		mirror: typeof mirror;
@@ -68,7 +79,18 @@ export function useAgentSessionWindowLaunchSelection(
 			try {
 				await mirror.run(command);
 			} catch (error) {
-				setUndelivered({ mirror, failure: agentRuntimeLaunchFailure(error) });
+				const failure = agentRuntimeLaunchFailure(error);
+				setUndelivered({
+					mirror,
+					// Only a pick leaves a choice to confirm: opening a menu made none.
+					failure:
+						command.kind === "select"
+							? failure
+							: {
+									...failure,
+									message: t("workspace.agentWindow.sourcePaneMissing"),
+								},
+				});
 			}
 		},
 	};

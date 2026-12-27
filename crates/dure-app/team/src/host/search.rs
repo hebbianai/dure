@@ -194,6 +194,8 @@ mod tests {
             not_delivered: Vec::new(),
             reactions: Vec::new(),
             attachments: Vec::new(),
+            ask: None,
+            answers: None,
             device: None,
             sent_at_ms: None,
             signed: None,

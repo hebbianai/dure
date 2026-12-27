@@ -10,17 +10,19 @@ use sha2::{Digest, Sha256};
 use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
+use crate::ask::AskState;
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
 };
+use crate::decision::Decision;
 use crate::file::Upload;
 use crate::host::{
     Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded,
     FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
     LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, announce,
     decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps, opened,
-    serve_command, serve_join, serve_query, swept,
+    serve_command, serve_held_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -71,6 +73,10 @@ pub struct MemoryHost {
     deliveries: Vec<Delivery>,
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
+    /// What the person decided, by number.
+    decisions: BTreeMap<u64, Decision>,
+    /// The highest number a decision was given.
+    last_decision: u64,
     disk: Disk,
     retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
@@ -165,6 +171,8 @@ impl MemoryHost {
             managers: BTreeMap::new(),
             deliveries: Vec::new(),
             uploads: BTreeMap::new(),
+            decisions: BTreeMap::new(),
+            last_decision: 0,
             disk: Disk::default(),
             retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
@@ -342,11 +350,32 @@ impl MemoryHost {
         caller: &Caller,
         command: &Command,
     ) -> Result<Reply, Refusal> {
+        self.carry_out(policy, caller, command, serve_command)
+    }
+
+    /// Carries out one command of the backend that holds its agents'
+    /// secrets, as [`crate::host::serve_held_command`] decides it (#2843).
+    pub fn run_held(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+    ) -> Result<Reply, Refusal> {
+        self.carry_out(policy, caller, command, serve_held_command)
+    }
+
+    fn carry_out(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+        serve: fn(&Host<'_>, &mut dyn IdSource, &Caller, &Command) -> Served<Reply>,
+    ) -> Result<Reply, Refusal> {
         let mut ids = self.ids.clone();
         let host = self.hosting(policy);
         let Served {
             answer, changes, ..
-        } = serve_command(&host, &mut ids, caller, command);
+        } = serve(&host, &mut ids, caller, command);
         if answer.is_ok() {
             self.ids = ids;
         }
@@ -402,7 +431,7 @@ impl MemoryHost {
     pub fn outgoing(&mut self, policy: &Policy, home: &HomeId, now_ms: i64) -> Vec<Deliver> {
         let mut sent = Vec::new();
         let mut closed = Vec::new();
-        for delivery in self.pending_deliveries(home, usize::MAX) {
+        for delivery in self.pending_deliveries(home, None, usize::MAX) {
             let host = self.hosting(policy);
             match dispatch(&host, &delivery, now_ms) {
                 Dispatch::Send(deliver) => sent.push(deliver),
@@ -569,6 +598,15 @@ impl MemoryHost {
                     self.places.insert(message.id.clone(), place.clone());
                     self.messages.insert(place, *message);
                 }
+                Change::SetAsk {
+                    conversation,
+                    seq,
+                    ask,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        message.ask = Some(*ask);
+                    }
+                }
                 Change::EditMessage {
                     conversation,
                     seq,
@@ -622,7 +660,9 @@ impl MemoryHost {
                 Change::SettleDelivery { id, state } => {
                     let settled = self.deliveries.iter_mut().find(|it| it.id == id);
                     if let Some(delivery) = settled {
+                        // Sent no more: its copy of the text serves nobody.
                         delivery.state = state;
+                        delivery.body.clear();
                     }
                 }
                 Change::SetNotifications {
@@ -707,6 +747,13 @@ impl MemoryHost {
                 }
                 Change::DropUpload { conversation, id } => {
                     self.uploads.remove(&(conversation, id));
+                }
+                Change::PutDecision(decision) => {
+                    self.last_decision = self.last_decision.max(decision.number);
+                    self.decisions.insert(decision.number, *decision);
+                }
+                Change::DropDecision { number } => {
+                    self.decisions.remove(&number);
                 }
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
@@ -1085,8 +1132,90 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)> {
+        let mut found: Vec<(Conversation, i64)> = self
+            .conversations
+            .values()
+            .filter(|conversation| {
+                conversation
+                    .parties
+                    .as_ref()
+                    .is_some_and(|parties| parties.contains(party))
+            })
+            .filter_map(|conversation| {
+                let newest = self
+                    .messages
+                    .get(&(conversation.id.clone(), conversation.last_seq))?;
+                Some((conversation.clone(), newest.created_at_ms))
+            })
+            .filter(|(conversation, at_ms)| {
+                before.is_none_or(|(before_ms, before_id)| {
+                    (*at_ms, &conversation.id) < (before_ms, before_id)
+                })
+            })
+            .collect();
+        found.sort_by(|(one, one_ms), (other, other_ms)| {
+            (other_ms, &other.id).cmp(&(one_ms, &one.id))
+        });
+        found.truncate(limit);
+        found
+    }
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         self.messages.get(&(conversation.clone(), seq)).cloned()
+    }
+
+    fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
+        let from = (conversation.clone(), 0);
+        let open = |message: &&Message| {
+            message
+                .ask
+                .as_ref()
+                .is_some_and(|ask| ask.state == AskState::Open)
+        };
+        self.messages
+            .range(from..)
+            .map(|(_, message)| message)
+            .take_while(|message| &message.conversation == conversation)
+            .filter(open)
+            .take(limit)
+            .map(|message| message.seq)
+            .collect()
+    }
+
+    fn due_asks(&self, at_ms: i64, limit: usize) -> Vec<(ResourceId, u64)> {
+        let mut due: Vec<(i64, ResourceId, u64)> = self
+            .messages
+            .values()
+            .filter_map(|message| {
+                let ask = message
+                    .ask
+                    .as_ref()
+                    .filter(|ask| ask.state == AskState::Open)?;
+                let by = ask.question.by_ms.filter(|by| *by <= at_ms)?;
+                Some((by, message.conversation.clone(), message.seq))
+            })
+            .collect();
+        due.sort();
+        due.into_iter()
+            .take(limit)
+            .map(|(_, conversation, seq)| (conversation, seq))
+            .collect()
+    }
+
+    fn next_due(&self, after_ms: i64) -> Option<i64> {
+        self.messages
+            .values()
+            .filter_map(|message| message.ask.as_ref())
+            .filter(|ask| ask.state == AskState::Open)
+            .filter_map(|ask| ask.question.by_ms)
+            .filter(|by| *by > after_ms)
+            .min()
     }
 
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
@@ -1157,22 +1286,10 @@ impl HostFacts for MemoryHost {
         found.into_iter().take(limit).cloned().collect()
     }
 
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId> {
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {
         self.agents
             .iter()
-            .find(|(principal, (at, named))| {
-                at == home
-                    && named == agent
-                    && self
-                        .policy
-                        .principal(principal)
-                        .is_some_and(|facts| facts.owner.as_ref() == Some(owner))
-            })
+            .find(|(_, (at, named))| at == home && named == agent)
             .map(|(principal, _)| principal.clone())
     }
 
@@ -1188,8 +1305,16 @@ impl HostFacts for MemoryHost {
         self.deliveries.iter().find(|it| &it.id == id).cloned()
     }
 
-    fn pending_deliveries(&self, home: &HomeId, limit: usize) -> Vec<Delivery> {
-        self.deliveries
+    fn pending_deliveries(
+        &self,
+        home: &HomeId,
+        after: Option<&DeliveryId>,
+        limit: usize,
+    ) -> Vec<Delivery> {
+        let made_after = after
+            .and_then(|after| self.deliveries.iter().position(|it| &it.id == after))
+            .map_or(0, |at| at + 1);
+        self.deliveries[made_after..]
             .iter()
             .filter(|delivery| &delivery.home == home && delivery.state == DeliveryState::Pending)
             .take(limit)
@@ -1218,6 +1343,30 @@ impl HostFacts for MemoryHost {
             .values()
             .find(|upload| &upload.uploader == uploader && &upload.client_id == client_id)
             .cloned()
+    }
+
+    fn decisions(&self, project: &str, limit: usize) -> Vec<Decision> {
+        self.decisions
+            .values()
+            .filter(|decision| decision.project == project)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn decision(&self, number: u64) -> Option<Decision> {
+        self.decisions.get(&number).cloned()
+    }
+
+    fn decision_from(&self, conversation: &ResourceId, seq: u64) -> Option<Decision> {
+        self.decisions
+            .values()
+            .find(|decision| &decision.conversation == conversation && decision.seq == seq)
+            .cloned()
+    }
+
+    fn last_decision(&self) -> u64 {
+        self.last_decision
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

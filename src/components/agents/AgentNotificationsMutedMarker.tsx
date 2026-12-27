@@ -10,7 +10,7 @@ export function AgentNotificationsMutedMarker() {
 			role="img"
 			aria-label={label}
 			title={label}
-			className="flex shrink-0 items-center text-muted-foreground"
+			className="flex h-[15px] shrink-0 items-center text-muted-foreground"
 		>
 			<BellOff className="size-3" aria-hidden />
 		</span>

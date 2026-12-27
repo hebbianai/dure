@@ -24,6 +24,19 @@ vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	},
 }));
 
+vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => {
+	const original =
+		await importOriginal<
+			typeof import("@/lib/ipc/dureProviderCredentialProfile")
+		>();
+	return {
+		...original,
+		registerDureProviderCredentialProfile: vi.fn(
+			original.registerDureProviderCredentialProfile,
+		),
+	};
+});
+
 beforeEach(() => {
 	registry.client.mockReset();
 	registry.get.mockReset();
@@ -174,6 +187,37 @@ describe("agent runtime credential switch", () => {
 			});
 		},
 	);
+
+	it("prepares a login that goes by its folder's name under that reference, not its account's ID (#3930)", async () => {
+		const authority = routeAuthority();
+		const prepared: AgentExecutionProfileV1 = {
+			kind: "credential_reference",
+			reference_id: "claude-account-b",
+			credential_generation: "credential-b-9",
+		};
+		vi.mocked(registerDureProviderCredentialProfile).mockResolvedValueOnce(
+			prepared,
+		);
+		const prepare = resolveAgentRuntimeCredentialPreparation({
+			backendProfileId: "local",
+			routeAuthority: authority,
+			action: { targetCredentialId: "claude-account-b" },
+			agent: agentFixture({ id: "agent-1", provider: "claude" }),
+			accounts: [account],
+		});
+		expect(prepare.targetCredentialId).toBe("claude-account-b");
+		await expect(prepare(preparationLease(authority))).resolves.toEqual(
+			prepared,
+		);
+		expect(registerDureProviderCredentialProfile).toHaveBeenLastCalledWith(
+			{
+				providerId: "claude",
+				referenceId: "claude-account-b",
+				profileDirectoryName: "claude-account-b",
+			},
+			{ profileId: "local", routeAuthority: authority },
+		);
+	});
 
 	it("does not transition when registration rejects the captured route", async () => {
 		const authority = routeAuthority();

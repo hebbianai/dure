@@ -5,10 +5,14 @@ import { EmptyHint, LoadingRow } from "@/components/common/StatusBlocks";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { observeRunHistory } from "@/lib/automations/observeRunHistory";
 import {
+	foldSkippedRuns,
 	occurrenceStatus,
 	type ScheduleOccurrence,
+	saysWhyNotStarted,
 	scheduleErrorMessage,
+	withoutReport,
 } from "@/lib/automations/scheduleContract";
+import { type TurnedOff, turnsOff } from "@/lib/automations/scheduleNotes";
 import { t } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { ScheduleClient } from "@/lib/ipc/dureSchedule";
@@ -19,11 +23,20 @@ export function AutomationRuns({
 	authority,
 	scheduleId,
 	initialSelection,
+	agentGoneStep,
+	turnedOff,
 }: {
 	client: ScheduleClient;
 	authority: DureBackendRouteAuthorityV1;
 	scheduleId: string;
 	initialSelection?: string;
+	/** What the person does next, while the schedule is off because its
+	 * agent was ended or removed: said under the run that turned it off. */
+	agentGoneStep?: string;
+	/** What turned the schedule off, where one of its runs did. Runs opens on
+	 * that run: later ones, such as the prompts merged into one that still
+	 * waited, are listed above it. */
+	turnedOff?: TurnedOff;
 }) {
 	const [runs, setRuns] = useState<ScheduleOccurrence[]>([]);
 	const [selected, setSelected] = useState(initialSelection);
@@ -36,7 +49,11 @@ export function AutomationRuns({
 		setReport(undefined);
 		return observeRunHistory({
 			list: () => client.occurrences(scheduleId, authority),
-			select: (runs) => selected ?? runs[0]?.idempotencyKey,
+			select: (runs) =>
+				selected ??
+				(turnedOff && runs.find((run) => turnsOff(run) === turnedOff))
+					?.idempotencyKey ??
+				runs[0]?.idempotencyKey,
 			inspect: (key) => client.inspect(key, authority),
 			onList: setRuns,
 			onResult: (_runs, next) => {
@@ -46,7 +63,15 @@ export function AutomationRuns({
 			onError: (reason) => setError(scheduleErrorMessage(reason)),
 			onLoading: setLoading,
 		});
-	}, [client, authority, scheduleId, selected, refresh]);
+	}, [client, authority, scheduleId, selected, turnedOff, refresh]);
+	const missing =
+		report?.resultMarkdown === null
+			? withoutReport(report.occurrence)
+			: undefined;
+	const step =
+		report && turnsOff(report.occurrence) === "agent_gone"
+			? agentGoneStep
+			: undefined;
 	return (
 		<section
 			className="grid min-h-[340px] min-w-0 gap-0 md:grid-cols-[230px_minmax(0,1fr)]"
@@ -68,33 +93,35 @@ export function AutomationRuns({
 					<EmptyHint>{t("automations.noRuns")}</EmptyHint>
 				)}
 				<div className="max-h-[360px] space-y-1 overflow-y-auto">
-					{runs.map((run) => (
-						<button
-							type="button"
-							key={run.idempotencyKey}
-							aria-pressed={
-								report?.occurrence.idempotencyKey === run.idempotencyKey
-							}
-							className={cn(
-								"w-full rounded-lg p-2 text-left text-xs hover:bg-muted",
-								report?.occurrence.idempotencyKey === run.idempotencyKey &&
-									"bg-muted",
-							)}
-							onClick={() => setSelected(run.idempotencyKey)}
-						>
-							<span className="block">
-								{new Date(run.createdAtMs).toLocaleString()}
-							</span>
-							<span className="mt-1 block text-[11px] text-muted-foreground">
-								{t(
-									run.trigger.kind === "manual"
-										? "automations.manual"
-										: "automations.scheduled",
-								)}{" "}
-								· {occurrenceStatus(run)}
-							</span>
-						</button>
-					))}
+					{foldSkippedRuns(runs).map((line) => {
+						const [run] = line;
+						const shown = line.some((each) => each.idempotencyKey === report?.occurrence.idempotencyKey);
+						return (
+							<button
+								type="button"
+								key={run.idempotencyKey}
+								aria-pressed={shown}
+								className={cn(
+									"w-full rounded-lg p-2 text-left text-xs hover:bg-muted",
+									shown && "bg-muted",
+								)}
+								onClick={() => setSelected(run.idempotencyKey)}
+							>
+								<span className="block">
+									{new Date(run.createdAtMs).toLocaleString()}
+								</span>
+								<span className="mt-1 block text-[11px] text-muted-foreground">
+									{t(
+										run.trigger.kind === "manual"
+											? "automations.manual"
+											: "automations.scheduled",
+									)}{" "}
+									· {occurrenceStatus(run)}
+									{line.length > 1 && <> · {t("automations.skippedRuns", { count: line.length })}</>}
+								</span>
+							</button>
+						);
+					})}
 				</div>
 				{runs.length === 128 && (
 					<p className="mt-2 text-xs text-muted-foreground">
@@ -116,14 +143,15 @@ export function AutomationRuns({
 								})}
 							</p>
 						</div>
-						{report.occurrence.errorCode && (
+						{report.occurrence.errorCode && !saysWhyNotStarted(report.occurrence) && (
 							<Alert>{report.occurrence.errorCode}</Alert>
 						)}
-						{report.resultMarkdown !== null ? (
+						{report.resultMarkdown !== null && (
 							<SafeMarkdown markdown={report.resultMarkdown} />
-						) : (
+						)}
+						{(missing ?? step) && (
 							<p className="text-xs leading-6 text-muted-foreground">
-								{t("automations.noReport")}
+								{missing ?? step}
 							</p>
 						)}
 						{(report.occurrence.run || report.occurrence.runtime?.session) && (

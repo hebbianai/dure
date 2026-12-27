@@ -1,5 +1,6 @@
 import { t } from "@/lib/i18n";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
+import { momentLabel } from "@/lib/ui/moment";
 
 /** What a pane that lost its session says about it: docked below the last
  * screen, or on a status card, which has room for one short line. */
@@ -14,12 +15,14 @@ const everywhere = (text: string): SessionRecoveryCopy => ({
 });
 
 export function sessionRecoveryCopy(
-	recovery: Pick<TerminalAttachRecovery, "intent" | "worktree" | "signIn">,
+	recovery: Pick<TerminalAttachRecovery, "intent" | "worktree" | "signIn" | "restingSinceMs">,
 	found: {
 		/** The recorded checkout is gone. */
 		readonly worktreeMissing: boolean;
 		/** The provider stopped at its sign-in screen. */
 		readonly signInRequired: boolean;
+		/** Its Host process is gone, and nobody asked yet whether it ended. */
+		readonly endUnconfirmed?: boolean;
 	},
 ): SessionRecoveryCopy {
 	if (found.worktreeMissing && recovery.worktree) {
@@ -39,7 +42,15 @@ export function sessionRecoveryCopy(
 			card: t("terminal.recovery.signInTitle"),
 		};
 	}
-	if (recovery.intent === "reconnect") {
+	if (recovery.restingSinceMs !== undefined && recovery.intent === "resume") {
+		return {
+			pane: t("sessions.recovery.resting", {
+				time: momentLabel(recovery.restingSinceMs, Date.now()),
+			}),
+			card: t("agents.row.resting"),
+		};
+	}
+	if (recovery.intent === "reconnect" || found.endUnconfirmed) {
 		return everywhere(t("terminal.failure.connection"));
 	}
 	if (recovery.intent === "start_fresh") {

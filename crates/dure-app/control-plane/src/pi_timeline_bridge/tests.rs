@@ -6,6 +6,7 @@ use tokio::net::UnixListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, newest_page, replace_runtime_during_a_turn,
     session_starts, told_activity, told_failure, turn_boundaries, turn_ends,
@@ -24,6 +25,11 @@ struct FakeSession {
     refuses: bool,
     /// Each prompt's status, by its client message ID.
     prompts: BTreeMap<String, &'static str>,
+    /// What the run waits on from the person, as Pi's `pendingUi` lists it.
+    pending_ui: Vec<Value>,
+    /// Whether Pi takes a request for its models and never answers it. Half a
+    /// minute then passes at once.
+    hides_models: bool,
 }
 
 impl FakeSession {
@@ -64,7 +70,7 @@ impl FakeSession {
         Ok(match request["method"].as_str().unwrap() {
             "get_state" => json!({
                 "sessionId": SESSION, "sessionFile": transcript, "isStreaming": self.running,
-                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": [],
+                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
                 "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
             }),
             "get_entries" => {
@@ -118,6 +124,14 @@ impl FakePi {
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();
+                    if request["method"] == "get_available_models"
+                        && session.lock().unwrap().hides_models
+                    {
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                        tokio::time::resume();
+                        continue;
+                    }
                     let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
                     match session.lock().unwrap().handle(&transcript, &request) {
                         Ok(result) => reply["result"] = result,
@@ -146,6 +160,108 @@ impl Drop for FakePi {
     }
 }
 
+/// Pi is busy when its idle drain would refuse: while it runs and while a
+/// request for the person waits, which names why. A prompt Pi refused, which
+/// no event settles, holds nothing back (#2662).
+#[tokio::test]
+async fn activity_is_busy_while_pi_runs_and_names_a_request_it_waits_on() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    let busy = || async {
+        bridge
+            .activity()
+            .await
+            .map(|activity| activity.busy_reason())
+    };
+
+    assert_eq!(busy().await, Some(None));
+    pi.session().running = true;
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::Working)));
+    pi.session()
+        .pending_ui
+        .push(json!({"id": "ui-1", "method": "confirm"}));
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::AttentionRequired)));
+    pi.session().running = false;
+    pi.session().pending_ui.clear();
+    assert_eq!(busy().await, Some(None));
+    pi.session().refuses = true;
+    send(&service, &binding, &bridge, 1).await.unwrap_err();
+    assert_eq!(busy().await, Some(None), "a prompt Pi refused");
+    assert!(bridge.begin_idle_drain().await, "the drain agrees");
+}
+
+/// A Pi that says nothing gets longer when it was already running than when
+/// it was just started (#2512).
+#[tokio::test]
+async fn a_running_pi_gets_longer_to_answer() {
+    let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
+    let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+    tokio::time::pause();
+    for (running, waits) in [(false, 30), (true, 90)] {
+        let endpoint = temporary.path().join(format!("silent-{running}.sock"));
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        let pi = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let asked = tokio::time::Instant::now();
+        let login = AttachLogin::Serves {
+            home: None,
+            running,
+        };
+
+        let attached = attach(
+            &binding,
+            &endpoint,
+            temporary.path(),
+            login,
+            &settings,
+            Arc::clone(&service),
+        )
+        .await;
+
+        assert!(attached.is_err());
+        let waited = asked.elapsed().as_secs();
+        assert!((waits..waits + 10).contains(&waited), "{running}: {waited}");
+        pi.await.unwrap();
+    }
+}
+
+/// A running Pi that never lists its models stays attached, and nobody waits
+/// longer than usual for the list (#2512). Before, the unanswered request
+/// closed the connection, and the recovery stopped Pi.
+#[tokio::test]
+async fn a_pi_that_never_lists_its_models_stays_attached() {
+    let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
+    let endpoint = temporary.path().join("pi.sock");
+    let transcript = temporary.path().join("session.jsonl");
+    let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
+    std::fs::write(&transcript, format!("{header}\n")).unwrap();
+    let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
+    pi.session().hides_models = true;
+    let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+    let login = AttachLogin::Serves {
+        home: None,
+        running: true,
+    };
+    let asked = tokio::time::Instant::now();
+
+    let attached = attach(
+        &binding,
+        &endpoint,
+        temporary.path(),
+        login,
+        &settings,
+        service,
+    )
+    .await
+    .unwrap();
+
+    let waited = asked.elapsed().as_secs();
+    assert!((30..60).contains(&waited), "{waited}");
+    assert!(attached.connection.activity().await.is_some());
+}
+
 /// A bridge attached to the fake Pi, as `attach` builds one.
 async fn attached() -> (
     TempDir,
@@ -160,9 +276,10 @@ async fn attached() -> (
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
     let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
-    let (client, _events) = PiSessionClient::connect(&endpoint, temporary.path(), &binding)
-        .await
-        .unwrap();
+    let (client, _events) =
+        PiSessionClient::connect(&endpoint, temporary.path(), &binding, Default::default())
+            .await
+            .unwrap();
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), &binding)
         .await
         .unwrap();
@@ -193,10 +310,15 @@ async fn attach_to_fake(
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
     let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+    let login = AttachLogin::Serves {
+        home: None,
+        running: false,
+    };
     let attached = attach(
         binding,
         &endpoint,
         temporary.path(),
+        login,
         &settings,
         Arc::clone(service),
     )

@@ -1,20 +1,31 @@
 ---
 title: "VM 环境"
-description: "在 Beta 界面中为 worktree 提供独立的计算环境。"
+description: "根据仓库中的配方，为 worktree 提供独立的计算环境。"
 ---
 
 Dure 可以根据仓库中的配方，为 worktree 准备独立的 VM 或容器。它在本机运行配方、注册 SSH 端点，并在该环境中沿用常规的远程项目和智能体工作流程。[运行 Dure 的方式](/cn/ways-to-run)将它与在本机之外运行智能体的其他方式进行了比较。
 
-VM 环境需要 Beta 界面：在**设置 → 常规 → 界面模式**中选择**Beta**。Basic 界面仍可暂停或销毁已有环境，但不能创建或恢复环境。
+环境由 `dure` CLI 创建。**设置 → VM 环境**会列出所有环境（无论以何种方式创建），你可以在那里打开、暂停或销毁它们。**恢复**位于 Beta 界面：在**设置 → 常规 → 界面模式**中选择**Beta**，或使用 CLI 恢复。
 
 ## 使用环境
 
-1. 在**添加代理**中选择本地 Git 项目，然后选择**使用 VM · Beta**。
-2. 选择配方，为环境命名，然后选择**准备环境**。请先审阅脚本：它们使用你的本机凭据运行，并可能创建由提供商计费的资源。
-3. 环境运行后，选择**在此环境中继续**。确认 SSH 主机密钥，然后像平常一样选择分支并创建远程 worktree。
+1. 请先审阅配方的脚本：它们使用你的本机凭据运行，并可能创建由提供商计费的资源。然后在项目根目录列出配方：
+
+   ~~~sh
+   dure environment recipes --project "$PWD"
+   ~~~
+
+2. 使用列表中配方的 `id` 和 `digest` 创建环境：
+
+   ~~~sh
+   dure environment create --project "$PWD" --recipe lima \
+     --digest sha256:DIGEST_FROM_RECIPES --name task-42
+   ~~~
+
+3. 打开**设置 → VM 环境**。环境运行后，选择**打开工作区**。如果本机还不认识服务器的 SSH 主机密钥，Dure 会先请你确认；接受密钥后，再次选择**打开工作区**。然后像平常一样选择分支并创建远程 worktree。此后，**添加代理**会把该环境与其他 SSH 主机一起列出。
 4. 在**设置 → VM 环境**中管理**暂停**、**恢复**和**销毁**。
 
-关闭对话框后，准备过程仍会继续。从设置中打开运行中的环境，可以在 SSH 注册或智能体启动失败后恢复。删除智能体或关闭其窗格**不会**销毁对应的环境。保存或推送需要保留的工作后，请显式使用**销毁**。暂停会断开会话；销毁可能删除所有客户机文件。Dure 不会迁移运行中的进程，也不会把提供商登录凭据复制到 VM 中。
+命令返回后，准备过程仍会继续。从设置中再次打开运行中的环境，可以在 SSH 注册或智能体启动失败后恢复。删除智能体或关闭其窗格**不会**销毁对应的环境。保存或推送需要保留的工作后，请显式使用**销毁**。暂停会断开会话；销毁可能删除所有客户机文件。Dure 不会迁移运行中的进程，也不会把提供商登录凭据复制到 VM 中。
 
 ## 使用 Lima 试用本地 VM
 
@@ -77,7 +88,7 @@ dure environment doctor --project "$PWD"
 dure environment doctor --project "$PWD" --recipe docker --provision
 ~~~
 
-检查会像**准备环境**一样通过本地后端运行 `create`，报告 create 是否返回了有效结果，用返回的信息通过 SSH 登录并查找项目根目录，然后运行 `destroy`。即使 create 或登录失败，或者你按下 Ctrl-C，destroy 也会运行；再按一次 Ctrl-C 可让环境保持原样。登录检查只把客户机的主机密钥保存在它自己的文件中，绝不写入你的 `known_hosts`。如果 create 返回了 `keyPath`，它不读取你的 SSH 配置，只提供该密钥；否则由你的 SSH 代理和配置决定。**设置 → VM 环境**会像其他环境一样把检查用的环境列为 `Doctor check (<recipe id>)`。`--json` 会把各步骤输出为一份 JSON 报告；任一步骤失败时，命令以状态 2 退出。
+检查会像 `dure environment create` 一样通过本地后端运行 `create`，报告 create 是否返回了有效结果，用返回的信息通过 SSH 登录并查找项目根目录，然后运行 `destroy`。即使 create 或登录失败，或者你按下 Ctrl-C，destroy 也会运行；再按一次 Ctrl-C 可让环境保持原样。登录检查只把客户机的主机密钥保存在它自己的文件中，绝不写入你的 `known_hosts`。如果 create 返回了 `keyPath`，它不读取你的 SSH 配置，只提供该密钥；否则由你的 SSH 代理和配置决定。**设置 → VM 环境**会像其他环境一样把检查用的环境列为 `Doctor check (<recipe id>)`。`--json` 会把各步骤输出为一份 JSON 报告；任一步骤失败时，命令以状态 2 退出。
 
 ## 配方协议
 
@@ -153,4 +164,4 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-命令面向本地后端并返回 JSON；`doctor` 不加 `--json` 时每个步骤输出一行。创建操作只确认一条待处理记录；请使用 `list` 观察完成情况。确认响应丢失后重试时，请保留返回的 `requestId`。执行生命周期变更前，请先读取最新的 revision。
+命令面向本地后端并返回 JSON；`doctor` 不加 `--json` 时每个步骤输出一行。创建操作只确认一条待处理记录；请使用 `list` 观察完成情况。确认响应丢失后重试时，请保留返回的 `requestId`。执行生命周期变更前，请先读取最新的 revision。`--id` 接受环境的完整 ID，或像 `doctor` 显示的那样，`env-` 之后的 6 个及以上字符。

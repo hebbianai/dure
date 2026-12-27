@@ -2,12 +2,23 @@
 // 시안 2524:64419(일반)에서 처음 나왔고 2524:60682(터미널)이 같은 문법을 쓴다.
 // FlatRow(카드 안 행)와 달리 카드가 없는 페이지를 전제한다.
 
+import type { settingsEnglishTranslations } from "@/locales/en/settings";
+import { Switch } from "@/components/ui/switch";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-/** 섹션 — 작은 라벨 하나와 행들. 첫 섹션만 hairline 없이 시작한다.
- *  라벨은 선택이다 — 외관 페이지의 앞 두 구획처럼 시안이 이름을 붙이지 않은
- *  구획도 같은 여백·hairline 리듬을 써야 한다.
- *  pt-2는 바깥 래퍼의 gap-6(24px)에 8px을 더해 시안의 제목-첫 라벨 32px을 만든다. */
+export function SectionTitle({ title, desc }: { title: string; desc?: string }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 data-setting={title} className="text-[11px] leading-[18px] font-medium text-muted-foreground">
+        {title}
+      </h3>
+      {desc && <p className="text-xs text-muted-foreground">{desc}</p>}
+    </div>
+  );
+}
+
+/** The first section leaves space below the page title. Later sections have a divider. */
 export function SettingsSection({
   label,
   first,
@@ -28,11 +39,7 @@ export function SettingsSection({
         first ? "pt-2 pb-6" : "border-t border-border py-6",
       )}
     >
-      {label && (
-        <span className="text-[11px] leading-[18px] font-medium text-muted-foreground">
-          {label}
-        </span>
-      )}
+      {label && <SectionTitle title={label} />}
       <div className={cn("flex w-full flex-col gap-6", className)}>{children}</div>
     </section>
   );
@@ -65,6 +72,7 @@ export function SettingRow({
 }) {
   return (
     <div
+      data-setting={title}
       className={cn(
         "flex w-full gap-3",
         align === "center" ? "items-center" : "items-start",
@@ -73,24 +81,26 @@ export function SettingRow({
     >
       <div
         className={cn(
-          "flex min-w-px flex-1 flex-col gap-1.5",
+          "flex min-w-0 flex-1 flex-col gap-1.5",
           wrapsNarrow && "@max-md:contents",
         )}
       >
         <span
           className={cn(
-            "flex items-center gap-1.5 text-sm leading-none font-medium text-foreground",
+            "flex items-center gap-1.5 text-sm leading-snug font-medium text-foreground",
             wrapsNarrow &&
-              "@max-md:min-w-fit @max-md:flex-auto @max-md:py-1.5 @max-md:wrap-anywhere",
+              "@max-md:min-w-fit @max-md:flex-auto @max-md:py-1.5",
           )}
         >
           {leading}
-          {title}
+          <span className={cn("min-w-0 break-words", wrapsNarrow && "@max-md:wrap-anywhere")}>
+            {title}
+          </span>
         </span>
         {desc && (
           <p
             className={cn(
-              "text-xs text-muted-foreground",
+              "break-words text-xs text-muted-foreground",
               wrapsNarrow && "@max-md:order-last @max-md:basis-full",
             )}
           >
@@ -100,5 +110,23 @@ export function SettingRow({
       </div>
       {children && <div className="shrink-0">{children}</div>}
     </div>
+  );
+}
+
+type SwitchName<K> = K extends `settings.${infer Name}.title`
+  ? `settings.${Name}.desc` extends keyof typeof settingsEnglishTranslations ? Name : never
+  : never;
+
+/** The visible label is also the search target and the switch's accessible name. */
+export function SettingSwitch({ name, checked, onChange }: {
+  name: SwitchName<keyof typeof settingsEnglishTranslations>;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  const title = t(`settings.${name}.title`);
+  return (
+    <SettingRow title={title} desc={t(`settings.${name}.desc`)}>
+      <Switch checked={checked} aria-label={title} onCheckedChange={onChange} />
+    </SettingRow>
   );
 }

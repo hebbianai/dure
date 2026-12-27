@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	type PaneParams,
 	usePaneChromeState,
 } from "@/components/workspace/usePaneChromeState";
+import { agentPinKey, isAgentPinned } from "@/lib/agents/agentPin";
+import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
@@ -40,9 +42,41 @@ function seeded() {
 const common = {
 	desktopId: "one",
 	paneRuntimeId: "one:slot",
-	pinKey: "one:slot",
 	includeSwitchCandidates: false,
 };
+
+it("keeps the pin of a pane that shows an agent with the agent, and a shell's with the pane", () => {
+	seeded();
+	const agentPane = renderHook(() =>
+		usePaneChromeState({
+			...common,
+			panelId: "slot",
+			component: "agent",
+			params: { agentRef: { agentId: "current" } },
+		}),
+	);
+	const shell = renderHook(() =>
+		usePaneChromeState({ ...common, panelId: "term:1", component: "terminal", params: {} }),
+	);
+	expect(agentPane.result.current.pinKey).toBe(agentPinKey("local", "current"));
+	expect(shell.result.current.pinKey).toBe(panePinKey("one", "term:1"));
+
+	act(() => agentPane.result.current.togglePanePin(agentPane.result.current.pinKey));
+	expect(agentPane.result.current.pinned).toBe(true);
+	expect(shell.result.current.pinned).toBe(false);
+	expect(isAgentPinned(useStore.getState().pinnedPanes, "local", "current")).toBe(true);
+	// The same agent in another pane reads the same pin.
+	const second = renderHook(() =>
+		usePaneChromeState({
+			...common,
+			desktopId: "two",
+			panelId: "agent:current",
+			component: "agent",
+			params: { agentRef: { agentId: "current" } },
+		}),
+	);
+	expect(second.result.current.pinned).toBe(true);
+});
 
 it("does not read a terminal session from a Diff pane's provenance sessionId", () => {
 	seeded();

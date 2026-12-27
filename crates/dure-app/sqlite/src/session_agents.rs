@@ -10,11 +10,35 @@
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentSpawnParentV1, DomainStoreErrorV1,
 };
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::SqliteConnection;
 
 use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
+
+/// The one Agent other than the child recorded on its parent Session.
+/// A new Run has no child ID yet. Ambiguous Sessions have no known lead.
+pub fn sole_lead<'a>(
+    owners: impl IntoIterator<Item = &'a AgentIdV1>,
+    child: Option<&AgentIdV1>,
+) -> Option<&'a AgentIdV1> {
+    let mut others = owners.into_iter().filter(|owner| Some(*owner) != child);
+    let lead = others.next()?;
+    others.next().is_none().then_some(lead)
+}
+
+/// The Sessions of `lineage_json`, bound as the first parameter.
+const LINEAGE: &str = "WITH lineage(session_id, workspace_id) AS ( \
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1))";
+
+/// A Session and the Sessions it was rehosted from, for `LINEAGE`.
+fn lineage_json(lineage: &[AgentSpawnParentV1]) -> Result<String, DomainStoreErrorV1> {
+    let sessions: Vec<_> = lineage
+        .iter()
+        .map(|session| [&session.session_id, &session.workspace_id])
+        .collect();
+    serde_json::to_string(&sessions).map_err(|error| serialization("rehost lineage", error))
+}
 
 /// Each Session an Agent's binding authority named, appended once and never
 /// rewritten. A removed Agent's history goes with it.
@@ -138,8 +162,8 @@ const RECORDED_SESSION_AGENTS: &str = r#"
 /// runtime workspace, the way Hmux identifies it), as `(Session, Agent)`
 /// pairs. A Session nothing recorded has no pair; one several Agents ran in
 /// has a pair for each, and the caller decides what that means.
-pub(crate) async fn recorded_agents(
-    pool: &SqlitePool,
+pub(crate) async fn recorded_agents<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     sessions: &[AgentSpawnParentV1],
 ) -> Result<Vec<(AgentSpawnParentV1, AgentIdV1)>, DomainStoreErrorV1> {
     if sessions.is_empty() {
@@ -154,7 +178,7 @@ pub(crate) async fn recorded_agents(
     .map_err(|error| serialization("recorded Session list", error))?;
     let rows: Vec<(String, String, String)> = sqlx::query_as(RECORDED_SESSION_AGENTS)
         .bind(wanted)
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await
         .map_err(|error| map_sqlx("read_recorded_session_agents", error))?;
     rows.into_iter()
@@ -199,6 +223,68 @@ impl crate::SqliteDomainStore {
                 .map_err(|error| corrupt_identifier("conversation agent_id", error))
         })
         .collect()
+    }
+
+    /// Whether this provider conversation went on in another terminal Session
+    /// after `lineage` held it: an Agent's binding names it in a Session
+    /// outside `lineage`, later than any Agent's binding of a Session in it
+    /// (#2958). `lineage` is a Session and the Sessions it was rehosted from:
+    /// an Agent still bound to a predecessor holds the conversation through
+    /// its successor until that rehost is published. An older record of the
+    /// conversation, or one only `lineage` holds, is not.
+    pub async fn conversation_went_on_elsewhere(
+        &self,
+        provider_id: &dure_app::ProviderIdV1,
+        conversation: &str,
+        lineage: &[AgentSpawnParentV1],
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "{LINEAGE} SELECT EXISTS ( \
+                SELECT 1 FROM {AUTHORITY_TABLES} \
+                JOIN agents ON agents.agent_id = sb.agent_id \
+                WHERE agents.provider_id = ?2 \
+                  AND sb.provider_conversation_id = ?3 \
+                  AND NOT EXISTS (SELECT 1 FROM lineage \
+                      WHERE lineage.session_id = authority.session_id \
+                        AND lineage.workspace_id = authority.runtime_workspace_id) \
+                  AND sb.bound_at_ms > COALESCE(( \
+                      SELECT MAX(sb.bound_at_ms) FROM {AUTHORITY_TABLES} \
+                      JOIN lineage ON lineage.session_id = authority.session_id \
+                        AND lineage.workspace_id = authority.runtime_workspace_id), -1))"
+        )))
+        .bind(lineage_json(lineage)?)
+        .bind(provider_id.as_str())
+        .bind(conversation)
+        .fetch_one(&self.pool)
+        .await
+        .map(|went_on| went_on != 0)
+        .map_err(|error| map_sqlx("read_conversation_went_on", error))
+    }
+
+    /// Whether the Agent bound to a Session of `lineage` was stopped at or
+    /// after `since_ms` and not started since (#3249). Nobody's Session is
+    /// not stopped, and neither is one another Agent still runs.
+    pub async fn session_agent_stopped_since(
+        &self,
+        lineage: &[AgentSpawnParentV1],
+        since_ms: i64,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "{LINEAGE} SELECT COUNT(*) > 0 AND COUNT(*) = COUNT(closes.operation_id) \
+             FROM {AUTHORITY_TABLES} \
+             JOIN lineage ON lineage.session_id = authority.session_id \
+               AND lineage.workspace_id = authority.runtime_workspace_id \
+             LEFT JOIN agent_runtime_selections AS selections \
+               ON selections.agent_id = sb.agent_id \
+             LEFT JOIN agent_runtime_closes AS closes \
+               ON {EFFECTIVE_CLOSE} AND closes.created_at_ms >= ?2"
+        )))
+        .bind(lineage_json(lineage)?)
+        .bind(since_ms)
+        .fetch_one(&self.pool)
+        .await
+        .map(|stopped| stopped != 0)
+        .map_err(|error| map_sqlx("read_session_agent_stopped", error))
     }
 
     /// The terminal Agents of this provider whose binding never recorded a

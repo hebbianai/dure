@@ -5,17 +5,12 @@ import {
 	FollowTailSchema,
 	ScrollRowsSchema,
 	SetViewportRowsSchema,
-	TerminalDefaultColorsSchema,
 	TerminalStateRecordSchema,
 	type ViewportIntent,
 	ViewportIntentSchema,
 } from "@/contracts/terminalStateProtocol";
-import {
-	TERMINAL_STATE_DEFAULT_COLORS_PROTOCOL_MINOR,
-	TERMINAL_STATE_HISTORY_FIND_PROTOCOL_MINOR,
-} from "../protocol/terminalStateLimits";
+import { TERMINAL_STATE_HISTORY_FIND_PROTOCOL_MINOR } from "../protocol/terminalStateLimits";
 import { encodeTerminalStateRecord } from "../protocol/terminalStateProtocol";
-import type { TerminalDefaultColors } from "./terminalDefaultColors";
 import type { TerminalInputFence } from "./terminalInputIntent";
 import type { TerminalViewportIntentFence } from "./terminalViewportFrameReplica";
 
@@ -52,26 +47,6 @@ export function encodeTerminalViewportFollowTailIntent(
 		case: "followTail",
 		value: create(FollowTailSchema),
 	});
-}
-
-export function encodeTerminalDefaultColorsIntent(
-	recordId: bigint,
-	inputFence: TerminalInputFence,
-	viewportFence: TerminalViewportIntentFence,
-	colors: TerminalDefaultColors,
-): Uint8Array {
-	return encodeTerminalViewportIntent(
-		recordId,
-		{
-			...inputFence,
-			schemaMinor: TERMINAL_STATE_DEFAULT_COLORS_PROTOCOL_MINOR,
-		},
-		viewportFence,
-		{
-			case: "terminalDefaultColors",
-			value: create(TerminalDefaultColorsSchema, colors),
-		},
-	);
 }
 
 export interface TerminalFindIntent {

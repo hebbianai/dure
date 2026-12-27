@@ -1094,10 +1094,12 @@ describe("managed agent create contract", () => {
 		expect(mocks.resolveRouteAuthority).not.toHaveBeenCalled();
 	});
 
-	it("passes a Codex credential reference and directory separately from the bare Host command", async () => {
-		const credentialId = "credential-work";
+	it.each([
+		["its own ID", "credential-work"],
+		["its folder's name", "codex-work"],
+	])("passes a Codex credential reference (%s) and directory separately from the bare Host command", async (_, credentialId) => {
 		const account = {
-			id: credentialId,
+			id: "credential-work",
 			provider: "codex" as const,
 			name: "Work",
 			dir: "/Users/test/.hebbian/accounts/codex-work",
@@ -1388,6 +1390,35 @@ describe("managed agent create contract", () => {
 			replacement: { sessionId: "managed-target" },
 		});
 		expect(mocks.requireProjectProvider).not.toHaveBeenCalled();
+	});
+
+	it("asks its guard before a new rehost only, so one already on its way always finishes (#3202)", async () => {
+		const binding = managedAgent().runtimeBinding;
+		if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "local") {
+			throw new Error("test requires a local managed binding");
+		}
+		const refuse = vi.fn(async () => {
+			throw new Error("account removed");
+		});
+		await expect(executeManagedBindingRecovery(binding, refuse)).rejects.toThrow(
+			"account removed",
+		);
+		expect(refuse).toHaveBeenCalledTimes(1);
+		expect(mocks.executeRecovery).not.toHaveBeenCalled();
+
+		refuse.mockClear();
+		mocks.reconcileManagedRecovery.mockImplementationOnce(
+			async (request: RecoveryRequest) =>
+				replacedReceipt(request, {
+					conversationId: "conversation-from-host",
+					targetSessionId: "managed-target",
+					idempotencyKey: "managed-target-create",
+				}),
+		);
+		const result = await executeManagedBindingRecovery(binding, refuse);
+		expect(refuse).not.toHaveBeenCalled();
+		expect(mocks.executeRecovery).not.toHaveBeenCalled();
+		expect(result.replacement.sessionId).toBe("managed-target");
 	});
 
 	it("consumes a completion that wins while first-admission hints fail", async () => {

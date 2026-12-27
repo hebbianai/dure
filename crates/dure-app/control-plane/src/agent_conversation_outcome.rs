@@ -10,16 +10,18 @@
 use dure_app::{
     AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore,
+    DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::runtime_login_failures::{PersonWait, ReattachFailure, wire_reason_code};
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -53,6 +55,9 @@ pub(crate) struct ConversationActivity {
     /// input, open question or active goal.
     pub(crate) quiescent: bool,
     pub(crate) last_activity_ms: i64,
+    /// The login or the person the error attention waits on
+    /// ([`Self::waiting_on_person`]); `None` for any other attention.
+    pub(crate) person_wait: Option<PersonWait>,
 }
 
 impl ConversationActivity {
@@ -92,7 +97,34 @@ impl ConversationActivity {
             attention,
             quiescent: !working && page.pending_requests.is_empty() && !goal_active,
             last_activity_ms,
+            person_wait: None,
         }
+    }
+
+    /// The reading while runtime recovery or a Resume could not reattach the
+    /// conversation's runtime (`failure`, as the runtime registry keeps it;
+    /// #2662): on its own login, or at all until a person resumes it.
+    /// Nothing takes the input that waits for that runtime until someone
+    /// signs in again or resumes it, so the conversation waits on that
+    /// error, unless it waits on a person already. Nothing is settled by it:
+    /// the input stays queued and the conversation stays not quiescent, so
+    /// no reader takes it for idle, finished or ready to sleep, and once a
+    /// runtime registers, or the input is withdrawn, it reads as its
+    /// timeline says.
+    pub(crate) fn waiting_on_person(
+        mut self,
+        page: &AgentTimelinePageV1,
+        failure: Option<ReattachFailure>,
+    ) -> Self {
+        let (Some(failure), Some(first)) = (failure, page.queued_inputs.inputs.first()) else {
+            return self;
+        };
+        self.working = false;
+        if self.attention == ConversationAttention::None {
+            self.attention = ConversationAttention::Error;
+            self.person_wait = Some(failure.waiting(&first.client_message_id));
+        }
+        self
     }
 
     /// The observation added to a chat occurrence's `runtime`. It rides next
@@ -100,6 +132,26 @@ impl ConversationActivity {
     /// keeps reading the occurrence as before.
     pub(crate) fn observation(&self) -> Value {
         activity_observation(self.working, self.attention)
+    }
+
+    /// [`Self::observation`] for a schedule's chat occurrence. Beside an
+    /// error that is the own login its queued input waits on, it names that
+    /// login's code as `reasonCode` (#2662), only one that may go on the
+    /// wire, as a Session listing names it. The clients read it as a
+    /// sign-in, as for a terminal run (`scheduleRuntimeStatus`), and any
+    /// other code as before. Every schedule reader so far ignores a field it
+    /// doesn't know, so it reads the error as it did. `dure wait`'s reader of
+    /// [`ConversationOutcome::observation`] refuses one, so that leaves it out.
+    pub(crate) fn schedule_observation(&self) -> Value {
+        let mut value = self.observation();
+        if let Some(wait) = self
+            .person_wait
+            .as_ref()
+            .filter(|wait| wire_reason_code(&wait.reason_code))
+        {
+            value["reasonCode"] = json!(wait.reason_code);
+        }
+        value
     }
 }
 
@@ -135,9 +187,37 @@ pub(crate) struct ConversationOutcome {
     /// again ([`provider_exit`]). Nothing runs the conversation until a
     /// relaunch starts it, whatever its other facts say.
     pub(crate) provider_exit: Option<AgentTimelineItemIdV1>,
+    /// That exit only says a backend start left the Chat ended ([`LEFT_ENDED`]).
+    pub(crate) left_ended: bool,
+    /// A per-turn client exited, but the binding still accepts input.
+    pub(crate) client_exit: Option<(AgentTimelineItemIdV1, String)>,
 }
 
+/// Why a Chat's session ended that a backend start found ended with nothing
+/// waiting for it, and left so (#3248). The Chat rests as it did before: input
+/// given to its conversation starts it, and nothing about it is news to who
+/// waits for it.
+pub(crate) const LEFT_ENDED: &str = "ended_while_backend_was_down";
+
 impl ConversationOutcome {
+    /// The reading of `page`, with the login its runtime could not be
+    /// reattached on, or that only a person can start it again, as
+    /// `runtimes` keeps it (#2662): what a reader that shows the
+    /// conversation's state reads (the activity feed, `dure wait` and the
+    /// Run status, child delivery, schedules), so input that waits on that
+    /// login or person waits on that error for each of them. The personal
+    /// route reads the timeline alone: the turn it holds is that input's.
+    pub(crate) fn read(
+        page: &AgentTimelinePageV1,
+        runtimes: &crate::agent_conversation_api::AgentConversationRuntimeRegistry,
+    ) -> Self {
+        let mut outcome = Self::from_page(page);
+        outcome.activity = outcome
+            .activity
+            .waiting_on_person(page, runtimes.reattach_failure(&page.binding));
+        outcome
+    }
+
     pub(crate) fn from_page(page: &AgentTimelinePageV1) -> Self {
         let activity = ConversationActivity::from_page(page);
         let attention_id = page
@@ -146,6 +226,7 @@ impl ConversationOutcome {
             .find(|pending| pending.request.kind == AgentPendingRequestKindV1::Permission)
             .or_else(|| page.pending_requests.first())
             .map(|pending| pending.request.request_id.clone());
+        let exit = provider_exit(page);
         Self {
             activity,
             attention_id,
@@ -154,15 +235,23 @@ impl ConversationOutcome {
                 .latest_failure
                 .as_ref()
                 .map(|failure| failure.item_id.clone()),
-            provider_exit: provider_exit(page),
+            left_ended: exit.is_some_and(says_left_ended),
+            provider_exit: exit.map(|row| row.item.item_id.clone()),
+            client_exit: client_exit(&page.binding, &page.rows),
         }
+    }
+
+    /// The exit that is news: none for a Chat a backend start left ended at
+    /// rest, which reads as it did before its process ended.
+    pub(crate) fn exit_to_report(&self) -> Option<&AgentTimelineItemIdV1> {
+        self.provider_exit.as_ref().filter(|_| !self.left_ended)
     }
 
     /// What a client polling the conversation is told, such as `dure wait`.
     /// `turnCompletedSequence` is the newest finished turn's position
     /// ([`latest_turn_completed`]), so a watcher that saw a smaller one in
     /// the same conversation and timeline knows a turn finished since. It is
-    /// null when no turn has finished. An ended provider reads as waiting on
+    /// null when no turn has finished. A provider's reported exit reads as waiting on
     /// an error: the observation has no word of its own for an exit, and the
     /// clients that read it accept only these.
     pub(crate) fn observation(
@@ -170,7 +259,7 @@ impl ConversationOutcome {
         binding: &AgentInteractionBindingV1,
         latest_turn_completed: Option<i64>,
     ) -> Value {
-        let mut value = match self.provider_exit {
+        let mut value = match self.exit_to_report() {
             Some(_) => activity_observation(false, ConversationAttention::Error),
             None => self.activity.observation(),
         };
@@ -192,6 +281,18 @@ pub(crate) enum ChatRuntime {
     Running(AgentInteractionBindingV1),
     /// A change of runtime from or to chat is in progress.
     Changing(AgentInteractionBindingV1),
+    /// The chat runtime hibernated while idle and waits for input to wake it.
+    Dormant {
+        binding: AgentInteractionBindingV1,
+        /// Since when the Agent rests (#3928). `None` for one that ended at
+        /// its account's limit and waits for the next one.
+        resting_since_ms: Option<i64>,
+        /// Its last turn had failed before it rested.
+        after_failure: bool,
+    },
+    /// A change of runtime stopped the source and parked for repair; nothing
+    /// runs until a person resumes or repairs it (#2439).
+    RepairRequired(AgentInteractionBindingV1),
     /// The chat runtime was stopped.
     Stopped(AgentInteractionBindingV1),
 }
@@ -203,7 +304,10 @@ pub(crate) async fn chat_runtime(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<ChatRuntime>, String> {
-    Ok(match read_from(store, agent_id).await? {
+    let observed = read_from(store, agent_id).await?;
+    let resting_since_ms = observed.resting_since_ms();
+    let after_failure = observed.resting_failure().is_some();
+    Ok(match observed {
         AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
                 Some(ChatRuntime::Running(binding))
@@ -233,19 +337,31 @@ pub(crate) async fn chat_runtime(
         {
             None
         }
-        AgentRuntimeObservedV1::Transitioning { .. } => store
+        AgentRuntimeObservedV1::Transitioning { transition, .. } => store
             .agent_interaction_for_agent(agent_id)
             .await
             .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
-            .map(ChatRuntime::Changing),
+            .map(|binding| {
+                if transition.state == AgentRuntimeTransitionStateV1::RepairRequired {
+                    ChatRuntime::RepairRequired(binding)
+                } else if transition.is_dormant() {
+                    ChatRuntime::Dormant {
+                        binding,
+                        resting_since_ms,
+                        after_failure,
+                    }
+                } else {
+                    ChatRuntime::Changing(binding)
+                }
+            }),
         AgentRuntimeObservedV1::Unmanaged => None,
     })
 }
 
 /// The conversation the Agent runs on now, for a client that polls it. `None`
 /// while the Agent runs in a terminal, is between runtimes or has no managed
-/// runtime; a stopped chat runtime is `stopped`. A read that failed is
-/// `unavailable`, never a state of the agent.
+/// runtime; a stopped or repair-parked chat runtime is `stopped`. A read that
+/// failed is `unavailable`, never a state of the agent.
 pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) -> Option<Value> {
     let observed = {
         let _guard = state.agent_operations.acquire(agent_id).await;
@@ -253,7 +369,11 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     };
     let binding = match observed {
         Ok(Some(ChatRuntime::Running(binding))) => binding,
-        Ok(Some(ChatRuntime::Stopped(_))) => return Some(json!({ "state": "stopped" })),
+        Ok(Some(
+            ChatRuntime::Stopped(_) | ChatRuntime::RepairRequired(_) | ChatRuntime::Dormant { .. },
+        )) => {
+            return Some(json!({ "state": "stopped" }));
+        }
         Ok(Some(ChatRuntime::Changing(_)) | None) => return None,
         Err(code) => return Some(json!({ "state": "unavailable", "errorCode": code })),
     };
@@ -269,10 +389,79 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
         Ok(None) => return None,
         Err(_) => return unavailable(),
     };
+    let outcome = ConversationOutcome::read(&page, &state.agent_conversation_runtimes);
+    if outcome.client_exit.is_some() && outcome.activity.person_wait.is_none() {
+        // The observation ended. Released wait clients retry an unavailable
+        // read, but settle a stopped observation with an unknown response.
+        return Some(json!({ "state": "stopped" }));
+    }
     let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
     };
-    Some(ConversationOutcome::from_page(&page).observation(&page.binding, latest))
+    Some(outcome.observation(&page.binding, latest))
+}
+
+/// Codex Cloud's exec session belongs to one turn. Its exit and the
+/// binding's readiness are committed together. Never infer a disconnect
+/// from the words of a message, or carry it past the next input.
+fn client_exit(
+    binding: &AgentInteractionBindingV1,
+    rows: &[AgentTimelineRowV1],
+) -> Option<(AgentTimelineItemIdV1, String)> {
+    use AgentTimelineItemBodyV1::Lifecycle;
+    if binding.provider_id.as_str() != "codex" {
+        return None;
+    }
+    let last = rows
+        .iter()
+        .rposition(|row| matches!(row.item.body, Lifecycle { .. }))?;
+    let ready = &rows[last].item;
+    let exit = &rows[..last].last()?.item;
+    if !matches!(
+        ready.body,
+        Lifecycle {
+            state: AgentTimelineLifecycleStateV1::SessionReady,
+            ..
+        }
+    ) || ready.turn_id != exit.turn_id
+        || ready.client_message_id != exit.client_message_id
+    {
+        return None;
+    }
+    let lost = exit.codex_cloud_client_exit(&binding.provider_id)?;
+    Some((exit.item_id.clone(), lost.reason))
+}
+
+/// The queue commits its dispatch and TurnStarted together. A lead polling
+/// after that commit can still hear what happened just before it, without
+/// making the new turn itself read as exited.
+pub(crate) fn client_exit_before_queued_turn(
+    page: &AgentTimelinePageV1,
+) -> Option<(AgentTimelineItemIdV1, String)> {
+    use AgentTimelineItemBodyV1::{Lifecycle, QueuedInput};
+    if page.binding.provider_id.as_str() != "codex" {
+        return None;
+    }
+    let start = page.rows.iter().rposition(|row| {
+        matches!(
+            row.item.body,
+            Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnStarted,
+                ..
+            }
+        )
+    })?;
+    let (dispatch, before) = page.rows[..start].split_last()?;
+    if !matches!(
+        dispatch.item.body,
+        QueuedInput {
+            state: dure_app::AgentQueuedTurnStateV1::Dispatched
+        }
+    ) || dispatch.item.client_message_id != page.rows[start].item.client_message_id
+    {
+        return None;
+    }
+    client_exit(&page.binding, before)
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
@@ -310,7 +499,7 @@ fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
 /// relaunched provider records its start as soon as it is up, which ends the
 /// episode, so an exit that lasts stays at the end of the tail. The desktop
 /// reads the same fact (`observedProviderExit`).
-fn provider_exit(page: &AgentTimelinePageV1) -> Option<AgentTimelineItemIdV1> {
+fn provider_exit(page: &AgentTimelinePageV1) -> Option<&AgentTimelineRowV1> {
     let newest = page.rows.iter().rev().find(|row| {
         matches!(
             row.item.body,
@@ -328,7 +517,18 @@ fn provider_exit(page: &AgentTimelinePageV1) -> Option<AgentTimelineItemIdV1> {
             ..
         }
     )
-    .then(|| newest.item.item_id.clone())
+    .then_some(newest)
+}
+
+fn says_left_ended(exit: &AgentTimelineRowV1) -> bool {
+    let AgentTimelineItemBodyV1::Lifecycle {
+        detail: Some(detail),
+        ..
+    } = &exit.item.body
+    else {
+        return false;
+    };
+    serde_json::from_str::<Value>(detail).is_ok_and(|detail| detail["reason"] == LEFT_ENDED)
 }
 
 fn starts_or_ends_turn(body: &AgentTimelineItemBodyV1) -> bool {
@@ -702,6 +902,13 @@ mod tests {
             ConversationOutcome::from_page(&page(rows)).provider_exit,
             None
         );
+
+        // The exit a backend start wrote for a Chat it left ended is no news.
+        let mut left = turn(Some("Done"));
+        left.push(exited(&json!({ "reason": LEFT_ENDED }).to_string()));
+        let outcome = ConversationOutcome::from_page(&page(left));
+        assert!(outcome.provider_exit.is_some());
+        assert_eq!(outcome.exit_to_report(), None);
 
         // An exit inside a turn ends the session too.
         let inside = page(vec![

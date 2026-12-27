@@ -11,6 +11,7 @@
 use crate::catalog::{
     MAX_DISCOVERED_SESSIONS, resolve_session_descriptor, resolve_session_name_descriptor,
 };
+use crate::runtime_broker::without_console_window;
 use crate::{
     ClientError, LocalSession, LocalSessionCatalog, SessionCatalogQuery, SessionCatalogSnapshot,
     SessionDescriptor, SessionSelector,
@@ -237,6 +238,7 @@ impl CatalogCensusWorker {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
         command.args(self.arguments.iter());
+        without_console_window(&mut command);
         command
     }
 }

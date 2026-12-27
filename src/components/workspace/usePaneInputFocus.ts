@@ -6,6 +6,7 @@ import {
 	cancelPaneContentFocus,
 	consumePaneContentFocus,
 	currentPaneContentFocus,
+	onPaneContentFocusRetry,
 	type PaneContentFocusRequest,
 } from "@/lib/workspace/pane/paneContentFocusHandoff";
 import {
@@ -58,8 +59,11 @@ export function usePaneInputFocus(options: {
 		latest.current.onFocusStart?.(request, startedAt);
 		input.focus({ preventScroll: true });
 		// Output selection can move WebKit's editing caret without changing
-		// activeElement. Reclaim the helper's append position on explicit focus.
-		input.setSelectionRange(input.value.length, input.value.length);
+		// activeElement. Reclaim the helper's append position on explicit focus,
+		// or the caret the request kept for focus a cover took.
+		const length = input.value.length;
+		const [start, end] = request.selection ?? [length, length];
+		input.setSelectionRange(Math.min(start, length), Math.min(end, length));
 		const durationMs = Math.max(0, performance.now() - startedAt);
 		if (
 			input.ownerDocument.activeElement !== input ||
@@ -122,6 +126,10 @@ export function usePaneInputFocus(options: {
 		const activeGroup = paneApi.onDidActiveGroupChange(({ isActive }) => {
 			if (!isActive) cancel();
 		});
+		const stopRetry = onPaneContentFocusRetry(paneApi, () => {
+			const request = tryFocus.current();
+			if (request) latest.current.onCommit?.(request);
+		});
 		let wasReady = false;
 		const stopWindowInputReady = subscribeCurrentWindowInputReady((ready) => {
 			const lostFocus = wasReady && !ready;
@@ -137,6 +145,7 @@ export function usePaneInputFocus(options: {
 		});
 		return () => {
 			latest.current.onCancel?.();
+			stopRetry();
 			stopWindowInputReady();
 			group.dispose();
 			willFocus.dispose();

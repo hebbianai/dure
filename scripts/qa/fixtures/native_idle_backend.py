@@ -101,35 +101,23 @@ class NativeIdleBackend:
             time.sleep(.5)
         raise AssertionError('No fresh eligible idle observation before backend replacement')
 
-    def verify_idle_continuity(self, legacy=False):
+    def verify_idle_continuity(self):
         # A preceding activity scenario can leave a retained protected page.
         # Require a new scan before asserting idle; keep fresh protection fatal.
-        # A legacy interval needs two actual scans. Its second sample can be
-        # 14,999 ms after the first due to scan duration, so test positive
-        # measured credit, not alignment with a timer's nominal 15,000 ms tick.
-        before = self.observe_idle_age(minimum_ms=1 if legacy else 15_000,
+        before = self.observe_idle_age(minimum_ms=15_000,
             observed_after_ms=int(time.time() * 1000))
         projection = {'schemaVersion': 1, 'agentId': self.agent_id}
         source = self.request('agent_runtime.projection.inspect', projection)
         assert source['state'] == 'stable', source
-        checkpoint_path = self.root / 'backend/runtime-idle-observations-v1.json'
-        checkpoint = json.loads(checkpoint_path.read_text()) if legacy and checkpoint_path.exists() else None
         restarted = self.restart()
         after = self.observe_idle_age(observed_after_ms=before['observedAtMs'] + 1)
         retained = self.request('agent_runtime.projection.inspect', projection)
         evidence = {'before': before, 'after': after, 'policy': restarted,
-                    'source': source, 'retained': retained, 'legacyCheckpoint': checkpoint}
-        name = 'backend-legacy-idle-continuity.json' if legacy else 'backend-idle-continuity.json'
-        (self.evidence / name).write_text(json.dumps(evidence, indent=2))
+                    'source': source, 'retained': retained}
+        (self.evidence / 'backend-idle-continuity.json').write_text(json.dumps(evidence, indent=2))
         assert retained == source, 'Backend replacement changed the stable native source'
         assert after['agent']['observedIdleMs'] >= before['agent']['observedIdleMs'], (
             'Backend replacement reset the unchanged native session idle age', evidence)
-        if legacy:
-            assert checkpoint is not None, 'Legacy continuity requires a retained measured observation'
-            assert after['agent']['clockSource'] == 'backend_observed', evidence
-            assert after['agent']['restoredFromCheckpoint'] is True, evidence
-            assert after['agent']['observedIdleMs'] == checkpoint['observations'][self.agent_id]['measuredMs'], (
-                'The first restarted scan must not credit backend downtime', evidence)
         return evidence
 
     def request(self, operation, body, request_id=None):

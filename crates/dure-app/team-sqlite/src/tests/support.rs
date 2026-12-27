@@ -7,7 +7,7 @@ use dure_team::conversation::Visibility;
 use dure_team::host::feature::{EVERY, PERSONAL_FEATURES};
 use dure_team::host::{
     Answer, Caller, Change, Command, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
-    Served, found_personal, freeze,
+    Served, found_personal, freeze, serve_command,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -223,6 +223,8 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client("post", body),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -568,6 +570,39 @@ impl Both {
         expected
     }
 
+    /// Uploads `bytes` as `name` for `conversation`, in both: the store
+    /// keeps the bytes that came in, and the in-memory host what they are
+    /// said to be.
+    pub(super) async fn upload(
+        &mut self,
+        caller: &Caller,
+        conversation: &ResourceId,
+        name: &str,
+        bytes: &[u8],
+        client_id: &str,
+    ) -> Result<Reply, Refusal> {
+        let mut incoming = self.store.incoming().expect("bytes come in");
+        incoming.write(bytes).expect("written");
+        let staged = incoming.finish().expect("on the disk");
+        let command = Command::Upload {
+            conversation: conversation.clone(),
+            name: name.to_string(),
+            received: staged.received().clone(),
+            client_id: ClientId::new(client_id).expect("a client id"),
+        };
+        let expected = self.memory.run(&self.policy, caller, &command);
+        let (asked, uploaded) = (caller.clone(), command.clone());
+        let answer = self
+            .store
+            .serve_home_keeping(staged, move |host, _, ids| {
+                (serve_command(host, ids, &asked, &uploaded), Vec::new())
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{command:?} by {caller:?}: {error}"));
+        assert_eq!(answer, expected, "{command:?} by {caller:?}");
+        expected
+    }
+
     pub(super) async fn ask(&self, caller: &Caller, query: &Query) -> Result<Answer, Refusal> {
         let expected = self.memory.ask(&self.policy, caller, query);
         let answer = self
@@ -605,7 +640,23 @@ impl Both {
 
     /// Closes the file and opens it again.
     pub(super) async fn reopen(&mut self) {
+        self.reopen_altered("").await;
+    }
+
+    /// Opens the file again as a version before step 13 had left it: what
+    /// step 13 made is taken away, then `sql` takes it further back.
+    pub(super) async fn reopen_before_13(&mut self, sql: &str) {
+        self.reopen_altered(&format!("{UNDO_13}{sql}")).await;
+    }
+
+    /// Opens the file again after `sql` changed it while it was closed, as
+    /// another build of the store had left it.
+    pub(super) async fn reopen_altered(&mut self, sql: &str) {
         self.store.clone().close().await.expect("closed");
+        let file = rusqlite::Connection::open(self.directory.path().join("team.sqlite3"));
+        let file = file.expect("the file opens");
+        file.execute_batch(sql).expect("the file is changed");
+        drop(file);
         let ports = Ports {
             features: self.features,
             ..self.runner.ports()
@@ -629,3 +680,26 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
     let mina = principal("prn-mina");
     facts.channels_like(name, &mina, &reading_roles(), 1).pop()
 }
+
+/// What step 13 (#2651) and the steps after it made, taken away again:
+/// first in what takes a file back to any version before it. Step 14's
+/// indexes go with the table they are on, after the local deadlines, offers and
+/// local use time and step 15's decisions are removed.
+pub(super) const UNDO_13: &str = "
+    DROP INDEX untold_secret_cards;
+    DROP INDEX waiting_secret_cards;
+    ALTER TABLE message DROP COLUMN secret_wait;
+    ALTER TABLE message DROP COLUMN secret_offer;
+    DROP INDEX used_secret_cards;
+    ALTER TABLE message DROP COLUMN secret_used_at_ms;
+    ALTER TABLE organization DROP COLUMN decided;
+    DROP TABLE decision;
+    DROP TABLE open_ask;
+    ALTER TABLE message DROP COLUMN answers;
+    ALTER TABLE message DROP COLUMN ask;
+    DROP TABLE home_agent_name;
+    ALTER TABLE delivery DROP COLUMN reason;
+    DROP TABLE upload;
+    DROP INDEX conversation_newest;
+    ALTER TABLE conversation DROP COLUMN last_at_ms;
+";

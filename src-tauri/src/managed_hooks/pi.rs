@@ -17,6 +17,7 @@ fn publish(
 mod tests {
     use super::super::integrations::inject_command_wrapper;
     use super::*;
+    use crate::fixture_executable::{rewrite_fixture_executable, write_fixture_executable};
     use dure_app::{ProviderIdV1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1};
     use std::os::unix::fs::PermissionsExt;
 
@@ -27,6 +28,7 @@ mod tests {
         std::fs::create_dir(&control).unwrap();
         std::fs::set_permissions(&control, std::fs::Permissions::from_mode(0o700)).unwrap();
         let integration = publish(&control, Path::new("/fixture/runtime")).unwrap();
+        rewrite_fixture_executable(control.join("managed-pi-launch.sh"));
         let document = super::super::integrations::provider_runtime_integrations_document(
             "qa-pi",
             None,
@@ -51,13 +53,7 @@ mod tests {
             control_dir: control.clone(),
         };
         let probe = control.join("provider probe");
-        write_owner_only_file(
-            &control,
-            &probe,
-            b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n",
-            0o700,
-        )
-        .unwrap();
+        write_fixture_executable(&probe, b"#!/bin/sh\nprintf '%s\\0' \"$@\"\n");
         let command = format!(
             "{} --model 'fixture/model b' --session exact-id --extension '/user/extension.ts'",
             shell_words::quote(&probe.to_string_lossy())

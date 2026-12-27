@@ -10,7 +10,6 @@ import {
 import { cloneElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
-import type { SpacesVisibleField } from "@/lib/spaces/spacesViewOptions";
 import type { Agent } from "@/types";
 import { focusByKeyboard } from "@/test/keyboardFocus";
 
@@ -36,7 +35,7 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
   loadProviderConversationDetails: providerHistoryMocks.loadDetails,
 }));
 
-import { OVERFLOW_REVEAL_DELAY_MS } from "@/components/ui/overflow-reveal-text";
+import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
@@ -51,14 +50,12 @@ import {
   spacesPaneHoverKey,
 } from "@/lib/spaces/spacesPaneHover";
 import { useStore } from "@/store";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { publishConversationMetadata, publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 
 afterEach(() => {
   cleanup();
   clearSpacesPaneHover();
   useStore.setState({ focusCtx: null, sessionActivity: {}, sessionTitle: {} });
-  useDiffBadges.setState({ badges: {} });
   providerHistoryMocks.loadRecord.mockReset();
   providerHistoryMocks.loadDetails.mockReset();
   vi.clearAllMocks();
@@ -113,30 +110,20 @@ describe("OpenSpaceRow managed promotion", () => {
       onViewDiff: vi.fn(),
       onMoveToDesktop: vi.fn(),
       onMoveToNewDesktop: vi.fn(),
-      onFork: vi.fn(),
       onPromoteManaged,
       onSwitchAccount: vi.fn(),
-      onKill: vi.fn(),
+      onClose: vi.fn(),
     };
   }
 
   function row(
     menuHandlers: SpaceMenuHandlers,
     nextSpace: SpaceRowView = space,
-    visibleFields: readonly SpacesVisibleField[] = ["updated", "branch", "details", "gitStatus"],
-    // Listed under a repository and a space heading, as most rows are;
-    // false draws the row flat, as the pinned band does, where the row states
-    // its space and its remoteness itself.
-    listed = true,
     onSpaceClick = vi.fn(),
   ) {
     return (
       <OpenSpaceRow
         space={nextSpace}
-        visibleFields={visibleFields}
-        groupBy={listed ? "repository" : undefined}
-        spaceHeading={listed}
-        showSpaces
         canViewDiff={false}
         pickedRun={undefined}
         isContextTarget={false}
@@ -196,7 +183,7 @@ describe("OpenSpaceRow managed promotion", () => {
 
   it("goes to the waiting pane when its report is clicked", () => {
     const onSpaceClick = vi.fn();
-    render(row(handlers(), reporting, undefined, true, onSpaceClick));
+    render(row(handlers(), reporting, onSpaceClick));
     fireEvent.click(permissionBadge() as HTMLElement);
     expect(onSpaceClick).toHaveBeenCalledWith(
       expect.anything(),
@@ -228,179 +215,56 @@ describe("OpenSpaceRow managed promotion", () => {
     }
   });
 
-  it("shows relative activity time only while the pane is not working", () => {
-    const nextSpace = { ...space, activityAt: Date.now() - 3 * 60_000 };
-    const { rerender } = render(row(handlers(), nextSpace));
-    expect(screen.getByText("3분 전")).toBeTruthy();
-    rerender(row(handlers(), { ...nextSpace, displayState: "working" }));
-    expect(screen.queryByText("3분 전")).toBeNull();
-    rerender(row(handlers(), nextSpace));
-    expect(screen.getByText("3분 전")).toBeTruthy();
+
+  it("pins the exact tool pane from the keyboard menu", async () => {
+    useStore.setState({pinnedPanes:{}});
+    const { container } = render(row(handlers(), { ...space, key: "composite", panelId: "browser:main",
+      kind: "tool", component: "browser", provider: null, managedPromotion: "hidden" }));
+    fireEvent.keyDown(container.querySelector("button")!, { key: "ContextMenu" });
+    fireEvent.click(await screen.findByRole("menuitem", {name: t("workspace.paneMenu.pin")}));
+    expect(useStore.getState().pinnedPanes).toEqual({ [panePinKey(space.desktopId, "browser:main")]: true });
   });
 
-  it("keeps rows without activity silent — no time, no placeholder", () => {
-    render(row(handlers()));
-    expect(screen.queryByText(/전$/)).toBeNull();
+  it("opens Move and Close on an agent pane from the keyboard", async () => {
+    const actions = handlers();
+    render(row(actions, { ...space, kind: "agent", agentId: "a", managedPromotion: "hidden" }));
+    fireEvent.keyDown(screen.getByText(space.title), { key: "F10", shiftKey: true });
+    const close = await screen.findByRole("menuitem", { name: t("common.closePane") });
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+    fireEvent.click(close);
+    expect(actions.onClose).toHaveBeenCalledWith(space.key);
   });
 
-  it("keeps time on the title line without detail and on the metadata line with it", () => {
-    const nextSpace = { ...space, activityAt: Date.now() - 3 * 60_000 };
-    const { rerender } = render(row(handlers(), nextSpace, ["updated"]));
-    const timeLine = () =>
-      screen.getByText("3분 전").closest("[data-row-line]")?.getAttribute("data-row-line");
-    expect(timeLine()).toBe("title");
-
-    rerender(row(handlers(), nextSpace, ["updated", "details"]));
-    expect(screen.getByText(space.detail)).toBeTruthy();
-    expect(timeLine()).toBe("meta");
-
-    rerender(row(handlers(), nextSpace, []));
-    expect(screen.queryByText("3분 전")).toBeNull();
-    expect(screen.queryByText(space.detail)).toBeNull();
+  it("keeps the project, branch and host together and wraps at field boundaries", () => {
+    render(row(handlers(), { ...space, projectId: "p", projectName: "Dure", branch: "release", hostId: "remote", hostLabel: "server" }));
+    expect(screen.getByText("Dure").parentElement?.classList.contains("flex-wrap")).toBe(true);
+    expect(screen.getByText(/release/).classList.contains("font-mono")).toBe(true);
+    expect(screen.getByText(/server/)).toBeTruthy();
   });
 
-  it("stacks time under Git status at one trailing edge, outside the focus button", () => {
-    // Inside the focus button the time stopped at the button's edge while the
-    // badge sat beyond it, so the two read as unrelated (owner report 2026-09-06).
-    useDiffBadges.setState({ badges: { "agent-trailing": {
-      added: 1, deleted: 0, binary: 0, files: 2,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 1, deleted: 0, binary: 0, files: 2 },
-      ahead: 0, behind: 1,
-    } } });
-    render(row(handlers(), {
-      ...space, kind: "agent", agentId: "agent-trailing",
-      detail: "terminal-parsing", activityAt: Date.now() - 8 * 60_000,
-    }, ["updated", "details", "gitStatus"]));
-    const time = screen.getByText("8분 전");
-    const badge = screen.getByText("W2");
-    const stack = time.closest('[data-slot="space-row-trailing"]');
-    expect(stack).not.toBeNull();
-    expect(stack?.contains(badge)).toBe(true);
-    expect(badge.closest("[data-row-line]")?.getAttribute("data-row-line")).toBe("title");
-    expect(time.closest("[data-row-line]")?.getAttribute("data-row-line")).toBe("meta");
-    expect(screen.getByText("Codex").closest("button")?.contains(time)).toBe(false);
+  it.each(["keyboard", "pointer"])("reveals a long name and all metadata by %s", (input) => {
+    const title = "A pane with a name too long to fit in the sidebar";
+    const branch = "refs/heads/feature/long-name";
+    const hostLabel = "remote-development-machine";
+    render(row(handlers(), { ...space, title, branch, hostId: "remote", hostLabel }));
+    const target = screen.getByText(title).closest("button")!;
+    vi.useFakeTimers();
+    try {
+      if (input === "keyboard") focusByKeyboard(target);
+      else fireEvent.pointerMove(target, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(100));
+      const full = screen.getByRole("tooltip").textContent;
+      for (const value of [title, space.cwd, branch, hostLabel]) expect(full).toContain(value);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("opens a remote agent's diff from its Git counters, like a local one", () => {
-    useDiffBadges.setState({ badges: { "agent-remote": {
-      added: 8, deleted: 3, binary: 0, files: 3,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 8, deleted: 3, binary: 0, files: 91 },
-      ahead: 0, behind: 59,
-    } } });
-    const menuHandlers = handlers();
-    render(row(menuHandlers, {
-      ...space, kind: "agent", agentId: "agent-remote",
-      hostId: "host-1", hostLabel: "build-box", detail: "terminal-parsing",
-    }, ["updated", "details", "gitStatus"]));
-    fireEvent.click(screen.getByText("W91"));
-    expect(menuHandlers.onViewDiff).toHaveBeenCalledWith(space.key);
-  });
-
-  it("hides optional row metadata when Show is all off", () => {
-    useDiffBadges.setState({ badges: { "agent-show": {
-      added: 0, deleted: 0, binary: 0, files: 15,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 0, deleted: 0, binary: 0, files: 15 },
-      ahead: 0, behind: 4,
-    } } });
-    render(row(handlers(), {
-      ...space, kind: "agent", agentId: "agent-show",
-      detail: "worktree/fix-live", managedPromotion: "hidden",
-      activityAt: Date.now() - 3 * 60_000,
-    }, []));
-    expect(screen.queryByText("worktree/fix-live")).toBeNull();
-    expect(screen.queryByText("W15")).toBeNull();
-    expect(screen.queryByText("↓4")).toBeNull();
-    expect(screen.queryByText("3분 전")).toBeNull();
-    expect(screen.getByText("Codex")).toBeTruthy();
-  });
-
-  it("can show Details without Git status, then Git status without Details", () => {
-    useDiffBadges.setState({ badges: { "agent-fields": {
-      added: 1, deleted: 0, binary: 0, files: 15,
-      committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-      worktree: { added: 1, deleted: 0, binary: 0, files: 15 },
-      ahead: 0, behind: 4,
-    } } });
-    const nextSpace = { ...space, agentId: "agent-fields", detail: "worktree/fix-live" };
-    const { rerender } = render(row(handlers(), nextSpace, ["details"]));
-    expect(screen.getByText("worktree/fix-live")).toBeTruthy();
-    expect(screen.queryByText("W15")).toBeNull();
-    rerender(row(handlers(), nextSpace, ["gitStatus"]));
-    expect(screen.queryByText("worktree/fix-live")).toBeNull();
-    expect(screen.getByText("W15")).toBeTruthy();
-    expect(screen.getByText("↓4")).toBeTruthy();
-  });
-
-  it("shows selected metadata fields and keeps unselected fields out", () => {
-    render(
-      row(
-        handlers(),
-        {
-          ...space,
-          desktopName: "Review",
-          detail: "Fix the projection",
-          branch: "agent/facets",
-          hostLabel: "builder",
-          hostId: "host-1",
-        },
-        ["environment", "branch", "machine", "details"],
-        false,
-      ),
-    );
-    // Flat, so the space ("Review") is stated; it is no field's to select.
-    expect(
-      screen.getByText(
-        (_text, node) =>
-          node?.getAttribute("data-slot") === "overflow-reveal-text-content" &&
-          node.textContent ===
-            "SSH · Review · agent/facets · builder · Fix the projection",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText(/분 전$/)).toBeNull();
-  });
-
-  it("sets the branch and a path in mono, and names and messages in the UI font", () => {
-    const fonts = (detail: string, detailSource: SpaceRowView["detailSource"]) => {
-      const { unmount } = render(
-        row(
-          handlers(),
-          {
-            ...space,
-            desktopName: "Review",
-            branch: "agent/facets",
-            hostLabel: "builder",
-            hostId: "host-1",
-            detail,
-            detailSource,
-          },
-          ["environment", "branch", "machine", "details"],
-          false,
-        ),
-      );
-      const read = infoLineFonts();
-      unmount();
-      return read;
-    };
-    const named = [
-      ["SSH · Review · ", "ui"],
-      ["agent/facets", "mono"],
-    ];
-    expect(fonts("Fix the projection", "activity")).toEqual([
-      ...named,
-      [" · builder · Fix the projection", "ui"],
-    ]);
-    expect(fonts("Projection work", "conversation")).toEqual([
-      ...named,
-      [" · builder · Projection work", "ui"],
-    ]);
-    expect(fonts("worktree/facets", "location")).toEqual([
-      ...named,
-      [" · builder · ", "ui"],
-      ["worktree/facets", "mono"],
-    ]);
+  it("omits the local computer and keeps separators outside wrapped fields", () => {
+    render(row(handlers(), { ...space, branch: "review" }));
+    const line = document.querySelector("[data-slot=space-row-info]")!;
+    expect([...line.children].map(field => field.textContent)).toEqual(["/repo", "review"]);
+    expect(line.lastElementChild?.classList.contains("font-mono")).toBe(true);
   });
 
   it("hides an ineligible shield until the row is hovered, keeping its slot", () => {
@@ -470,41 +334,6 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(getSpacesPaneHover()).toBeNull();
   });
 
-  it("reveals only the clipped metadata suffix after a deliberate hover, then resets", () => {
-    vi.useFakeTimers();
-    try {
-      const detail =
-        "chat-pane · make the focused pane border glow a little darker";
-      render(row(handlers(), { ...space, detail }));
-      const text = screen
-        .getByText(detail)
-        .closest<HTMLElement>('[data-slot="overflow-reveal-text-content"]') as HTMLElement;
-      const viewport = text.parentElement;
-      expect(viewport).toBeTruthy();
-      Object.defineProperty(viewport, "clientWidth", {
-        configurable: true,
-        value: 100,
-      });
-      Object.defineProperty(text, "scrollWidth", {
-        configurable: true,
-        value: 240,
-      });
-
-      fireEvent.pointerEnter(viewport as Element, { pointerType: "mouse" });
-      act(() => vi.advanceTimersByTime(OVERFLOW_REVEAL_DELAY_MS - 1));
-      expect(text.style.transform).not.toContain("-140px");
-
-      act(() => vi.advanceTimersByTime(1));
-      expect(text.style.transform).toContain("-140px");
-
-      fireEvent.pointerLeave(viewport as Element, { pointerType: "mouse" });
-      expect(text.style.transform).not.toContain("-140px");
-    } finally {
-      vi.clearAllTimers();
-      vi.useRealTimers();
-    }
-  });
-
   it("marks the focused pane row with the selected tint, background only, and moves it with focus", () => {
     const secondSpace = { ...space, key: "term:standalone-2" };
     useStore.setState({
@@ -567,48 +396,6 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(target?.classList.contains("opacity-55")).toBe(false);
   });
 
-  it("wraps the diff action below the identity when the row container is narrow", () => {
-    const agentId = "agent-narrow-diff";
-    useDiffBadges.setState({
-      badges: {
-        [agentId]: {
-          added: 24,
-          deleted: 3,
-          binary: 0,
-          files: 2,
-          committed: { added: 24, deleted: 3, binary: 0, files: 2 },
-          worktree: { added: 0, deleted: 0, binary: 0, files: 0 },
-          ahead: 1,
-          behind: 4,
-        },
-      },
-    });
-    const { container } = render(
-      row(handlers(), {
-        ...space,
-        agentId,
-        managedPromotion: "hidden",
-      }),
-    );
-
-    const target = container.querySelector(`[data-space-key="${space.key}"]`);
-    const primaryAction = target?.querySelector("button");
-    const badge = screen.getByRole("button", {
-      name: "커밋된 작업 패치 2개 파일, 로컬 WIP 0개 파일, 브랜치 ↑1 ↓4 — 클릭해서 diff 보기",
-    });
-
-    expect(target?.className).toContain(
-      "@max-[220px]/space-open-rows:flex-wrap",
-    );
-    expect(primaryAction?.className).toContain(
-      "@max-[220px]/space-open-rows:basis-full",
-    );
-    // The badge wraps inside its trailing stack, which carries the wrap rule.
-    expect(
-      badge.closest('[data-slot="space-row-trailing"]')?.className,
-    ).toContain("@max-[220px]/space-open-rows:ml-auto");
-  });
-
   it("adds View changes to an open menu when its answer arrives, keeping keyboard focus where it is", async () => {
     const menuHandlers = handlers();
     const { container, rerender } = render(row(menuHandlers));
@@ -640,7 +427,7 @@ describe("OpenSpaceRow managed promotion", () => {
     );
   });
 
-  it("opens a move submenu listing target desktops and routes the move", async () => {
+  it.each(["terminal", "agent"])("opens a move submenu and routes the %s pane to the chosen desktop", async kind => {
     const prevDesktops = useStore.getState().desktops;
     useStore.setState({
       desktops: [
@@ -650,16 +437,20 @@ describe("OpenSpaceRow managed promotion", () => {
     } as never);
     try {
       const menuHandlers = handlers();
-      const { container } = render(row(menuHandlers));
-      fireEvent.contextMenu(
+      const { container } = render(row(menuHandlers, kind === "agent"
+        ? { ...space, kind: "agent", agentId: "a", managedPromotion: "hidden" } : space));
+      if (kind === "agent") fireEvent.keyDown(screen.getByText(space.title), { key: "F10", shiftKey: true });
+      else fireEvent.contextMenu(
         container.querySelector(`[data-space-key="${space.key}"]`) as Element,
       );
       const subTrigger = await screen.findByRole("menuitem", {
-        name: "데스크탑으로 이동",
+        name: "Space로 이동",
       });
       subTrigger.focus();
       fireEvent.keyDown(subTrigger, { key: "ArrowRight" });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Two" }));
+      const destination = await screen.findByRole("menuitem", { name: "Two" });
+      if (kind === "agent") fireEvent.keyDown(destination, { key: "Enter" });
+      else fireEvent.click(destination);
       await waitFor(() =>
         expect(menuHandlers.onMoveToDesktop).toHaveBeenCalledWith(
           space.key,
@@ -670,42 +461,6 @@ describe("OpenSpaceRow managed promotion", () => {
       expect(screen.queryByRole("menuitem", { name: "One" })).toBeNull();
     } finally {
       useStore.setState({ desktops: prevDesktops } as never);
-    }
-  });
-
-  it("marks a muted agent's row and toggles its mute from the context menu", async () => {
-    const prevAgents = useStore.getState().agents;
-    const registered: Agent = {
-      id: "agent-open",
-      name: "codex-1",
-      provider: "codex",
-      projectId: "project-1",
-      worktreePath: "/repo",
-      branch: "main",
-      sessionId: "session-open",
-      sessionKind: "pty",
-      notificationsMuted: true,
-    };
-    useStore.setState({ agents: [registered] });
-    try {
-      const mutedRow = {
-        ...space,
-        kind: "agent",
-        agentId: registered.id,
-        notificationsMuted: true,
-      } satisfies SpaceRowView;
-      const { container } = render(row(handlers(), mutedRow));
-      expect(screen.getByRole("img", { name: t("agents.notifications.muted") })).toBeTruthy();
-
-      fireEvent.contextMenu(
-        container.querySelector(`[data-space-key="${space.key}"]`) as Element,
-      );
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: t("agents.notifications.unmute") }),
-      );
-      expect(useStore.getState().agents[0].notificationsMuted).toBeUndefined();
-    } finally {
-      useStore.setState({ agents: prevAgents });
     }
   });
 
@@ -727,7 +482,7 @@ describe("OpenSpaceRow managed promotion", () => {
   });
 });
 
-describe("UnopenedAgentRow diff badge", () => {
+describe("UnopenedAgentRow", () => {
   const agent: Agent = {
     id: "agent-diff",
     name: "Claude Code",
@@ -768,6 +523,9 @@ describe("UnopenedAgentRow diff badge", () => {
       expect(button()?.textContent).toContain(
         `${agentRecoveryText({ continuesAtMs: atMs })} · agent/diff`,
       );
+      expect(
+        button()?.querySelector('.agent-status-dot[data-agent-tone="danger"]'),
+      ).toBeNull();
       // A person answered before the reset: the agent works again.
       rerender(
         <UnopenedAgentRow
@@ -902,7 +660,7 @@ describe("UnopenedAgentRow diff badge", () => {
     expect(primaryAction?.getAttribute("aria-expanded")).toBe("true");
     expect(onOpen).not.toHaveBeenCalled();
 
-    const resume = screen.getByRole("button", { name: "이어서 재개" });
+    const resume = screen.getByRole("button", { name: "재개" });
     expect(resume.getAttribute("data-slot")).toBe("button");
     expect(resume.querySelector("svg")).toBeTruthy();
     expect(detailsScroll?.contains(resume)).toBe(false);
@@ -1065,7 +823,7 @@ describe("UnopenedAgentRow diff badge", () => {
     const detailsScroll = container.querySelector(
       "[data-agent-details-scroll]",
     );
-    const resume = screen.getByRole("button", { name: "이어서 재개" });
+    const resume = screen.getByRole("button", { name: "재개" });
     expect(detailsScroll?.contains(resume)).toBe(false);
   });
 
@@ -1097,7 +855,7 @@ describe("UnopenedAgentRow diff badge", () => {
       "data-[state=open]:bg-glass-tint-selected",
     );
     const resume = await screen.findByRole("menuitem", {
-      name: "이어서 재개",
+      name: "재개",
     });
     expect(resume.querySelector("svg")).toBeTruthy();
     fireEvent.click(resume);
@@ -1178,25 +936,11 @@ describe("UnopenedAgentRow diff badge", () => {
     }
   });
 
-  it("keeps the QA-visible ± badge in Spaces and opens diff without opening the agent", async () => {
-    useDiffBadges.setState({
-      badges: {
-        [agent.id]: {
-          added: 4,
-          deleted: 2,
-          binary: 1,
-          files: 3,
-          committed: { added: 3, deleted: 2, binary: 0, files: 2 },
-          worktree: { added: 1, deleted: 0, binary: 1, files: 1 },
-          ahead: 1,
-          behind: 2,
-        },
-      },
-    });
+  it("opens an unopened agent's diff from its row menu, without opening the agent", async () => {
     const onOpen = vi.fn();
     const onViewDiff = vi.fn();
 
-    render(
+    const { container } = render(
       <UnopenedAgentRow
         agent={agent}
         displayState="waiting"
@@ -1211,64 +955,11 @@ describe("UnopenedAgentRow diff badge", () => {
       />,
     );
 
-    const badge = screen.getByRole("button", {
-      name: "커밋된 작업 패치 2개 파일, 로컬 WIP 1개 파일, 브랜치 ↑1 ↓2 — 클릭해서 diff 보기",
-    });
-    expect(badge.getAttribute("title")).toBeNull();
-    expect(badge.getAttribute("data-slot")).toBe("tooltip-trigger");
-    expect(badge.textContent?.replace(/\s+/g, "")).toBe("C2W1↑1↓2");
-    focusByKeyboard(badge);
-    expect(
-      (await screen.findByText("변경 내용")).getAttribute("data-slot"),
-    ).toBe("tooltip-label");
-    expect(
-      (
-        await screen.findByText(
-          "커밋된 작업 패치 2개 파일, 로컬 WIP 1개 파일, 브랜치 ↑1 ↓2 — 클릭해서 diff 보기",
-        )
-      ).getAttribute("data-slot"),
-    ).toBe("tooltip-description");
-    fireEvent.click(badge);
+    fireEvent.contextMenu(container.firstElementChild as Element);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: t("spaces.actions.viewDiff") }),
+    );
     expect(onViewDiff).toHaveBeenCalledWith(agent);
     expect(onOpen).not.toHaveBeenCalled();
-  });
-
-  it("shows upstream-only drift without offering an empty diff action", () => {
-    useDiffBadges.setState({
-      badges: {
-        [agent.id]: {
-          added: 0,
-          deleted: 0,
-          binary: 0,
-          files: 0,
-          committed: { added: 0, deleted: 0, binary: 0, files: 0 },
-          worktree: { added: 0, deleted: 0, binary: 0, files: 0 },
-          ahead: 0,
-          behind: 6,
-        },
-      },
-    });
-
-    render(
-      <UnopenedAgentRow
-        agent={agent}
-        displayState="waiting"
-        unread={false}
-        projectName="repo"
-        detail="repo · agent/diff"
-        onOpen={vi.fn()}
-        onViewDiff={vi.fn()}
-        onFork={vi.fn()}
-        onHide={vi.fn()}
-        onKill={vi.fn()}
-      />,
-    );
-
-    const drift = screen.getByLabelText("로컬 작업 패치 없음, 브랜치 ↓6");
-    expect(drift.tagName).toBe("SPAN");
-    expect(drift.getAttribute("title")).toBeNull();
-    expect(drift.getAttribute("data-slot")).toBe("tooltip-trigger");
-    expect(drift.getAttribute("role")).toBe("img");
-    expect(drift.textContent).toBe("↓6");
   });
 });

@@ -15,9 +15,10 @@ use dure_app::{
     AgentProviderEventIdentityV1, AgentProviderGapV1, AgentProviderMessageIdV1,
     AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTimelineStreamIdV1,
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationService, AgentProviderCommandErrorV1,
-    AgentProviderCommandFuture, AgentProviderCommands,
+    AgentProviderCommandFuture, AgentProviderCommands, steer_unanswered,
 };
 use crate::claude_sdk_host_client::{
     ClaudeDch1Client, ClaudeDch1EventFrame, ClaudeDch1ProviderEvent, ClaudeDch1QueryIdentity,
@@ -39,15 +40,45 @@ const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 /// attachment already reconciled and acknowledged.
 const HISTORY_RELEASED: &str = "remote_history_page_released";
 
+/// The Queries a backend is moving from an older build's host to its own,
+/// by runtime generation (#2553): a restart on the same conversation, which
+/// the conversation is not to show. Kept in memory for the move's length.
+#[derive(Default)]
+pub(crate) struct ClaudeQueryMoves(std::sync::Mutex<std::collections::BTreeSet<String>>);
+
+impl ClaudeQueryMoves {
+    pub(crate) fn begin(&self, runtime_generation: &str) {
+        if let Ok(mut moving) = self.0.lock() {
+            moving.insert(runtime_generation.to_owned());
+        }
+    }
+
+    pub(crate) fn end(&self, runtime_generation: &str) {
+        if let Ok(mut moving) = self.0.lock() {
+            moving.remove(runtime_generation);
+        }
+    }
+
+    pub(crate) fn contains(&self, runtime_generation: &str) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|moving| moving.contains(runtime_generation))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeTimelineBridgeError {
     reason: String,
+    /// The host was sent the request and gave no response: it may have
+    /// taken it.
+    unanswered: bool,
 }
 
 impl ClaudeTimelineBridgeError {
     fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
+            unanswered: false,
         }
     }
 
@@ -76,7 +107,10 @@ impl ClaudeDch1Transport for ClaudeDch1Client {
         Box::pin(async move {
             self.request(action, payload)
                 .await
-                .map_err(|error| ClaudeTimelineBridgeError::new(error.reason()))
+                .map_err(|error| ClaudeTimelineBridgeError {
+                    reason: error.reason().into(),
+                    unanswered: error.is_unanswered(),
+                })
         })
     }
 }
@@ -87,10 +121,12 @@ impl ClaudeDch1Transport for ClaudeDch1Client {
 pub struct ClaudeTimelineBridge<S, T> {
     /// Told each Claude conversation this bridge commits for its Query.
     conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
+    moves: Option<Arc<ClaudeQueryMoves>>,
     /// Set once this bridge committed its Query's exit: the host no longer
     /// runs the Query, so no input sent through this bridge can reach Claude.
     exited: AtomicBool,
     history_released: AtomicBool,
+    replay_gap_observed: AtomicBool,
     identity: ClaudeDch1QueryIdentity,
     interaction_session_id: AgentInteractionSessionIdV1,
     service: Arc<AgentConversationService<S>>,
@@ -116,8 +152,10 @@ where
             .map_err(|error| ClaudeTimelineBridgeError::new(error.reason()))?;
         Ok(Self {
             conversation_observer: None,
+            moves: None,
             exited: AtomicBool::new(false),
             history_released: AtomicBool::new(false),
+            replay_gap_observed: AtomicBool::new(false),
             identity,
             interaction_session_id,
             service,
@@ -131,6 +169,12 @@ where
     #[must_use]
     pub fn with_transcript_home(mut self, home: Option<PathBuf>) -> Self {
         self.transcript_home = home;
+        self
+    }
+
+    /// The Queries moving to this build's host, whose end writes no row.
+    pub(crate) fn with_moves(mut self, moves: Arc<ClaudeQueryMoves>) -> Self {
+        self.moves = Some(moves);
         self
     }
 
@@ -236,6 +280,7 @@ where
                         })
                         .await
                         .map_err(conversation_error)?;
+                    self.replay_gap_observed.store(true, Ordering::Release);
                     after = dropped_through;
                 }
                 let prior_after = after;
@@ -530,12 +575,23 @@ where
         &self,
         event: &ClaudeDch1ProviderEvent,
     ) -> Result<(), ClaudeTimelineBridgeError> {
-        let commit = map_event(
+        let mut commit = map_event(
             &self.interaction_session_id,
             &self.identity,
             event,
             now_ms()?,
         )?;
+        // A Query that moves to this build's host ends without a word: the
+        // conversation goes on there at once, so no row says its session
+        // ended, and the next launch's start adds none either (#2553).
+        if event.kind == "query_exited"
+            && self
+                .moves
+                .as_ref()
+                .is_some_and(|moves| moves.contains(&self.identity.runtime_generation))
+        {
+            commit.mutations.clear();
+        }
         self.service
             .commit_provider_event(&commit)
             .await
@@ -551,10 +607,143 @@ where
                 }
             }
         }
+        if event.kind == "turn_completed" {
+            self.backfill_replay_gap_from_transcript().await;
+        }
         if event.kind == "query_exited" {
             self.exited.store(true, Ordering::Release);
         }
         Ok(())
+    }
+
+    /// Backfills assistant message rows in the just-finished turn from Claude's
+    /// own JSONL transcript when a Host replay gap (`provider_replay_gap`)
+    /// dropped streamed fragments during backend handover (#2565).
+    async fn backfill_replay_gap_from_transcript(&self) {
+        let Some(transcript_home) = self.transcript_home.as_ref() else {
+            return;
+        };
+        let Ok(AgentTimelineReadV1::Page { page }) = self
+            .service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: self.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 128,
+            })
+            .await
+        else {
+            return;
+        };
+        if !self.replay_gap_observed.load(Ordering::Acquire) && page.binding.history_complete {
+            return;
+        }
+        let Some(conversation_ref) = page.binding.provider_conversation_ref.clone() else {
+            return;
+        };
+
+        let mut saw_gap = false;
+        let mut assistant_rows: std::collections::BTreeMap<
+            String,
+            Vec<(AgentTimelineItemIdV1, String)>,
+        > = std::collections::BTreeMap::new();
+        let mut skipped_completed = false;
+        for row in page.rows.iter().rev() {
+            match &row.item.body {
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnCompleted,
+                    ..
+                } if !skipped_completed => {
+                    skipped_completed = true;
+                }
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state:
+                        AgentTimelineLifecycleStateV1::TurnStarted
+                        | AgentTimelineLifecycleStateV1::TurnCompleted
+                        | AgentTimelineLifecycleStateV1::TurnFailed
+                        | AgentTimelineLifecycleStateV1::TurnCanceled,
+                    ..
+                }
+                | AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    ..
+                } => break,
+                AgentTimelineItemBodyV1::HistoryBoundary { reason, .. }
+                    if reason == "provider_replay_gap" =>
+                {
+                    saw_gap = true;
+                }
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => {
+                    if let Some(provider_message_id) = row.item.provider_message_id.as_ref() {
+                        assistant_rows
+                            .entry(provider_message_id.as_str().to_owned())
+                            .or_default()
+                            .push((row.item.item_id.clone(), markdown.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !saw_gap || assistant_rows.is_empty() {
+            self.replay_gap_observed.store(false, Ordering::Release);
+            return;
+        }
+        let projects = transcript_home.join("projects");
+        for (provider_message_id, mut rows) in assistant_rows {
+            // We scanned newest-first, so reverse to chronological block order.
+            rows.reverse();
+            let projects = projects.clone();
+            let conversation_ref = conversation_ref.clone();
+            let message_id = provider_message_id.clone();
+            let Ok(Ok(texts)) = tokio::task::spawn_blocking(move || {
+                dure_provider_profile::transcript::claude_assistant_message_texts(
+                    &projects,
+                    &conversation_ref,
+                    &message_id,
+                )
+            })
+            .await
+            else {
+                continue;
+            };
+            if texts.is_empty() {
+                continue;
+            }
+            if rows.len() == texts.len() {
+                for ((item_id, existing), full) in rows.into_iter().zip(texts) {
+                    if full.len() > existing.len() {
+                        let _ = self
+                            .service
+                            .backfill_assistant_message(
+                                &self.interaction_session_id,
+                                &page.binding.timeline_epoch,
+                                &item_id,
+                                &full,
+                            )
+                            .await;
+                    }
+                }
+            } else if rows.len() == 1 {
+                let (item_id, existing) = rows.remove(0);
+                let full = texts.join("\n\n");
+                if full.len() > existing.len() {
+                    let _ = self
+                        .service
+                        .backfill_assistant_message(
+                            &self.interaction_session_id,
+                            &page.binding.timeline_epoch,
+                            &item_id,
+                            &full,
+                        )
+                        .await;
+                }
+            }
+        }
+        self.replay_gap_observed.store(false, Ordering::Release);
     }
 
     async fn ack(&self, sequence: i64) -> Result<(), ClaudeTimelineBridgeError> {
@@ -678,7 +867,7 @@ where
                     }),
                 )
                 .await
-                .map_err(provider_error)
+                .map_err(steer_error)
         })
     }
 
@@ -1106,6 +1295,7 @@ fn map_event(
             mutations.push(AgentTimelineMutationV1::FinishTextForProviderMessage {
                 provider_message_id,
                 finished_at_ms: observed_at_ms,
+                recorded_answer: None,
             });
         }
         "tool_started" | "tool_result" => {
@@ -1165,12 +1355,43 @@ fn map_event(
                 )?,
             });
         }
-        "turn_completed" | "turn_failed" => {
-            let client_message_id =
-                client_message_id(string(payload, "clientMessageId", "turn_terminal_invalid")?)?;
+        // Claude began a turn by itself: a background task it started
+        // reported back, or a wakeup it scheduled fired. The turn runs under
+        // the ID the SDK Host named it by, as a prompt's turn does, unless a
+        // prompt's turn the store admitted first holds it (#2836).
+        "turn_started" => {
+            let turn = string(payload, "clientMessageId", "client_message_id_invalid")?;
+            let mut started = item(
+                identity,
+                event.sequence,
+                "turn-started",
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                Some(client_message_id(turn)?),
+                None,
+                observed_at_ms,
+            )?;
+            started.turn_id = Some(
+                AgentTurnIdV1::new(turn)
+                    .map_err(|_| ClaudeTimelineBridgeError::new("client_message_id_invalid"))?,
+            );
+            mutations.push(AgentTimelineMutationV1::StartTurn { item: started });
+        }
+        // A turn ends under its client message ID. An SDK Host an earlier
+        // build started, whose own turns had no start, ends one that fails
+        // under the ID its driver named it by (#2790); 0.3.0 drops that kind.
+        "turn_completed" | "turn_failed" | "provider_turn_failed" => {
+            let failed = event.kind != "turn_completed";
+            let client_message_id = client_message_id(if event.kind == "provider_turn_failed" {
+                string(payload, "turnId", "provider_turn_failed_invalid")?
+            } else {
+                string(payload, "clientMessageId", "turn_terminal_invalid")?
+            })?;
             // When the provider said its limit resets, that time stays in the
             // failed turn for backend recovery; the failure row is unchanged.
-            if event.kind == "turn_failed"
+            if failed
                 && let Some(resets_at_ms) = payload
                     .get("resetsAtMs")
                     .and_then(Value::as_i64)
@@ -1195,7 +1416,7 @@ fn map_event(
             // What Claude itself said stays with the failed turn, before its
             // failure: its class and status for readers that word the cause,
             // and its own words as the error row every reader shows.
-            let (cause, words) = if event.kind == "turn_failed" {
+            let (cause, words) = if failed {
                 turn_failure_cause(payload)
             } else {
                 (None, None)
@@ -1235,15 +1456,15 @@ fn map_event(
                     event.sequence,
                     "turn-terminal",
                     AgentTimelineItemBodyV1::Lifecycle {
-                        state: if event.kind == "turn_completed" {
-                            AgentTimelineLifecycleStateV1::TurnCompleted
-                        } else {
+                        state: if failed {
                             AgentTimelineLifecycleStateV1::TurnFailed
+                        } else {
+                            AgentTimelineLifecycleStateV1::TurnCompleted
                         },
                         // The host forwards the driver's classified reason as a
                         // token; anything outside the shared vocabulary is
                         // dropped rather than rendered as prose.
-                        detail: if event.kind == "turn_failed" {
+                        detail: if failed {
                             payload
                                 .get("reason")
                                 .and_then(Value::as_str)
@@ -1260,6 +1481,13 @@ fn map_event(
             });
         }
         "query_exited" => {
+            // A close Dure asked for (a switch, an idle stop) is a clean end,
+            // which says nothing to act on; any other end keeps its status
+            // (#2790). An exit status closes the start of turns in the store
+            // until a session start follows it, so a provider that records
+            // its process exit writes its session start at every launch
+            // (#3633).
+            let closed = event.payload.get("reason").and_then(Value::as_str) == Some("closed");
             mutations.push(AgentTimelineMutationV1::Append {
                 item: item(
                     identity,
@@ -1267,7 +1495,7 @@ fn map_event(
                     "query-exited",
                     AgentTimelineItemBodyV1::Lifecycle {
                         state: AgentTimelineLifecycleStateV1::SessionExited,
-                        detail: Some(event.payload.to_string()),
+                        detail: (!closed).then(|| event.payload.to_string()),
                     },
                     None,
                     None,
@@ -1549,6 +1777,16 @@ fn digest(value: &impl serde::Serialize) -> Result<String, ClaudeTimelineBridgeE
 
 fn provider_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new("claude_dch1", error.to_string())
+}
+
+/// A steer the host never answered may have reached Claude
+/// ([`steer_unanswered`]).
+fn steer_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
+    if error.unanswered {
+        steer_unanswered("Claude")
+    } else {
+        provider_error(error)
+    }
 }
 
 fn conversation_error(error: AgentConversationErrorV1) -> ClaudeTimelineBridgeError {

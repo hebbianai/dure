@@ -4,7 +4,12 @@
 // order, as semantic values; each client turns them into its own copy. It
 // imports no store, i18n or React, so the phone's build can share it.
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	recoveryAdjustedDisplayState,
+	restingMarkState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import {
@@ -30,6 +35,8 @@ type NamedRowStatus =
 	| "error"
 	| "unexpected_exit"
 	| "sign_in_exit"
+	| "start_failed"
+	| "folder_trust"
 	| "result";
 
 /** The agents a row's agent manages, summed over its whole subtree, as the
@@ -49,7 +56,13 @@ export function agentRowManagedState(
 
 /** What a program waits on its person for in its terminal: a dialog of its
  * own, a permission, an answer or a sign-in. */
-export type TerminalWaitReason = "dialog" | "permission" | "question" | "auth";
+export type TerminalWaitReason =
+	| "dialog"
+	| "permission"
+	| "question"
+	| "auth"
+	| "code_mode"
+	| "start";
 
 /** The row's activity. It comes only from structured facts: a pending
  * approval or question the Host projected, a program reporting that it waits
@@ -110,12 +123,20 @@ export interface AgentRecoveryNote {
 	/** Its quota group's limit stopped it and nothing continues it by itself:
 	 * when the group runs again. Only while the agent shows the error. */
 	readonly limitResetsAtMs?: number;
+	/** Since when it rests: its backend stopped it while it was idle, and a
+	 * message or a person wakes it. Only while no session of it runs. */
+	readonly restingSinceMs?: number;
 }
 
 export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
+	/** It rests, and its last turn had failed. */
+	readonly restsAfterFailure?: boolean;
+	/** True when `state` is a quiet fallback mark and nothing reported a state
+	 * (such as a plain shell running no provider). */
+	readonly stateUnreported?: boolean;
 	readonly needsPerson?: NeedsPerson;
 	/** Whether the agent has a result in the surface's own window. */
 	readonly hasResult?: boolean;
@@ -134,9 +155,10 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	 * not say which checkout the agent works in (a Space's status card). */
 	readonly branch?: string;
 	readonly spaceName?: string;
-	/** Where the agent runs, in words, when that is another backend than the
-	 * one the agent it is listed under runs on ("on build-box", and whether
-	 * that backend can be reached). */
+	/** Where the agent runs, in words, when the row's surroundings leave that
+	 * open: on another backend than the agent it is listed under, or on a
+	 * server while its repository has copies on other computers ("on
+	 * build-box", and whether that backend can be reached). */
 	readonly location?: string;
 	/** Titles of the agents above this one, outermost first. */
 	readonly path?: readonly string[];
@@ -154,6 +176,8 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 		readonly app?: string;
 		readonly message?: string;
 	};
+	/** The provider's name, for a wait that no report of its program names. */
+	readonly providerName?: string;
 	/** Why the Host itself waits on the person, for a row the needs-person
 	 * authority put here: a dialog the program shows in its terminal, or the
 	 * messages its unsent text holds. */
@@ -170,11 +194,12 @@ export interface AgentRowModel extends AgentRecoveryNote {
 	readonly dot: {
 		readonly state?: AgentDisplayState;
 		readonly unread: boolean;
+		readonly unnamed?: true;
 	};
 	readonly status?: AgentRowStatus;
 	readonly sinceMs?: number;
-	/** Where the agent is, in reading order: the backend it runs on when its
-	 * manager runs elsewhere, project, branch, then Space. */
+	/** Where the agent is, in reading order: the server it runs on when its
+	 * surroundings leave that open, project, branch, then Space. */
 	readonly context: readonly string[];
 	readonly path?: readonly string[];
 	readonly managed?: AgentRowManagedSummary;
@@ -200,13 +225,22 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 		facts.spaceName,
 	].filter((value): value is string => Boolean(value));
 	const activity = agentRowActivity(facts, status);
+	// A start that waits for the person's answer about its folder has no
+	// running agent to report a state; the row's words say what it waits for.
+	const folderWaits = status?.kind === "folder_trust";
+	const dotState = folderWaits
+		? "input"
+		: facts.state
+			? recoveryAdjustedDisplayState(shownAgentState(facts.state, facts.restsAfterFailure), facts.continuesAtMs)
+			: undefined;
 	return {
 		agentId: facts.agentId,
 		title: facts.title,
 		// A result nobody has looked at keeps the unread ring.
 		dot: {
-			state: facts.state,
+			state: dotState && restingMarkState(dotState, facts.restingSinceMs),
 			unread: status?.kind === "result" && facts.unread !== false,
+			...(facts.stateUnreported || folderWaits ? { unnamed: true as const } : {}),
 		},
 		...(status ? { status } : {}),
 		...(facts.sinceMs === undefined ? {} : { sinceMs: facts.sinceMs }),
@@ -216,14 +250,14 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 			? { managed: facts.managed }
 			: {}),
 		...(activity ? { activity } : {}),
-		...agentRecoveryNote(facts, facts.state, status !== undefined),
+		...agentRecoveryNote(facts, dotState, status !== undefined),
 	};
 }
 
 /** What a row says its agent's recovery does by itself: a limit nothing
  * continues, which says why the agent stopped on its error, listed or not;
  * otherwise nothing when the row already says why it is listed; a sign-out
- * recovery is moving; otherwise its backend's usage-limit wait, unless the
+ * recovery is moving; that it rests; otherwise its backend's usage-limit wait, unless the
  * agent is working again (a person answered before the reset). */
 export function agentRecoveryNote(
 	recovery: AgentRecoveryNote,
@@ -235,6 +269,8 @@ export function agentRecoveryNote(
 	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
+	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown" || state === "error"))
+		return { restingSinceMs: recovery.restingSinceMs };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};
 	return {
 		continuesAtMs: recovery.continuesAtMs,
@@ -282,6 +318,14 @@ function agentRowActivity(
 		return { kind: "question", question: oneLine(question), more: more.length };
 	}
 	const hostWait = facts.needsPerson ? facts.hostWait : undefined;
+	// Both stand before the agent reports anything, so a report still here is
+	// older.
+	if (hostWait?.reason === "first_run_prompt") {
+		return { kind: "terminal_wait", reason: "code_mode" };
+	}
+	if (hostWait?.reason === "start_held") {
+		return { kind: "terminal_wait", reason: "start" };
+	}
 	// A program's report only ever adds to a wait the authority already
 	// found; on a result it is history. A wait reads in Dure's words with the
 	// provider's name, and the program's own words follow only when they read
@@ -302,6 +346,14 @@ function agentRowActivity(
 			reason: notice ? WAIT_REASON[notice.kind] : "dialog",
 			...app,
 			...message,
+		};
+	}
+	// Only a terminal's Host says that its provider is signed out.
+	if (status?.kind === "sign_in") {
+		return {
+			kind: "terminal_wait",
+			reason: "auth",
+			...(facts.providerName ? { app: facts.providerName } : {}),
 		};
 	}
 	const prompt = facts.prompt && oneLine(markdownPlainText(facts.prompt));

@@ -1,0 +1,554 @@
+//! Queued input joins a running turn that can now take it.
+//! The existing queue claim and steer journal are one write.
+//!
+//! Input the agent never heard waits again under its second ID, written in
+//! the transaction that records what became of it under its own: a steer its
+//! provider refused ([`requeue_refused_on`]), and the messages of a turn its
+//! provider's process ended without reading ([`requeue_unread_on`]).
+
+use dure_app::{
+    AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeV1, AgentProviderRuntimeFenceV1,
+    AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
+};
+use sqlx::{SqliteConnection, SqlitePool};
+
+use crate::agent_queue::{queue_at_on, receipt_on, record_state_on};
+use crate::agent_runtime_transition::active_transition_on;
+use crate::agent_timeline::{
+    CutTurn, active_turn_for_session, record_steer_intent_on, timeline_row_from_row,
+    turn_effect_on, validate_current_runtime,
+};
+use crate::error::{corrupt_identifier, map_sqlx, serialization};
+
+/// The oldest input that waits and can join a running turn, of those `$only`
+/// keeps. A steer its provider refused waits under its second ID for a new
+/// turn instead, and is left out.
+macro_rules! next_input {
+    ($only:literal) => {
+        concat!(
+            "SELECT queued.record_json FROM agent_queued_turns AS queued \
+             WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' ",
+            $only,
+            " AND NOT EXISTS (SELECT 1 FROM agent_turn_effects AS failed \
+                WHERE failed.interaction_session_id = queued.interaction_session_id \
+                  AND failed.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
+                  AND substr(queued.client_message_id, -7) = '-queued' AND failed.state = 'failed') \
+             ORDER BY queued.queued_sequence LIMIT 1"
+        )
+    };
+}
+
+/// Which waiting input is looked for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Waiting {
+    Any,
+    /// The person's own.
+    Person,
+    /// What a client sent to the agent, such as a `dure send`
+    /// ([`crate::agent_sent_inputs`]).
+    Sent,
+}
+
+impl Waiting {
+    pub(crate) const fn next(self) -> &'static str {
+        match self {
+            Self::Any => next_input!(""),
+            Self::Person => next_input!(
+                "AND EXISTS (SELECT 1 FROM agent_person_inputs AS person \
+                 WHERE person.interaction_session_id = queued.interaction_session_id \
+                   AND person.client_message_id = queued.client_message_id)"
+            ),
+            Self::Sent => next_input!(
+                "AND EXISTS (SELECT 1 FROM agent_sent_inputs AS sent \
+                 WHERE sent.interaction_session_id = queued.interaction_session_id \
+                   AND sent.client_message_id = queued.client_message_id)"
+            ),
+        }
+    }
+}
+
+pub(crate) async fn next_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    waiting: Waiting,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    sqlx::query_scalar(waiting.next())
+        .bind(session.as_str())
+        .fetch_optional(connection)
+        .await
+        .map_err(|error| map_sqlx("prepare_queued_steer", error))
+}
+
+/// The input that next joins a running turn that carries the person's
+/// message: the person's own, then what was sent to the agent. The backend's
+/// own deliveries wait for the next turn (#3568).
+pub(crate) async fn next_for_person_turn_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    match next_on(connection, session, Waiting::Person).await? {
+        Some(source) => Ok(Some(source)),
+        None => next_on(connection, session, Waiting::Sent).await,
+    }
+}
+
+pub(crate) async fn prepare(
+    pool: &SqlitePool,
+    session: &AgentInteractionSessionIdV1,
+    runtime: &AgentProviderRuntimeFenceV1,
+    at_ms: i64,
+) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
+    let binding = validate_current_runtime(&mut tx, session, runtime).await?;
+    let Some(active) = active_turn_for_session(&mut tx, &binding).await? else {
+        return Ok(None);
+    };
+    // Nothing joins a turn the person asked to stop (#3633).
+    if crate::agent_turn_stop::asked_on(&mut tx, &binding, &active.turn_id).await? {
+        return Ok(None);
+    }
+    let person_turn =
+        crate::agent_person_inputs::turn_has_person_input_on(&mut tx, session, &active.turn_id)
+            .await?;
+    // A refused steer's second ID waits for a new turn instead of retrying
+    // the same provider endlessly. Each claim takes at most one input.
+    let source = if person_turn {
+        next_for_person_turn_on(&mut tx, session).await?
+    } else {
+        next_on(&mut tx, session, Waiting::Any).await?
+    };
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let queued: AgentQueuedTurnRecordV1 =
+        serde_json::from_str(&source).map_err(|error| serialization("queued steer", error))?;
+    let mut intent = AgentStartTurnIntentV1 {
+        runtime: runtime.clone(),
+        turn_id: active.turn_id,
+        requested_at_ms: at_ms,
+        ..queued.intent.clone()
+    };
+    // A refused provider must be able to return these words to the queue.
+    if requeued(&intent).is_err() {
+        return Ok(None);
+    }
+    let taken =
+        crate::child_result_notices::take_notice_on(&mut tx, session, &intent.client_message_id)
+            .await?;
+    let notice = match taken {
+        Some((notice, text)) => {
+            intent.input = text;
+            Some(notice)
+        }
+        None => {
+            crate::remote_message_notices::notice_on(&mut tx, session, &intent.client_message_id)
+                .await?
+                .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown)
+        }
+    };
+    record_state_on(
+        &mut tx,
+        &binding,
+        &queued.intent,
+        AgentQueuedTurnStateV1::Dispatched,
+        at_ms,
+    )
+    .await?;
+    let prepared = record_steer_intent_on(&mut tx, &intent, notice.as_ref()).await?;
+    tx.commit()
+        .await
+        .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
+    Ok(Some(prepared))
+}
+
+fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
+    let id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+        intent.client_message_id.as_str(),
+    ))
+    .map_err(|error| corrupt_identifier("requeued client_message_id", error))?;
+    Ok(AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new(id.as_str())
+            .map_err(|error| corrupt_identifier("requeued turn_id", error))?,
+        client_message_id: id,
+        ..intent.clone()
+    })
+}
+
+pub(crate) async fn release_reservation_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &intent.interaction_session_id;
+    let id = &intent.client_message_id;
+    sqlx::query(
+        "DELETE FROM agent_turn_effects WHERE interaction_session_id = ?1 \
+             AND client_message_id = ?2 AND state = 'prepared'",
+    )
+    .bind(session.as_str())
+    .bind(id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("release_busy_input", error))?;
+    Ok(())
+}
+
+/// A definite refusal moves the input to its second ID once, in the
+/// transaction completing the attempt. Further refusals release only the
+/// provisional claim, without appending rows on every retry.
+pub(crate) async fn requeue_busy_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    effect: &AgentTurnEffectReceiptV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let intent = &effect.intent;
+    let session = &intent.interaction_session_id;
+    let id = &intent.client_message_id;
+    let existing = receipt_on(connection, session, id).await?;
+    if existing.is_some() && dure_app::refused_steer_original_id(id.as_str()).is_some() {
+        release_reservation_on(connection, intent).await?;
+        return Ok(true);
+    }
+    let queued = requeued(intent)?;
+    let place = queue_place_on(connection, session, id)
+        .await?
+        .unwrap_or(effect.timeline_cursor.sequence.max(1));
+    let body = crate::agent_queue::confirm_dispatch_on(connection, binding, intent, at_ms).await?;
+    queue_at_on(connection, binding, &queued, place, at_ms).await?;
+    copy_origin_on(connection, intent, &queued).await?;
+    if let AgentTimelineItemBodyV1::Notice { notice, .. } = body {
+        keep_notice_on(connection, id, &queued, &notice, at_ms).await?;
+        if notice.kind == AgentNoticeKindV1::ChildResults {
+            crate::remote_message_notices::put_on(
+                connection,
+                session,
+                &queued.client_message_id,
+                &notice,
+            )
+            .await?;
+        }
+    }
+    Ok(false)
+}
+
+async fn copy_origin_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+    queued: &AgentStartTurnIntentV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let person: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(intent.client_message_id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_queued_input_origin", error))?;
+    crate::agent_person_inputs::record_on(
+        connection,
+        queued,
+        person.then_some(AgentInputOriginV1::Person),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Finishes a refused drain in the effect-completion transaction. A crash
+/// cannot leave input dispatched but with nowhere to retry it.
+pub(crate) async fn requeue_refused_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    effect: &AgentTurnEffectReceiptV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let intent = &effect.intent;
+    let Some(queued) = receipt_on(
+        connection,
+        &intent.interaction_session_id,
+        &intent.client_message_id,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    if queued.state != AgentQueuedTurnStateV1::Dispatched {
+        return Ok(());
+    }
+    // A caller may choose the same turn ID as the active turn. Its start
+    // row, rather than an ID comparison, says whether this was a new turn.
+    let started: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+           AND json_extract(body_json, '$.type') = 'lifecycle' \
+           AND json_extract(body_json, '$.state') = 'turn_started')",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(intent.client_message_id.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("requeue_refused_steer", error))?;
+    if started {
+        return Ok(());
+    }
+    // It has waited since it was first queued.
+    let queued = AgentStartTurnIntentV1 {
+        requested_at_ms: queued.intent.requested_at_ms,
+        ..requeued(intent)?
+    };
+    if receipt_on(
+        connection,
+        &queued.interaction_session_id,
+        &queued.client_message_id,
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(());
+    }
+    record_state_on(
+        connection,
+        binding,
+        &queued,
+        AgentQueuedTurnStateV1::Queued,
+        at_ms,
+    )
+    .await?;
+    copy_origin_on(connection, intent, &queued).await?;
+    let body: String = sqlx::query_scalar(
+        "SELECT body_json FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = ?3",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(effect.timeline_cursor.epoch.as_str())
+    .bind(effect.timeline_cursor.sequence)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_refused_steer_notice", error))?;
+    let body: AgentTimelineItemBodyV1 = serde_json::from_str(&body)
+        .map_err(|error| serialization("refused steer notice", error))?;
+    if let AgentTimelineItemBodyV1::Notice { notice, .. } = body {
+        keep_notice_on(
+            connection,
+            &intent.client_message_id,
+            &queued,
+            &notice,
+            at_ms,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Keeps `queued`, the input that waits again for `first`, the notice of
+/// Dure's own that `first` was, so the turn that takes it records that
+/// notice and the queue shows it as one. A notice of children's outcomes
+/// keeps the words it had: the outcomes it gave stay heard, now under
+/// `queued`. Any other notice waits beside its input. A kind this build
+/// does not know waits as the input it is.
+async fn keep_notice_on(
+    connection: &mut SqliteConnection,
+    first: &AgentClientMessageIdV1,
+    queued: &AgentStartTurnIntentV1,
+    notice: &AgentNoticeV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &queued.interaction_session_id;
+    let input = &queued.client_message_id;
+    match notice.kind {
+        AgentNoticeKindV1::ChildResults => {
+            crate::child_result_refused::requeue_on(connection, session, first, input, at_ms).await
+        }
+        AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::AccountMove => {
+            crate::remote_message_notices::put_on(connection, session, input, notice).await
+        }
+        AgentNoticeKindV1::Unknown => Ok(()),
+    }
+}
+
+/// How many rows of a cut turn are read for what it held. A turn that holds
+/// only messages has a few rows of Dure's own for each and one for each input
+/// queued behind them. The messages of a longer one are not given again.
+const CUT_TURN_ROWS: usize = 256;
+
+/// Finishes a turn its runtime's replacement cut, in the replacement's
+/// transaction: the messages its provider's process ended without reading,
+/// the one that began the turn and those steered into it since, wait again
+/// under their second IDs (#3633), so a stop between the cut and the queue
+/// can neither lose one nor give it twice. Each waits where the conversation
+/// admitted it, so in the order they were sent and ahead of input queued
+/// behind them, and as Dure's delivery: without the mark of the person's own
+/// message, so what they did since they wrote it, such as pausing a goal,
+/// stands, and other input may join the turn it begins. A notice of Dure's
+/// own among them waits as that notice ([`keep_notice_on`]).
+///
+/// What cannot be read of the turn is no proof that its messages went
+/// unread, and no reason for the replacement to fail: they are left as they
+/// are, like those [`unread_on`] does not name. The control plane tells the
+/// agent of a cut that still ends its conversation
+/// (`continuation/cut_turn.rs`).
+pub(crate) async fn requeue_unread_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    cut: &CutTurn,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let Ok(unread) = unread_on(connection, binding, cut).await else {
+        return Ok(());
+    };
+    for Unread {
+        first,
+        queued,
+        place,
+        notice,
+    } in unread
+    {
+        let queued = AgentStartTurnIntentV1 {
+            requested_at_ms: at_ms,
+            ..queued
+        };
+        queue_at_on(connection, binding, &queued, place, at_ms).await?;
+        if let Some(notice) = notice {
+            keep_notice_on(connection, &first, &queued, &notice, at_ms).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A message a cut turn left unread, as it waits again.
+struct Unread {
+    /// The ID it had in that turn.
+    first: AgentClientMessageIdV1,
+    /// The input that waits again for it.
+    queued: AgentStartTurnIntentV1,
+    /// Its place in the queue ([`again_on`]).
+    place: i64,
+    /// The notice of Dure's own it is, as its row in that turn says.
+    notice: Option<AgentNoticeV1>,
+}
+
+/// The messages `cut` left unread, oldest first, each as the input that
+/// waits again for it, with its place in the queue ([`again_on`]) and the
+/// notice of Dure's own it is, when it is one. None of a
+/// turn that held anything else, or no exit status of its provider's process
+/// ([`dure_app::cut_turn_unread_messages`]), and none while a runtime
+/// transition replaces the runtime, as a Resume after the person's Stop or a
+/// move to another account does: what the person or the agent chose, which
+/// this never undoes. None either where the message that began the turn is
+/// not given again: what followed a message is not given without it.
+async fn unread_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    cut: &CutTurn,
+) -> Result<Vec<Unread>, DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    if active_transition_on(connection, &binding.agent_id)
+        .await?
+        .is_some()
+    {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
+         provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
+         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence >= ?3 \
+         ORDER BY sequence LIMIT ?4",
+    )
+    .bind(session.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(cut.started_sequence)
+    .bind(CUT_TURN_ROWS as i64 + 1)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_unread_message", error))?
+    .into_iter()
+    .map(timeline_row_from_row)
+    .collect::<Result<Vec<_>, _>>()?;
+    if rows.len() > CUT_TURN_ROWS {
+        return Ok(Vec::new());
+    }
+    let mut unread = Vec::new();
+    for message in dure_app::cut_turn_unread_messages(&rows, &cut.failure) {
+        match again_on(connection, session, message).await? {
+            Some((queued, place)) => unread.push(Unread {
+                first: message.clone(),
+                queued,
+                place,
+                notice: rows.iter().find_map(|row| match &row.item.body {
+                    AgentTimelineItemBodyV1::Notice { notice, .. }
+                        if row.item.client_message_id.as_ref() == Some(message) =>
+                    {
+                        Some(notice.clone())
+                    }
+                    _ => None,
+                }),
+            }),
+            // What followed a message is not given without it.
+            None if unread.is_empty() => break,
+            None => {}
+        }
+    }
+    Ok(unread)
+}
+
+/// `message`, which a cut turn left unread, as the input that waits again
+/// for it and its place in the queue: where the conversation admitted it, in
+/// its queue or in the turn. `None` for a message that is not given again:
+///
+/// - Its provider never acknowledged it. Its sender was not told that it was
+///   delivered, and an input whose acknowledgement was lost is never sent
+///   again by itself ([`dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE`]).
+/// - It waited under a second ID before, as a refused steer or as a message
+///   given again, or waits under one now. A provider that ends on a message
+///   each time would otherwise be given it for ever.
+async fn again_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<Option<(AgentStartTurnIntentV1, i64)>, DomainStoreErrorV1> {
+    if dure_app::refused_steer_original_id(message.as_str()).is_some() {
+        return Ok(None);
+    }
+    let Some(effect) = turn_effect_on(connection, session, message)
+        .await?
+        .filter(|effect| effect.state == dure_app::AgentTurnEffectStateV1::Accepted)
+    else {
+        return Ok(None);
+    };
+    // No second ID can be made of its own.
+    let Ok(queued) = requeued(&effect.intent) else {
+        return Ok(None);
+    };
+    if receipt_on(connection, session, &queued.client_message_id)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let place = queue_place_on(connection, session, message).await?;
+    Ok(Some((
+        queued,
+        place.unwrap_or(effect.timeline_cursor.sequence),
+    )))
+}
+
+async fn queue_place_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    sqlx::query_scalar(
+        "SELECT queued_sequence FROM agent_queued_turns \
+         WHERE interaction_session_id = ?1 AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(message.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_unread_message", error))
+}

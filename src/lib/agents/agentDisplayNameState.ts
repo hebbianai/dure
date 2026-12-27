@@ -1,17 +1,19 @@
 import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
 import { useStore } from "@/store";
 
-/** 표시명만 바꾼다. 생성 slug, worktree, branch, session identity는 불변이다. */
+/** Changes only the name shown, never the slug, worktree, branch or session it
+ * was started with. `agentNameSync` tells the Agent's backend. */
 export function renameAgentDisplayName(agentId: string, value: string): void {
 	useStore.setState((state) => ({
-		agents: state.agents.map((agent) =>
-			agent.id === agentId
-				? {
-						...agent,
-						displayName: normalizeAgentDisplayName(agent.name, value),
-					}
-				: agent,
-		),
+		agents: state.agents.map((agent) => {
+			if (agent.id !== agentId) return agent;
+			// The person's words now, also where Dure had made up the same ones.
+			const { suggestedName: _madeUp, ...rest } = agent;
+			return {
+				...rest,
+				displayName: normalizeAgentDisplayName(agent.name, value),
+			};
+		}),
 	}));
 }
 

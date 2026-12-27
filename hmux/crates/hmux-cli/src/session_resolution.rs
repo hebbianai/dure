@@ -14,7 +14,7 @@ pub(crate) fn resolve_standalone(
     catalog: &LocalSessionCatalog,
     identifier: &str,
 ) -> Result<LocalSession, Box<dyn std::error::Error>> {
-    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
     require_standalone(resolve_local_session_isolated(
         catalog,
         &worker,
@@ -33,7 +33,7 @@ pub(crate) fn resolve_exact_session(
             Ok(catalog.open(&SessionSelector::new(session_id, Some(workspace_id)))?)
         }
         None => {
-            let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+            let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
             Ok(resolve_local_session_id_isolated(
                 catalog,
                 &worker,
@@ -55,7 +55,7 @@ pub(crate) fn resolve_readable_session(
                 .open_current_managed(&SessionSelector::new(identifier, Some(workspace_id)))?)
         }
         None => {
-            let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+            let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
             Ok(resolve_local_session_isolated(
                 catalog,
                 &worker,

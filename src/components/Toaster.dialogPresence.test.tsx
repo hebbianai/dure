@@ -13,9 +13,8 @@ import { Toaster } from "@/components/Toaster";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { setLang, t } from "@/lib/i18n";
 import {
-	dismissUpdateNotice,
+	openUpdateCard,
 	resetUpdateNotices,
-	resurfaceUpdateNotices,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
 
@@ -55,7 +54,6 @@ describe("dialog surface presence and update notices", () => {
 					run: () => {},
 				},
 			});
-			dismissUpdateNotice(title);
 		}
 	});
 
@@ -65,7 +63,7 @@ describe("dialog surface presence and update notices", () => {
 		setLang("ko");
 	});
 
-	it("lets the rail resurface updates while a closed dialog stays mounted", () => {
+	it("lets the rail open the updates while a closed dialog stays mounted", () => {
 		render(<WindowWithDialogs />);
 		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(screen.queryByText("First update")).toBeNull();
@@ -80,7 +78,7 @@ describe("dialog surface presence and update notices", () => {
 	});
 
 	it("releases suppression on close without unmounting the dialog wrapper", () => {
-		act(resurfaceUpdateNotices);
+		act(openUpdateCard);
 		const window = render(<WindowWithDialogs open />);
 		expect(screen.getByRole("dialog", { name: "Outer dialog" })).toBeTruthy();
 		expect(screen.queryByText("First update")).toBeNull();
@@ -90,7 +88,7 @@ describe("dialog surface presence and update notices", () => {
 	});
 
 	it("keeps notices out of nested modals until the last surface closes", () => {
-		act(resurfaceUpdateNotices);
+		act(openUpdateCard);
 		const window = render(<WindowWithDialogs open nested />);
 		expect(screen.getByRole("dialog", { name: "Inner dialog" })).toBeTruthy();
 		expect(screen.queryByText("First update")).toBeNull();

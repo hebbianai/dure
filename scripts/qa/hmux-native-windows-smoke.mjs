@@ -59,8 +59,8 @@ if (process.argv[3] === "--owned-windows-test-child") {
   }
 } else {
   assert.equal(process.argv.length, 3);
-  // These proofs own the launch/lifecycle boundary, which is shared by both
-  // terminal cores. It does not certify Ghostty rendering or the desktop suite.
+  // These proofs own the launch/lifecycle boundary. They do not certify
+  // terminal rendering or the desktop suite.
   run("cargo", [
     "build", "--locked", "--manifest-path", "hmux/Cargo.toml",
     "--package", "hmux-runtime", "--bin", "hmux-runtime",

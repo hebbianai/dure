@@ -22,21 +22,56 @@ export function wheelZoom(scale: number, deltaY: number): number {
 	return clampZoom(scale * Math.exp(-deltaY / 400));
 }
 
-/** 컨테이너에 맞는 배율. 원본이 더 작으면 확대하지 않는다(1 상한) —
- *  아이콘류가 흐릿하게 늘어나는 것보다 실제 크기가 정직하다. */
-export function fitScale(
-	naturalWidth: number,
-	naturalHeight: number,
-	viewWidth: number,
-	viewHeight: number,
-): number {
-	if (
-		!(naturalWidth > 0) ||
-		!(naturalHeight > 0) ||
-		!(viewWidth > 0) ||
-		!(viewHeight > 0)
-	) {
-		return 1;
-	}
-	return Math.min(viewWidth / naturalWidth, viewHeight / naturalHeight, 1);
+export interface ZoomScrollMetrics {
+	scrollLeft: number;
+	scrollTop: number;
+	scrollWidth: number;
+	scrollHeight: number;
+	clientWidth: number;
+	clientHeight: number;
+}
+
+export interface ZoomAnchor {
+	rx: number;
+	ry: number;
+}
+
+/** Captures the viewport center as a ratio of the scrollable surface, falling
+ * back to center (0.5) on axes that do not overflow or when coming from fit. */
+export function zoomScrollAnchor(
+	metrics: ZoomScrollMetrics,
+	wasZoomed: boolean,
+): ZoomAnchor {
+	if (!wasZoomed) return { rx: 0.5, ry: 0.5 };
+	const rx =
+		metrics.scrollWidth > metrics.clientWidth && metrics.scrollWidth > 0
+			? (metrics.scrollLeft + metrics.clientWidth / 2) / metrics.scrollWidth
+			: 0.5;
+	const ry =
+		metrics.scrollHeight > metrics.clientHeight && metrics.scrollHeight > 0
+			? (metrics.scrollTop + metrics.clientHeight / 2) / metrics.scrollHeight
+			: 0.5;
+	return { rx, ry };
+}
+
+/** Computes the scroll position that keeps `anchor` centered after a zoom change. */
+export function zoomScrollTarget(
+	metrics: Pick<
+		ZoomScrollMetrics,
+		"scrollWidth" | "scrollHeight" | "clientWidth" | "clientHeight"
+	>,
+	anchor: ZoomAnchor,
+): { scrollLeft: number; scrollTop: number } {
+	const maxLeft = Math.max(0, metrics.scrollWidth - metrics.clientWidth);
+	const maxTop = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+	return {
+		scrollLeft: Math.min(
+			maxLeft,
+			Math.max(0, anchor.rx * metrics.scrollWidth - metrics.clientWidth / 2),
+		),
+		scrollTop: Math.min(
+			maxTop,
+			Math.max(0, anchor.ry * metrics.scrollHeight - metrics.clientHeight / 2),
+		),
+	};
 }

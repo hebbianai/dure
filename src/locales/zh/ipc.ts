@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"在执行主机上找不到提供商的可执行文件。请在该主机上安装所选提供商或修正 PATH，然后重试此请求。",
+		"运行此智能体的位置未安装其 CLI，或 CLI 不在 PATH 中。请在那里安装，然后重试。",
 	"ipc.dureRun.providerNotExecutable":
 		"提供商的可执行文件无法运行。请检查执行主机上的文件路径和执行权限，然后重试此请求。",
 	"ipc.dureRun.providerLookupFailed":
@@ -24,7 +24,9 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "无法确认消息是否已送达。再次发送前请查看对话。",
 	"ipc.dureBackend.generationChanged": "Dure 后端世代已变化。请使用同一请求重试。",
 	"ipc.dureBackend.operationNotListed": "此版本的 Dure 无法执行此操作。请更新 Dure 后重试。",
-	"ipc.dureBackend.stoppedOnTheWay": "无法通过跳板机连接到后端。可在“设置”→“后端”中查看原因。",
+	"ipc.dureBackend.projectRootUnsafe": "项目文件夹必须是你拥有、以不含符号链接的真实路径指定且其他用户无法写入的目录。请修复该文件夹或选择其他文件夹后重试。",
+	"ipc.dureBackend.projectRootWritableByOthers": "其他用户可以写入此项目文件夹，因此 Dure 不会在其中运行智能体。请使用 chmod go-w <project-folder> 移除其写入权限后重试。仅当该文件夹所属组为你的私有组时，才允许组写入权限。",
+	"ipc.dureBackend.stoppedOnTheWay": "无法通过跳板机连接到后端。可在“设置”→“服务器”中查看原因。",
 	"ipc.dureCoordinator.bindingMismatch": "协调者绑定响应与当前窗格不一致。",
 	"ipc.dureDelegation.invalidResponse": "Dure 后端返回了无效的委派响应。",
 	"ipc.dureDelegation.receiptMismatch": "Dure 后端返回了与请求不一致的委派回执。",
@@ -38,8 +40,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureOrchestration.requestFailed": "Dure 编排请求失败。",
 	"ipc.dureOrchestration.responseMismatch": "Dure 编排响应与请求不一致。",
 	"ipc.dureRun.invalidResponse": "Dure 后端返回了无效的 Run 响应。",
-	"ipc.dureRun.stageFailed": "无法启动智能体 —— {stage} 步骤失败（{code}）。请重试。",
-	"ipc.dureRun.promptUncertain": "智能体已启动，但没有确认收到提示（{code}）。再次发送前请查看它的终端。",
+	"ipc.dureRun.promptUncertain": "智能体已启动，但没有确认收到提示。再次发送前请查看它的终端。",
 	"ipc.dureRun.receiptMismatch": "Dure 后端返回了与请求不一致的 Run 回执。",
 	"ipc.dureRun.requestFailed": "对 Dure 后端的 Run 请求失败。",
 	"ipc.browser.installationFailed": "浏览器安装未完成。请检查连接并重试。",

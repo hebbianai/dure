@@ -139,12 +139,18 @@ impl ClaudeDch1Transport for FakeTransport {
                     .get("sequence")
                     .and_then(Value::as_i64)
                     .ok_or_else(|| ClaudeTimelineBridgeError::new("fixture_ack_invalid"))?;
+                // The Query the conversation is bound to now: a relaunched
+                // one acknowledges its own events.
+                let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+                let bound = self
+                    .store
+                    .agent_interaction(&interaction)
+                    .await
+                    .map_err(|error| ClaudeTimelineBridgeError::new(error.to_string()))?
+                    .ok_or_else(|| ClaudeTimelineBridgeError::new("fixture_binding_missing"))?;
                 let cursor = self
                     .store
-                    .agent_provider_cursor(
-                        &AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
-                        &runtime(),
-                    )
+                    .agent_provider_cursor(&interaction, &bound.runtime)
                     .await
                     .map_err(|error| ClaudeTimelineBridgeError::new(error.to_string()))?;
                 if cursor.committed_through_sequence < sequence {
@@ -919,6 +925,82 @@ async fn a_launch_bound_without_a_start_starts_at_its_init() {
     );
 }
 
+/// The exit status of Claude's process closes the conversation's start: no
+/// turn is spent on a process that is gone (#3633). The relaunched Query
+/// opens it again as its Host binds it, before anything was written to it.
+/// A launch that recorded no start would leave input waiting for a provider
+/// that is up.
+#[tokio::test]
+async fn a_relaunched_query_opens_the_start_its_process_exit_closed() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let start = |runtime: AgentProviderRuntimeFenceV1| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime,
+        turn_id: dure_app::AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("message-1").unwrap(),
+        input: "what is left to do?".into(),
+        requested_at_ms: 10,
+    };
+    let no_pending = json!({ "observedThroughSequence": 1, "requests": [] });
+    ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        FakeTransport::new(Arc::clone(&store), [], [no_pending]),
+        interaction.clone(),
+        identity(),
+    )
+    .unwrap()
+    .ingest_pushed(&claude_event(
+        1,
+        "query_exited",
+        json!({ "code": 1, "signal": null }),
+    ))
+    .await
+    .unwrap();
+    let refused = store
+        .record_agent_turn_intent(&start(runtime()), None)
+        .await
+        .expect_err("a turn started on a Query whose process had ended");
+    assert!(
+        refused
+            .to_string()
+            .contains("the provider's process has ended"),
+        "{refused}"
+    );
+
+    let relaunched = replace_with_second_chat_runtime(&store, &interaction).await;
+    ClaudeTimelineBridge::new(
+        service,
+        FakeTransport::new(Arc::clone(&store), [], []),
+        interaction.clone(),
+        relaunched.clone(),
+    )
+    .unwrap()
+    .ingest_pushed(&ClaudeDch1EventFrame {
+        identity: relaunched.clone(),
+        event: ClaudeDch1ProviderEvent {
+            sequence: 1,
+            kind: "initialized".into(),
+            payload: json!({ "providerSessionId": null }),
+        },
+    })
+    .await
+    .unwrap();
+    store
+        .record_agent_turn_intent(
+            &start(AgentProviderRuntimeFenceV1 {
+                runtime_generation: relaunched.runtime_generation,
+                provider_epoch: relaunched.query_epoch,
+            }),
+            None,
+        )
+        .await
+        .expect("the relaunched Query takes a turn before its first input");
+}
+
 /// hebbianai/dure#942: Claude reports `system:init` at the start of every
 /// turn, not only the first. A later turn's init is not a new session under
 /// that turn: the turn stays active, so a client steers into it, and input
@@ -1001,6 +1083,270 @@ async fn a_later_turns_init_keeps_the_turn_running_and_its_queue_waiting() {
         .expect("queued input starts once the turn ahead of it ends");
     assert_eq!(started.intent.client_message_id.as_str(), "turn-3");
     assert_eq!(active_turn(tail(&store).await).as_deref(), Some("turn-3"));
+}
+
+/// A turn Claude ran on its own that its limit refused is where the
+/// conversation stopped, as a host turn would be: it is the latest failure,
+/// with the reset Claude reported, and it ends no turn of the host's, so the
+/// next input starts and moves the conversation past it (#2790).
+#[tokio::test]
+async fn a_turn_claude_ran_on_its_own_is_where_the_conversation_stopped() {
+    use dure_app::AgentQueuedTurnStore;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let bridge = bridge_over(&store);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let intent = |id: &str| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(),
+        turn_id: dure_app::AgentTurnIdV1::new(id).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: format!("input for {id}"),
+        requested_at_ms: 10,
+    };
+    bridge
+        .ingest_pushed(&claude_event(
+            1,
+            "initialized",
+            json!({ "providerSessionId": null }),
+        ))
+        .await
+        .unwrap();
+    store
+        .record_agent_turn_intent(&intent("turn-1"), None)
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_session_initialized(2))
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_event(
+            3,
+            "turn_completed",
+            json!({ "clientMessageId": "turn-1", "result": null }),
+        ))
+        .await
+        .unwrap();
+    // A reset counts within the provider's longest window from the stop.
+    let resets_at_ms = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        + 60 * 60 * 1000;
+    bridge
+        .ingest_pushed(&claude_event(
+            4,
+            "provider_turn_failed",
+            json!({ "turnId": "provider-turn-result-1", "reason": "rate_limit", "resetsAtMs": resets_at_ms }),
+        ))
+        .await
+        .unwrap();
+    let stopped = tail(&store).await;
+    assert_eq!(stopped.active_turn, None);
+    let failure = stopped.latest_failure.clone().unwrap();
+    assert_eq!(failure.reason, AgentTurnFailureReasonV1::RateLimit);
+    assert_eq!(failure.user_input, None);
+    assert_eq!(
+        store
+            .reported_limit_reset(&stopped.binding, &failure)
+            .await
+            .unwrap(),
+        Some(resets_at_ms)
+    );
+
+    store
+        .enqueue_agent_turn(&intent("turn-2"), None)
+        .await
+        .unwrap();
+    let started = store
+        .prepare_queued_agent_turn(&session, &runtime(), 30)
+        .await
+        .unwrap()
+        .expect("the stop ends no turn, so queued input starts");
+    assert_eq!(started.intent.client_message_id.as_str(), "turn-2");
+    assert_eq!(tail(&store).await.latest_failure, None);
+}
+
+/// hebbianai/dure#2836: a background task ended after its turn, and Claude
+/// began a turn by itself to work on what it returned. In the order the SDK
+/// Host records it, the turn ends, the task reports, Claude's own turn starts
+/// and then ends: the conversation reads working until that turn ends, a
+/// person's message steers it, and its answer is the conversation's latest.
+#[tokio::test]
+async fn a_turn_claude_began_by_itself_runs_and_its_answer_is_the_latest() {
+    use crate::agent_conversation_outcome::ConversationOutcome;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let bridge = bridge_over(&store);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let intent = |turn: &str, id: &str| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(),
+        turn_id: AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: format!("input for {id}"),
+        requested_at_ms: 10,
+    };
+    let answer = |sequence: i64, message: &str, text: &str| {
+        [
+            claude_event(
+                sequence,
+                "assistant_delta",
+                json!({
+                    "blockIndex": 0,
+                    "parentToolUseId": null,
+                    "providerMessageId": message,
+                    "text": text,
+                }),
+            ),
+            claude_event(
+                sequence + 1,
+                "assistant_message_completed",
+                json!({
+                    "blockCount": 1,
+                    "parentToolUseId": null,
+                    "providerMessageId": message,
+                    "providerSessionId": "session-claude-1",
+                }),
+            ),
+        ]
+    };
+    let ended = |sequence: i64, id: &str| {
+        claude_event(
+            sequence,
+            "turn_completed",
+            json!({ "clientMessageId": id, "result": null }),
+        )
+    };
+    let reading = async || ConversationOutcome::from_page(&tail(&store).await);
+
+    bridge
+        .ingest_pushed(&claude_event(
+            1,
+            "initialized",
+            json!({ "providerSessionId": null }),
+        ))
+        .await
+        .unwrap();
+    store
+        .record_agent_turn_intent(&intent("turn-1", "turn-1"), None)
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_session_initialized(2))
+        .await
+        .unwrap();
+    for event in answer(3, "message-1", "I started the build in the background.") {
+        bridge.ingest_pushed(&event).await.unwrap();
+    }
+    bridge.ingest_pushed(&ended(5, "turn-1")).await.unwrap();
+    assert!(!reading().await.activity.working);
+
+    bridge
+        .ingest_pushed(&claude_event(
+            6,
+            "turn_started",
+            json!({ "clientMessageId": "provider-turn-1" }),
+        ))
+        .await
+        .unwrap();
+    let running = reading().await;
+    assert!(
+        running.activity.working,
+        "Claude works on what the task returned"
+    );
+    assert_eq!(
+        tail(&store)
+            .await
+            .active_turn
+            .map(|turn| turn.client_message_id.as_str().to_owned())
+            .as_deref(),
+        Some("provider-turn-1")
+    );
+    assert!(
+        store
+            .record_agent_turn_intent(&intent("turn-2", "turn-2"), None)
+            .await
+            .is_err(),
+        "a person's message does not start a second turn"
+    );
+    store
+        .record_agent_steer_intent(&intent("provider-turn-1", "turn-2"), None)
+        .await
+        .expect("a person's message steers Claude's turn");
+    for event in answer(7, "message-own", "The build passed.") {
+        bridge.ingest_pushed(&event).await.unwrap();
+    }
+    bridge
+        .ingest_pushed(&ended(9, "provider-turn-1"))
+        .await
+        .unwrap();
+
+    let finished = reading().await;
+    assert!(!finished.activity.working);
+    assert_eq!(
+        finished
+            .turn_completed
+            .and_then(|turn| turn.final_response)
+            .as_deref(),
+        Some("The build passed."),
+        "a parent hears the answer of the last turn"
+    );
+}
+
+/// A start the SDK Host names a turn by is that turn's start, under the ID as
+/// its turn and its client message, so the turn's end, which names only the
+/// client message, ends it.
+#[test]
+fn a_turn_claude_began_by_itself_starts_under_the_id_the_host_named_it_by() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let mapped = |payload: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 7,
+                kind: "turn_started".into(),
+                payload,
+            },
+            1_000,
+        )
+    };
+    let mutations = mapped(json!({ "clientMessageId": "provider-turn-1" }))
+        .unwrap()
+        .mutations;
+    let [AgentTimelineMutationV1::StartTurn { item }] = mutations.as_slice() else {
+        panic!("expected one turn start: {mutations:?}");
+    };
+    assert_eq!(
+        item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnStarted,
+            detail: None,
+        }
+    );
+    assert_eq!(
+        item.turn_id.as_ref().map(AgentTurnIdV1::as_str),
+        Some("provider-turn-1")
+    );
+    assert_eq!(
+        item.client_message_id
+            .as_ref()
+            .map(AgentClientMessageIdV1::as_str),
+        Some("provider-turn-1")
+    );
+    assert_eq!(
+        mapped(json!({})).unwrap_err().reason(),
+        "client_message_id_invalid"
+    );
 }
 
 fn permission() -> Value {
@@ -1237,6 +1583,25 @@ async fn tool_lifecycle_replay_appends_canonical_snapshots_once() {
             AgentTimelineToolStateV1::Failed,
         ]
     );
+    // Each input is kept once: on the started row when the result does not
+    // repeat it, and otherwise on the result's.
+    let inputs = page
+        .rows
+        .iter()
+        .map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Tool { input, .. } => input.clone(),
+            body => panic!("expected canonical tool snapshot, got {body:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [
+            Some(json!({ "file_path": "README.md" })),
+            None,
+            None,
+            Some(json!({ "command": "false" })),
+        ]
+    );
     assert!(matches!(
         &page.rows[1].item.body,
         AgentTimelineItemBodyV1::Tool {
@@ -1376,6 +1741,56 @@ async fn pushed_terminal_event_converges_pending_before_releasing_the_query_reco
             .collect::<Vec<_>>(),
         vec!["pending_snapshot", "ack"]
     );
+}
+
+/// A close Dure asked for, at a switch or an idle stop, ends the session
+/// cleanly, whatever status Claude Code exited with on it; an end Dure did
+/// not ask for keeps its status (#2790).
+#[tokio::test]
+async fn a_close_dure_asked_for_ends_the_session_cleanly() {
+    for (payload, detail) in [
+        (json!({ "reason": "closed" }), None),
+        (
+            json!({ "code": 1, "signal": null }),
+            Some(r#"{"code":1,"signal":null}"#),
+        ),
+    ] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+        let transport = FakeTransport::new(
+            Arc::clone(&store),
+            [],
+            [json!({
+                "observedThroughSequence": 1,
+                "requests": []
+            })],
+        );
+        let bridge = ClaudeTimelineBridge::new(
+            Arc::new(AgentConversationService::new(Arc::clone(&store))),
+            transport,
+            AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+            identity(),
+        )
+        .unwrap();
+        bridge
+            .ingest_pushed(&ClaudeDch1EventFrame {
+                identity: identity(),
+                event: ClaudeDch1ProviderEvent {
+                    sequence: 1,
+                    kind: "query_exited".into(),
+                    payload,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            tail(&store).await.rows[0].item.body,
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail: detail.map(str::to_owned),
+            }
+        );
+    }
 }
 
 #[tokio::test]
@@ -1891,6 +2306,7 @@ async fn replace_with_chat_runtime_resuming(
             target_execution_profile: current.execution_profile.clone(),
             provider_conversation_ref: conversation,
             replaced_at_ms: 30,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2230,6 +2646,44 @@ fn a_reported_reset_stays_with_the_failed_turn_before_its_failure() {
     );
 }
 
+/// A turn Claude ran on its own fails as a host turn does, with its reset,
+/// cause and words, under the ID the driver named it by (#2790).
+#[test]
+fn a_turn_claude_ran_on_its_own_fails_under_the_id_it_was_named_by() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let mapped = |kind: &str, payload: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 7,
+                kind: kind.into(),
+                payload,
+            },
+            1_000,
+        )
+    };
+    let failure = json!({
+        "reason": "rate_limit",
+        "resetsAtMs": 1_800_000_000_000_i64,
+        "cause": { "error": "rate_limit", "status": 429, "message": "You've hit your weekly limit" },
+    });
+    let mut hosts = failure.clone();
+    hosts["clientMessageId"] = json!("provider-turn-result-1");
+    let mut own = failure;
+    own["turnId"] = json!("provider-turn-result-1");
+    assert_eq!(
+        mapped("provider_turn_failed", own).unwrap().mutations,
+        mapped("turn_failed", hosts).unwrap().mutations
+    );
+    assert_eq!(
+        mapped("provider_turn_failed", json!({ "reason": "rate_limit" }))
+            .unwrap_err()
+            .reason(),
+        "provider_turn_failed_invalid"
+    );
+}
+
 #[test]
 fn claudes_own_cause_stays_with_the_failed_turn_before_its_failure() {
     let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
@@ -2388,4 +2842,314 @@ fn a_prompt_claude_holds_is_kept_on_that_prompts_client_message() {
             "provider_prompt_state_invalid"
         );
     }
+}
+
+/// A Query that moves to this build's host ends without a word (#2553): its
+/// exit is committed, so the replay goes on from after it, but no row says
+/// the session ended, and the next launch's start adds none either. A Query
+/// that is not moving ends as before, with a row.
+#[tokio::test]
+async fn a_moving_query_ends_without_a_row() {
+    for moving in [true, false] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+        let exit = json!({
+            "events": [{
+                "sequence": 1,
+                "kind": "query_exited",
+                "payload": { "code": 0, "signal": null }
+            }],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 1,
+            "nextAfterSequence": 1
+        });
+        let snapshot = json!({ "observedThroughSequence": 1, "requests": [] });
+        let transport = FakeTransport::new(Arc::clone(&store), [exit], [snapshot]);
+        let moves = Arc::new(ClaudeQueryMoves::default());
+        if moving {
+            moves.begin(&identity().runtime_generation);
+        }
+        let bridge = ClaudeTimelineBridge::new(
+            Arc::new(AgentConversationService::new(Arc::clone(&store))),
+            transport,
+            AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+            identity(),
+        )
+        .unwrap()
+        .with_moves(moves);
+        bridge
+            .reconcile_retired_provider_projection()
+            .await
+            .unwrap();
+
+        let exits = tail(&store)
+            .await
+            .rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(exits, usize::from(!moving), "moving: {moving}");
+        assert!(bridge.query_exited());
+    }
+}
+
+/// When a backend handover drops streamed words past the Host's replay bound
+/// (`provider_replay_gap`), finishing the turn backfills the assistant's
+/// answer from Claude's own JSONL transcript so the finished message is whole
+/// (#2565).
+#[tokio::test]
+async fn a_replay_gap_during_handover_is_backfilled_from_the_claude_transcript_on_turn_end() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let transcript_home = temp_dir.path().join("claude-home");
+    let project_dir = transcript_home.join("projects/workspace-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let full_answer = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10";
+    let transcript_path = project_dir.join("claude-session-gap.jsonl");
+    let transcript_body = format!(
+        "{}\n{}\n",
+        json!({
+            "type": "user",
+            "uuid": "user-1",
+            "message": { "role": "user", "content": "count to ten" },
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "asst-1",
+            "message": {
+                "id": "msg_gap_1",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": full_answer }],
+            },
+        }),
+    );
+    std::fs::write(&transcript_path, transcript_body).unwrap();
+
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    // First backend receives the session init, turn start, and the prefix
+    // before handover (sequences 1..=3).
+    let before_handover = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 1,
+                    "kind": "provider_session_initialized",
+                    "payload": { "providerSessionId": "claude-session-gap" }
+                },
+                {
+                    "sequence": 2,
+                    "kind": "turn_started",
+                    "payload": { "clientMessageId": "turn-gap-1" }
+                },
+                {
+                    "sequence": 3,
+                    "kind": "assistant_delta",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockIndex": 0,
+                        "text": "w1 w2 "
+                    }
+                }
+            ],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 3,
+            "nextAfterSequence": 3
+        })],
+        [json!({ "observedThroughSequence": 3, "requests": [] })],
+    );
+    let first_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        before_handover,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home.clone()));
+    first_bridge.reconcile().await.unwrap();
+
+    // New backend takes over after the Host dropped sequences 4..=9
+    // ("w3 w4 w5 w6 w7 w8 "), receiving the tail, completion, and turn end.
+    let after_handover = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 10,
+                    "kind": "assistant_delta",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockIndex": 0,
+                        "text": "w9 w10"
+                    }
+                },
+                {
+                    "sequence": 11,
+                    "kind": "assistant_message_completed",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockCount": 1,
+                        "parentToolUseId": null,
+                        "providerSessionId": "claude-session-gap"
+                    }
+                },
+                {
+                    "sequence": 12,
+                    "kind": "turn_completed",
+                    "payload": {
+                        "clientMessageId": "turn-gap-1",
+                        "result": null
+                    }
+                }
+            ],
+            "gap": {
+                "requestedAfter": 3,
+                "droppedThrough": 9
+            },
+            "hasMore": false,
+            "latestSequence": 12,
+            "nextAfterSequence": 12
+        })],
+        [json!({ "observedThroughSequence": 12, "requests": [] })],
+    );
+    let second_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        after_handover,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home));
+    second_bridge.reconcile().await.unwrap();
+
+    let page = tail(&store).await;
+    assert!(page.rows.iter().any(|row| matches!(
+        &row.item.body,
+        AgentTimelineItemBodyV1::HistoryBoundary { reason, .. } if reason == "provider_replay_gap"
+    )));
+    let assistant_messages: Vec<String> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(markdown.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant_messages, vec![full_answer.to_owned()]);
+}
+
+/// A Host may push again what it never heard acknowledged. An event that has
+/// outlived its receipt is acknowledged without writing, and the next one
+/// lands.
+#[tokio::test]
+async fn an_event_pushed_again_after_its_receipt_is_gone_is_acknowledged_and_the_stream_goes_on() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = temp_dir.path().join("domain.sqlite");
+    let store = fixture_with_provider_ref(&path, None).await;
+    let transport = FakeTransport::new(Arc::clone(&store), [], []);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let bridge = ClaudeTimelineBridge::new(
+        Arc::new(AgentConversationService::new(Arc::clone(&store))),
+        transport.clone(),
+        session.clone(),
+        identity(),
+    )
+    .unwrap();
+    let last = dure_app_sqlite::KEPT_SOURCE_RECEIPTS + 1;
+    for sequence in 1..=last {
+        bridge
+            .ingest_pushed(&claude_session_initialized(sequence))
+            .await
+            .unwrap();
+    }
+    crate::timeline_bridge_test_support::trim_receipts(&path).await;
+    let binding = store.agent_interaction(&session).await.unwrap();
+
+    bridge
+        .ingest_pushed(&claude_session_initialized(1))
+        .await
+        .unwrap();
+    assert_eq!(store.agent_interaction(&session).await.unwrap(), binding);
+    let (action, payload) = transport.calls().pop().unwrap();
+    assert_eq!(
+        (action.as_str(), &payload["sequence"]),
+        ("ack", &json!(last))
+    );
+
+    bridge
+        .ingest_pushed(&claude_session_initialized(last + 1))
+        .await
+        .unwrap();
+    let cursor = store
+        .agent_provider_cursor(&session, &runtime())
+        .await
+        .unwrap();
+    assert_eq!(cursor.committed_through_sequence, last + 1);
+}
+
+/// A steer the host read and never answered may have reached Claude, and
+/// the bridge says so. One that never left is a refusal (#4301).
+#[tokio::test]
+async fn a_steer_the_host_never_answered_says_so() {
+    use tokio::io::AsyncReadExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let (near, mut far) = tokio::net::UnixStream::pair().unwrap();
+    let (host, _events, _terminal) = ClaudeDch1Client::from_stream(near, "host-generation-1");
+    let bridge = ClaudeTimelineBridge::new(
+        Arc::new(AgentConversationService::new(Arc::clone(&store))),
+        host,
+        interaction.clone(),
+        identity(),
+    )
+    .unwrap();
+    let binding = AgentInteractionBindingV1 {
+        runtime: runtime(),
+        ..store
+            .agent_interaction(&interaction)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let steer = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: runtime(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("follow-up-1").unwrap(),
+        input: "and the summary".into(),
+        requested_at_ms: 20,
+    };
+    // The host reads the request and ends without a response.
+    let host_ends = tokio::spawn(async move {
+        let mut request = vec![0_u8; 64 * 1024];
+        assert!(far.read(&mut request).await.unwrap() > 0);
+    });
+
+    let unanswered = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+    host_ends.await.unwrap();
+    assert_eq!(
+        unanswered.code,
+        crate::agent_conversation::STEER_UNANSWERED,
+        "{unanswered:?}"
+    );
+
+    // The connection is gone: this one never left.
+    let not_sent = bridge.steer_turn(&binding, &steer).await.unwrap_err();
+    assert_eq!(not_sent.code, "claude_dch1", "{not_sent:?}");
 }

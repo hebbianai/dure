@@ -87,7 +87,8 @@ pub(super) fn validate_workspace_handle(
         return Err("agent_spawn_workspace_path_invalid".into());
     }
     let shape_matches = match &receipt.plan.request.worktree {
-        AgentSpawnWorktreePolicyV1::ProjectRoot
+        AgentSpawnWorktreePolicyV1::Cloud { .. }
+        | AgentSpawnWorktreePolicyV1::ProjectRoot
         | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. } => {
             handle.disposition == AgentSpawnStageDispositionV1::AdoptedExisting
                 && handle.lease.is_none()

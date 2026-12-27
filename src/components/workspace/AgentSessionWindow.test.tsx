@@ -24,12 +24,13 @@ import type {
 } from "@/lib/workspace/window/largeViewReturnHandoff";
 import { LargeViewReturnSourceCoordinator } from "@/lib/workspace/window/largeViewReturnSourceCoordinator";
 import { LargeViewReturnSourceTransaction } from "@/lib/workspace/window/largeViewReturnTransaction";
-import { createPendingChatHandover } from "@/lib/agents/chatHandover";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	AGENT_TOOLBAR_CONTROLS,
 	agentToolbarControlOffered,
 } from "@/lib/workspace/pane/agentToolbarControls";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import { useStore } from "@/store";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -39,11 +40,13 @@ import {
 	agentFixture,
 	managedAgentFixture,
 	managedBindingFixture,
+	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
 import type { AccountProfile, Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+	runBackendSignIn: vi.fn(),
 	setTitle: vi.fn(async () => {}),
 	startDragging: vi.fn(async () => {}),
 	toggleMaximize: vi.fn(async () => {}),
@@ -228,7 +231,7 @@ vi.mock("@/lib/workspace/window/agentSessionWindowCommand", () => {
 							await send({ step: "preview", projectId });
 							return movePlan;
 						},
-						status: async () => "unconfirmed" as const,
+						status: async () => "unknown" as const,
 						repair: async () => {},
 						apply: async (plan: typeof movePlan) => {
 							await send({ step: "apply", plan });
@@ -325,6 +328,10 @@ vi.mock("@/lib/workspace/window/agentSessionWindowPaneMirrors", () => {
 vi.mock("@/lib/agents/agentInstalls", () => ({
 	useAvailableProviders: () => ["codex"],
 }));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: mocks.runBackendSignIn,
+}));
 vi.mock("@/lib/agents/fork", () => ({
 	forkAgent: mocks.forkAgent,
 }));
@@ -355,6 +362,8 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 	restoreWindowAfterSecondaryClose: mocks.restoreWindowAfterSecondaryClose,
 	startWebviewKeyboardFocus: mocks.startWebviewKeyboardFocus,
 	startWindowSync: mocks.startWindowSync,
+	// The test renders the large window, not the main one.
+	isMainWindow: () => false,
 	useNativeShellGlass: vi.fn(),
 	useNativeTrafficLightDrop: vi.fn(),
 }));
@@ -515,11 +524,14 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 		conversationFailure: null,
 		recovery: {
 			switchAccountTarget: "Work",
-			signIn: true,
-			handedOff: { fromName: "Personal", toName: "Work", resend: true },
+			signIn: "Sign in to Work again…",
+			signInDirectory: null,
+			answered: true,
 			continuesAtMs: null,
 			held: null,
 			moves: [],
+			goOnWith: null,
+			moveFailure: null,
 		},
 		runtimeRepair: null,
 		...patch,
@@ -1146,6 +1158,63 @@ describe("AgentSessionWindowRoot", () => {
 		).toBeNull();
 	});
 
+	it("shows the launch pills once: in the Conversation's composer, and over the terminal while its source pane switches (#2718)", () => {
+		const binding = managedBindingFixture({
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			conversationIdentity: {
+				...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+				schemaVersion: 1,
+				sessionId: "session-1",
+				workspaceId: "workspace-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				source: "provider_event",
+				providerId: "codex",
+				conversationId: "conversation-1",
+			},
+		});
+		useStore.setState({
+			agents: [{ ...target, runtimeBinding: binding, nativeView: "conversation" }],
+			sessionAgentRuntimeState: {
+				"session-1": {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+				},
+			},
+		});
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		const models = () =>
+			screen.queryAllByRole("combobox", { name: t("agents.chat.modelLabel") });
+
+		expect(models()).toHaveLength(1);
+		expect(models()[0]?.closest("form")).not.toBeNull();
+
+		// A change running in the source pane gives the window its terminal, as
+		// the pane does, and the toolbar its pills, locked.
+		act(() => {
+			mocks.followLaunchPresentation?.({
+				...launchPresentation(),
+				switching: true,
+			});
+		});
+
+		expect(models()).toHaveLength(1);
+		expect(models()[0]?.closest("form")).toBeNull();
+		expect(models()[0]).toHaveProperty("disabled", true);
+	});
+
 	it("moves the Agent into Chat from the large window through its source pane", async () => {
 		mocks.requestAgentSessionViewCommand.mockResolvedValueOnce({
 			kind: "chat_handover",
@@ -1230,12 +1299,13 @@ describe("AgentSessionWindowRoot", () => {
 			agents: [
 				{
 					...target,
-					pendingChatHandover: createPendingChatHandover(
-						target,
-						undefined,
-						"handover-1",
-						1,
-					),
+					atRest: {
+						changeId: "change-1",
+						askedRevision: 7,
+						choice: { interactionProfile: "structured_protocol" },
+						askedAtMs: 1,
+						deadlineMs: 2,
+					},
 				},
 			],
 		});
@@ -1502,26 +1572,16 @@ describe("AgentSessionWindowRoot", () => {
 			onNewConversation?: () => void;
 			recovery?: {
 				switchAccount?: { targetName: string; run: () => void };
-				signIn?: () => void;
-				handedOff?: {
-					fromName?: string;
-					toName: string;
-					resend?: () => Promise<void>;
-				};
+				signIn?: { label: string; run: () => void };
+				answered?: boolean;
 			};
 		};
 		expect(props.recovery?.switchAccount?.targetName).toBe("Work");
-		expect(props.recovery?.handedOff).toMatchObject({
-			fromName: "Personal",
-			toName: "Work",
-		});
+		expect(props.recovery?.answered).toBe(true);
 
 		props.onNewConversation?.();
 		props.recovery?.switchAccount?.run();
-		props.recovery?.signIn?.();
-		await act(async () => {
-			await props.recovery?.handedOff?.resend?.();
-		});
+		props.recovery?.signIn?.run();
 
 		const sent = mocks.requestAgentSessionChatPane.mock.calls.map(
 			([request]) => (request.command as { kind: string }).kind,
@@ -1530,8 +1590,78 @@ describe("AgentSessionWindowRoot", () => {
 			"new_conversation",
 			"recovery_switch_account",
 			"sign_in",
-			"resend_last_message",
 		]);
+	});
+
+	it("signs a remote backend's login in again in this window, and tells the source pane once it is", async () => {
+		let say: ((state: BackendSignInState) => void) | undefined;
+		mocks.runBackendSignIn.mockImplementation((_target, onState) => {
+			say = onState;
+			return { answer: vi.fn(), cancel: vi.fn() };
+		});
+		useStore.setState({
+			agents: [
+				{
+					...chatTarget,
+					// No project of this window says where it runs.
+					projectId: "agent-1",
+					interactionProfile: { ...chatProfile, backendProfileId: "build-box" },
+					executionProfile: {
+						kind: "credential_reference",
+						// The pane says which folder this is; this window may not know.
+						reference_id: "app-id",
+						credential_generation: "generation-work",
+					},
+				},
+			],
+		});
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		act(() =>
+			mocks.followChatPane?.(
+				chatPanePresentation({
+					recovery: {
+						...chatPanePresentation().recovery,
+						signInDirectory: "claude-work",
+					},
+					runtimeRepair: {
+						change: "restart",
+						cause: "sign_in",
+						check: null,
+						account: null,
+						previousAccount: null,
+						steps: ["sign_in", "choose_account"],
+						resuming: false,
+						resumeFailed: false,
+						resumeReason: null,
+						details: "",
+					},
+				}),
+			),
+		);
+		const { runtimeRepair } = mocks.chatProps as {
+			runtimeRepair: { run(step: string): void };
+		};
+		act(() => runtimeRepair.run("sign_in"));
+		expect(screen.getByRole("dialog").textContent).toContain("build-box");
+		expect(mocks.runBackendSignIn.mock.calls[0]?.[0]).toEqual({
+			profileId: "build-box",
+			provider: "claude",
+			directory: "claude-work",
+			again: true,
+		});
+		const sent = () =>
+			mocks.requestAgentSessionChatPane.mock.calls.map(
+				([request]) => (request.command as { kind: string }).kind,
+			);
+		expect(sent()).toEqual([]);
+		await act(async () => say?.({ kind: "done", name: "work" }));
+		expect(sent()).toEqual(["signed_in"]);
 	});
 
 	it("shows a runtime change that did not start the source Chat pane's session, and runs its ways on there", async () => {
@@ -1547,6 +1677,9 @@ describe("AgentSessionWindowRoot", () => {
 		const parked = {
 			change: "restart",
 			cause: "sign_in",
+			check: null,
+			account: null,
+			previousAccount: null,
 			steps: ["sign_in", "choose_account"],
 			resuming: false,
 			resumeFailed: false,
@@ -1582,6 +1715,42 @@ describe("AgentSessionWindowRoot", () => {
 				expect.objectContaining({ command: { kind: "resume_runtime_repair" } }),
 			),
 		);
+	});
+
+	it("gives a Chat Agent's composer the pane's launch pills, run in its source pane (#2718)", async () => {
+		useStore.setState({ agents: [chatTarget] });
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		const pills = () =>
+			(mocks.chatProps as { launchSelection?: AgentLaunchSelectionSurface })
+				.launchSelection;
+		expect(pills()?.presentation.model).toBe("gpt-5.5");
+
+		act(() =>
+			mocks.followLaunchPresentation?.(launchPresentation("gpt-5.5-mini")),
+		);
+		expect(pills()?.presentation.model).toBe("gpt-5.5-mini");
+
+		await act(() =>
+			pills()!.run({ kind: "select", field: "effort", value: "high" }),
+		);
+		expect(mocks.requestAgentSessionLaunchSelection).toHaveBeenCalledWith({
+			action: "launch_selection",
+			step: "run",
+			command: { kind: "select", field: "effort", value: "high" },
+			agentId: "agent-1",
+			sourceWindowLabel: "win-workspace-2",
+			sourcePaneOwnerId: "desktop-2:agent:agent-1",
+		});
+
+		// None while the pane publishes none.
+		act(() => mocks.followLaunchPresentation?.(null));
+		expect(pills()).toBeUndefined();
 	});
 
 	it("follows the Chat pane's locks and offers nothing before it publishes", () => {

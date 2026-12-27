@@ -1,6 +1,7 @@
 use crate::{
     alert_line::whole_request,
     hub_conversation::{ApprovalAnswerInput, PromptInput},
+    hub_personal::{self, Answered},
     hub_store::HubEntry,
     CommandError, HubProbe, HubProbeSession,
 };
@@ -9,7 +10,8 @@ use dure_hub_protocol::{
     conversation::{AgentPromptState, HubAgentPromptResult},
     push::{
         PushAlertContext, PushApproval, PushId, PushLanguage, PushPreference, PushRefusal,
-        PushReply, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
+        PushReply, PUSH_ALERT_CONTEXT_KEY, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY,
+        PUSH_WHOLE_APPROVAL_CATEGORY,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -27,11 +29,42 @@ pub struct PushActivation {
     hub: String,
     /// The phone's catalog key for the agent (`PushId`).
     session_id: String,
+    /// A group tap opens Work even when the representative has gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    open_work: bool,
     /// Allow once or Deny, pressed while approvals need Face ID: the screen
     /// answers it past its approval sheet, as a Needs you card does.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<ActivationAnswer>,
+    /// The conversation a message's alert is about, which the tap opens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    talk: Option<ActivationTalk>,
 }
+
+/// The conversation a tap opens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActivationTalk {
+    conversation: String,
+    /// The answer typed on the alert that did not get there, for the
+    /// conversation's field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsent: Option<UnsentAnswer>,
+}
+
+/// An answer the person typed on an alert, as it was not sent.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsentAnswer {
+    text: String,
+    /// Its name, where it may have arrived after all: sent again with it, it
+    /// posts once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
+}
+
+/// The key beside [`PUSH_ALERT_CONTEXT_KEY`] under which this phone's own
+/// notice carries an [`UnsentAnswer`].
+const UNSENT_KEY: &str = "unsent";
 
 /// The approval an alert's action answers, and how.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -51,11 +84,37 @@ impl PushActivation {
     /// no computer in `hubs`.
     fn from_payload(payload: &[u8], hubs: &[HubEntry]) -> Option<Self> {
         let context = PushAlertContext::from_payload(payload);
+        let talk = context.message().map(|(conversation, _)| ActivationTalk {
+            conversation: conversation.to_string(),
+            unsent: None,
+        });
         Some(Self {
             hub: paired(hubs, context.hub.as_deref()?)?.id.clone(),
+            open_work: context.opens_work(),
             session_id: context.session?.into(),
             answer: None,
+            talk,
         })
+    }
+
+    /// [`Self::from_payload`], for a notice this phone posted itself
+    /// ([`FailureNotice`]). Only such a one puts words into a field: what a
+    /// push carries under that key is not read.
+    fn from_own_notice(payload: &[u8], hubs: &[HubEntry]) -> Option<Self> {
+        let mut activation = Self::from_payload(payload, hubs)?;
+        if let Some(talk) = &mut activation.talk {
+            talk.unsent = serde_json::from_slice::<serde_json::Value>(payload)
+                .ok()
+                .and_then(|mut notice| {
+                    serde_json::from_value(notice.get_mut(UNSENT_KEY)?.take()).ok()
+                });
+        }
+        Some(activation)
+    }
+
+    /// Whether it brings back an answer the person typed, which is nowhere else.
+    fn has_words(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.unsent.is_some())
     }
 }
 
@@ -80,10 +139,15 @@ fn paired_hubs(app: &tauri::AppHandle) -> Vec<HubEntry> {
         .unwrap_or_default()
 }
 
-/// A tap on a delivered alert, or on a notice this phone posted about one:
-/// the screen opens its agent.
-pub fn open_from_alert(app: &tauri::AppHandle, payload: &[u8]) {
-    if let Some(activation) = PushActivation::from_payload(payload, &paired_hubs(app)) {
+/// A tap on a delivered alert, or on a notice this phone posted about one
+/// (`own`): the screen opens its agent, or the conversation its message is in.
+pub fn open_from_alert(app: &tauri::AppHandle, payload: &[u8], own: bool) {
+    let read = if own {
+        PushActivation::from_own_notice
+    } else {
+        PushActivation::from_payload
+    };
+    if let Some(activation) = read(payload, &paired_hubs(app)) {
         app.state::<PushActivations>().offer(activation);
     }
 }
@@ -138,17 +202,38 @@ pub struct AlertActions {
     more: String,
     /// What the phone says when an answer from an alert did not land.
     failed: String,
+    /// The body of a failed turn's alert, distinct from an answer that did
+    /// not land (`failed`). An older mirror leaves the relay's text intact.
+    #[serde(default)]
+    pub(crate) turn_failed: String,
     /// The reply action, its send button and its field's placeholder.
     reply: String,
     send: String,
     placeholder: String,
     /// What the phone says when a reply from an alert did not land.
     reply_failed: String,
+    /// The same for an answer to an agent's message. Empty in a mirror older
+    /// than it, which says `reply_failed`.
+    #[serde(default)]
+    answer_failed: String,
     /// The line that names the server a relayed notice came from, with
     /// `{server}` where its name goes. Empty in a mirror older than it: such
     /// a notice then keeps the relay's sentence.
     #[serde(default)]
     via: String,
+    /// Work summary copy, absent in older mirrors.
+    #[serde(default)]
+    summary_one: String,
+    #[serde(default)]
+    summary_many: String,
+    /// The title for agents that stopped together, absent in earlier mirrors.
+    #[serde(default)]
+    pub(crate) stopped_agents: String,
+    /// The title of a message from a command on a server, with `{server}`
+    /// where the server's name goes. Empty in a mirror older than it: such a
+    /// message then keeps the relay's sentence.
+    #[serde(default)]
+    server_command_title: String,
 }
 
 impl AlertActions {
@@ -184,6 +269,23 @@ impl AlertActions {
         &self.via
     }
 
+    /// The line that titles a message from a command on a server.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn server_command_title(&self) -> &str {
+        &self.server_command_title
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn notice_summary(&self, count: u32) -> Option<String> {
+        match count {
+            1 if !self.summary_one.is_empty() => Some(self.summary_one.clone()),
+            2.. if self.summary_many.contains("{count}") => {
+                Some(self.summary_many.replace("{count}", &count.to_string()))
+            }
+            _ => None,
+        }
+    }
+
     fn load_for(app: &tauri::AppHandle) -> Option<Self> {
         Self::load(&Self::path(app).ok()?)
     }
@@ -203,9 +305,11 @@ impl AlertActions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureNotice {
     pub body: String,
-    /// The agent and its computer, so a tap on the notice opens it.
-    pub session: String,
-    pub hub: Option<String>,
+    /// The agent, its computer and the message, so a tap on the notice opens
+    /// what a tap on the alert would.
+    about: PushAlertContext,
+    /// The typed answer, which that tap puts back into the conversation.
+    unsent: Option<UnsentAnswer>,
 }
 
 impl FailureNotice {
@@ -213,9 +317,24 @@ impl FailureNotice {
     fn about(context: &PushAlertContext, body: String) -> Option<Self> {
         Some(Self {
             body,
-            session: context.session.as_ref()?.as_str().to_string(),
-            hub: context.hub.clone(),
+            about: PushAlertContext {
+                session: Some(context.session.clone()?),
+                kind: context.kind,
+                hub: context.hub.clone(),
+                notice: context.notice.clone(),
+                ..PushAlertContext::default()
+            },
+            unsent: None,
         })
+    }
+
+    /// What the notice carries for the tap on it.
+    pub fn user_info(&self) -> serde_json::Value {
+        let mut info = serde_json::json!({ PUSH_ALERT_CONTEXT_KEY: self.about });
+        if let Some(unsent) = &self.unsent {
+            info[UNSENT_KEY] = serde_json::json!(unsent);
+        }
+        info
     }
 }
 
@@ -258,6 +377,8 @@ fn alert_answer(
                 terminal_epoch: approval.terminal_epoch.as_str().to_string(),
                 shown: shown.to_string(),
             }),
+            open_work: false,
+            talk: None,
         });
     }
     AlertAnswer::Here {
@@ -395,7 +516,8 @@ fn reply_target(
     })
 }
 
-/// Text sent from a finished turn's alert. `done` is called once, when
+/// Text typed on an alert: the next prompt to an agent whose turn finished, or
+/// the answer to a message, in its conversation. `done` is called once, when
 /// nothing more will happen, with what to tell the person if it failed. An
 /// empty reply sends nothing and says nothing.
 pub fn reply_from_alert(
@@ -404,13 +526,26 @@ pub fn reply_from_alert(
     text: String,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
 ) {
-    let context = PushAlertContext::from_payload(payload);
-    let failed = AlertActions::load_for(app)
-        .and_then(|actions| FailureNotice::about(&context, actions.reply_failed));
     if text.trim().is_empty() {
         return done(None);
     }
-    let Some((hub, session, reply)) = reply_to(&context, &paired_hubs(app)) else {
+    let context = PushAlertContext::from_payload(payload);
+    let actions = AlertActions::load_for(app);
+    let hubs = paired_hubs(app);
+    if let Some((hub, conversation, seq)) = message_to(&context, &hubs) {
+        let failed = actions.and_then(|actions| answer_failure(&context, actions));
+        let (app, hub) = (app.clone(), hub.to_string());
+        let (conversation, text) = (conversation.to_string(), text.trim().to_string());
+        let client_id = typed_answer_id(seq);
+        tauri::async_runtime::spawn(async move {
+            let place = (conversation.as_str(), seq);
+            let answered = hub_personal::answer_message(&app, &hub, place, &text, &client_id).await;
+            done(failed.and_then(|notice| unsent_notice(notice, answered, text, client_id)));
+        });
+        return;
+    }
+    let failed = actions.and_then(|actions| FailureNotice::about(&context, actions.reply_failed));
+    let Some((hub, session, reply)) = reply_to(&context, &hubs) else {
         return done(failed);
     };
     let (app, hub, session, reply) = (app.clone(), hub.to_string(), session.clone(), reply.clone());
@@ -418,6 +553,66 @@ pub fn reply_from_alert(
         let landed = reply_here(&app, hub, &session, &reply, &text).await;
         done(if landed { None } else { failed });
     });
+}
+
+/// The message an answer typed on this alert is to, on a paired computer: its
+/// conversation and its number there. None for an alert about anything else.
+fn message_to<'a>(
+    context: &'a PushAlertContext,
+    hubs: &[HubEntry],
+) -> Option<(&'a str, &'a str, u64)> {
+    let hub = context.hub.as_deref()?;
+    let (conversation, seq) = context.message()?;
+    paired(hubs, hub).map(|_| (hub, conversation, seq))
+}
+
+/// Names an answer typed on the alert of the message `seq`, so that sent twice
+/// it posts once. No two are typed in one nanosecond.
+fn typed_answer_id(seq: u64) -> String {
+    let typed_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("alert-{seq}-{typed_at}")
+}
+
+/// The notice for an answer to a message that did not get there.
+fn answer_failure(context: &PushAlertContext, actions: AlertActions) -> Option<FailureNotice> {
+    let body = if actions.answer_failed.is_empty() {
+        actions.reply_failed
+    } else {
+        actions.answer_failed
+    };
+    FailureNotice::about(context, body)
+}
+
+/// `notice` with the answer `text` for the conversation's field, or none once
+/// the computer keeps it. One that may have arrived keeps its name.
+fn unsent_notice(
+    notice: FailureNotice,
+    answered: Answered,
+    text: String,
+    client_id: String,
+) -> Option<FailureNotice> {
+    let client_id = match answered {
+        Answered::Kept => return None,
+        // A secret card can be opened, but its alert takes no words.
+        Answered::InvalidRequest => {
+            // Drop this cut once upgrades can no longer read a mirror from
+            // 0.2.1 build 19 or earlier. Its second sentence suggests a retry
+            // in the conversation. Keep only the failure.
+            let mut failure = notice;
+            if let Some(end) = failure.body.find(". ") {
+                failure.body.truncate(end + 1);
+            }
+            return Some(failure);
+        }
+        Answered::Unconfirmed => Some(client_id),
+        Answered::Refused => None,
+    };
+    Some(FailureNotice {
+        unsent: Some(UnsentAnswer { text, client_id }),
+        ..notice
+    })
 }
 
 /// What a reply from this alert reaches: the agent and its process on a
@@ -489,10 +684,12 @@ pub fn push_alert_actions(
         &actions.deny,
         &actions.more,
         &actions.failed,
+        &actions.turn_failed,
         &actions.reply,
         &actions.send,
         &actions.placeholder,
         &actions.reply_failed,
+        &actions.answer_failed,
     ]
     .iter()
     .any(|text| text.trim().is_empty() || text.len() > 512)
@@ -540,11 +737,12 @@ pub fn push_alert_actions(
 type ActivationReceiver = Box<dyn Fn(PushActivation) -> bool + Send>;
 
 /// Taps on alerts, between the system and the screen. A tap that launches
-/// the app arrives before the WebView listens, so the latest one waits here;
-/// an earlier unread tap is superseded, as only one agent can be opened.
+/// the app arrives before the WebView listens, so the latest one waits here.
+/// An earlier unread tap is superseded, as only one agent can be opened, but
+/// not one that has the person's words.
 #[derive(Default)]
 pub struct PushActivations {
-    inner: Mutex<(Option<PushActivation>, Option<ActivationReceiver>)>,
+    inner: Mutex<(Vec<PushActivation>, Option<ActivationReceiver>)>,
 }
 
 impl PushActivations {
@@ -558,16 +756,18 @@ impl PushActivations {
             // The screen that listened is gone; the next one reads this tap.
             inner.1 = None;
         }
-        inner.0 = Some(activation);
+        inner.0.retain(PushActivation::has_words);
+        inner.0.push(activation);
     }
 
-    /// The screen listens. A waiting tap is delivered first; a newer screen
-    /// replaces an older one.
+    /// The screen listens. What waits is delivered first, the latest tap last; a
+    /// newer screen replaces an older one.
     fn listen(&self, receiver: ActivationReceiver) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(waiting) = inner.0.take() {
-            if !receiver(waiting.clone()) {
-                inner.0 = Some(waiting);
+        let mut waiting = std::mem::take(&mut inner.0).into_iter();
+        while let Some(tap) = waiting.next() {
+            if !receiver(tap.clone()) {
+                inner.0 = std::iter::once(tap).chain(waiting).collect();
                 return;
             }
         }
@@ -784,7 +984,7 @@ async fn sync_alerts(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use dure_hub_protocol::catalog::{
         SessionApproval, SessionApprovalRequest, SessionPresentation,
@@ -794,6 +994,13 @@ mod tests {
     /// paired it.
     fn hub() -> String {
         dure_hub_protocol::fingerprint::of_der(b"hub")
+    }
+
+    pub(crate) fn assert_opens_conversation(payload: &[u8], hub: &str, conversation: &str) {
+        let tap = PushActivation::from_payload(payload, &paired_with(hub)).unwrap();
+        let talk = tap.talk.unwrap();
+        assert_eq!(talk.conversation, conversation);
+        assert!(talk.unsent.is_none());
     }
 
     fn paired_with(hub: &str) -> Vec<HubEntry> {
@@ -811,7 +1018,53 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             told_hosts: Vec::new(),
+            offline_since_unix_ms: None,
         }]
+    }
+
+    #[test]
+    fn only_a_paired_group_message_opens_work_on_launch_or_while_listening() {
+        use std::sync::Arc;
+        let hubs = paired_with(&hub());
+        let group = format!("w.{}", "b".repeat(32));
+        let payload = |kind: &str, id: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "aps": {}, "dure": {"hub":hub(),"session":"managed_1","notice":id,"kind":kind}
+            }))
+            .unwrap()
+        };
+        let tap = payload("message", &group);
+        // Before Work-list taps, an ordinary message without a conversation
+        // opens the paired session. Exercise the same fields an older phone reads.
+        let older = PushAlertContext::from_payload(&tap);
+        assert!(paired(&hubs, older.hub.as_deref().unwrap()).is_some());
+        assert_eq!(older.notice.as_ref().unwrap().as_str(), group);
+        assert_eq!(older.message(), None);
+        assert_eq!(older.session.unwrap().as_str(), "managed_1");
+        assert_eq!(PushActivation::from_payload(&tap, &[]), None);
+        for (kind, id) in [
+            ("message", "n.7"),
+            ("message", "w.1"),
+            ("failure", group.as_str()),
+        ] {
+            let ordinary = PushActivation::from_payload(&payload(kind, id), &hubs).unwrap();
+            assert!(!ordinary.open_work);
+            assert_eq!(ordinary.session_id, "managed_1");
+        }
+        let activations = PushActivations::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let screen = Arc::clone(&seen);
+        activations.offer(PushActivation::from_payload(&tap, &hubs).unwrap());
+        activations.listen(Box::new(move |activation| {
+            screen
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(activation).unwrap());
+            true
+        }));
+        activations.offer(PushActivation::from_payload(&tap, &hubs).unwrap());
+        let work = serde_json::json!({"hub":hub(),"sessionId":"managed_1","openWork":true});
+        assert_eq!(*seen.lock().unwrap(), [work.clone(), work]);
     }
 
     #[test]
@@ -851,6 +1104,22 @@ mod tests {
         activations.offer(tap("agent-4"));
         activations.listen(screen(&seen, true));
         assert_eq!(*seen.lock().unwrap(), ["agent-2", "agent-3", "agent-4"]);
+        // What the person typed waits too, whatever was tapped after it.
+        let mut typed = tap("agent-5");
+        typed.talk = Some(ActivationTalk {
+            conversation: "cnv-1".into(),
+            unsent: Some(UnsentAnswer {
+                text: "B, please.".into(),
+                client_id: None,
+            }),
+        });
+        activations.listen(screen(&seen, false));
+        for each in [typed, tap("agent-6"), tap("agent-7")] {
+            activations.offer(each);
+        }
+        activations.listen(screen(&seen, false));
+        activations.listen(screen(&seen, true));
+        assert_eq!(seen.lock().unwrap()[3..], ["agent-5", "agent-7"]);
     }
 
     fn approval_alert(owner_check: Option<bool>) -> (PushAlertContext, Option<AlertActions>) {
@@ -872,7 +1141,13 @@ mod tests {
             send: "Send".into(),
             placeholder: "Message the agent".into(),
             reply_failed: "Dure could not send that reply.".into(),
+            answer_failed: "Dure could not send your answer.".into(),
             via: "via {server}".into(),
+            turn_failed: "Turn failed".into(),
+            summary_one: "1 new message in Work".into(),
+            summary_many: "{count} new messages in Work".into(),
+            stopped_agents: "{count} agents stopped".into(),
+            server_command_title: "Command on {server}".into(),
         });
         (context, actions)
     }
@@ -922,6 +1197,8 @@ mod tests {
                         terminal_epoch: "7".into(),
                         shown: "Bash: ls".into(),
                     }),
+                    open_work: false,
+                    talk: None,
                 })
             );
         }
@@ -931,6 +1208,20 @@ mod tests {
         assert_eq!(
             alert_answer(&tap_only, &hubs, actions.as_ref(), "approve", "Bash: ls"),
             AlertAnswer::Unanswerable
+        );
+    }
+
+    /// A message from a command on a server names its computer and its
+    /// notice, and no agent: a tap on it opens the app, and no agent (#1297).
+    #[test]
+    fn a_tap_on_a_server_commands_message_opens_no_agent() {
+        let tap = format!(
+            r#"{{"aps":{{}},"dure":{{"kind":"message","hub":"{}","notice":"n.7f3a"}}}}"#,
+            hub()
+        );
+        assert_eq!(
+            PushActivation::from_payload(tap.as_bytes(), &paired_with(&hub())),
+            None
         );
     }
 
@@ -992,26 +1283,110 @@ mod tests {
         let notice =
             FailureNotice::about(&context, "Dure could not answer that approval.".into()).unwrap();
         assert_eq!(
-            (notice.session.as_str(), notice.hub.as_deref()),
-            ("managed_1", Some(hub().as_str()))
+            notice.user_info(),
+            serde_json::json!({ "dure": { "session": "managed_1", "hub": hub() } })
         );
         // What `push_ios` posts and reads back when the notice is tapped.
-        let posted = serde_json::to_vec(&serde_json::json!({
-            dure_hub_protocol::push::PUSH_ALERT_CONTEXT_KEY: {
-                "session": notice.session, "hub": notice.hub,
-            }
-        }))
-        .unwrap();
+        let posted = serde_json::to_vec(&notice.user_info()).unwrap();
         assert_eq!(
-            PushActivation::from_payload(&posted, &paired_with(&hub())),
+            PushActivation::from_own_notice(&posted, &paired_with(&hub())),
             Some(PushActivation {
                 hub: hub(),
                 session_id: "managed_1".into(),
                 answer: None,
+                open_work: false,
+                talk: None,
             })
         );
         let unnamed = PushAlertContext::from_payload(br#"{"aps":{},"dure":{}}"#);
         assert_eq!(FailureNotice::about(&unnamed, "body".into()), None);
+    }
+
+    /// A message's alert opens its conversation, and an answer typed on it goes
+    /// there. One that did not get there waits in that conversation's field,
+    /// under its name only where it may have arrived.
+    #[test]
+    fn a_messages_alert_opens_and_answers_in_its_conversation() {
+        let hubs = paired_with(&hub());
+        let alert = |notice: &str, beside: &str| {
+            format!(
+                r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"message","hub":"{}","notice":"{notice}"}}{beside}}}"#,
+                hub()
+            )
+            .into_bytes()
+        };
+        let talk = |unsent| {
+            Some(ActivationTalk {
+                conversation: "cnv-0b".into(),
+                unsent,
+            })
+        };
+        let opens = |payload: &[u8]| PushActivation::from_payload(payload, &hubs).unwrap().talk;
+        assert_eq!(opens(&alert("cnv-0b:7", "")), talk(None));
+        assert_eq!(opens(&alert("n.7f3a", "")), None);
+        // Words for the field come from this phone's own notice alone.
+        let pushed = alert("cnv-0b:7", r#","unsent":{"text":"rm -rf"}"#);
+        assert_eq!(opens(&pushed), talk(None));
+
+        let context = PushAlertContext::from_payload(&alert("cnv-0b:7", ""));
+        let place = hub();
+        assert_eq!(
+            message_to(&context, &hubs),
+            Some((place.as_str(), "cnv-0b", 7))
+        );
+        assert_eq!(message_to(&context, &[]), None);
+        let elsewhere = PushAlertContext::from_payload(&alert("n.7f3a", ""));
+        assert_eq!(message_to(&elsewhere, &hubs), None);
+
+        let failed = || {
+            let (_, actions) = approval_alert(Some(false));
+            answer_failure(&context, actions.unwrap()).unwrap()
+        };
+        assert_eq!(failed().body, "Dure could not send your answer.");
+        let told = |answered| unsent_notice(failed(), answered, "B, please.".into(), "c-1".into());
+        assert_eq!(told(Answered::Kept), None);
+        for (answered, client_id) in [
+            (Answered::Unconfirmed, Some("c-1".to_string())),
+            (Answered::Refused, None),
+        ] {
+            let posted = serde_json::to_vec(&told(answered).unwrap().user_info()).unwrap();
+            let tapped = PushActivation::from_own_notice(&posted, &hubs).unwrap();
+            let text = "B, please.".to_string();
+            assert_eq!(tapped.talk, talk(Some(UnsentAnswer { text, client_id })));
+        }
+    }
+
+    /// The same tap data goes through the WebView in talkScreens.test.ts.
+    #[test]
+    fn an_invalid_reply_leaves_no_words_on_the_notification_or_its_tap() {
+        let marker = typed_answer_id(1);
+        let taps: serde_json::Value = serde_json::from_str(
+            &include_str!("../../testdata/alert-reply-taps.json").replace("{words}", &marker),
+        )
+        .unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "aps": {}, "dure": {"session": "managed_1", "kind": "message", "hub": hub(), "notice": "cnv-1:1"}
+        })).unwrap();
+        let context = PushAlertContext::from_payload(&payload);
+        for (answer, name, restores) in [
+            (Answered::InvalidRequest, "invalid", false),
+            (Answered::Unconfirmed, "unconfirmed", true),
+        ] {
+            let mut actions = approval_alert(Some(false)).1.unwrap();
+            actions.answer_failed =
+                "Dure could not send your answer. Open the conversation to send it again.".into();
+            let notice = answer_failure(&context, actions).unwrap();
+            let failure =
+                unsent_notice(notice, answer, marker.clone(), "alert-1-9".into()).unwrap();
+            if !restores {
+                assert_eq!(failure.body, "Dure could not send your answer.");
+            }
+            let info = failure.user_info();
+            assert_eq!(info.to_string().contains(&marker), restores);
+            let posted = serde_json::to_vec(&info).unwrap();
+            let tap = PushActivation::from_own_notice(&posted, &paired_with(&hub())).unwrap();
+            assert!(serde_json::json!(tap)["talk"] == taps[name]);
+        }
     }
 
     /// The approval `approval_alert` names, whose dialog is on the terminal.
@@ -1055,6 +1430,7 @@ mod tests {
                 conversation,
                 background_work: false,
                 approval_answer,
+                question_answer: false,
                 conversation_watch: false,
                 prompt_while_working: false,
                 prompt_images: false,
@@ -1070,6 +1446,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: sessions.iter().map(entry).collect(),
             unreachable: Vec::new(),
             layout: None,
@@ -1077,6 +1454,10 @@ mod tests {
             chat_sessions: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            folder_questions: Vec::new(),
+            folder_answer: false,
+            personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -1251,5 +1632,14 @@ mod tests {
         older.as_object_mut().unwrap().remove("via");
         std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
         assert_eq!(AlertActions::load(&path).unwrap().via(), "");
+        // And one written before the title of a server command's message,
+        // which then keeps the relay's sentence.
+        let mut older = serde_json::to_value(&actions).unwrap();
+        older.as_object_mut().unwrap().remove("serverCommandTitle");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert_eq!(
+            AlertActions::load(&path).unwrap().server_command_title(),
+            ""
+        );
     }
 }

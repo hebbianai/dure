@@ -52,3 +52,17 @@ export async function callerAgent({ loadRegistry, environment = process.env,
     return { source, agents: [], unread: error.code };
   }
 }
+
+/** Whether this process runs inside an agent: a Chat agent's tool shell,
+ * or a Session `callerAgent` finds an Agent in or can't say about. */
+export async function isCallerAgent({
+  loadRegistry,
+  environment = process.env,
+  callerBackend,
+  requestBackend,
+} = {}) {
+  const claim = callerClaim(environment);
+  if (!claim || claim.agentId) return Boolean(claim);
+  const caller = await callerAgent({ loadRegistry, environment, callerBackend, requestBackend });
+  return caller.agents.length > 0 || caller.unread !== undefined;
+}

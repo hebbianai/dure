@@ -1,0 +1,692 @@
+// @vitest-environment jsdom
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WorkSide } from "@/components/work/WorkSide";
+import { WorkSideTeam } from "@/components/work/WorkSideTeam";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
+import { listOf, t } from "@/lib/i18n";
+import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
+import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
+import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
+import { useStore } from "@/store";
+import type { Agent, Project } from "@/types";
+
+const mocks = vi.hoisted(() => ({
+	readWorkClaims: vi.fn<() => Promise<WorkClaimListResultV1>>(),
+	ghIssueSummaries: vi.fn<
+		(
+			repo: string,
+			numbers: readonly number[],
+		) => Promise<ReadonlyMap<number, GitHubIssueSummary> | null>
+	>(),
+	agentPullRequest: vi.fn<
+		(repo: string, branch: string) => Promise<ForgeReviewAnswer>
+	>(),
+	openExternalUrl: vi.fn(),
+	chooseAgentManager: vi.fn<
+		(
+			profileId: string,
+			agentIds: readonly string[],
+			managerChoice: AgentManagerChoiceV1,
+			managerHere?: boolean,
+		) => Promise<void>
+	>(),
+}));
+
+vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/ipc/dureAgentManager")>();
+	return {
+		...actual,
+		chooseAgentManager: (
+			profileId: string,
+			agentIds: readonly string[],
+			managerChoice: AgentManagerChoiceV1,
+			managerHere?: boolean,
+		) =>
+			mocks.chooseAgentManager(profileId, agentIds, managerChoice, managerHere),
+	};
+});
+
+vi.mock("@/lib/ipc/dureWorkClaims", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/ipc/dureWorkClaims")>();
+	return {
+		...actual,
+		readWorkClaims: () => mocks.readWorkClaims(),
+	};
+});
+
+vi.mock("@/lib/ipc/github", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/lib/ipc/github")>();
+	return {
+		...actual,
+		ghIssueSummaries: (repo: string, numbers: readonly number[]) =>
+			mocks.ghIssueSummaries(repo, numbers),
+	};
+});
+
+vi.mock("@/lib/ipc/diffReview", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/lib/ipc/diffReview")>();
+	return {
+		...actual,
+		agentPullRequest: (repo: string, branch: string) =>
+			mocks.agentPullRequest(repo, branch),
+	};
+});
+
+vi.mock("@/lib/platform/externalOpen", () => ({
+	openExternalUrl: (url: string) => mocks.openExternalUrl(url),
+}));
+
+vi.mock("@/components/work/WorkConversation", () => ({
+	WorkConversation: () => <div data-testid="work-session" />,
+}));
+
+const project: Project = {
+	id: "proj-dure",
+	name: "dure",
+	kind: "local",
+	path: "/work/dure",
+	isRepo: true,
+};
+
+const lead: Agent = {
+	id: "lead-1",
+	name: "dure-lead",
+	nameSupplied: true,
+	provider: "claude",
+	projectId: project.id,
+	sessionId: "sess-lead",
+	sessionKind: "pty",
+	worktreePath: "/work/dure",
+	branch: "main",
+};
+
+const workerA: Agent = {
+	id: "w-login",
+	name: "login-fix",
+	nameSupplied: true,
+	provider: "claude",
+	projectId: project.id,
+	sessionId: "sess-login",
+	sessionKind: "pty",
+	worktreePath: "/work/dure/.worktrees/login-fix",
+	branch: "agent/login-fix",
+	runParent: { agentId: lead.id },
+};
+
+const workerB: Agent = {
+	id: "w-bench",
+	name: "bench-runner",
+	nameSupplied: true,
+	provider: "codex",
+	projectId: project.id,
+	sessionId: "sess-bench",
+	sessionKind: "pty",
+	worktreePath: "/work/dure/.worktrees/bench-runner",
+	branch: "agent/faster-start",
+	runParent: { agentId: lead.id },
+};
+
+const workerDone: Agent = {
+	id: "w-done",
+	name: "old-cleanup",
+	nameSupplied: true,
+	provider: "claude",
+	projectId: project.id,
+	sessionId: "sess-done",
+	sessionKind: "pty",
+	worktreePath: "/work/dure/.worktrees/old-cleanup",
+	branch: "",
+	runParent: { agentId: lead.id },
+};
+
+describe("WorkSideTeam", () => {
+	beforeEach(() => {
+		workTeamGithubCache.clear();
+		mocks.readWorkClaims.mockReset();
+		mocks.ghIssueSummaries.mockReset();
+		mocks.agentPullRequest.mockReset();
+		mocks.openExternalUrl.mockReset();
+		useWorkConversationStore.setState({ selected: null, all: false });
+		useAgentAttention.setState({
+			displayStates: {
+				[workerA.id]: "input",
+				[workerB.id]: "working",
+				[workerDone.id]: "exited",
+			},
+		});
+		useStore.setState({
+			projects: [project],
+			agents: [lead, workerA, workerB, workerDone],
+			sessionAgentRuntimeState: {
+				[workerA.sessionId]: {
+					schemaVersion: 1,
+					sessionId: workerA.sessionId,
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "input_required",
+					attentionId: "att-1",
+					questionRequest: {
+						questions: [
+							{
+								question: "Can I run the migration on the test database?",
+								options: [],
+							},
+						],
+					},
+				} as never,
+			},
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		workTeamGithubCache.clear();
+		useWorkConversationStore.setState({ selected: null, all: false });
+	});
+
+	it("shows the Team tab with the managed agent count only for agents that manage others", () => {
+		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
+
+		const { rerender } = render(
+			<TooltipProvider>
+				<WorkSide
+					agent={lead}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+			t("work.side.tab.work"),
+			`${t("work.side.tab.team")}3`,
+			t("work.side.tab.files"),
+		]);
+		const teamTab = screen.getByRole("tab", {
+			name: t("work.side.tab.team"),
+		});
+		expect(
+			teamTab.querySelector('[data-slot="work-side-team-count"]')?.textContent,
+		).toBe("3");
+
+		rerender(
+			<TooltipProvider>
+				<WorkSide
+					agent={workerA}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+			t("work.side.tab.work"),
+			t("work.side.tab.files"),
+		]);
+	});
+
+	it("renders Waits for you, In progress, folded Finished with chevron, issue #N, and PR #N labels via agentPullRequest", async () => {
+		const now = Date.now();
+		mocks.readWorkClaims.mockResolvedValue({
+			complete: true,
+			claims: [
+				{
+					schemaVersion: 1,
+					claimedAtMs: now - 120_000,
+					updatedAtMs: now - 60_000,
+					claim: {
+						repository: "/work/dure/.git",
+						holder: "h-login",
+						sessionId: workerA.sessionId,
+						issue: "412",
+						branch: "agent/login-fix",
+						paths: [],
+					},
+				},
+				{
+					schemaVersion: 1,
+					claimedAtMs: now - 90_000,
+					updatedAtMs: now - 30_000,
+					claim: {
+						repository: "/work/dure/.git",
+						holder: "h-bench",
+						worktree: workerB.worktreePath,
+						issue: "999",
+						branch: "agent/faster-start",
+						note: "Fallback claim note",
+						paths: [],
+					},
+				},
+			],
+		});
+		mocks.ghIssueSummaries.mockResolvedValue(
+			new Map([
+				[
+					412,
+					{
+						number: 412,
+						title: "Say what went wrong when sign-in fails",
+						closed: false,
+						url: "https://github.com/hebbianai/dure/issues/412",
+					},
+				],
+			]),
+		);
+		mocks.agentPullRequest.mockImplementation(async (_repo, branch) => {
+			if (branch === "agent/login-fix") {
+				return {
+					kind: "open",
+					review: {
+						number: 418,
+						title: "fix: sign-in",
+						state: "OPEN",
+						url: "https://github.com/hebbianai/dure/pull/418",
+						isDraft: false,
+						baseRef: "main",
+						requestedReviewers: [],
+						reviewDecision: "",
+					},
+				};
+			}
+			if (branch === "agent/faster-start") {
+				return {
+					kind: "open",
+					review: {
+						number: 421,
+						title: "perf: faster start",
+						state: "MERGED",
+						url: "https://github.com/hebbianai/dure/pull/421",
+						isDraft: false,
+						baseRef: "main",
+						requestedReviewers: [],
+						reviewDecision: "",
+					},
+				};
+			}
+			return { kind: "none" };
+		});
+
+		render(
+			<TooltipProvider>
+				<WorkSide
+					agent={lead}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(
+			await within(aside).findByText("Say what went wrong when sign-in fails"),
+		).toBeTruthy();
+		expect(
+			within(aside).getByText("Can I run the migration on the test database?"),
+		).toBeTruthy();
+		expect(within(aside).getByText("#999")).toBeTruthy();
+		expect(within(aside).getByText("Fallback claim note")).toBeTruthy();
+
+		// Issue chip reads #412 and opens the issue URL.
+		const issueChip = await within(aside).findByRole("button", {
+			name: "#412",
+		});
+		fireEvent.click(issueChip);
+		expect(mocks.openExternalUrl).toHaveBeenCalledWith(
+			"https://github.com/hebbianai/dure/issues/412",
+		);
+
+		// Open PR reads "PR #418"; merged PR reads "PR #421 merged".
+		const prChip = await within(aside).findByRole("button", {
+			name: t("work.side.team.pr", { number: 418 }),
+		});
+		fireEvent.click(prChip);
+		expect(mocks.openExternalUrl).toHaveBeenCalledWith(
+			"https://github.com/hebbianai/dure/pull/418",
+		);
+		expect(
+			await within(aside).findByRole("button", {
+				name: t("work.side.team.prMerged", { number: 421 }),
+			}),
+		).toBeTruthy();
+		expect(useWorkConversationStore.getState().selected).toBeNull();
+
+		// Clicking the job row selects the worker's conversation.
+		fireEvent.click(
+			within(aside).getByRole("button", {
+				name: "Say what went wrong when sign-in fails",
+			}),
+		);
+		expect(useWorkConversationStore.getState().selected).toBe(
+			`local\n${workerA.id}`,
+		);
+
+		// Finished section starts folded with a disclosure chevron and reveals ended agent on click.
+		expect(within(aside).queryByText("old-cleanup")).toBeNull();
+		const finishedToggle = within(aside).getByRole("button", {
+			name: t("work.side.team.finished", { count: 1 }),
+		});
+		expect(finishedToggle.querySelector("svg")).not.toBeNull();
+		fireEvent.click(finishedToggle);
+		await waitFor(() => {
+			expect(within(aside).getByText("old-cleanup")).toBeTruthy();
+		});
+	});
+});
+
+describe("WorkSideTeam across computers", () => {
+	const REPOSITORY = "github.com/hebbianai/dure";
+	const SERVER = "build-box";
+	const PROFILE = "build-backend";
+	const here: Project = { ...project, repositoryKey: REPOSITORY };
+	const there: Project = {
+		id: "proj-dure-server",
+		name: "dure",
+		kind: "ssh",
+		sshHostId: "host-build",
+		path: "/srv/dure",
+		isRepo: true,
+		repositoryKey: REPOSITORY,
+	};
+	const runsHere = {
+		schemaVersion: 1,
+		runtime: "hmux_managed_v1",
+		source: "local",
+		hostId: "local",
+		backendProfileId: "local",
+		workspaceId: "workspace-dure",
+	} as const;
+	const localLead: Agent = {
+		...lead,
+		runtimeBinding: { ...runsHere, sessionId: lead.sessionId },
+	};
+	const localWorker: Agent = {
+		...workerA,
+		runtimeBinding: { ...runsHere, sessionId: workerA.sessionId },
+	};
+	const onServer = (id: string, name: string, extra: Partial<Agent> = {}): Agent => ({
+		id,
+		name,
+		nameSupplied: true,
+		provider: "codex",
+		projectId: there.id,
+		sessionId: `sess-${id}`,
+		sessionKind: "ssh",
+		worktreePath: `/srv/dure/.worktrees/${name}`,
+		branch: "",
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: PROFILE,
+			backendProfileId: PROFILE,
+			sessionId: `sess-${id}`,
+			workspaceId: "workspace-dure-server",
+			createIdempotencyKey: `create-${id}`,
+			commandBridgeNonce: `nonce-${id}`,
+		},
+		...extra,
+	});
+	const renderTeam = (agent: Agent) =>
+		render(
+			<TooltipProvider>
+				<WorkSide
+					agent={agent}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+	const teamPanel = () =>
+		document.querySelector<HTMLElement>('[data-slot="work-side-team"]');
+	const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+	const rowOf = (title: string) =>
+		screen.getByRole("button", { name: title }).closest("li");
+
+	beforeEach(() => {
+		workTeamGithubCache.clear();
+		mocks.readWorkClaims.mockReset();
+		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
+		mocks.chooseAgentManager.mockReset();
+		mocks.chooseAgentManager.mockResolvedValue(undefined);
+		useAgentAttention.setState({ displayStates: {} });
+		useStore.setState({
+			projects: [here, there],
+			sshHosts: [
+				{
+					id: "host-build",
+					name: SERVER,
+					host: "build.example.com",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			agents: [localLead],
+			sessionAgentRuntimeState: {},
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		workTeamGithubCache.clear();
+		useBackendCompatibilityStore.setState({ backends: [] });
+		useStore.setState({ sshHosts: [] });
+	});
+
+	it("says which server a managed agent runs on, and nothing for one on this computer", async () => {
+		useStore.setState({
+			agents: [
+				localLead,
+				localWorker,
+				onServer("s-bench", "bench-runner", {
+					managerChoice: { agentId: lead.id },
+				}),
+			],
+		});
+		renderTeam(localLead);
+
+		const place = t("agents.row.runsOn", { location: SERVER });
+		await waitFor(() => {
+			expect(rowOf("bench-runner")?.textContent).toContain(place);
+		});
+		expect(rowOf("login-fix")?.textContent).not.toContain(SERVER);
+
+		// The words follow the backend's reach, as they do on an agent's row.
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [{ profileId: PROFILE, kind: "unreachable" } as never],
+			}),
+		);
+		expect(rowOf("bench-runner")?.textContent).toContain(
+			t("agents.row.runsOnUnreachable", { location: SERVER }),
+		);
+	});
+
+	it("says the server for the agents of a lead that runs there too", async () => {
+		const serverLead = onServer("s-lead", "server-lead");
+		useStore.setState({
+			agents: [
+				serverLead,
+				onServer("s-bench", "bench-runner", {
+					runParent: { agentId: serverLead.id },
+				}),
+			],
+		});
+		render(<WorkSideTeam agent={serverLead} />);
+
+		await waitFor(() => {
+			expect(rowOf("bench-runner")?.textContent).toContain(
+				t("agents.row.runsOn", { location: SERVER }),
+			);
+		});
+	});
+
+	it("names who is on the server when a job also has an agent on this computer", async () => {
+		const onBench = onServer("s-bench", "bench-runner", {
+			managerChoice: { agentId: lead.id },
+		});
+		const claimOf = (holder: string, sessionId: string) => ({
+			schemaVersion: 1 as const,
+			claimedAtMs: 1,
+			updatedAtMs: 1,
+			claim: {
+				repository: "/work/dure/.git",
+				holder,
+				sessionId,
+				issue: "418",
+				branch: "",
+				paths: [],
+			},
+		});
+		mocks.readWorkClaims.mockResolvedValue({
+			complete: true,
+			claims: [
+				claimOf("h-login", workerA.sessionId),
+				claimOf("h-bench", onBench.sessionId),
+			],
+		});
+		mocks.ghIssueSummaries.mockResolvedValue(null);
+		mocks.agentPullRequest.mockResolvedValue({ kind: "none" });
+		useStore.setState({ agents: [localLead, localWorker, onBench] });
+		renderTeam(localLead);
+
+		const place = t("agents.row.runsOn", { location: SERVER });
+		await waitFor(() => {
+			expect(rowOf("#418")?.textContent).toContain(
+				listOf(["login-fix", "bench-runner"]),
+			);
+		});
+		expect(rowOf("#418")?.textContent).toContain(`bench-runner ${place}`);
+	});
+
+	it("shows the Team tab to an agent that manages nobody when a server's agents have no manager, says so, and puts them under it", async () => {
+		useStore.setState({
+			agents: [
+				localLead,
+				onServer("s-bench", "bench-runner"),
+				onServer("s-train", "gpu-train"),
+			],
+		});
+		renderTeam(localLead);
+
+		expect(tabs()).toEqual([
+			t("work.side.tab.work"),
+			t("work.side.tab.team"),
+			t("work.side.tab.files"),
+		]);
+		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
+			t("work.side.team.unmanagedMany", { n: 2, servers: SERVER }),
+		);
+		// What the move does not do is said under the button.
+		expect(teamPanel()?.textContent).toContain(
+			t("work.side.team.moveUnderNote"),
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: t("work.side.team.moveUnder") }),
+		);
+		expect(mocks.chooseAgentManager).toHaveBeenCalledWith(
+			PROFILE,
+			["s-bench", "s-train"],
+			{ agentId: lead.id },
+			true,
+		);
+		// The tab lists them at once, each on its server.
+		const place = t("agents.row.runsOn", { location: SERVER });
+		await waitFor(() => {
+			expect(rowOf("bench-runner")?.textContent).toContain(place);
+		});
+		expect(rowOf("gpu-train")?.textContent).toContain(place);
+		expect(tabs()).toContain(`${t("work.side.tab.team")}2`);
+	});
+
+	it("names the one agent a server runs without a manager", () => {
+		useStore.setState({
+			agents: [localLead, onServer("s-bench", "bench-runner")],
+		});
+		renderTeam(localLead);
+
+		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
+			t("work.side.team.unmanagedOne", {
+				agent: "bench-runner",
+				server: SERVER,
+			}),
+		);
+	});
+
+	it("offers no Team tab for a server's agents that have a manager, were put at the top level or have ended, nor to an agent under another", () => {
+		useAgentAttention.setState({ displayStates: { "s-old": "exited" } });
+		const onTheServer = [
+			onServer("s-lead", "server-lead"),
+			onServer("s-bench", "bench-runner", {
+				runParent: { agentId: "s-lead" },
+			}),
+			onServer("s-top", "kept-on-top", { managerChoice: { topLevel: true } }),
+			onServer("s-old", "old-run"),
+		];
+		useStore.setState({ agents: [localLead, localWorker, ...onTheServer] });
+		const withoutTeam = [
+			t("work.side.tab.work"),
+			t("work.side.tab.files"),
+		];
+		const { rerender } = renderTeam(localWorker);
+		expect(tabs()).toEqual(withoutTeam);
+
+		// The server's own lead has no manager: only it is offered.
+		act(() => useStore.setState({ agents: [localLead, ...onTheServer] }));
+		rerender(
+			<TooltipProvider>
+				<WorkSide
+					agent={localLead}
+					tab="team"
+					onSelectTab={() => {}}
+					onClose={() => {}}
+				/>
+			</TooltipProvider>,
+		);
+		expect(teamPanel()?.querySelector("p")?.textContent).toBe(
+			t("work.side.team.unmanagedOne", {
+				agent: "server-lead",
+				server: SERVER,
+			}),
+		);
+
+		act(() =>
+			useStore.setState({
+				agents: [
+					localLead,
+					onServer("s-old", "old-run"),
+					onServer("s-bench", "bench-runner", {
+						managerChoice: { agentId: "s-old" },
+					}),
+				],
+			}),
+		);
+		expect(tabs()).toEqual(withoutTeam);
+	});
+
+	it("keeps No jobs yet. where no server's agent lacks a manager", () => {
+		render(<WorkSideTeam agent={localLead} />);
+		expect(teamPanel()?.textContent).toBe(t("work.side.team.empty"));
+	});
+});

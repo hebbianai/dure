@@ -50,7 +50,7 @@ async fn browser_without_a_workspace_uses_a_private_browsing_directory() {
     // No engine is installed in this fixture, and not every computer can run
     // one. Workspace admission must succeed independently of an agent
     // workspace before reaching that boundary.
-    let boundary = crate::browser_engine::require_platform()
+    let boundary = dure_browser_engine::require_platform()
         .map_or_else(|error| error.code, |()| "browser_engine_not_installed");
     assert_eq!(result.unwrap_err().code, boundary);
     let workspace = store

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
 import {
 	type PaneWindowCollector,
@@ -62,6 +62,9 @@ function collector(
 beforeEach(() => {
 	native.mounts.mockReset();
 	native.moving.clear();
+});
+afterEach(() => {
+	vi.useRealTimers();
 });
 
 it("resolves the active mounted pane in another window without assuming main owns it", async () => {
@@ -164,6 +167,39 @@ it("does not treat an unanswered live window as absent", async () => {
 			5,
 		),
 	).rejects.toMatchObject({ code: "pane_not_found" });
+});
+it("asks again, in a long wait, until a window that was still loading answers", async () => {
+	vi.useFakeTimers();
+	const transport = collector([
+		sample("main"),
+		{ ...sample("win-100-2"), mounts: [] },
+	]);
+	// The other window's page listens from the third question on.
+	const answer = transport.emitRequest;
+	let asked = 0;
+	transport.emitRequest = async (windowLabel, request) => {
+		asked += 1;
+		if (asked >= 3) await answer(windowLabel, request);
+	};
+	const owner = resolveMountedPaneWindow(paneId, undefined, transport, 30_000);
+	await vi.advanceTimersByTimeAsync(2_100);
+	await expect(owner).resolves.toMatchObject({ windowLabel: "main" });
+	expect(asked).toBe(3);
+});
+it("passes over, in a long wait, a silent window that was closed", async () => {
+	vi.useFakeTimers();
+	const windows = [sample("main"), { ...sample("win-100-2"), mounts: [] }];
+	const owner = resolveMountedPaneWindow(
+		paneId,
+		undefined,
+		collector(windows, true),
+		30_000,
+	);
+	await vi.advanceTimersByTimeAsync(1_500);
+	windows.pop();
+	// The next look, not the 28 seconds that were left.
+	await vi.advanceTimersByTimeAsync(600);
+	await expect(owner).resolves.toMatchObject({ windowLabel: "main" });
 });
 it("refuses a pane while a move is in progress", async () => {
 	await expect(

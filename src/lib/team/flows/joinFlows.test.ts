@@ -187,6 +187,17 @@ describe("the join half of the workspace flows", () => {
 		]);
 	});
 
+	it("takes no end of an invite that a date can't hold", async () => {
+		const preview = (expiresAtMs: number) => ({ organizationName: "Acme", inviterName: "Mina", expiresAtMs });
+		const read = async (expiresAtMs: number) => {
+			const calls = scripted({ readLink: vi.fn(() => Promise.resolve(preview(expiresAtMs))) });
+			const { actions } = createJoinFlows(calls);
+			return (await actions.readLink("dure://join/abc")).taken;
+		};
+		expect(await read(8.64e15)).toBe(true);
+		expect(await read(8.64e15 + 1)).toBe(false);
+	});
+
 	it("reads this app's joins again while one goes on, and stops once each is joined or ended", async () => {
 		const answers = [
 			[{ ...JOIN, progress: { stage: "waiting" } }],

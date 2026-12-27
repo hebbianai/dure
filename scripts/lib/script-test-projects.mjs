@@ -32,6 +32,19 @@ export const PROCESS_FIXTURE_TEST_PATHS = Object.freeze([
   "scripts/run-dev-launch-child.test.mjs",
 ]);
 
+// The files that take longest: together about as long as all the others of the
+// `scripts` project, so public CI runs the two projects side by side (#2866).
+export const SLOW_SCRIPT_TEST_PATHS = Object.freeze([
+  "scripts/deploy-dev-app.test.mjs",
+  "scripts/dure-cli-client-pane.test.mjs",
+  "scripts/dure-cli-command-group-help.test.mjs",
+  "scripts/dure-cli-computer.test.mjs",
+  "scripts/dure-cli-newer-backend.test.mjs",
+  "scripts/dure-cli-send-session.test.mjs",
+  "scripts/public-ci.test.mjs",
+  "scripts/release-public.test.mjs",
+]);
+
 // node:test suites. Tests outside scripts/ run only when a project lists them.
 export const NODE_TEST_PATHS = Object.freeze([
   "cli/lib/provider-launch-selection.test.mjs",
@@ -53,6 +66,7 @@ export const SCRIPT_TEST_PROJECTS = Object.freeze([
     separateInvocations: true,
   }),
   Object.freeze({ name: "scripts", paths: null }),
+  Object.freeze({ name: "scripts-slow", paths: SLOW_SCRIPT_TEST_PATHS }),
   Object.freeze({
     name: "scripts-deadline",
     paths: DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,

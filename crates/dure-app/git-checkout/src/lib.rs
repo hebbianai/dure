@@ -26,14 +26,21 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod background;
+mod build_output_reclaim;
 #[cfg(all(test, unix))]
 mod checkout_fixture;
 mod disk_usage;
 mod disposable;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 mod git_process;
 mod local_exclude;
 mod reclaim;
 mod storage;
+mod worktree_link;
+pub use build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaim_build_output};
 pub use disposable::git_checkout_is_disposable;
 #[cfg(test)]
 use git_process::scrub_git_environment;
@@ -50,6 +57,7 @@ pub use storage::{
     GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
     inspect_checkout_storage, list_checkouts,
 };
+pub use worktree_link::{linked_worktree_repository, main_checkout_of_worktree};
 
 mod authority;
 #[cfg(unix)]

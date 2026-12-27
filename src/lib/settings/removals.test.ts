@@ -65,6 +65,19 @@ describe("what a removal says", () => {
 		expect(removalCopy(removal({ left })).servers).toEqual(["Build box"]);
 	});
 
+	it("names unchecked connections separately from keys still to remove", () => {
+		const connections = ["Build box"];
+		expect(said({ connections })).toEqual({
+			ids: ["phone.here", "connections Build box"],
+			retry: false,
+		});
+		expect(removalCopy(removal({ connections })).stop).toBe(true);
+		expect(said({ connections, left: [server("Lab")] })).toEqual({
+			ids: ["phone.left Lab", "connections Build box"],
+			retry: true,
+		});
+	});
+
 	it("says when the servers could not be checked, or the rest not saved", () => {
 		expect(said({ unsure: "No Hmux" })).toEqual({ ids: ["phone.unsure"], retry: true });
 		expect(said({ unsure: "No Hmux", left: [server("Build box")] }).ids).toEqual([

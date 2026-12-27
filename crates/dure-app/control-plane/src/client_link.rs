@@ -29,17 +29,17 @@
 //! `dure profiles remove` records each profile it takes out
 //! (`backend-profile-removals.d/`, one file each, beside the catalog). No consent or
 //! relay given for a recorded profile holds, and the next change drops them
-//! the way a withdrawal does, forgets who was introduced to its backend and
-//! the Runs started there until then, and takes the profile out of the record:
+//! the way a withdrawal does, forgets who was introduced to its backend, the
+//! Runs started there and its server's ID ([`servers`]) until then, and takes
+//! the profile out of the record:
 //! one added again under the same ID, for the same server or another, starts
 //! with none of them, even when this backend was down meanwhile. A
 //! record this backend can't read holds every consent back until it is
 //! repaired.
-//! - `client_link.introduce`, `client_link.record_run`, `client_link.runs`
-//!   and `client_link.client`: this computer's CLI names an agent of this
+//! - `client_link.introduce`, `client_link.record_run` and
+//!   `client_link.client`: this computer's CLI names an agent of this
 //!   computer, records a Run it starts on a remote backend, and introduces
-//!   it there; a client reads the recorded Runs back to draw each under its
-//!   parent ([`introduce`]).
+//!   it there ([`introduce`]).
 //!
 //! This backend asks the person itself, so who sent the request doesn't
 //! matter, and how it asks is fixed by the platform it runs on
@@ -99,6 +99,7 @@ mod link;
 mod message;
 mod reach;
 mod relay;
+pub(crate) mod servers;
 pub(crate) use budget::Rates;
 #[cfg(test)]
 pub(crate) use budget::{Budgets, Rate};
@@ -106,13 +107,13 @@ pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
 pub(crate) use deliver::{Decision, Held, decide, refuse};
-pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN, RUNS};
+pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
-pub(crate) use message::framed_by_a_link;
 #[cfg(test)]
-pub(crate) use message::{EntryKey, Kind, frame, remote_sender};
+pub(crate) use message::{EntryKey, Kind, frame, remote_sender, waiting_patterns};
+pub(crate) use message::{framed_by_a_link, quote};
 use reach::{Reached, profile_in, profile_now};
 #[cfg(test)]
 pub(crate) use relay::Relayed;
@@ -755,7 +756,6 @@ pub(crate) async fn invoke(
         }
         INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
         RECORD_RUN => introduce::record_run(state, WIRE.parse(body)?).await,
-        RUNS => introduce::runs(state, WIRE.parse(body)?).await,
         CLIENT => introduce::client(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
@@ -812,27 +812,26 @@ pub(crate) async fn invoke(
                     json!({ "relay": relay, "holds": holds })
                 })
                 .collect::<Vec<_>>();
-            let consents = set
-                .consents
-                .into_iter()
-                .map(|consent| {
-                    let lapsed = lapse(state, key.as_ref(), &consent);
-                    let link = state.client_links.state(&consent.profile_id);
-                    let mut entry = json!({
-                        "consent": consent,
-                        "holds": lapsed.is_none(),
-                        "link": link,
-                    });
-                    match lapsed {
-                        Some(lapsed) => entry["lapsed"] = json!(lapsed),
-                        None => {
-                            entry["alsoFor"] =
-                                json!(reach::also_for(&state.home, &consent.profile_id));
-                        }
+            let mut consents = Vec::with_capacity(set.consents.len());
+            for consent in set.consents {
+                let lapsed = lapse(state, key.as_ref(), &consent);
+                let mut link = state.client_links.state(&consent.profile_id);
+                if let Some(link) = &mut link {
+                    name_waiting(state, &mut link.waiting).await;
+                }
+                let mut entry = json!({
+                    "consent": consent,
+                    "holds": lapsed.is_none(),
+                    "link": link,
+                });
+                match lapsed {
+                    Some(lapsed) => entry["lapsed"] = json!(lapsed),
+                    None => {
+                        entry["alsoFor"] = json!(reach::also_for(&state.home, &consent.profile_id));
                     }
-                    entry
-                })
-                .collect::<Vec<_>>();
+                }
+                consents.push(entry);
+            }
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "asks": state.consent_asking.name(),
@@ -849,6 +848,18 @@ pub(crate) async fn invoke(
             }))
         }
         _ => Err("backend_operation_unsupported".into()),
+    }
+}
+
+/// Names the agents here that a link holds messages for, as this computer
+/// knows them. One it can't read now keeps its Agent ID alone.
+async fn name_waiting(state: &ServiceState, waiting: &mut [link::WaitingFor]) {
+    for agent in waiting {
+        if let (None, Some(agent_id)) = (&agent.on, &agent.agent_id)
+            && let Ok(Some(record)) = dure_app::DomainStore::agent(&*state.store, agent_id).await
+        {
+            agent.name = Some(record.display_name);
+        }
     }
 }
 
@@ -1360,10 +1371,10 @@ async fn settle_removals(
 }
 
 /// Forgets who was introduced to the backends of profiles this computer no
-/// longer has, and the Runs started there: what was left before removing a
-/// profile forgot it, and what a catalog edited by hand leaves. The last
-/// profile removed takes the catalog with it. One that can't be read says
-/// nothing of what is gone.
+/// longer has, the Runs started there and their servers' IDs: what was left
+/// before removing a profile forgot it, and what a catalog edited by hand
+/// leaves. The last profile removed takes the catalog with it. One that can't
+/// be read says nothing of what is gone.
 pub(crate) async fn forget_missing_profiles(state: &ServiceState) {
     let catalog = match read_catalog(&state.home) {
         Ok(catalog) => Some(catalog),
@@ -1515,12 +1526,7 @@ async fn relay_ends_now(
     if !(holds(from) && holds(to)) {
         return Err(relay_needs_consents());
     }
-    let end = |now: Reached| ClientLinkRelayEndV1 {
-        profile_id: now.profile_id,
-        destination: now.destination,
-        host_key_pin: now.host_key_pin,
-    };
-    Ok((end(from_now), end(to_now)))
+    Ok((from_now.end(), to_now.end()))
 }
 
 /// A relay consent at a terminal, on Linux: the host the person
@@ -1974,6 +1980,15 @@ pub(crate) async fn try_holding_consents(
         .into_iter()
         .filter(|consent| honours(state, Some(&key), consent))
         .collect())
+}
+
+/// [`try_holding_consents`], but never in the middle of a change, which puts a
+/// new key in place before the rows it seals: no consent would hold then.
+pub(crate) async fn settled_holding_consents(
+    state: &ServiceState,
+) -> Result<Vec<ClientLinkConsentV1>, ()> {
+    let _none_changes = CHANGES.lock().await;
+    try_holding_consents(state).await
 }
 
 /// The relay consent that this backend honours now, beside both profiles' own

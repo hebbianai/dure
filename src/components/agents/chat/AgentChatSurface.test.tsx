@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -10,12 +11,19 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import type {
+	AgentTimelineLiveTextV1,
+	AgentTimelineRowV1,
+} from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 
 const mocks = vi.hoisted(() => ({
 	copyTextToClipboard: vi.fn(async () => true),
@@ -89,7 +97,7 @@ function session(): AgentChatSessionView {
 		loadOlder: vi.fn(async () => {}),
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn(async () => {}),
-		resend: vi.fn(async () => {}),
+		resendFailedTurn: vi.fn(async () => {}),
 		retryTurn: vi.fn(async () => {}),
 		editRetryableTurn: vi.fn(async () => undefined),
 		answerPending: vi.fn(async () => {}),
@@ -99,6 +107,21 @@ function session(): AgentChatSessionView {
 		loadMoreQueued: vi.fn(async () => {}),
 		dequeueMessage: vi.fn(async () => ""),
 	};
+}
+
+function reasoning(text: string): AgentTimelineLiveTextV1[] {
+	return [
+		{
+			streamId: "stream-1",
+			itemId: "live-1",
+			kind: "reasoning",
+			text,
+			turnId: null,
+			clientMessageId: null,
+			providerMessageId: "provider-live-1",
+			updatedAtMs: text.length,
+		},
+	];
 }
 
 describe("AgentChatSurface", () => {
@@ -190,24 +213,97 @@ describe("AgentChatSurface", () => {
 		).toBeTruthy();
 	});
 
+	it("shows which connector the person reconnected or declined to", () => {
+		const answered = (decision: "allow" | "deny") => {
+			const value = session();
+			if (!value.page) throw new Error("expected a timeline page");
+			value.page.rows[0].item.body = {
+				type: "pending_answer",
+				idempotencyKey: "answer-1",
+				request: {
+					interactionSessionId: "interaction-1",
+					runtime: value.page.binding.runtime,
+					request: {
+						requestId: "reconnect-1",
+						clientMessageId: "message-1",
+						turnId: null,
+						kind: "question",
+						createdAtMs: 1,
+						payload: {
+							reconnect: {
+								connector: "GitHub",
+								url: "https://chatgpt.com/apps/github/connector_1",
+							},
+						},
+					},
+				},
+				answer: { decision },
+			};
+			return render(<AgentChatSurface session={value} />).container.textContent;
+		};
+		expect(answered("allow")).toContain(
+			t("agents.chat.answer.reconnected", { connector: "GitHub" }),
+		);
+		cleanup();
+		const declined = answered("deny");
+		expect(declined).toContain(t("agents.chat.answer.declined"));
+		expect(declined).toContain(
+			t("agents.chat.reconnect.title", { connector: "GitHub" }),
+		);
+	});
+
+	it("defers hidden rows and reveals committed and live updates together", () => {
+		const visibility = vi.spyOn(document, "visibilityState", "get");
+		const show = (state: DocumentVisibilityState) => {
+			visibility.mockReturnValue(state);
+			act(() => {
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+		};
+		const value = session();
+		if (!value.page) throw new Error("expected a timeline page");
+		const message = value.page.rows[0]?.item.body;
+		if (message?.type !== "message") throw new Error("expected a message");
+		message.markdown = "Found the caller";
+		const listeners = new Set<() => void>();
+		let text = reasoning("Reading");
+		const liveText: AgentChatSessionView["liveText"] = {
+			subscribe(listener) {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+			read: () => text,
+		};
+		const initial = { ...value.page, rows: [] };
+		const view = render(
+			<AgentChatSurface session={{ ...value, page: initial, liveText }} />,
+		);
+		const log = screen.getByRole("log");
+		expect(screen.getByText("Reading")).toBeTruthy();
+		show("hidden");
+		expect(listeners.size).toBe(0);
+		text = reasoning("Checking the result");
+		view.rerender(<AgentChatSurface session={{ ...value, liveText }} />);
+		expect(screen.getByText("Reading")).toBeTruthy();
+		expect(screen.queryByText("Found the caller")).toBeNull();
+		show("visible");
+		expect(screen.getByRole("log")).toBe(log);
+		expect(screen.getByText("Found the caller")).toBeTruthy();
+		expect(screen.getByText("Checking the result")).toBeTruthy();
+		act(() => {
+			text = reasoning("Finishing");
+			for (const update of listeners) update();
+		});
+		expect(screen.getByText("Finishing")).toBeTruthy();
+	});
+
 	it("measures the list once its new rows are in place, never the rows before them", async () => {
 		const value = session();
 		const draw = (text: string) => (
 			<AgentChatSurface
 				session={{
 					...value,
-					liveText: heldLiveText([
-						{
-							streamId: "stream-1",
-							itemId: "live-1",
-							kind: "reasoning",
-							text,
-							turnId: null,
-							clientMessageId: null,
-							providerMessageId: "provider-live-1",
-							updatedAtMs: text.length,
-						},
-					]),
+					liveText: heldLiveText(reasoning(text)),
 				}}
 			/>
 		);
@@ -227,6 +323,16 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") }),
 		).not.toBeNull();
+	});
+
+	it("keeps Connecting while waiting for the first page", () => {
+		const value = session();
+		value.page = undefined;
+		value.phase = "connecting";
+		value.backendWait = "waiting";
+		render(<AgentChatSurface session={value} />);
+		expect(screen.getByRole("status").textContent).toContain(t("agents.chat.connecting"));
+		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
 	it("announces transcript additions and initial connection states", () => {
@@ -250,6 +356,68 @@ describe("AgentChatSurface", () => {
 		expect(screen.getByRole("alert").textContent).toContain(
 			"backend unavailable",
 		);
+	});
+
+	it("shows Updating your data for local chats across startup retries and reconnects once done", () => {
+		try {
+			const value = session();
+			value.page = undefined;
+			value.phase = "connecting";
+			const view = render(<AgentChatSurface session={value} />);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("agents.chat.connecting"),
+			);
+
+			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, false, true),
+				}),
+			);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("common.backend.updatingData"),
+			);
+
+			// Across the CLI's 15-second readiness retry, a transient startup error
+			// keeps showing "Updating your data" instead of flashing an alert.
+			value.phase = "error";
+			value.error = "this computer's Dure backend has not started yet";
+			view.rerender(<AgentChatSurface session={value} />);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("common.backend.updatingData"),
+			);
+			expect(screen.queryByRole("alert")).toBeNull();
+
+			// Once the upgrade finishes, the chat automatically retries connecting.
+			act(() =>
+				usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+			);
+			expect(value.retryConnection).toHaveBeenCalledTimes(1);
+
+			// Remote chats are unaffected by this computer's local store upgrade.
+			const baseRemote = session();
+			const remote: AgentChatSessionView = {
+				...baseRemote,
+				draftIdentity: {
+					...baseRemote.draftIdentity,
+					backendProfileId: "ssh-prod",
+				},
+				page: undefined,
+				phase: "connecting",
+			};
+			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, false, true),
+				}),
+			);
+			view.rerender(<AgentChatSurface session={remote} />);
+			expect(screen.getByRole("status").textContent).toContain(
+				t("agents.chat.connecting"),
+			);
+		} finally {
+			act(() =>
+				usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+			);
+		}
 	});
 
 	it("keeps canonical row anchors when an older lifecycle row regroups a tool", async () => {
@@ -994,6 +1162,81 @@ describe("AgentChatSurface", () => {
 		).toBe("");
 	});
 
+	it.each([
+		["ended_while_backend_was_down", "backendDown"],
+		["chat_move_failed:agent_runtime_transition_conflict", "moveFailed"],
+		["chat_move_interrupted", "moveInterrupted"],
+		["sdk_stream_failed:result_without_turn", "streamFailed"],
+		["sdk_stream_failed:initialize_cwd_mismatch", "streamFailed"],
+		["process_exit_invalid", "invalidExit"],
+		["relay_transport_error", "relayError"],
+		["future_reason:some_detail", "unknown"],
+	])("explains %s in the exit notice and divider", (reason, copy) => {
+		const value = session();
+		value.page!.rows[0].item.body = {
+			type: "lifecycle",
+			state: "session_exited",
+			detail: JSON.stringify({ reason }),
+		};
+		render(<AgentChatSurface session={value} />);
+		const sentence = t(`agents.chat.sessionExit.${copy}`);
+		const divider = screen.getByText(
+			t("agents.chat.lifecycle.session_exited"),
+		).parentElement!;
+		expect(within(divider).getByText(sentence).title).toBe(reason);
+		expect(divider.textContent).not.toContain(reason);
+		const notice = screen
+			.getByRole("button", { name: t("agents.chat.resumeSession") })
+			.closest("[data-slot=alert]")!;
+		expect(notice.textContent).toContain(sentence);
+		expect(notice.querySelector("[data-selectable] code")?.textContent).toBe(reason);
+	});
+
+	it.each([
+		[true, "check", "startNew"],
+		[false, "startNew", "check"],
+	] as const)("says calmly that contact with a cloud turn was lost, resumable %s", (resumable, next, other) => {
+		const value = session();
+		const page = value.page!;
+		page.binding.providerId = "codex";
+		const cause = "Dure restarted while the turn was running.";
+		const states = [
+			["turn_started", null],
+			[
+				"session_exited",
+				JSON.stringify({
+					kind: "codex_cloud_contact_lost",
+					reason: "The whole reason in English",
+					cause,
+					resumable,
+				}),
+			],
+			["session_ready", null],
+		] as const;
+		page.rows = states.map(([state, detail], index) => ({
+			cursor: { epoch: "timeline-1", sequence: index + 1 },
+			item: {
+				...page.rows[0].item,
+				itemId: state,
+				turnId: "turn-1",
+				clientMessageId: "prompt-1",
+				body: { type: "lifecycle", state, detail },
+			},
+		}));
+		page.activeTurn = null;
+		page.finalCursor = page.rows[2].cursor;
+		const { container } = render(<AgentChatSurface session={value} />);
+		const text = container.textContent;
+		expect(text).toContain(t("agents.chat.cloudContactLost.said"));
+		expect(screen.getByText(cause)).toBeTruthy();
+		expect(text).toContain(t(`agents.chat.cloudContactLost.${next}`));
+		expect(text).not.toContain(t(`agents.chat.cloudContactLost.${other}`));
+		expect(text).not.toContain("The whole reason in English");
+		expect(text).not.toContain(t("agents.chat.lifecycle.session_exited"));
+		expect(text).not.toContain(t("agents.chat.lifecycle.turn_interrupted"));
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
 	it("quiets expected lifecycle rows and humanizes exit payloads", () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");
@@ -1024,7 +1267,9 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.queryByText(t("agents.chat.lifecycle.session_ready")),
 		).toBeNull();
-		// A clean exit is the norm — not announced at all.
+		// A clean exit adds no explanation to the notice and no divider.
+		const ended = t("sessions.recovery.ended");
+		expect(screen.getByText(ended).textContent).toBe(ended);
 		expect(
 			screen.queryByText(t("agents.chat.lifecycle.session_exited")),
 		).toBeNull();
@@ -1113,20 +1358,6 @@ describe("AgentChatSurface", () => {
 				createdAtMs: sequence,
 			},
 		});
-		const launch = (switching: boolean): AgentRuntimeLaunchSelectionView => ({
-			ownerKey: "fixture-runtime",
-			loaded: true,
-			hydrationError: false,
-			model: null,
-			effort: null,
-			permissionMode: "default",
-			switching,
-			error: null,
-			switchSelection: vi.fn(),
-			dismissError: vi.fn(),
-			retryHydration: vi.fn(),
-		});
-
 		it("renders one live shimmer for an active tool burst", () => {
 			const value = session();
 			if (!value.page) throw new Error("expected a timeline page");
@@ -1316,7 +1547,7 @@ describe("AgentChatSurface", () => {
 			];
 
 			const view = render(
-				<AgentChatSurface session={value} launchSelection={launch(false)} />,
+				<AgentChatSurface session={value} replacing={false} />,
 			);
 			expect(view.container.querySelectorAll(".chat-shimmer")).toHaveLength(0);
 			expect(screen.getByText(t("agents.chat.reconnecting"))).toBeTruthy();
@@ -1335,7 +1566,7 @@ describe("AgentChatSurface", () => {
 			];
 
 			const view = render(
-				<AgentChatSurface session={value} launchSelection={launch(true)} />,
+				<AgentChatSurface session={value} replacing />,
 			);
 			const shimmers = view.container.querySelectorAll(".chat-shimmer");
 			expect(shimmers).toHaveLength(1);
@@ -1423,7 +1654,7 @@ describe("AgentChatSurface", () => {
 				recovery={{
 					switchAccount: { targetName: "other", run: vi.fn() },
 					manageAccounts: vi.fn(),
-					signIn: vi.fn(),
+					signIn: { label: "Sign in", run: vi.fn() },
 				}}
 			/>,
 		);

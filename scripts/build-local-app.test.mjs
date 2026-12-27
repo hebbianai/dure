@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 import { buildLocalApp } from "./build-local-app.mjs";
@@ -24,7 +24,6 @@ test.each([true, false])("the macOS build prepares its native library before pac
     writeFileSync(join(packageRoot, "dist", "middleware.mjs"), "");
     if (inputPresent) writeFileSync(join(native, "serve-sim-native.node"), bytes);
     copyFileSync(fileURLToPath(new URL("./stage-mobile-runtime.mjs", import.meta.url)), join(scripts, "stage-mobile-runtime.mjs"));
-    writeFileSync(join(scripts, "stage-dure-cli.mjs"), `import fs from 'node:fs'; fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'cli\\n');\n`);
     const build = `const fs = require('node:fs');
 if (process.argv.slice(2).join(' ') !== 'build') throw new Error('unexpected package command');
 if (fs.readFileSync(${JSON.stringify(library)}, 'utf8') !== ${JSON.stringify(bytes)}) throw new Error('native library was not staged');
@@ -35,7 +34,10 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
     } else {
       writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env node\n${build}`, { mode: 0o755 });
     }
-    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"));
+    // macOS builds with the common command; `pnpm build` stages the CLI itself.
+    const macos = JSON.parse(readFileSync(new URL("../src-tauri/tauri.macos.conf.json", import.meta.url), "utf8"));
+    expect(macos.build?.beforeBuildCommand).toBeUndefined();
+    const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
     const result = spawnSync(config.build.beforeBuildCommand, {
       cwd: root,
       shell: true,
@@ -45,7 +47,7 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
     if (inputPresent) {
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(library, "utf8")).toBe(bytes);
-      expect(readFileSync(receipt, "utf8")).toBe("build\ncli\n");
+      expect(readFileSync(receipt, "utf8")).toBe("build\n");
     } else {
       expect(result.status).not.toBe(0);
       expect(existsSync(library)).toBe(false);
@@ -53,6 +55,38 @@ fs.appendFileSync(process.env.DURE_TEST_RECEIPT, 'build\\n');\n`;
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the macOS build stages the CLI after the sidecars it carries, then the frontend, beside the programs for SSH hosts", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  // The frontend follows the CLI rather than running in a lane of its own:
+  // its typecheck needs about 2 GB, which the 7 GB hosted Mac then shares
+  // with one compiler, not two.
+  expect(scripts["build:implementation"]).toBe([
+    "node scripts/side-by-side.mjs",
+    "--lane 'Hmux, CLI and frontend' 'pnpm hmux:runtime:stage:release && node scripts/stage-dure-cli.mjs && pnpm typecheck && pnpm build:frontend'",
+    "--lane 'SSH host programs' 'pnpm remote-tools:stage:release'",
+  ].join(" "));
+});
+
+test("the macOS package links the Hmux programs to the one copy in its CLI payload (#4117)", () => {
+  const tauriRoot = fileURLToPath(new URL("../src-tauri/", import.meta.url));
+  const read = (name) => JSON.parse(readFileSync(join(tauriRoot, name), "utf8")).bundle;
+  const overlay = read("tauri.macos-package.conf.json");
+  // Tauri copies a sidecar over a link of its name, so the two never meet.
+  expect(overlay.externalBin).toEqual([]);
+  expect(Object.keys(overlay.macOS.files)).toEqual(["MacOS"]);
+  const [payload] = Object.keys(read("tauri.macos.conf.json").macOS.files);
+  const programs = read("tauri.conf.json").externalBin.map((program) => posix.basename(program)).sort();
+  // Read from Git, which has the links also where a checkout can't make them.
+  const links = execFileSync("git", ["ls-files", "--stage", "--", overlay.macOS.files.MacOS], { cwd: tauriRoot, encoding: "utf8" })
+    .trim().split("\n").map((line) => /^(\d+) (\S+) \d\t(.+)$/.exec(line));
+  expect(links.map(([, , , path]) => posix.basename(path)).sort()).toEqual(programs);
+  for (const [, mode, blob, path] of links) {
+    expect(mode, path).toBe("120000");
+    const target = execFileSync("git", ["cat-file", "blob", blob], { cwd: tauriRoot, encoding: "utf8" });
+    expect(posix.join("MacOS", target)).toBe(`${payload}/current/bin/${posix.basename(path)}`);
   }
 });
 
@@ -82,7 +116,10 @@ test("keeps storage admission outside Tauri and returns a failed build status", 
   expect([kind, separator, command]).toEqual(["full", "--", process.execPath]);
   expect(entrypoint).toBe(fileURLToPath(new URL("./lib/dev-tauri-cli.mjs", import.meta.url)));
   expect(args.slice(-2)).toEqual(["--", "--locked"]);
-  expect(JSON.parse(args[args.indexOf("--config") + 1])).toEqual({ bundle: { createUpdaterArtifacts: false } });
+  const configs = args.flatMap((value, index) => (value === "--config" ? [args[index + 1]] : []));
+  expect(configs).toHaveLength(2);
+  expect(configs[0]).toBe("src-tauri/tauri.macos-package.conf.json");
+  expect(JSON.parse(configs[1])).toEqual({ bundle: { createUpdaterArtifacts: false } });
   expect(args).toContain("--no-sign");
   expect(args[args.indexOf("--runner") + 1]).toBe(fileURLToPath(new URL("./native/cargo-build.sh", import.meta.url)));
 });

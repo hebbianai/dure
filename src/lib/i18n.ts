@@ -76,8 +76,20 @@ export function resolveLang(setting: LangSetting): Lang {
   return setting;
 }
 
+const langListeners = new Set<() => void>();
+
 export function setLang(l: Lang) {
+  if (current === l) return;
   current = l;
+  for (const listener of langListeners) listener();
+}
+
+/** Subscribes to `setLang` updates so memoized components stay in sync. */
+export function subscribeLang(listener: () => void): () => void {
+  langListeners.add(listener);
+  return () => {
+    langListeners.delete(listener);
+  };
 }
 
 /** The language `t()` renders in, for locale-aware formatting beside it. */
@@ -96,12 +108,22 @@ export function listOf(items: readonly string[]): string {
 	return new Intl.ListFormat(currentLang(), { type: "conjunction" }).format(items);
 }
 
+/** Whole sentences one after another, as the language shown writes them: a
+ *  space between them, or none after the full stop Chinese and Japanese use. */
+export function sentences(items: readonly string[]): string {
+	return items.join(current === "zh" || current === "ja" ? "" : " ");
+}
+
 export function t(key: string, vars?: Record<string, string | number>): string {
-  let s = catalogMessage(key, dictionaries[current], en);
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(String(v));
-  }
-  return s;
+  return fill(catalogMessage(key, dictionaries[current], en), vars);
+}
+
+/** Fill the catalog once so a value is never read as part of its sentence. */
+function fill(template: string, vars?: Record<string, string | number>): string {
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    Object.getOwnPropertyDescriptor(vars, name) !== undefined ? String(vars[name]) : whole,
+  );
 }
 
 /** The message's text before and after its `{slot}`, so a view can draw an
@@ -112,15 +134,15 @@ export function tAround(
 	slot: string,
 	vars?: Record<string, string | number>,
 ): readonly [before: string, after: string] {
-	const [before, after = ""] = t(key, { ...vars, [slot]: "\u0000" }).split("\u0000");
-	return [before, after];
+	const [before, after = ""] = t(key).split(`{${slot}}`);
+	return [fill(before, vars), fill(after, vars)];
 }
 
 /** A catalog message held for a later draw: what `t()` takes, not what it
  *  returned. */
 interface Message {
   readonly key: string;
-  readonly vars?: Readonly<Record<string, string | number>>;
+  readonly vars?: Readonly<Record<string, string | number | DeferredText>>;
 }
 
 /** Copy a store keeps for views to draw later. The root remounts on a
@@ -133,6 +155,25 @@ export type DeferredText = string | Message | readonly DeferredText[];
 /** `text` in the language this window is in now. */
 export function resolveText(text: DeferredText): string {
   if (typeof text === "string") return text;
-  if ("key" in text) return t(text.key, text.vars);
+  if ("key" in text) {
+    if (!text.vars) return t(text.key);
+    const resolved: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(text.vars)) {
+      resolved[k] = typeof v === "number" ? v : resolveText(v);
+    }
+    return t(text.key, resolved);
+  }
   return text.map(resolveText).join("");
+}
+
+/** An error carrying a `DeferredText` message so views that retain a failure
+ *  across a language switch can re-resolve it in the new language. */
+export class DeferredTextError extends Error {
+  readonly deferred: DeferredText;
+
+  constructor(deferred: DeferredText) {
+    super(resolveText(deferred));
+    this.name = "DeferredTextError";
+    this.deferred = deferred;
+  }
 }

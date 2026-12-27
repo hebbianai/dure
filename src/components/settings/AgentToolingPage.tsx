@@ -4,7 +4,6 @@
 import { Download, RefreshCw } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { useCallback, useEffect, useState } from "react";
-import { PageTitle } from "@/components/settings/PageTitle";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InsetPanel } from "@/components/ui/inset-panel";
@@ -327,10 +326,6 @@ export function AgentToolingPage() {
 
   return (
     <>
-      <PageTitle
-        title={t("settings.agentTooling.title")}
-        desc={t("settings.agentTooling.description")}
-      />
       <div className="flex w-full flex-col gap-6 pt-2">
         {guidance && guidanceContent ? (
           // role="region" keeps the labelled-landmark semantics of the former

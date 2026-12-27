@@ -26,6 +26,7 @@
 //! only where the catalog says `ssh_key_answer`.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
+use crate::versioned::{Document, DocumentError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -112,6 +113,11 @@ pub struct HubSshKeyAnswerResult {
     /// The app's sentence for a person, with `NotUnknown` and `Refused`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advice: Option<String>,
+    /// With `CheckOnComputer`: the person has not allowed this phone to answer
+    /// for them. Once they do, on the computer, it may answer the same ask. An
+    /// older phone reads the outcome alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_not_allowed: bool,
 }
 
 impl HubSshKeyAnswerResult {
@@ -121,6 +127,7 @@ impl HubSshKeyAnswerResult {
             hub_ssh_key_answer_version: HUB_SSH_KEY_ANSWER_VERSION,
             outcome,
             advice: None,
+            phone_not_allowed: false,
         }
     }
 
@@ -130,20 +137,6 @@ impl HubSshKeyAnswerResult {
             advice: Some(advice.into()),
             ..Self::new(outcome)
         }
-    }
-}
-
-/// Why an answer's result was not read.
-#[derive(Debug)]
-pub enum SshKeyAnswerError {
-    Frame(FrameError),
-    /// A version this build doesn't speak.
-    Version(u16),
-}
-
-impl From<FrameError> for SshKeyAnswerError {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
     }
 }
 
@@ -162,21 +155,16 @@ pub fn encode(result: &HubSshKeyAnswerResult) -> Result<Vec<u8>, FrameError> {
 /// # Errors
 /// When the frame is broken, the version differs or the document is
 /// unreadable.
-pub fn read<R: Read>(reader: &mut R) -> Result<HubSshKeyAnswerResult, SshKeyAnswerError> {
-    #[derive(Deserialize)]
-    struct Versioned {
-        hub_ssh_key_answer_version: u16,
-    }
-    let payload = frame::read_bytes(reader, MAX_HELLO_BYTES)?;
-    let malformed = |_| SshKeyAnswerError::Frame(FrameError::Malformed("not a key answer"));
-    let versioned: Versioned = serde_json::from_slice(&payload).map_err(malformed)?;
-    if versioned.hub_ssh_key_answer_version != HUB_SSH_KEY_ANSWER_VERSION {
-        return Err(SshKeyAnswerError::Version(
-            versioned.hub_ssh_key_answer_version,
-        ));
-    }
-    serde_json::from_slice(&payload).map_err(malformed)
+pub fn read<R: Read>(reader: &mut R) -> Result<HubSshKeyAnswerResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_HELLO_BYTES)
 }
+
+const DOCUMENT: Document = Document {
+    name: "key answer",
+    field: "hub_ssh_key_answer_version",
+    version: HUB_SSH_KEY_ANSWER_VERSION,
+    unreadable: "Could not read the key answer",
+};
 
 #[cfg(test)]
 mod tests {
@@ -278,7 +266,7 @@ mod tests {
         let framed = frame::encode(&other, MAX_HELLO_BYTES).unwrap();
         assert!(matches!(
             read(&mut framed.as_slice()),
-            Err(SshKeyAnswerError::Version(2))
+            Err(DocumentError::UnsupportedVersion { found: 2, .. })
         ));
     }
 }

@@ -6,29 +6,20 @@ mod brief_submit;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
-#[cfg(feature = "ghostty-core")]
 mod cold_history;
-#[cfg(feature = "ghostty-core")]
 mod cold_history_journal;
-#[cfg(feature = "ghostty-core")]
 mod command_bridge_markers;
-#[cfg(feature = "ghostty-core")]
 mod composite_viewport_source;
 mod delta_retention;
 mod draft_resolution;
 mod draft_text;
 mod dropped_prompt;
 mod execution_location;
-mod first_run_prompt;
-#[cfg(feature = "ghostty-core")]
 mod frame_tables;
-#[cfg(feature = "ghostty-core")]
 mod ghostty_core;
-#[cfg(feature = "ghostty-core")]
 mod ghostty_state_projection;
 mod held_brief;
 mod held_prompts;
-#[cfg(feature = "ghostty-core")]
 mod history_find;
 mod line_reading;
 mod osc_scanner;
@@ -39,17 +30,14 @@ mod program_status;
 mod provider_prompt;
 mod queued_turn;
 mod reported_prompt;
+mod start_hold;
 mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
-#[cfg(feature = "ghostty-core")]
 mod terminal_history_transfer;
-#[cfg(not(feature = "ghostty-core"))]
-mod terminal_model;
 mod turnless_submit;
-#[cfg(feature = "ghostty-core")]
+mod unreported_end;
 mod view_projection;
-#[cfg(feature = "ghostty-core")]
 mod viewport_source;
 mod working_directory;
 
@@ -67,21 +55,23 @@ pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
     ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
 };
-use agent_runtime::{ControllerDraft, KeysSinceRaised, PendingControllerInput, SubmittedInput};
+use agent_runtime::{
+    ControllerDraft, KeysSinceRaised, PendingControllerInput, ProviderStart, SubmittedInput,
+};
 pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
-use first_run_prompt::FirstRunPrompt;
-pub use first_run_prompt::FirstRunPromptEnd;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-pub use program_status::OpenReviewCheck;
+pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
+use start_hold::StartHold;
+pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -96,6 +86,15 @@ const IDENTIFIED_TURN_COMPLETION_SETTLE_MS: u64 = 250;
 struct WorkingDeadline {
     expires_at: Instant,
     state_revision: u64,
+}
+
+/// The Host's clock now, in Unix milliseconds.
+fn unix_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// When the end of a turn settles that nothing follows from `now` on.
@@ -219,9 +218,10 @@ impl AgentPromptTarget {
     }
 }
 
-/// Host-owned readiness for an agent prompt. Pending provider-event authority
-/// can still converge; every other non-eligible state is a final refusal for
-/// the current attempt.
+/// Host-owned readiness for an agent prompt. Pending: provider-event
+/// authority can still converge, or the person's own last Enter can still
+/// settle without them, for a sender that waits for it; every other
+/// non-eligible state is a final refusal for the current attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentPromptAdmission {
     Pending,
@@ -240,7 +240,7 @@ struct TerminalPromptFacts {
     program_working: bool,
     /// A dialog holds the terminal's keys; see
     /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
-    /// question may (`TerminalReplay::first_run_prompt_may_show`).
+    /// question may (`TerminalReplay::start_held`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
     /// raised: a person may have answered it there.
@@ -319,7 +319,7 @@ fn runtime_agent_prompt_admission(
     // So would a dialog that holds the terminal's keys: one the program
     // itself reports open, whether or not its adapter reported it, or the
     // confirmation a provider shows after its sign-in, or a first-run
-    // question that may still be on screen (`first_run_prompt_may_show`). A
+    // question that may still be on screen (`start_held`). A
     // fresh agent's one-shot brief waits for the person to close it, as for a
     // start still converging: a program may open one before its first turn
     // (Claude Code's auto-mode offer). A prompt to a running conversation
@@ -353,39 +353,27 @@ impl ProviderConversationIdentityObservation {
         }
     }
 }
-#[cfg(feature = "ghostty-core")]
 use crate::local_discovery::ColdHistoryStorage;
-#[cfg(feature = "ghostty-core")]
 use cold_history::{
     ColdHistoryIdentity, ColdHistoryLimits, ColdHistoryProjectionSource, ColdHistoryStore,
     DurableColdHistoryAdoption, InMemoryColdHistoryJournal, adopt_durable_history,
 };
-#[cfg(feature = "ghostty-core")]
 use cold_history_journal::DurableColdHistoryJournal;
 use delta_retention::DeltaRetention;
-#[cfg(feature = "ghostty-core")]
 use ghostty_core::GhosttyCoreAdapter;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Deref;
-#[cfg(feature = "ghostty-core")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use terminal_core::TerminalCore;
-#[cfg(feature = "ghostty-core")]
-use terminal_core::TerminalCoreEvent;
-use terminal_core::{TerminalCoreCheckpoint, TerminalCoreCheckpointFormat};
-#[cfg(feature = "ghostty-core")]
+use terminal_core::{
+    TerminalCore, TerminalCoreCheckpoint, TerminalCoreCheckpointFormat, TerminalCoreEvent,
+};
 use terminal_history_transfer::TerminalHistoryTransfer;
-#[cfg(not(feature = "ghostty-core"))]
-use terminal_model::TerminalModel;
-#[cfg(feature = "ghostty-core")]
 use terminal_state_protocol::{
     ClipboardFormat, ClipboardWriteRequestEvent, TerminalEvent, TerminalStateRecord,
     terminal_event, terminal_state_record,
 };
-#[cfg(feature = "ghostty-core")]
 use view_projection::ViewportProjectionCache;
-#[cfg(feature = "ghostty-core")]
 pub use view_projection::{
     CapturedViewportFrame, CapturedViewportSource, ViewProjection, ViewportCaptureRequest,
     ViewportIntentApplication, ViewportIntentDisposition, WheelIntentRoute, WheelPtySink,
@@ -395,7 +383,6 @@ use working_directory::valid_path;
 
 const DEFAULT_SCROLLBACK_ROWS: usize = 4_096;
 const DEFAULT_HISTORY_LOGICAL_LINES: usize = 20_000;
-#[cfg(feature = "ghostty-core")]
 static NEXT_VIEWPORT_SOURCE_OWNER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -482,9 +469,7 @@ pub struct IngestedTerminalOutput {
     pub delta: OutputDelta,
     pub pty_replies: Vec<u8>,
     pub pty_reply_overflow: bool,
-    #[cfg(feature = "ghostty-core")]
     pub terminal_records: Vec<TerminalStateRecord>,
-    #[cfg(feature = "ghostty-core")]
     pub terminal_event_overflow: bool,
     pub projection_changed: bool,
     pub presentation_degradation: Option<TerminalPresentationDegradation>,
@@ -501,16 +486,13 @@ pub struct IngestedTerminalOutput {
 
 impl fmt::Debug for IngestedTerminalOutput {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut debug = formatter.debug_struct("IngestedTerminalOutput");
-        debug
+        formatter
+            .debug_struct("IngestedTerminalOutput")
             .field("delta", &self.delta)
             .field("pty_replies_len", &self.pty_replies.len())
-            .field("pty_reply_overflow", &self.pty_reply_overflow);
-        #[cfg(feature = "ghostty-core")]
-        debug
+            .field("pty_reply_overflow", &self.pty_reply_overflow)
             .field("terminal_record_count", &self.terminal_records.len())
-            .field("terminal_event_overflow", &self.terminal_event_overflow);
-        debug
+            .field("terminal_event_overflow", &self.terminal_event_overflow)
             .field("projection_changed", &self.projection_changed)
             .field("presentation_degradation", &self.presentation_degradation)
             .field("history_degradation", &self.history_degradation)
@@ -575,18 +557,12 @@ impl Default for TerminalReplayLimits {
 pub struct TerminalReplay {
     fence: SessionFence,
     terminal: Box<dyn TerminalCore>,
-    #[cfg(feature = "ghostty-core")]
     viewport_projection_cache: ViewportProjectionCache,
-    #[cfg(feature = "ghostty-core")]
     next_view_projection_id: u64,
-    #[cfg(feature = "ghostty-core")]
     viewport_source_owner: u64,
-    #[cfg(feature = "ghostty-core")]
     history_transfer: TerminalHistoryTransfer,
     terminal_state_revision: u64,
-    #[cfg(feature = "ghostty-core")]
     terminal_event_id: u64,
-    #[cfg(feature = "ghostty-core")]
     command_bridge_markers: command_bridge_markers::CommandBridgeMarkers,
     output_seq: u64,
     retained: DeltaRetention,
@@ -620,6 +596,9 @@ pub struct TerminalReplay {
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
+    /// What the latest reports, in order or overtaken, said of the provider's
+    /// own turn; see `own_turn_reported_since`.
+    own_turn_reports: causal_reports::OwnTurnReports,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
     /// A prompt was submitted and no turn began since that would run it. A
@@ -633,9 +612,20 @@ pub struct TerminalReplay {
     /// The turns a report began; see `completes_unannounced_turn`.
     begun_turns: causal_reports::RecentTurns,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
+    /// Highest causal source sequence accepted for a conversation identity
+    /// report, including idle announcements (`causal_identity_matches`) that
+    /// leave `report_causality` untouched.
+    conversation_identity_sequence: Option<u64>,
+    /// The agent may be in another conversation than the one the launch named,
+    /// so the launch's word no longer counts (`rests_before_its_first_report`).
+    /// The provider named another one, in a report that is refused as a whole
+    /// but for this; or something was submitted at the prompt, by the person or
+    /// a sender, where a command opens another one that a provider may not
+    /// report before its first turn there. A message begins the turn that
+    /// brings the provider's report, so it needs the launch's word only once.
+    launch_conversation_in_doubt: bool,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
-    #[cfg(feature = "ghostty-core")]
     recovered_history_boundary: Option<RecoveredHistoryBoundary>,
     // Input delivery and provider activity are independent. A submitted input
     // awaits a provider observation (the person's answer to a dialog the
@@ -678,14 +668,18 @@ pub struct TerminalReplay {
     // non-empty PTY prefix consumes it through the common controller-input
     // fold; read-only preparation never changes this fact.
     fresh_agent_prompt_consumed: bool,
-    /// The provider reported that it started, in this terminal epoch
-    /// (`acknowledge_provider_report`).
-    provider_reported: bool,
-    /// Input reached the PTY before the provider reported anything. A
-    /// provider that reports its turns settles it with its first report; one
-    /// only its process shows may have taken it as its first turn unseen
+    /// How far the provider's start has progressed in this terminal epoch.
+    provider_start: ProviderStart,
+    /// The provider reported a turn in this terminal epoch, or a key reached
+    /// the terminal that may have answered a question it asks as it starts
+    /// (`start_question_takes`): a submit, Escape, Ctrl+C or another key that
+    /// inserts nothing, or an answer a dialog took.
+    past_start_question: bool,
+    /// Input reached the PTY during startup. A provider that reports its
+    /// turns settles this when its start finishes. One only its process
+    /// shows may have taken the input as its first turn unseen
     /// (`AgentPromptTarget::started_by_report`).
-    input_before_provider_report: bool,
+    input_before_provider_start: bool,
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<held_brief::HeldBrief>,
@@ -703,10 +697,16 @@ pub struct TerminalReplay {
     // and not on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
     keys_since_raised: KeysSinceRaised,
+    // The attention those keys count for: the provider's own, also while a
+    // wait the Host raised stands over it (`person_wait`).
+    keys_counted_for: Option<String>,
     // The provider limit the running turn began at, while the provider may have
     // dropped its prompt there. Host-owned and not on the wire. See
     // `dropped_prompt`.
     limit_behind_prompt: Option<dropped_prompt::LimitBehindPrompt>,
+    // Since when the program rests beside a turn the provider reports working.
+    // Host-owned and not on the wire. See `unreported_end`.
+    rest_beside_turn: Option<program_status::ShownSince>,
     // Since when the raised approval's dialog takes an answer from outside
     // the terminal, for the attention it is raised as. Host-owned and not on
     // the wire. See `attention_response_waits`.
@@ -730,22 +730,23 @@ pub struct TerminalReplay {
     // that end until one of them reports its own: a turn the person
     // interrupts reports none, and the work stands (`at_rest`).
     turn_left_work: bool,
+    // The last turn ended without the provider's report, so work may still
+    // run that nothing names. Host-owned and not on the wire: the next turn
+    // the provider reports completed says what is left. See `unreported_end`.
+    may_have_left_work: bool,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
     // wire: while it holds the keys (`terminal_dialog_open`), the published
     // projection raises it as a terminal dialog unless a provider attention
     // stands. See `SignInConfirmation`.
     sign_in_confirmation: SignInConfirmation,
-    // A first-run question the runtime expects from provider state the
-    // provider shows before it reports anything. Host-owned and not on the
-    // wire: once due, the published projection raises it as the person's
-    // wait. See `FirstRunPrompt`.
-    first_run_prompt: FirstRunPrompt,
-    first_run_prompt_end: FirstRunPromptEnd,
+    // The start the runtime expects its provider to report. Host-owned and
+    // not on the wire: once due, the published projection raises it as the
+    // person's wait. See `start_hold`.
+    start_hold: StartHold,
     limits: TerminalReplayLimits,
 }
 
-#[cfg(feature = "ghostty-core")]
 struct RecoveredHistoryBoundary {
     projection_cold: ColdHistoryProjectionSource,
     checkpoint_cold: Option<TerminalColdHistoryCheckpoint>,
@@ -758,17 +759,14 @@ pub(crate) struct PreparedTerminalResize {
     changed: bool,
 }
 
-#[cfg(feature = "ghostty-core")]
 pub(crate) struct TerminalColdHistoryAdoption(DurableColdHistoryAdoption);
 
-#[cfg(feature = "ghostty-core")]
 impl TerminalColdHistoryAdoption {
     pub(crate) fn checkpoint(&self) -> &TerminalColdHistoryCheckpoint {
         self.0.checkpoint()
     }
 }
 
-#[cfg(feature = "ghostty-core")]
 enum ColdHistoryPersistence {
     InMemory,
     Durable {
@@ -778,7 +776,6 @@ enum ColdHistoryPersistence {
 }
 
 impl TerminalReplay {
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn adopt_durable_checkpoint(
         discovery_root: &std::path::Path,
         checkpoint: &TerminalCheckpoint,
@@ -824,11 +821,9 @@ impl TerminalReplay {
             &checkpoint.fence.terminal_epoch,
             limits.max_history_logical_lines,
         )?;
-        #[cfg(feature = "ghostty-core")]
         if let Some(selected) = &checkpoint.cold_history {
             selected.validate()?;
         }
-        #[cfg(feature = "ghostty-core")]
         if let Some(selected) = retained_cold_history(checkpoint, limits.max_history_logical_lines)
         {
             let storage = ColdHistoryStorage::inspect(
@@ -850,13 +845,6 @@ impl TerminalReplay {
                 journal,
                 Some(selected),
             )?;
-        }
-        #[cfg(not(feature = "ghostty-core"))]
-        {
-            let _ = discovery_root;
-            if checkpoint.cold_history.is_some() {
-                return Err(TerminalReplayError::InvalidRecoveredPresentation);
-            }
         }
         Ok(())
     }
@@ -888,23 +876,15 @@ impl TerminalReplay {
         terminal_default_colors
             .validate()
             .map_err(|_| TerminalReplayError::InvalidTerminalDefaultColors)?;
-        #[cfg(feature = "ghostty-core")]
-        {
-            Self::new_with_persistence(
-                fence,
-                rows,
-                columns,
-                limits,
-                ColdHistoryPersistence::InMemory,
-            )
-        }
-        #[cfg(not(feature = "ghostty-core"))]
-        {
-            Self::new_without_cold_history(fence, rows, columns, limits)
-        }
+        Self::new_with_persistence(
+            fence,
+            rows,
+            columns,
+            limits,
+            ColdHistoryPersistence::InMemory,
+        )
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[cfg(test)]
     pub(crate) fn new_with_cold_history_storage(
         fence: SessionFence,
@@ -925,7 +905,6 @@ impl TerminalReplay {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn new_with_cold_history_storage_and_default_colors(
         fence: SessionFence,
         rows: u16,
@@ -968,7 +947,6 @@ impl TerminalReplay {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn new_with_persistence(
         fence: SessionFence,
         rows: u16,
@@ -1052,11 +1030,14 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            own_turn_reports: Default::default(),
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
             begun_turns: Default::default(),
             provider_conversation_identity: None,
+            conversation_identity_sequence: None,
+            launch_conversation_in_doubt: false,
             process_load: None,
             recovered_presentation: None,
             recovered_history_boundary: None,
@@ -1069,92 +1050,23 @@ impl TerminalReplay {
             line_view: line_reading::LineView::default(),
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
-            provider_reported: false,
-            input_before_provider_report: false,
+            provider_start: ProviderStart::Unreported,
+            past_start_question: false,
+            input_before_provider_start: false,
             held_fresh_prompt: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
             keys_since_raised: KeysSinceRaised::default(),
+            keys_counted_for: None,
             limit_behind_prompt: None,
+            rest_beside_turn: None,
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
+            may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
-            first_run_prompt: FirstRunPrompt::Unexpected,
-            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
-            limits,
-        })
-    }
-
-    #[cfg(not(feature = "ghostty-core"))]
-    fn new_without_cold_history(
-        fence: SessionFence,
-        rows: u16,
-        columns: u16,
-        limits: TerminalReplayLimits,
-    ) -> Result<Self, TerminalReplayError> {
-        validate_fence(&fence)?;
-        validate_limits(&limits)?;
-        validate_dimensions(rows, columns, &limits)?;
-        let terminal = create_terminal_core(
-            rows,
-            columns,
-            &fence.terminal_epoch,
-            limits.max_history_logical_lines,
-        )?;
-        Ok(Self {
-            fence,
-            terminal,
-            terminal_state_revision: 1,
-            output_seq: 0,
-            retained: DeltaRetention::new(limits.max_retained_records, limits.max_retained_bytes),
-            pending_output_geometry: None,
-            working_directory: None,
-            execution_location: None,
-            agent_identity: None,
-            agent_runtime_state: None,
-            published_agent_runtime_state: None,
-            provider_attention_cleared_at: None,
-            agent_runtime_changed_at: None,
-            agent_progress: Default::default(),
-            program_status: Default::default(),
-            synchronized_update: Default::default(),
-            last_output_at: None,
-            working_deadline: None,
-            pending_turn_completion: None,
-            accepted_turn_completions: Default::default(),
-            report_causality: None,
-            submitted_over_turn: None,
-            prompt_unread: false,
-            prompts_queued: false,
-            begun_turns: Default::default(),
-            provider_conversation_identity: None,
-            process_load: None,
-            recovered_presentation: None,
-            pending_controller_input: PendingControllerInput::None,
-            submit_note: None,
-            person_enter: None,
-            unsubmitted_controller_draft: ControllerDraft::Empty,
-            draft_revision: 0,
-            draft_unfollowed_key: false,
-            line_view: line_reading::LineView::default(),
-            held_agent_prompts: HeldAgentPrompts::default(),
-            fresh_agent_prompt_consumed: false,
-            provider_reported: false,
-            input_before_provider_report: false,
-            held_fresh_prompt: None,
-            awaited_fresh_prompts: 0,
-            interrupt_requested: false,
-            keys_since_raised: KeysSinceRaised::default(),
-            limit_behind_prompt: None,
-            answerable_since: None,
-            always_rule: None,
-            provider_prompt: ProviderPrompt::default(),
-            turn_left_work: false,
-            sign_in_confirmation: SignInConfirmation::Closed,
-            first_run_prompt: FirstRunPrompt::Unexpected,
-            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
+            start_hold: StartHold::default(),
             limits,
         })
     }
@@ -1212,7 +1124,6 @@ impl TerminalReplay {
                 maximum: self.limits.max_delta_bytes,
             });
         }
-        #[cfg(feature = "ghostty-core")]
         let mut successor_terminal = if self.recovered_history_boundary.is_some() {
             let (rows, columns) = self.terminal.size();
             let cold_history = self.history_transfer.checkpoint_receipt()?;
@@ -1226,16 +1137,12 @@ impl TerminalReplay {
         } else {
             None
         };
-        #[cfg(feature = "ghostty-core")]
         let crossed_recovered_boundary = successor_terminal.is_some();
-        #[cfg(feature = "ghostty-core")]
         let mut history_degradation = if crossed_recovered_boundary {
             None
         } else {
             self.admit_history_or_degrade(bytes.len())
         };
-        #[cfg(not(feature = "ghostty-core"))]
-        let history_degradation = None;
         let output_seq = self
             .output_seq
             .checked_add(1)
@@ -1244,27 +1151,18 @@ impl TerminalReplay {
             .terminal_state_revision
             .checked_add(1)
             .ok_or(TerminalReplayError::TerminalStateRevisionExhausted)?;
-        #[cfg(feature = "ghostty-core")]
         let core_write = match successor_terminal.as_mut() {
             Some(terminal) => terminal.process(bytes)?,
             None => self.terminal.process(bytes)?,
         };
-        #[cfg(not(feature = "ghostty-core"))]
-        let core_write = self.terminal.process(bytes)?;
-        #[cfg(feature = "ghostty-core")]
         if let Some(terminal) = successor_terminal {
             self.terminal = terminal;
             self.recovered_history_boundary = None;
         }
-        #[cfg(feature = "ghostty-core")]
         if history_degradation.is_none() {
             history_degradation = self.drain_history_transfers_after_mutation();
         }
-        #[cfg(feature = "ghostty-core")]
         let presentation_changed = core_write.projection_changed || crossed_recovered_boundary;
-        #[cfg(not(feature = "ghostty-core"))]
-        let presentation_changed = true;
-        #[cfg(feature = "ghostty-core")]
         let mut terminal_events = core_write
             .events
             .into_iter()
@@ -1282,9 +1180,7 @@ impl TerminalReplay {
                 TerminalCoreEvent::ClipboardWrite(_) => None,
             })
             .collect::<Vec<_>>();
-        #[cfg(feature = "ghostty-core")]
         let (markers, marker_overflow) = self.command_bridge_markers.ingest(bytes);
-        #[cfg(feature = "ghostty-core")]
         terminal_events.extend(markers.into_iter().enumerate().map(|(index, label)| {
             terminal_event::Event::ExecutionMarker(terminal_state_protocol::ExecutionMarkerEvent {
                 marker_id: format!("command-bridge-{output_seq}-{index}"),
@@ -1295,10 +1191,7 @@ impl TerminalReplay {
         let program_status = self.program_status.ingest(bytes, received_at);
         self.synchronized_update.ingest(bytes);
         self.last_output_at = Some(received_at);
-        #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
-        #[cfg(not(feature = "ghostty-core"))]
-        let state_changed = presentation_changed;
         if state_changed {
             self.terminal_state_revision = terminal_state_revision;
         }
@@ -1318,6 +1211,7 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
+        self.follow_startup_editor();
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
         let agent_runtime_state = if program_status.records_changed {
@@ -1327,7 +1221,6 @@ impl TerminalReplay {
         } else {
             None
         };
-        #[cfg(feature = "ghostty-core")]
         let terminal_records = terminal_events
             .into_iter()
             .map(|event| {
@@ -1356,9 +1249,7 @@ impl TerminalReplay {
             delta,
             pty_replies,
             pty_reply_overflow: core_write.pty_reply_overflow,
-            #[cfg(feature = "ghostty-core")]
             terminal_records,
-            #[cfg(feature = "ghostty-core")]
             terminal_event_overflow: core_write.event_overflow || marker_overflow,
             projection_changed: presentation_changed,
             presentation_degradation: core_write.presentation_degradation,
@@ -1368,7 +1259,6 @@ impl TerminalReplay {
         })
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn admit_history_or_degrade(&mut self, incoming_bytes: usize) -> Option<TerminalReplayError> {
         match self
             .history_transfer
@@ -1383,7 +1273,6 @@ impl TerminalReplay {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn reconcile_terminal_history(&mut self) -> Result<bool, TerminalReplayError> {
         if self.recovered_history_boundary.is_some() {
             return Ok(true);
@@ -1392,7 +1281,6 @@ impl TerminalReplay {
             .reconcile_pending(self.terminal.history_transfer_source())
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn drain_history_transfers_after_mutation(&mut self) -> Option<TerminalReplayError> {
         for _ in 0..64 {
             match self
@@ -1547,6 +1435,8 @@ impl TerminalReplay {
                 || observation.previous_conversation_id.as_deref()
                     != Some(current.conversation_id.as_str())
             {
+                self.launch_conversation_in_doubt |= current.provider_id == observation.provider_id
+                    && observation.source == ProviderConversationIdentitySource::ProviderEvent;
                 return Err(TerminalReplayError::ProviderConversationIdentityConflict);
             }
         } else if observation.previous_conversation_id.is_some() {
@@ -1584,7 +1474,6 @@ impl TerminalReplay {
         self.terminal.screen_contents()
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn encode_structured_input(
         &mut self,
         intent: &terminal_state_protocol::InputIntent,
@@ -1601,13 +1490,9 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open() || self.first_run_prompt_may_show(),
+            dialog_open: self.terminal_dialog_open() || self.start_held(),
             attention_input_since_raised: self.keys_since_raised.any(),
-            now_unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| {
-                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-                }),
+            now_unix_ms: unix_ms_now(),
         }
     }
 
@@ -1631,6 +1516,14 @@ impl TerminalReplay {
     /// refusal. Both carry the same revision.
     #[must_use]
     pub fn agent_prompt_admission(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
+        self.agent_prompt_admission_at(target, Instant::now())
+    }
+
+    fn agent_prompt_admission_at(
+        &self,
+        target: &AgentPromptTarget,
+        now: Instant,
+    ) -> AgentPromptAdmission {
         if self.fresh_prompt_spent(target) {
             return AgentPromptAdmission::Refused;
         }
@@ -1640,18 +1533,44 @@ impl TerminalReplay {
             // gate answer the gate, keys at a first-run question answer it,
             // and keys before the provider's start report what it shows
             // before its prompt, which that report settles. A fresh brief
-            // waits through each instead of giving up its one attempt.
-            return if target.is_fresh()
-                && (self.terminal_dialog_open()
-                    || self.first_run_prompt_may_show()
+            // waits through each instead of giving up its one attempt. A
+            // prompt to the conversation waits through the person's own
+            // Enter while something other than the person may end its wait
+            // and nothing else would refuse it: its sender says how long it
+            // may (`own_enter_wait_ms`), and one that may not is refused, as
+            // anything else refuses it.
+            let waits = if target.is_fresh() {
+                self.terminal_dialog_open()
+                    || self.start_held()
                     || self.agent_startup_gate().is_some()
-                    || (!self.provider_reported && target.started_by_report()))
-            {
+                    || (self.provider_start != ProviderStart::Ready && target.started_by_report())
+            } else {
+                self.only_their_enter_holds_prompt(target.accepts_input_while_working(), now)
+                    && self.admission_past_the_person(target) == AgentPromptAdmission::Eligible
+            };
+            return if waits {
                 AgentPromptAdmission::Pending
             } else {
                 AgentPromptAdmission::Refused
             };
         }
+        let admission = self.admission_past_the_person(target);
+        // A held or in-flight fresh brief owns the terminal reservation before
+        // any other agent prompt, so an inbox wake that becomes eligible on
+        // the same report waits for the brief instead of spending its one
+        // attempt.
+        if admission == AgentPromptAdmission::Eligible
+            && !target.is_fresh()
+            && self.fresh_prompt_on_its_way(now)
+        {
+            return AgentPromptAdmission::Pending;
+        }
+        admission
+    }
+
+    /// The admission of a prompt that no input of the person's holds back:
+    /// it goes to the conversation and the provider state the Host knows.
+    fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
         if self.provider_conversation_identity.is_none() {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
                 expected_provider_id,
@@ -1688,7 +1607,8 @@ impl TerminalReplay {
                 _ => target.unresolved_authority(),
             };
         };
-        if identity.source != ProviderConversationIdentitySource::ProviderEvent {
+        let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
+        if !reported && !self.rests_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1707,12 +1627,46 @@ impl TerminalReplay {
         let Some(runtime) = self.agent_runtime_state.as_ref() else {
             return target.unresolved_authority();
         };
+        if target.started_by_report() && self.startup_editor_pending() {
+            return AgentPromptAdmission::Pending;
+        }
         runtime_agent_prompt_admission(
             target,
             runtime,
-            AgentRuntimeStateSource::ProviderEvent,
+            if reported {
+                AgentRuntimeStateSource::ProviderEvent
+            } else {
+                runtime.source
+            },
             self.terminal_prompt_facts(),
         )
+    }
+
+    /// Whether a prompt to the conversation the launch named may go in though
+    /// the provider has reported nothing since it started. Some report only
+    /// with their first turn, which the prompt is to begin, so waiting for
+    /// that report never ends. The program's own status then has to say that
+    /// it rests at its prompt: one that says nothing may show a sign-in or a
+    /// question to trust its folder. An Enter that answered such a question
+    /// counts as work until its lease ends. Once the agent may be in another
+    /// conversation, only the provider's report says which
+    /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
+    /// report.
+    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh()
+            && !self.launch_conversation_in_doubt
+            && matches!(
+                self.program_state(),
+                Some(ProgramStatusState::Idle | ProgramStatusState::Done)
+            )
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Waiting
+                    && matches!(
+                        runtime.source,
+                        AgentRuntimeStateSource::ProcessLifecycle
+                            | AgentRuntimeStateSource::ControllerInput
+                    )
+            })
     }
 
     /// Prepares the exact provider target under the caller's serialized PTY
@@ -1765,10 +1719,12 @@ impl TerminalReplay {
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
         }
+        if !self.signs_in_before_start(&report) {
+            self.provider_reported_past_start();
+        }
         if report.names_resumed_turn() {
             return self.follow_resumed_turn(&report, now);
         }
-        self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
             && report.activity != AgentRuntimeActivity::Waiting)
             || (report.background_work
@@ -1846,7 +1802,7 @@ impl TerminalReplay {
                 if submitted_over.is_some() {
                     self.submitted_over_turn = None;
                 }
-                let counts_turn = submitted_over != Some(SubmittedInput::Prompt);
+                let counts_turn = !submitted_over.is_some_and(SubmittedInput::may_be_a_prompt);
                 if !counts_turn {
                     // An uncounted completion is not an accepted one either:
                     // the turn the prompt starts may carry the same identity.
@@ -1854,16 +1810,14 @@ impl TerminalReplay {
                 }
                 let queued = self.take_queued_prompts(&report);
                 self.settle_turn_end(report, counts_turn, queued, now);
-                if acknowledges_input {
-                    self.acknowledge_provider_report(true, true);
-                }
+                let released = acknowledges_input && self.acknowledge_provider_report(true, true);
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
                 // the completion settles.
                 self.provider_prompt = ProviderPrompt::default();
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 // Its approval's dialog takes no answer from outside any more.
-                let input_projection = if self.offered_dialog_changes(now) {
+                let input_projection = if released || self.offered_dialog_changes(now) {
                     self.republish_presentation(now)?.or(input_projection)
                 } else {
                     input_projection
@@ -2063,12 +2017,11 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         // A snapshot-fenced read or delayed settlement cannot acknowledge input
         // accepted since the original observation. Only a new semantic event can.
-        if acknowledges_input {
-            self.acknowledge_provider_report(reports_turn, !report_only_names_a_gate);
-        }
+        let released = acknowledges_input
+            && self.acknowledge_provider_report(reports_turn, !report_only_names_a_gate);
         // Only now does the Host follow the prompt the report shows, so only
         // now can it say whether its dialog takes an answer.
-        let projection = if self.offered_dialog_changes(now) {
+        let projection = if released || self.offered_dialog_changes(now) {
             self.republish_presentation(now)?.or(projection)
         } else {
             projection
@@ -2109,12 +2062,13 @@ impl TerminalReplay {
     /// revision-fenced so refreshed observations and every later typed state
     /// win without spawning stale timer mutations. The same poll raises a
     /// person-wait once it is due: a dialog the program has reported open
-    /// for its grace, or prompts unsent text has held for theirs (see
+    /// for its grace, or prompts the person's input has held for theirs (see
     /// `person_wait`).
     pub fn expire_agent_runtime_state(
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.refresh_start_obstacle(now);
         // A held end waits for the program (`queued_turn`), while the rest of
         // the Host's time-based steps go on.
         if let Some(pending) = self
@@ -2140,13 +2094,17 @@ impl TerminalReplay {
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
         // of an Enter that started no turn. A dialog the program reports open,
-        // or prompts unsent text holds, is raised once its grace is up. A
-        // prompt the provider dropped at its limit leaves the agent there.
+        // or prompts the person's input holds, is raised once its grace is up. A
+        // prompt the provider dropped at its limit leaves the agent there, and
+        // a turn whose end it never reports ends as its program rests.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
         if let Some(projection) = self.settle_dropped_prompt(now)? {
+            return Ok(Some(projection));
+        }
+        if let Some(projection) = self.settle_unreported_end(now)? {
             return Ok(Some(projection));
         }
         if let Some(projection) = self.republish_presentation(now)? {
@@ -2229,19 +2187,44 @@ impl TerminalReplay {
         let reported_conversation_identity = conversation_identity.is_some();
         let observation_matches =
             self.agent_state_report_observation_matches(report.expected_observation.as_ref());
+        let exited = self
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited);
         if !observation_matches || !self.causal_report_matches(&report)? {
+            let identity_sequence = (observation_matches
+                && !exited
+                && conversation_identity.is_some()
+                && self.causal_identity_matches(&report))
+            .then(|| report.causality.as_ref().map(|incoming| incoming.sequence))
+            .flatten();
             let fold = if observation_matches {
                 self.fold_overtaken_report(report, now)?
             } else {
                 AgentStateReportFold::NoOp
             };
-            return Ok((
-                fold,
-                reported_conversation_identity
-                    .then(|| self.provider_conversation_identity.clone())
-                    .flatten(),
-                false,
-            ));
+            let (conversation_projection, identity_changed) = if let (
+                Some(sequence),
+                Some(identity),
+            ) =
+                (identity_sequence, conversation_identity)
+            {
+                let changed = self.observe_provider_conversation_identity(identity)?;
+                self.conversation_identity_sequence =
+                    self.conversation_identity_sequence.max(Some(sequence));
+                (
+                    self.provider_conversation_identity.clone(),
+                    changed.is_some(),
+                )
+            } else {
+                (
+                    reported_conversation_identity
+                        .then(|| self.provider_conversation_identity.clone())
+                        .flatten(),
+                    false,
+                )
+            };
+            return Ok((fold, conversation_projection, identity_changed));
         }
         if report
             .turn_completion_id
@@ -2261,6 +2244,7 @@ impl TerminalReplay {
         let previous_published_agent_runtime_state = self.published_agent_runtime_state.clone();
         let previous_provider_attention_cleared_at = self.provider_attention_cleared_at;
         let previous_keys_since_raised = self.keys_since_raised;
+        let previous_keys_counted_for = self.keys_counted_for.clone();
         let previous_limit_behind_prompt = self.limit_behind_prompt.clone();
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
@@ -2270,6 +2254,7 @@ impl TerminalReplay {
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
+        let previous_own_turn_reports = self.own_turn_reports;
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_prompt_unread = self.prompt_unread;
         let previous_prompts_queued = self.prompts_queued;
@@ -2279,11 +2264,17 @@ impl TerminalReplay {
         // state fold. Snapshot the bounded identity index with the projections
         // so a late failure cannot leave a partial duplicate-suppression write.
         let previous_conversation_identity = self.provider_conversation_identity.clone();
+        let previous_conversation_identity_sequence = self.conversation_identity_sequence;
         let result = (|| {
             let changed_conversation_projection = conversation_identity
                 .map(|identity| self.observe_provider_conversation_identity(identity))
                 .transpose()?
                 .flatten();
+            if reported_conversation_identity && let Some(incoming) = &report.causality {
+                self.conversation_identity_sequence = self
+                    .conversation_identity_sequence
+                    .max(Some(incoming.sequence));
+            }
             let conversation_projection = reported_conversation_identity
                 .then(|| self.provider_conversation_identity.clone())
                 .flatten();
@@ -2300,6 +2291,7 @@ impl TerminalReplay {
             self.published_agent_runtime_state = previous_published_agent_runtime_state;
             self.provider_attention_cleared_at = previous_provider_attention_cleared_at;
             self.keys_since_raised = previous_keys_since_raised;
+            self.keys_counted_for = previous_keys_counted_for;
             self.limit_behind_prompt = previous_limit_behind_prompt;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;
@@ -2309,12 +2301,14 @@ impl TerminalReplay {
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
+            self.own_turn_reports = previous_own_turn_reports;
             self.submitted_over_turn = previous_submitted_over_turn;
             self.prompt_unread = previous_prompt_unread;
             self.prompts_queued = previous_prompts_queued;
             self.begun_turns = previous_begun_turns;
             self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
+            self.conversation_identity_sequence = previous_conversation_identity_sequence;
         }
         result
     }
@@ -2530,6 +2524,7 @@ impl TerminalReplay {
                 .as_ref()
                 .is_none_or(|current| current.lifecycle != AgentRuntimeLifecycle::Running);
         self.person_enter_follows(&observation, turn_completed, acknowledges_input);
+        self.release_unheld_prompts();
         // A program's status describes the agent that reported it, as the
         // prompt it drew is its own.
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
@@ -2539,7 +2534,7 @@ impl TerminalReplay {
         } else if agent_started {
             self.program_status.agent_started(now);
             self.forget_queued_prompts();
-            self.first_run_prompt_agent_started(now);
+            self.start_hold_agent_started(now);
         }
         let projection = AgentRuntimeStateProjection {
             progress,
@@ -2549,6 +2544,7 @@ impl TerminalReplay {
             lifecycle: observation.lifecycle,
             activity: observation.activity,
             attention: observation.attention,
+            attention_since_unix_ms: None,
             attention_id,
             source: observation.source,
             turn_completed_count,
@@ -2557,7 +2553,7 @@ impl TerminalReplay {
             scheduled_only: observation.scheduled_only,
             approval_request,
             question_request,
-            held_prompts: self.held_prompts_projection(observation.lifecycle),
+            held_prompts: self.held_prompts_projection(observation.lifecycle, now),
             turn_failure,
             startup_gate,
             // Providers never give one; see `terminal_dialog`.
@@ -2610,7 +2606,6 @@ impl TerminalReplay {
     }
 
     pub fn checkpoint(&mut self) -> Result<TerminalCheckpoint, TerminalReplayError> {
-        #[cfg(feature = "ghostty-core")]
         self.reconcile_terminal_history()?;
         let TerminalCoreCheckpoint {
             format,
@@ -2619,14 +2614,7 @@ impl TerminalReplay {
             columns,
             bytes,
         } = self.terminal.checkpoint(self.limits.max_checkpoint_bytes)?;
-        #[cfg(not(feature = "ghostty-core"))]
-        let _ = &engine_fingerprint;
         let encoding = match format {
-            #[cfg(not(feature = "ghostty-core"))]
-            TerminalCoreCheckpointFormat::LegacyAnsiRedrawV1 => {
-                TerminalCheckpointEncoding::LegacyAnsiRedrawV1
-            }
-            #[cfg(feature = "ghostty-core")]
             TerminalCoreCheckpointFormat::EngineNativeV1 => {
                 TerminalCheckpointEncoding::EngineNativeV1 {
                     engine_fingerprint: engine_fingerprint
@@ -2634,7 +2622,6 @@ impl TerminalReplay {
                 }
             }
         };
-        #[cfg(feature = "ghostty-core")]
         let cold_history = match self.recovered_history_boundary.as_ref() {
             Some(boundary) => boundary.checkpoint_cold.clone(),
             None => self.history_transfer.checkpoint_receipt()?,
@@ -2649,10 +2636,7 @@ impl TerminalReplay {
             payload: bytes,
             alternate_screen: self.terminal.alternate_screen(),
             cursor_visible: self.terminal.cursor_visible(),
-            #[cfg(feature = "ghostty-core")]
             cold_history,
-            #[cfg(not(feature = "ghostty-core"))]
-            cold_history: None,
         })
     }
 
@@ -2683,7 +2667,6 @@ impl TerminalReplay {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn prepare_recovered_history_boundary(
         &self,
         checkpoint: &TerminalCheckpoint,
@@ -2728,11 +2711,9 @@ impl TerminalReplay {
         recovered: RecoveredPresentation,
         checkpoint: TerminalCheckpoint,
     ) -> Result<(), TerminalReplayError> {
-        #[cfg(feature = "ghostty-core")]
         let inherited_cold_history =
             retained_cold_history(&checkpoint, self.limits.max_history_logical_lines).is_some();
         let result = self.restore_checkpoint_inner(recovered, checkpoint);
-        #[cfg(feature = "ghostty-core")]
         if result.is_err() && inherited_cold_history {
             // The selected archive and restored hot state are one presentation
             // transaction. Keeping only the archive after a failed restore
@@ -2780,7 +2761,6 @@ impl TerminalReplay {
         }
 
         let target_dimensions = self.terminal.size();
-        #[cfg(feature = "ghostty-core")]
         if self.history_transfer.checkpoint_receipt()?.as_ref()
             != retained_cold_history(&checkpoint, self.limits.max_history_logical_lines)
         {
@@ -2802,7 +2782,6 @@ impl TerminalReplay {
         } else {
             self.pending_output_geometry
         };
-        #[cfg(feature = "ghostty-core")]
         let (history_transfer, recovered_history_boundary) =
             self.prepare_recovered_history_boundary(&checkpoint)?;
         // The replacement is fully constructed at the current presentation
@@ -2813,15 +2792,11 @@ impl TerminalReplay {
         self.terminal_state_revision = terminal_state_revision;
         self.pending_output_geometry = pending_output_geometry;
         self.recovered_presentation = Some(recovered);
-        #[cfg(feature = "ghostty-core")]
-        {
-            self.history_transfer = history_transfer;
-            self.recovered_history_boundary = Some(recovered_history_boundary);
-        }
+        self.history_transfer = history_transfer;
+        self.recovered_history_boundary = Some(recovered_history_boundary);
         Ok(())
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub(crate) fn activate_durable_history(&self) -> Result<(), TerminalReplayError> {
         self.history_transfer.activate_selected_root()
     }
@@ -2877,29 +2852,20 @@ fn restore_terminal_core_with_hot_reserve(
             Ok(terminal)
         }
         TerminalCheckpointEncoding::EngineNativeV1 { engine_fingerprint } => {
-            #[cfg(feature = "ghostty-core")]
-            {
-                const FINGERPRINT: &str = "libghostty-vt:47147324cee9d12b537f0ea204bf16449d706b3a";
-                if engine_fingerprint != FINGERPRINT {
-                    return Err(TerminalReplayError::InvalidRecoveredPresentation);
-                }
-                Ok(Box::new(GhosttyCoreAdapter::from_snapshot(
-                    &checkpoint.payload,
-                    hot_reserve_rows,
-                    terminal_epoch,
-                    retained_cold_history(checkpoint, maximum_history_logical_lines),
-                )?))
+            const FINGERPRINT: &str = "libghostty-vt:47147324cee9d12b537f0ea204bf16449d706b3a";
+            if engine_fingerprint != FINGERPRINT {
+                return Err(TerminalReplayError::InvalidRecoveredPresentation);
             }
-            #[cfg(not(feature = "ghostty-core"))]
-            {
-                let _ = engine_fingerprint;
-                Err(TerminalReplayError::InvalidRecoveredPresentation)
-            }
+            Ok(Box::new(GhosttyCoreAdapter::from_snapshot(
+                &checkpoint.payload,
+                hot_reserve_rows,
+                terminal_epoch,
+                retained_cold_history(checkpoint, maximum_history_logical_lines),
+            )?))
         }
     }
 }
 
-#[cfg(feature = "ghostty-core")]
 fn create_terminal_core_after_recovered_history(
     rows: u16,
     columns: u16,
@@ -2939,25 +2905,15 @@ fn create_terminal_core_with_hot_reserve(
     maximum_history_logical_lines: usize,
     hot_reserve_rows: usize,
 ) -> Result<Box<dyn TerminalCore>, TerminalReplayError> {
-    #[cfg(feature = "ghostty-core")]
-    {
-        Ok(Box::new(GhosttyCoreAdapter::new(
-            rows,
-            columns,
-            hot_reserve_rows,
-            maximum_history_logical_lines,
-            terminal_epoch,
-        )?))
-    }
-    #[cfg(not(feature = "ghostty-core"))]
-    {
-        let _ = (terminal_epoch, hot_reserve_rows);
-        let terminal = TerminalModel::new(rows, columns, maximum_history_logical_lines);
-        Ok(Box::new(terminal))
-    }
+    Ok(Box::new(GhosttyCoreAdapter::new(
+        rows,
+        columns,
+        hot_reserve_rows,
+        maximum_history_logical_lines,
+        terminal_epoch,
+    )?))
 }
 
-#[cfg(feature = "ghostty-core")]
 /// Selects only the prefix that fits the current Host retention authority.
 /// Logical line ids start at one and remain contiguous across cold PAGEs, so
 /// the end anchor minus one is the retained logical-line count.

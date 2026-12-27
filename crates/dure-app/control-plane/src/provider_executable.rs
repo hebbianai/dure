@@ -1,11 +1,19 @@
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
+use crate::backend_log::{
+    self,
+    event::{MoveProbe, ProbeFailure, SystemCode, project_move_probe_failed},
+};
 use crate::{BackendDispatchError, BackendFailureDispositionV1};
 
 #[derive(Clone, Copy)]
@@ -14,6 +22,21 @@ enum Unavailable {
     NotExecutable,
     LookupFailed,
     PathMissing,
+}
+
+/// Whether finding a provider's program failed because it is missing or
+/// cannot run, as opposed to a lookup that could not tell.
+pub(crate) fn provider_executable_missing(error: &BackendDispatchError) -> bool {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details["reasonCode"].as_str())
+        .is_some_and(|reason| {
+            matches!(
+                reason,
+                "provider_executable_not_found" | "provider_executable_not_executable"
+            )
+        })
 }
 
 impl Unavailable {
@@ -111,21 +134,52 @@ fn resolve_on_path(
     Err(reason.error())
 }
 
+/// The variables of its own environment this backend keeps from the providers
+/// it runs: its session's and Hmux's.
+fn withheld_from_providers(names: &[String]) -> BTreeSet<String> {
+    let mut withheld =
+        crate::claude_structured_runtime::outer_claude_session_environment(names.iter());
+    withheld.extend(
+        names
+            .iter()
+            .filter(|name| {
+                *name == "HMUX" || name.starts_with("HMUX_") || name.starts_with("DURE_")
+            })
+            .cloned(),
+    );
+    withheld
+}
+
+/// This backend's environment as a provider it runs gets it, before any
+/// login's own variables. A variable that is not text is left out.
+pub(crate) fn provider_environment() -> BTreeMap<String, String> {
+    provider_environment_of(std::env::vars_os())
+}
+
+fn provider_environment_of(
+    variables: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<String, String> {
+    let mut environment: BTreeMap<String, String> = variables
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let names: Vec<String> = environment.keys().cloned().collect();
+    for name in withheld_from_providers(&names) {
+        environment.remove(&name);
+    }
+    environment
+}
+
 /// Gives a provider process this backend's environment without its own
 /// session and Hmux variables, and the selected login's `environment` on top.
 pub(crate) fn apply_provider_environment(
     command: &mut tokio::process::Command,
     environment: &hmux_client::ProviderStateEnvironment,
 ) {
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name == "HMUX"
-            || name.starts_with("HMUX_")
-            || name.starts_with("DURE_")
-            || crate::claude_structured_runtime::outer_claude_session_environment(&name)
-        {
-            command.env_remove(key);
-        }
+    let names: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    for name in withheld_from_providers(&names) {
+        command.env_remove(name);
     }
     for key in environment.removals() {
         command.env_remove(key);
@@ -133,86 +187,231 @@ pub(crate) fn apply_provider_environment(
     command.envs(environment.values());
 }
 
-/// A bounded metadata probe through the shared process owner. This never starts
-/// a conversation and never receives an account's credential environment.
-pub(super) async fn require_version_range(
-    executable: &str,
-    minimum: [u64; 3],
-    maximum_exclusive: [u64; 3],
-) -> Result<(), String> {
-    use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
-    let executable = resolve_provider_executable(executable).map_err(|error| error.code)?;
-    let mut command = CommandSpec::new(executable);
-    command
-        .arg("--version")
-        .clear_env()
-        .on_output_limit(OutputLimitAction::TerminateProcessTree);
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    let output = run_async(
-        &command,
-        std::time::Duration::from_secs(3),
-        4096,
-        tokio::time::sleep,
-    )
-    .await
-    .map_err(|_| "agent_project_move_provider_version_unavailable")?;
-    if !output.status.success() || !version_in_range(&output.stdout, minimum, maximum_exclusive) {
-        return Err("agent_project_move_provider_version_unsupported".into());
-    }
-    Ok(())
+/// How long one version probe answers readers that only describe the host.
+const RECENT_VERSION: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const VERSION_UNSUPPORTED: &str = "agent_project_move_provider_version_unsupported";
+pub(super) const VERSION_UNAVAILABLE: &str = "agent_project_move_provider_version_unavailable";
+
+/// Logged on the caller's thread, once for each check that failed, also where
+/// the caller goes on without its answer. No provider text crosses here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ProbeError {
+    step: MoveProbe,
+    reason: ProbeFailure,
+    code: Option<SystemCode>,
 }
 
-fn version_in_range(output: &[u8], minimum: [u64; 3], maximum_exclusive: [u64; 3]) -> bool {
-    let Some(version) = std::str::from_utf8(output)
-        .ok()
-        .and_then(|output| output.split_whitespace().next())
-    else {
-        return false;
-    };
+impl ProbeError {
+    pub(crate) fn record(self) -> &'static str {
+        backend_log::record(project_move_probe_failed(self.step, self.reason, self.code));
+        #[cfg(test)]
+        eprintln!("project_move_probe_failed: {self:?}");
+        VERSION_UNAVAILABLE
+    }
+}
+
+impl MoveProbe {
+    pub(crate) const fn failed(self, reason: ProbeFailure) -> ProbeError {
+        ProbeError {
+            step: self,
+            reason,
+            code: None,
+        }
+    }
+
+    pub(crate) async fn read<T>(
+        self,
+        command: &mut CommandSpec,
+        timeout: Duration,
+        limit: usize,
+        parse: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Result<T, ProbeError> {
+        command.on_output_limit(OutputLimitAction::TerminateProcessTree);
+        let output = run_async_detailed(command, timeout, limit, tokio::time::sleep)
+            .await
+            .map_err(|(failure, errno)| {
+                let reason = match failure {
+                    CommandFailure::Spawn | CommandFailure::ProgramNotFound => ProbeFailure::Spawn,
+                    CommandFailure::Timeout(_) => ProbeFailure::TimedOut,
+                    CommandFailure::OutputLimit => ProbeFailure::OutputLimit,
+                    _ => ProbeFailure::Unreadable,
+                };
+                ProbeError {
+                    step: self,
+                    reason,
+                    code: errno.map(SystemCode),
+                }
+            })?;
+        if !output.status.success() {
+            let (reason, code) = match output.status.code() {
+                Some(code) => (ProbeFailure::Exited, Some(code)),
+                None => (ProbeFailure::Signaled, output.status.signal()),
+            };
+            return Err(ProbeError {
+                step: self,
+                reason,
+                code: code.map(SystemCode),
+            });
+        }
+        parse(&output.stdout).ok_or(self.failed(ProbeFailure::Unreadable))
+    }
+}
+
+/// The versions of a provider's program a project move works with.
+pub(super) struct ProviderVersionRange {
+    pub(super) executable: String,
+    pub(super) minimum: [u64; 3],
+    /// From here the program can run a conversation outside its terminal, so
+    /// a move also needs proof that it doesn't.
+    pub(super) background_from: [u64; 3],
+}
+
+/// Only these systems' process tables can be read for that proof.
+const BACKGROUND_PROVABLE: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MoveVersion {
+    TerminalOnly,
+    /// The move needs [`ProviderVersionRange::background_from`]'s proof.
+    Background,
+}
+
+impl ProviderVersionRange {
+    /// The refusal [`Self::require`] gives a version outside the range, or none
+    /// when it is inside or couldn't be read. One probe answers everyone who
+    /// asks at once or within a minute. What stops or starts a session asks
+    /// [`Self::require`].
+    pub(super) async fn recent_refusal(&self) -> Option<&'static str> {
+        type Recent = BTreeMap<String, (std::time::Instant, Option<&'static str>)>;
+        static RECENT: tokio::sync::Mutex<Recent> = tokio::sync::Mutex::const_new(BTreeMap::new());
+        let mut recent = RECENT.lock().await;
+        recent.retain(|_, (at, _)| at.elapsed() < RECENT_VERSION);
+        if let Some((_, refusal)) = recent.get(&self.executable) {
+            return *refusal;
+        }
+        let refusal = self
+            .require()
+            .await
+            .err()
+            .and_then(|code| (code == VERSION_UNSUPPORTED).then_some(VERSION_UNSUPPORTED));
+        recent.insert(
+            self.executable.clone(),
+            (std::time::Instant::now(), refusal),
+        );
+        refusal
+    }
+
+    /// A bounded metadata probe through the shared process owner. This never
+    /// starts a conversation and never receives an account's credential
+    /// environment.
+    pub(super) async fn require(&self) -> Result<MoveVersion, String> {
+        let executable = resolve_provider_executable(&self.executable).map_err(|error| {
+            MoveProbe::Version.failed(ProbeFailure::Lookup).record();
+            error.code
+        })?;
+        let mut command = CommandSpec::new(executable);
+        command.arg("--version").clear_env();
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        let version = MoveProbe::Version
+            .read(&mut command, Duration::from_secs(3), 4096, printed_version)
+            .await
+            .map_err(ProbeError::record)?;
+        self.move_version(version, BACKGROUND_PROVABLE)
+            .ok_or_else(|| VERSION_UNSUPPORTED.into())
+    }
+
+    fn move_version(&self, version: [u64; 3], provable: bool) -> Option<MoveVersion> {
+        if version < self.minimum {
+            None
+        } else if version < self.background_from {
+            Some(MoveVersion::TerminalOnly)
+        } else {
+            provable.then_some(MoveVersion::Background)
+        }
+    }
+}
+
+/// The exact version a program printed, if it printed one.
+fn printed_version(output: &[u8]) -> Option<[u64; 3]> {
+    let version = std::str::from_utf8(output)
+        .ok()?
+        .split_whitespace()
+        .next()?;
     let parts = version
         .split('.')
         .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>();
-    let Ok(parts) = parts else {
-        return false;
-    };
-    let Ok(version) = <[u64; 3]>::try_from(parts) else {
-        return false;
-    };
-    version >= minimum && version < maximum_exclusive
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    <[u64; 3]>::try_from(parts).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A provider gets this backend's environment without the backend's own
+    /// session and Hmux variables, and the usage check's renewal the same.
+    #[test]
+    fn a_provider_gets_the_environment_without_the_backends_own_variables() {
+        let variables = [
+            ("PATH", "/usr/bin"),
+            ("ANTHROPIC_BASE_URL", "https://example.test"),
+            ("HMUX", "1"),
+            ("HMUX_SESSION", "s"),
+            ("DURE_HOME", "/home/person/.dure"),
+            ("CLAUDE_PID", "42"),
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "0"),
+            ("DISABLE_AUTOUPDATER", "1"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        assert_eq!(
+            provider_environment_of(variables.into_iter()),
+            BTreeMap::from([
+                (
+                    "ANTHROPIC_BASE_URL".to_owned(),
+                    "https://example.test".to_owned()
+                ),
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+            ])
+        );
+    }
+
     #[test]
     fn project_move_version_requires_known_supported_cross_project_resume() {
-        for version in ["2.1.223 (Claude Code)", "2.1.284 (Claude Code)"] {
-            assert!(version_in_range(
-                version.as_bytes(),
-                [2, 1, 223],
-                [2, 1, 285]
-            ));
+        use MoveVersion::{Background, TerminalOnly};
+        let range = ProviderVersionRange {
+            executable: "claude".into(),
+            minimum: [2, 1, 223],
+            background_from: [2, 1, 285],
+        };
+        for (output, answer) in [
+            ("2.1.223 (Claude Code)", Some(TerminalOnly)),
+            ("2.1.284 (Claude Code)", Some(TerminalOnly)),
+            ("2.1.285 (Claude Code)", Some(Background)),
+            ("3.0.0", Some(Background)),
+            ("2.1.222 (Claude Code)", None),
+            ("1.9.999", None),
+        ] {
+            let version = printed_version(output.as_bytes()).unwrap();
+            assert_eq!(range.move_version(version, true), answer, "{output}");
+            // Where the process table can't be read, nothing proves it.
+            assert_eq!(
+                range.move_version(version, false),
+                answer.filter(|answer| *answer == TerminalOnly),
+                "{output}"
+            );
         }
-        for version in [
-            "2.1.222 (Claude Code)",
-            "2.1.285 (Claude Code)",
-            "2.1.296 (Claude Code)",
-            "3.0.0",
-            "1.9.999",
+        for output in [
+            "",
             "unknown",
             "2.1",
             "2.1.223-dev",
             "999999999999999999999.0.0",
         ] {
-            assert!(!version_in_range(
-                version.as_bytes(),
-                [2, 1, 223],
-                [2, 1, 285]
-            ));
+            assert_eq!(printed_version(output.as_bytes()), None, "{output}");
         }
     }
 

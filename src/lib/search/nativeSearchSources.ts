@@ -46,7 +46,7 @@ export function buildFileNameSearchCommand(
 		`cd ${shellQuote(root)} &&`,
 		"( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX",
 		"GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES;",
-		"git ls-files --cached --others --exclude-standard 2>/dev/null",
+		"git -c core.quotepath=false ls-files --cached --others --exclude-standard 2>/dev/null",
 		`|| command find . \\( ${prune} \\) -prune -o -type f -print; )`,
 		`| command grep -iF -- ${shellQuote(boundedQuery(query))}`,
 		`| command head -n ${safeLimit}`,
@@ -177,8 +177,9 @@ export async function searchNativeFiles(
 	query: string,
 	executor: NativeSearchSourceExecutor,
 	perContextLimit = 20,
+	minQueryLength = 2,
 ): Promise<NativeSearchItem[]> {
-	if (boundedQuery(query).length < 2) return [];
+	if (boundedQuery(query).length < minQueryLength) return [];
 	return mapWithConcurrency(contexts, 4, async (context) => {
 		const result = await executeInContext(
 			executor,

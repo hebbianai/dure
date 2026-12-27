@@ -1,4 +1,5 @@
-//! The desktop app as the hub's host (`host.rs`).
+//! What the hub its backend hosts reaches on this desktop, through the app as
+//! its screen (`host.rs`, `screen_answers.rs`).
 //!
 //! Each seam is answered the way the app reads the same facts for its own
 //! views: this box's sessions from the product discovery root (`hmux`), the
@@ -7,24 +8,22 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
+use crate::dure_backend_transport::Wanted;
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::remote_entry_from;
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{
-    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway, StillAsked,
-};
-use dure_phone_hub::layout::{LayoutState, RemoteHost};
+use dure_phone_hub::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
+use dure_phone_hub::layout::RemoteHost;
+use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::remote_rows::RemoteRows;
-use dure_phone_hub::server::LocalSessions;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
-    CatalogError, SshExecDialer, SshTransportError, SshTransportHalves,
-    StillWanted,
+    CatalogError, SshExecConfig, SshExecDialer, SshTransportError, SshTransportHalves, StillWanted,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -41,6 +40,10 @@ impl LocalBox for ThisDesktop {
 
     fn census(&self, budget: Duration) -> Result<Vec<SessionDescriptor>, String> {
         crate::hmux::product_catalog_census(budget).map(|(_catalog, sessions)| sessions)
+    }
+
+    fn session_processes_gone(&self, session: &SessionDescriptor) -> bool {
+        hmux_client::local_session_processes_gone(session)
     }
 
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64> {
@@ -75,11 +78,10 @@ impl RemoteBoxes for ThisDesktop {
         &self,
         host: &RemoteHost,
         writable: bool,
-        asked: &StillAsked,
+        asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
-        let mut config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
-        let asked = asked.clone();
-        config.still_wanted = StillWanted::new(move || asked.says_so());
+        let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+        let config = wanted_while(config, asked);
         opened(SshExecDialer::open_halves(config))
     }
 
@@ -94,9 +96,10 @@ impl RemoteBoxes for ThisDesktop {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
         let within = until.saturating_duration_since(Instant::now());
-        paste_listed(host, target, image, picture, within)
+        paste_listed(host, target, image, picture, within, permission)
     }
 }
 
@@ -110,9 +113,10 @@ pub(super) fn paste_listed(
     image: &PromptImageHeader,
     picture: &[u8],
     within: Duration,
+    permission: &PhonePermission,
 ) -> SessionFileResult {
     match remembered_boxes().listed_fence(&host.id, target) {
-        Some(fence) => paste_within(host, &fence, image, picture, within),
+        Some(fence) => paste_within(host, &fence, image, picture, within, permission),
         None => SessionFileResult::refused(
             "This computer does not list that session on the server now. Open it again",
         ),
@@ -131,10 +135,11 @@ fn paste_within(
     image: &PromptImageHeader,
     picture: &[u8],
     within: Duration,
+    permission: &PhonePermission,
 ) -> SessionFileResult {
     let until = Instant::now() + within;
     let config = match crate::remote_hmux::hub_remote_gateway_config(host, true) {
-        Ok(config) => config,
+        Ok(config) => wanted_while(config, permission),
         Err(detail) => return SessionFileResult::refused(detail),
     };
     let mut framed = Vec::with_capacity(picture.len() + 4);
@@ -147,7 +152,7 @@ fn paste_within(
     };
     settle(
         stage_session_file_over_ssh::<_, SessionFileResult>(config, &request, &framed, within),
-        || paste_by_upload(host, fence, image, picture, until),
+        || paste_by_upload(host, fence, image, picture, until, permission),
     )
 }
 
@@ -180,7 +185,7 @@ fn settle(
 }
 
 /// The paste for a box whose gateway predates pastes, answered by `until`.
-/// One that takes longer goes on by itself: the box may still keep the
+/// One that takes longer goes on only with the step it is in: the box may still keep the
 /// picture, unrouted, in its private temporary folder.
 fn paste_by_upload(
     host: &RemoteHost,
@@ -188,18 +193,19 @@ fn paste_by_upload(
     image: &PromptImageHeader,
     picture: &[u8],
     until: Instant,
+    permission: &PhonePermission,
 ) -> SessionFileResult {
     let Some(kind) = PromptImageType::from_media_type(&image.media_type) else {
         return SessionFileResult::refused("Pictures can be PNG, JPEG, GIF or WebP");
     };
     let opts = match crate::remote_hmux::hub_remote_target(host)
-        .and_then(|target| target.checkout_options())
+        .and_then(|target| target.phone_options())
     {
         Ok(opts) => opts,
         Err(detail) => return route_refusal(&detail),
     };
     let file_name = format!("pasted-image.{}", kind.extension());
-    let (picture, fence) = (picture.to_vec(), fence.clone());
+    let (picture, fence, permission) = (picture.to_vec(), fence.clone(), permission.clone());
     answered_by(until, move || {
         crate::dropped_files::paste_on_remote_box(
             opts,
@@ -208,12 +214,13 @@ fn paste_by_upload(
             &fence.session_id,
             &fence.workspace_id,
             &fence.terminal_epoch,
+            || permission.holds(),
         )
     })
 }
 
 /// The path `pasting` answers by `until`, or why not as a route refuses it.
-/// A paste that takes longer goes on by itself on its own thread.
+/// A paste that takes longer finishes the step it is in, on its own thread.
 fn answered_by(
     until: Instant,
     pasting: impl FnOnce() -> Result<String, String> + Send + 'static,
@@ -235,10 +242,20 @@ pub(super) fn gateway_within(
     host: &RemoteHost,
     writable: bool,
     within: Duration,
+    permission: &PhonePermission,
 ) -> Result<RemoteGateway, String> {
     let until = Instant::now() + within;
     let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+    let config = wanted_while(config, permission);
     opened(SshExecDialer::open_halves_before(config, until))
+}
+
+/// `config`, given up once `permission` ended: before it signs in, and before its
+/// command starts.
+fn wanted_while(mut config: SshExecConfig, permission: &PhonePermission) -> SshExecConfig {
+    let permission = permission.clone();
+    config.still_wanted = StillWanted::new(move || permission.holds());
+    config
 }
 
 fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGateway, String> {
@@ -252,35 +269,10 @@ fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGa
 
 /// The remote boxes this desktop reaches, remembered per box ([`RemoteRows`]),
 /// so a box that is asleep answers from memory rather than holding every
-/// catalog. One memory for every hub that lists them: the one this desktop
-/// hosts, and its backend's, which asks through this screen.
+/// catalog. The backend's hub asks for them through this screen.
 pub fn remembered_boxes() -> Arc<RemoteRows> {
     static REMOTE_BOXES: OnceLock<Arc<RemoteRows>> = OnceLock::new();
     Arc::clone(REMOTE_BOXES.get_or_init(|| Arc::new(RemoteRows::new(Arc::new(ThisDesktop)))))
-}
-
-/// This desktop's own sessions, placed by the layout its screen publishes.
-pub fn local_sessions(
-    layout: Arc<LayoutState>,
-    box_id: String,
-    box_label: String,
-) -> LocalSessions {
-    LocalSessions {
-        box_id,
-        box_label,
-        chats: Arc::clone(&layout) as Arc<dyn ChatAgents>,
-        layout,
-        local: Arc::new(ThisDesktop),
-        remotes: remembered_boxes(),
-        // The screen seats every agent this desktop knows.
-        unplaced: Arc::new(NoUnplacedAgents),
-        // The screen publishes each row's approval and state itself.
-        rows: None,
-        live_states: false,
-        recovery: Arc::new(dure_phone_hub::host::NoAgentRecovery),
-        // The screen says how far the rows it holds were read.
-        reads: None,
-    }
 }
 
 /// The conversations of this desktop's own agents, read where the desktop's
@@ -296,8 +288,8 @@ pub struct TransportBackend {
 
 impl TransportBackend {
     /// Wait for `work` on the desktop's transport for `within`. Past that it
-    /// goes on by itself: a request that is dropped leaves its answer unread on
-    /// the connection the desktop's own requests share.
+    /// goes on by itself, as long as it is wanted: a request that is dropped leaves its
+    /// answer unread on the connection the desktop's own requests share.
     fn wait<T, F>(
         &self,
         within: Duration,
@@ -309,17 +301,27 @@ impl TransportBackend {
             + Send
             + 'static,
     {
-        let work = tauri::async_runtime::spawn(work(self.app.clone()));
-        // The hub serves each phone on its own thread, outside the async
-        // runtime, so it may wait here.
-        match tauri::async_runtime::block_on(async { tokio::time::timeout(within, work).await }) {
-            Ok(Ok(done)) => done.map_err(transport_failure),
-            Ok(Err(_)) => Err(BackendFailure {
-                code: "backend_request_worker_failed".to_string(),
-                message: "The desktop's request ended early".to_string(),
-            }),
-            Err(_) => Err(BackendFailure::deadline_exceeded()),
-        }
+        let work = work(self.app.clone());
+        wait_for(within, async { work.await.map_err(transport_failure) })
+    }
+}
+
+/// Wait for `work` for `within`. Past that it goes on by itself
+/// ([`TransportBackend::wait`]).
+pub(crate) fn wait_for<T: Send + 'static>(
+    within: Duration,
+    work: impl Future<Output = Result<T, BackendFailure>> + Send + 'static,
+) -> Result<T, BackendFailure> {
+    let work = tauri::async_runtime::spawn(work);
+    // The hub serves each phone on its own thread, outside the async
+    // runtime, so it may wait here.
+    match tauri::async_runtime::block_on(async { tokio::time::timeout(within, work).await }) {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => Err(BackendFailure {
+            code: "backend_request_worker_failed".to_string(),
+            message: "The desktop's request ended early".to_string(),
+        }),
+        Err(_) => Err(BackendFailure::deadline_exceeded()),
     }
 }
 
@@ -331,12 +333,22 @@ impl ChatBackend for TransportBackend {
         body: Value,
         within: Duration,
         origin: Option<dure_app::AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let (profile_id, operation) = (profile_id.to_string(), operation.to_string());
+        let wanted = asks
+            .permission()
+            .map(|permission| move || permission.holds());
         self.wait(within, |app| async move {
             use tauri::Manager;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(&profile_id, &operation, body, origin)
+                .request_result_while(
+                    &profile_id,
+                    &operation,
+                    body,
+                    origin,
+                    wanted.as_ref().map(|wanted| wanted as &Wanted),
+                )
                 .await
         })
     }

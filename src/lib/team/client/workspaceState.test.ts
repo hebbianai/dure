@@ -5,6 +5,7 @@ import {
 	emptyWorkspace,
 	threadKey,
 	withAnswer,
+	withNewest,
 	withPage,
 	followUps,
 	replayEvents,
@@ -37,10 +38,16 @@ function workspace(): WorkspaceState {
 		{ read: "conversations", replace: true },
 	);
 	state = withAnswer(state, { answer: "messages", messages: [message(1, { replies: 1 }), message(2)], more: false }, { read: "timeline", conversation: "c", range: "latest" });
-	return withAnswer(
+	state = withAnswer(
 		state,
 		{ answer: "channel_members", members: ["mina", "ray"] },
 		{ read: "channel_members", conversation: "c" },
+	);
+	// Who is in is read first, as the store does.
+	return withAnswer(
+		state,
+		{ answer: "people", people: ["mina", "ray"].map((id) => ({ kind: "person", id, name: id, handle: id })) },
+		{ read: "people" },
 	);
 }
 
@@ -57,6 +64,34 @@ describe("withPage", () => {
 		expect(window.older).toBe(false);
 		window = withPage(window, { after: 6 }, { messages: [message(6, { body: "newer copy" }), message(7)], more: false });
 		expect(window.messages.map((each) => each.body)).toEqual(["message 3", "message 4", "message 5", "newer copy", "message 7"]);
+	});
+});
+
+describe("withNewest", () => {
+	const page = (from: number, to: number, more: boolean, body = "first") => ({
+		messages: Array.from({ length: to - from + 1 }, (_, index) => message(from + index, { body })),
+		more,
+	});
+	const read = (window: ReturnType<typeof withNewest>) => window.messages.map((each) => each.seq);
+
+	it("keeps the older pages, and takes the newest page as read last", () => {
+		const window = withPage(withNewest(undefined, page(5, 8, true)), { before: 5 }, page(1, 4, false));
+		const again = withNewest(window, page(6, 9, true, "again"));
+		expect(read(again)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		expect(again.messages.map((each) => each.body)).toEqual([...Array(5).fill("first"), ...Array(4).fill("again")]);
+		expect(again).toMatchObject({ older: false, atLatest: true });
+	});
+
+	it("leaves no gap where the two no longer meet", () => {
+		const window = withNewest(withNewest(undefined, page(1, 4, false)), page(9, 12, true));
+		expect(read(window)).toEqual([9, 10, 11, 12]);
+		expect(window.older).toBe(true);
+	});
+
+	it("takes a page that holds everything as everything", () => {
+		const window = withNewest(undefined, page(1, 4, false));
+		expect(read(withNewest(window, page(3, 4, false)))).toEqual([3, 4]);
+		expect(read(withNewest(window, { messages: [], more: false }))).toEqual([]);
 	});
 });
 
@@ -143,6 +178,24 @@ describe("a message the host says was removed", () => {
 });
 
 describe("applyWatched", () => {
+	it("keeps reports excluded by the host when a personal notice arrives before opening", () => {
+		const personal = emptyWorkspace({ id: "o", name: "Work", personal: true, principal: "mina" });
+		const conversation = { id: "c", kind: "dm", visibility: "private", lastSeq: 2 } as const;
+		const listed = withAnswer(
+			personal,
+			{ answer: "conversations", items: [{ conversation, lastReadSeq: 1, unread: 0, mentions: 0 }] },
+			{ read: "conversations", replace: true },
+		);
+		const next = applyWatched(listed, watched([{ event: "posted", message: message(3) }]));
+		expect(next.listed.get("c")).toMatchObject({ lastReadSeq: 1, unread: 1 });
+		const replay = applyWatched(next, watched([{ event: "conversation", conversation }]));
+		expect(replay.listed.get("c")).toMatchObject({ lastReadSeq: 1, unread: 1 });
+		const opened = withReadMark(replay, "c", 3);
+		expect(opened.listed.get("c")).toMatchObject({ lastReadSeq: 3, unread: 0 });
+		const own = applyWatched(opened, watched([{ event: "posted", message: message(4, { author: "mina" }) }]));
+		expect(own.listed.get("c")).toMatchObject({ lastReadSeq: 4, unread: 0 });
+	});
+
 	it("joins a posted message to the newest window and counts it unread and mentioned", () => {
 		const state = applyWatched(workspace(), watched([{ event: "posted", message: message(3, { mentions: ["mina"] }) }]));
 		expect(seqs(state)).toEqual([1, 2, 3]);
@@ -244,6 +297,26 @@ describe("applyWatched", () => {
 		const held = workspace();
 		expect(replayEvents(held, [{ event: "members" }])).toBe(held);
 		expect(followUps(held, [{ event: "members" }, { event: "members" }])).toEqual({ conversations: false, people: true, roots: [] });
+	});
+
+	it("asks for the people again once an event names someone they don't, once each until a gap", () => {
+		const held = workspace();
+		const dm = { id: "d", kind: "dm", visibility: "private", parties: ["mina", "agent"], lastSeq: 1 } as const;
+		expect(followUps(held, [{ event: "conversation", conversation: dm }]).people).toBe(true);
+		expect(followUps(held, [{ event: "entered", conversation: "d", principal: "agent" }]).people).toBe(true);
+		expect(followUps(held, [{ event: "posted", message: message(1, { conversation: "d", author: "agent" }) }]).people).toBe(true);
+		// Nobody new: nothing to ask.
+		const known = { ...dm, parties: ["mina", "ray"] } as const;
+		expect(followUps(held, [{ event: "conversation", conversation: known }]).people).toBe(false);
+		expect(followUps(held, [{ event: "entered", conversation: "c", principal: "ray" }]).people).toBe(false);
+		expect(followUps(held, [{ event: "posted", message: message(3) }]).people).toBe(false);
+		// Once each: one the people never name costs one read, not one a batch.
+		const ghost = { event: "posted", message: message(3, { author: "agent" }) } as const;
+		const asked = applyWatched(held, watched([ghost]));
+		expect(followUps(asked, [{ event: "posted", message: message(4, { author: "agent" }) }]).people).toBe(false);
+		expect(followUps(asked, [{ event: "posted", message: message(4, { author: "zoe" }) }]).people).toBe(true);
+		// A gap reads everything again; after it, they are asked about anew.
+		expect(followUps(applyWatched(asked, watched([], true)), [ghost]).people).toBe(true);
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {
@@ -383,6 +456,49 @@ describe("messages that could not be checked", () => {
 			missing(applyWatched(held, watched([{ event: "purged", conversation: "c", through }])));
 		expect(purged(3)).toBe(4);
 		expect(purged(4)).toBeUndefined();
+	});
+});
+
+describe("conversation quiet progress", () => {
+	it("updates in place on latest reads, survives earlier paging, and clears when the agent answers", () => {
+		const latest = withAnswer(
+			workspace(),
+			{
+				answer: "messages",
+				messages: [message(2)],
+				progress: { summary: "Checked logs.", updatedAtMs: 2_000, activityAtMs: 2_000 },
+				more: true,
+			},
+			{ read: "timeline", conversation: "c", range: "latest" },
+		);
+		expect(latest.timelines.get("c")?.progress).toEqual({
+			summary: "Checked logs.",
+			updatedAtMs: 2_000,
+			activityAtMs: 2_000,
+		});
+		const pagedEarlier = withAnswer(
+			latest,
+			{ answer: "messages", messages: [message(1)], more: false },
+			{ read: "timeline", conversation: "c", range: { before: 2 } },
+		);
+		expect(pagedEarlier.timelines.get("c")?.progress?.summary).toBe("Checked logs.");
+		const updated = withAnswer(
+			pagedEarlier,
+			{
+				answer: "messages",
+				messages: [message(2)],
+				progress: { summary: "Patching retry loop.", updatedAtMs: 3_000, activityAtMs: 3_000 },
+				more: false,
+			},
+			{ read: "timeline", conversation: "c", range: "latest" },
+		);
+		expect(updated.timelines.get("c")?.progress?.summary).toBe("Patching retry loop.");
+		// Once the agent posts its answer, interim progress clears immediately.
+		const answered = applyWatched(
+			updated,
+			watched([{ event: "posted", message: { ...message(3), author: "prn-agent" } }]),
+		);
+		expect(answered.timelines.get("c")?.progress).toBeUndefined();
 	});
 });
 

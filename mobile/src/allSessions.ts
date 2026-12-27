@@ -28,12 +28,16 @@
  * 화면을 위해 슬쩍 넘어갈 일이 아니다.
  */
 
+import type { TurnClock } from "./computerClock";
 import type { CensusRow } from "./census";
+import { opensChatOnly, restingAgentId } from "./chat";
 import { queueKey } from "./chatQueue";
 import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type ListedBoxes } from "./hostAccounts";
 import { type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
+import { agentPlace, writablePlace } from "./personalPlaces";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
+import type { HubFolderQuestion } from "./folderQuestionWire";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { AgentKind, RunState } from "./sessionRows";
 import { agentKind, lifecycleState } from "./sessionRows";
@@ -57,6 +61,7 @@ export type UnifiedSource =
       hubId: string;
       hubLabel: string;
       reachable: boolean;
+      personal?: true;
       session: HubProbeSession;
       holder?: Holder;
       /** The Host whose account the hub reached the session as, also while
@@ -127,6 +132,34 @@ export function sourceOpenable(source: UnifiedSource): boolean {
   return source.reachable && source.session.ready;
 }
 
+/** A route into Work can open a chat even when no terminal remains. */
+export function opensFromWork(source: UnifiedSource): boolean {
+  return source.reachable && (source.session.ready || opensChatOnly(source.session) ||
+    (source.kind === "hub" && !!restingAgentId(source.session, source.personal)));
+}
+
+/** Keep both the route to the transcript and the account for messages. */
+export function hubSessionOrigin(source: Extract<UnifiedSource, { kind: "hub" }>) {
+  return {
+    kind: "hub" as const,
+    id: source.hubId,
+    label: source.session.box_label.trim() || source.hubLabel,
+    boxId: source.session.box_id,
+    place: agentPlace(source),
+  };
+}
+
+/** Where a listed session is opened: over the phone's own SSH, or a Hub. */
+export type SessionSource =
+  | { kind: "ssh"; id: string; label: string }
+  | ReturnType<typeof hubSessionOrigin>;
+
+export function sessionOrigin(source: UnifiedSource): SessionSource {
+  return source.kind === "ssh"
+    ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
+    : hubSessionOrigin(source);
+}
+
 /** 합친 목록의 한 줄. */
 export interface UnifiedRow {
   /** What the row is kept under ([`rowKey`]): two sources with one key are
@@ -159,13 +192,6 @@ interface UnifiedGroup {
 
 export interface UnifiedListing {
   readonly groups: UnifiedGroup[];
-  /**
-   * 살아 있는데 사이드바에 자리가 없어 그리지 않은 세션의 수.
-   *
-   * 안 그리는 것은 소유자 결정이지만(2026-08-12), 몇 개인지 아무 데도 안 적으면
-   * 사용자는 세션이 사라졌다고 읽는다.
-   */
-  readonly hidden: number;
 }
 
 /**
@@ -265,6 +291,8 @@ function fromSource(
 
 /** 이 함수가 읽는 만큼의 허브 조회 결과. */
 export interface HubSessions extends ListedBoxes {
+  readonly turnClock?: TurnClock;
+  readonly agentSpawn?: { version: 1; capabilities: string[] };
   readonly hubId: string;
   readonly hubLabel: string;
   readonly reachable: boolean;
@@ -273,6 +301,14 @@ export interface HubSessions extends ListedBoxes {
   readonly newerPhoneFeature?: number;
   /** Server keys that wait on the person, which the computer takes an answer to. */
   readonly keyAsks?: readonly HubKeyAsk[];
+  /** Starts that wait for the person to trust their folder, which it takes an answer to. */
+  readonly folderQuestions?: readonly HubFolderQuestion[];
+  /** The computer serves what its agents say to the person (`personalCommands.ts`). */
+  readonly personal?: true;
+  /** It takes what the person chose or filled in for an agent's question there. */
+  readonly personalAnswers?: true;
+  readonly secretV1?: true;
+  readonly secretUntilV1?: true;
   /** For a full Host's own hub, the account it runs as (#2247). */
   readonly account?: HostAccount | null;
 }
@@ -316,7 +352,7 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
         if (hosts.hidden(hub, session)) return [];
         const holder = hosts.holder(hub, session);
         const account = hosts.account(hub, session);
-        return [{
+        const source: UnifiedSource = {
           kind: "hub",
           hubId: hub.hubId,
           hubLabel: hub.hubLabel,
@@ -324,7 +360,9 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
           session,
           ...(holder ? { holder } : {}),
           ...(account ? { account } : {}),
-        }];
+        };
+        if (writablePlace(agentPlace(source), input)) source.personal = true;
+        return [source];
       }),
     ),
   ];
@@ -332,6 +370,7 @@ function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSourc
   return sources.sort(
     (left, right) =>
       Number(sourceOpenable(right)) - Number(sourceOpenable(left)) ||
+      Number(opensFromWork(right)) - Number(opensFromWork(left)) ||
       sourceRank(left, own) - sourceRank(right, own),
   );
 }
@@ -483,7 +522,6 @@ export function buildUnifiedListing(
   const byDesktop = new Map<string, UnifiedRow[]>();
   const byHost = new Map<string, { holder: Holder; rows: UnifiedRow[] }>();
   const seen = new Set<string>();
-  let hidden = 0;
 
   const place = (source: UnifiedSource): void => {
     const key = rowKey(source);
@@ -511,9 +549,8 @@ export function buildUnifiedListing(
       byHost.set(holder.hubId, host);
       return;
     }
-    // 자리가 없거나, 자리는 있는데 그 데스크탑이 순서에 없다(노트북 화면이 방금
-    // 지운 데스크탑이다). 어느 쪽이든 폰이 되살릴 자리가 아니다.
-    hidden += 1;
+    // No seat, or a seat in a desktop the order no longer has (the laptop just
+    // deleted it): either way not a place the phone brings back.
   };
 
   for (const source of preferredSources(input, accounts)) place(source);
@@ -545,18 +582,18 @@ export function buildUnifiedListing(
   );
   for (const host of hosts) groups.push({ label: host.holder.label, rows: host.rows });
 
-  return { groups, hidden };
+  return { groups };
 }
 
 
 /**
- * 이 폰이 이름을 댈 수 있는 모든 세션 — 노트북이 자리를 publish 했든 안 했든.
+ * The sessions a computer has said a branch for, for the session header and
+ * the source control screen: one reader, so the two never disagree.
  *
- * `buildUnifiedListing`은 사이드바 자리가 있는 세션만 통과시킨다. 그건 홈 화면이
- * 데스크탑 탭을 세우기 위한 규칙이고, 자리가 없으면 홈은 `flattenRows`로 떨어져
- * 평평한 목록을 그린다. 그 두 갈래를 화면마다 다시 쓰면 한 화면은 세션을 알고
- * 다른 화면은 모르는 상태가 된다 — 실제로 인박스 화면이 그랬다: 레이아웃이 없는
- * 동안 "세션 열기"가 홈에서는 나오고 인박스에서는 나오지 않았다.
+ * A branch is said only of a seat, so when a sidebar seats any session these
+ * are the seated ones; a session no Space seats has no branch to lose. With no
+ * seat at all, every row. Home's rows, which stand every session whatever its
+ * Space (#3089), are `homeRows`.
  */
 export function allSessionRows(
   input: ListingInput & { readonly layout: HubLayout },

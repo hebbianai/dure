@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { SshHostConfig } from "@/types";
+import { t } from "@/lib/i18n";
 import {
+	answerRefusal,
 	pairingRefusalLine,
 	phoneServers,
 	refusalDetails,
@@ -150,6 +152,15 @@ describe("the servers to ask when a phone is removed from this computer", () => 
 				servers.map((server) => ({ server, read: away })),
 			).map(({ holds }) => holds),
 		).toEqual([false, false]);
+	});
+});
+
+describe("an answer that wasn't signed", () => {
+	it("says where the person confirms the server", () => {
+		const page = t("settings.nav.servers");
+		const said = t("settings.mobile.answers.serverId", { server: "Build box", page });
+		for (const code of ["backend_scope_mismatch", "server_id_shared"])
+			expect(answerRefusal({ code, message: "" }, "Build box")).toBe(said);
 	});
 });
 

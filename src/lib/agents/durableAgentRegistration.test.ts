@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { addAgent, adoptAgent } from "@/lib/agents/agentRegistration";
+import { addAgent } from "@/lib/agents/agentRegistration";
 import { normalizePersistedState } from "@/lib/persistence/persistedAppState";
 import {
 	DURABLE_APP_STORE_NAME,
@@ -114,9 +114,9 @@ describe("durable agent registration", () => {
 			registered.id,
 		]);
 	});
-	it.each(["add", "adopt"] as const)(
-		"holds production %s until the real writer commits",
-		async (operation) => {
+	it(
+		"holds production add until the real writer commits",
+		async () => {
 			let release = () => {};
 			const held = new Promise<void>((resolve) => {
 				release = resolve;
@@ -128,21 +128,12 @@ describe("durable agent registration", () => {
 					held.then(() => request(...args)),
 				);
 			let acknowledged = false;
-			const registration = (
-				operation === "add"
-					? addAgent({
-							projectId: project.id,
-							name: "held",
-							provider: "claude",
-							useWorktree: false,
-						})
-					: adoptAgent({
-							projectId: project.id,
-							provider: "claude",
-							worktreePath: project.path,
-							branch: "main",
-						})
-			).then((value) => {
+			const registration = addAgent({
+				projectId: project.id,
+				name: "held",
+				provider: "claude",
+				useWorktree: false,
+			}).then((value) => {
 				acknowledged = true;
 				return value;
 			});

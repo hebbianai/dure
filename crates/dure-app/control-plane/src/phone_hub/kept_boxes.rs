@@ -12,6 +12,7 @@
 //! between leaves it as it was, until the screen publishes to this one again.
 
 use super::kept_file::{Kept, KeptFile};
+use crate::backend_log::event::OwnFile;
 use dure_phone_hub::box_access::BoxAccess;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::own_boxes::KnownBoxes;
@@ -55,7 +56,7 @@ struct ReadFile {
 
 impl Kept for Vec<BoxAccess> {
     const FILE: &'static str = "box-access.json";
-    const WHAT: &'static str = "how servers are reached";
+    const LOGGED_AS: OwnFile = OwnFile::ServerRoutes;
     /// The screen tells it in one control message.
     const MAX_FILE_BYTES: u64 = dure_phone_hub::screen_link::wire::MAX_CONTROL_BYTES as u64;
     /// A server that moved is never reached where it was.

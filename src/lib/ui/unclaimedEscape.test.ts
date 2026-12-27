@@ -71,11 +71,6 @@ describe("An unclaimed Esc", () => {
 			"b",
 		],
 		[
-			"a legacy xterm",
-			"<div class='xterm'><div tabindex='0'></div></div>",
-			"[tabindex]",
-		],
-		[
 			"a terminal surface",
 			"<div data-terminal-surface-id='s'><div tabindex='0'></div></div>",
 			"[tabindex]",

@@ -19,6 +19,7 @@
 //! holds the keys, they are the dialog's, and a card offers none of them.
 use std::time::Instant;
 
+use super::agent_runtime::ControllerDraft;
 use super::line_reading::{CursorRow, RowCell};
 use super::{ControllerDraftEdit, TerminalReplay};
 
@@ -80,26 +81,34 @@ impl TerminalReplay {
     }
 
     /// Whether the line that `row` shows read empty proves the last key put
-    /// nothing there. It does for any key but one a card offered: that card
-    /// must show it took the key, or the line must have read empty as long as
-    /// typed text must (`LineView::counted_text_gone`), whose wait this keeps
-    /// on every look.
+    /// nothing there. Where the person typed text after such a key, the line
+    /// must have read empty as long as any typed text must
+    /// (`LineView::counted_text_gone`), whose wait this keeps on every look.
+    /// So it must after a key a card offered, unless that card shows it took
+    /// the key.
     pub(super) fn line_shows_key_put_nothing(&mut self, row: &CursorRow, now: Instant) -> bool {
         let reads_empty = self
             .line_view
             .reading()
             .is_some_and(|text| text.chars() == 0);
-        let Some(card_took_key) = self.line_view.offering_card().map(|card| {
-            self.line_view.drew_since_key()
-                && self
-                    .terminal
-                    .row_cells(card.row)
-                    .is_ok_and(|cells| cells != card.cells)
-        }) else {
-            return reads_empty;
+        let holds_typed_text = matches!(
+            self.unsubmitted_controller_draft,
+            ControllerDraft::Uncounted {
+                with_counted_text: true
+            }
+        );
+        let took_no_text = match self.line_view.offering_card() {
+            Some(card) => {
+                self.line_view.drew_since_key()
+                    && self
+                        .terminal
+                        .row_cells(card.row)
+                        .is_ok_and(|cells| cells != card.cells)
+            }
+            None => !holds_typed_text,
         };
         let waited = self.line_view.counted_text_gone(row, now);
-        reads_empty && (card_took_key || waited)
+        reads_empty && (took_no_text || waited)
     }
 }
 

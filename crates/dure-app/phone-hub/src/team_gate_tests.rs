@@ -403,8 +403,9 @@ fn a_caller_the_gate_does_not_admit_meets_silence() {
 
 /// The phones pin the same certificate, so a relay can bring a phone's dial to
 /// this link. A phone deletes its pairing on a close in order before any answer,
-/// so it must not get one here. The gate is not asked. Nor is a key answer
-/// taken here: only this home's own paired phones answer a key.
+/// so it must not get one here. The gate is not asked. Nor is an answer to a
+/// server key or a folder taken here: only this home's own paired phones give
+/// one.
 #[test]
 fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     let hosted = Hosted::start(|method, _| panic!("{method}"));
@@ -418,7 +419,17 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
             accept: true,
         },
     };
-    for request in [HubRequest::Catalog, HubRequest::LaunchOffer, key_answer] {
+    let folder_answer = HubRequest::FolderAnswerV1 {
+        answer: dure_hub_protocol::folder_question::FolderAnswer {
+            operation_id: "start-1".into(),
+            folder: "/Users/dev/outside".into(),
+            provider_id: "claude".into(),
+            account: None,
+            trust: true,
+        },
+    };
+    let reads = [HubRequest::Catalog, HubRequest::LaunchOffer];
+    for request in reads.into_iter().chain([key_answer, folder_answer]) {
         let mut tls = hosted.session();
         let hello = hello::encode_hello_for(&paired, request).unwrap();
         tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
@@ -427,6 +438,19 @@ fn a_phone_brought_to_the_team_link_is_cut_off_and_not_told_it_was_removed() {
     let older = &[&rustls::version::TLS12];
     let mut tls = hosted.session_over(older);
     let hello = hello::encode_hello(&paired).unwrap();
+    tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
+    assert_eq!(end_of(&mut tls), End::Cut);
+    assert!(hosted.asked.try_recv().is_err());
+}
+
+/// The list of sessions, with what the owner's agents ask, is the owner's
+/// phones' alone (#2011): a member who asks for it on the members' link is cut
+/// off before the gate is asked.
+#[test]
+fn a_members_token_reads_no_list_on_the_team_link() {
+    let hosted = Hosted::start(|method, _| panic!("{method}"));
+    let mut tls = hosted.session();
+    let hello = hello::encode_hello_for(&token("mdev-1", &[7; 32]), HubRequest::Catalog).unwrap();
     tls.write_all(&hello).and_then(|()| tls.flush()).unwrap();
     assert_eq!(end_of(&mut tls), End::Cut);
     assert!(hosted.asked.try_recv().is_err());
@@ -1251,4 +1275,62 @@ fn a_clients_frame_over_its_bound_does_not_reach_the_gate() {
         let _ = tls.read_to_end(&mut Vec::new());
         assert_eq!(*asked.lock().unwrap(), reached, "{kind:?} after {before}");
     }
+}
+
+/// When a client pipelines extra frames while the host writes `revoked` and
+/// closes, the host drains those unread bytes before shutting down so the
+/// client still reads `revoked` and a clean close across repeated attempts.
+#[test]
+fn a_refusal_survives_pipelined_client_bytes_when_closing() {
+    let hosted = Hosted::start(|method, _| match method {
+        "open" => Reply::Refused(REFUSED.to_vec()),
+        other => panic!("{other} after a refusal"),
+    });
+    let pipelined = frame::encode_bytes(QUERY, MAX_TEAM_REQUEST_BYTES).expect("encodes");
+
+    for attempt in 0..50 {
+        let mut tls = hosted.session();
+        greet(&mut tls, TeamKind::Query);
+        hello::read_ack(&mut tls).unwrap_or_else(|err| panic!("attempt {attempt} ack: {err:?}"));
+        // Pipeline frames immediately after ack while the host is already
+        // writing `revoked` and closing the session.
+        for _ in 0..3 {
+            let _ = tls.write_all(&pipelined);
+        }
+        let _ = tls.flush();
+        let refused = frame::read_bytes(&mut tls, MAX_TEAM_REQUEST_BYTES)
+            .unwrap_or_else(|err| panic!("attempt {attempt} refused: {err:?}"));
+        assert_eq!(refused, REFUSED, "attempt {attempt}");
+        assert_eq!(end_of(&mut tls), End::InOrder, "attempt {attempt}");
+    }
+}
+
+/// The close-drain helper must not hang if a peer keeps writing or stays open
+/// indefinitely after the host sends `close_notify`.
+#[test]
+fn close_drain_is_bounded_by_bytes_and_timeout() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+    let address = listener.local_addr().expect("bound");
+    let writer = std::thread::spawn(move || {
+        let mut peer = TcpStream::connect(address).expect("connected");
+        let chunk = [b'x'; 4096];
+        while peer.write_all(&chunk).is_ok() {}
+    });
+    let (mut server, _) = listener.accept().expect("accepted");
+    let started = Instant::now();
+    drain_after_close_notify(&mut server, Duration::from_secs(5), 8 * 1024);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "drain did not stop at its byte bound"
+    );
+    drop(server);
+    writer.join().expect("writer finished");
+
+    let _idle_peer = TcpStream::connect(address).expect("connected");
+    let (mut server, _) = listener.accept().expect("accepted");
+    let started = Instant::now();
+    drain_after_close_notify(&mut server, Duration::from_millis(80), 8 * 1024);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(60), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }

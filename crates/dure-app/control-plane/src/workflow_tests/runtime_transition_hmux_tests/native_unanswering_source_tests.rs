@@ -1,9 +1,13 @@
 //! A switch admitted while its source answered, whose source Host then stops
-//! answering, as a Host does that never noticed its provider exit.
+//! answering, as a Host does that never noticed its provider exit. Its
+//! modules drive the same admitted switch after other changes at the source:
+//! `handoff` after its conversation's writer claim moved, and
+//! `work_after_admission` after it started a turn.
 use super::*;
 use hmux_client::{LocalProcessGenerationStatus, ProcessDescriptor, SessionLifecycle};
 
 mod handoff;
+mod work_after_admission;
 
 const OPERATION: &str = "admitted-while-its-host-answered";
 
@@ -159,6 +163,8 @@ async fn admitted_switch(
             workspace_move: None,
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -175,14 +181,17 @@ fn switch(
         target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     }
 }
 

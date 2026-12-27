@@ -46,7 +46,7 @@ describe("removing a Run the app has not opened", () => {
     expect(removesRunRecord({ ok: false, error: { code: "pane_ambiguous" } }, request)).toBe(false);
     expect(removesRunRecord({ ok: false, error: { code: "hmux_managed_stop_failed" } }, request)).toBe(false);
     expect(removesRunRecord(appReceipt, { ...request, targetPanelId: "pane-1" })).toBe(false);
-    expect(removesRunRecord(appReceipt, { selector: "project/worker" })).toBe(false);
+    expect(removesRunRecord(appReceipt, { selector: "project/worker" })).toBe(true);
     expect(removesRunRecord(null, request)).toBe(false);
   });
 
@@ -54,7 +54,7 @@ describe("removing a Run the app has not opened", () => {
     const request = { selector: "agent-scheduled-1" };
     expect(removesRunRecord(appServerMissingReceipt(), request)).toBe(true);
     expect(removesRunRecord(appServerMissingReceipt(), { selector: "nightly-review" })).toBe(true);
-    expect(removesRunRecord(appServerMissingReceipt(), { selector: "project/worker" })).toBe(false);
+    expect(removesRunRecord(appServerMissingReceipt(), { selector: "project/worker" })).toBe(true);
     expect(removesRunRecord(appServerMissingReceipt(), { ...request, targetPanelId: "pane-1" })).toBe(false);
   });
 
@@ -90,6 +90,81 @@ describe("removing a Run the app has not opened", () => {
       { url: "http://127.0.0.1:4321/hmux/stop", body: { name: run.agentId, confirm: true },
         authorization: "Bearer app-token" },
     ]);
+  });
+
+  // dure ls and dure run show an Agent by the beginning of its ID (#2924).
+  it("asks the app for the whole Agent ID a beginning selects, and refuses one that fits several", async () => {
+    const part = (head) => head.padEnd(32, "0");
+    const recorded = (head) => ({ ...run, agentId: `agent-${part(head)}`, operationId: `spawn-${part(head)}`,
+      name: `worker-${head}` });
+    const names = [];
+    const requestApp = async (url, init) => {
+      names.push(JSON.parse(init.body).name);
+      return new Response(JSON.stringify({ ok: true, agent: { id: JSON.parse(init.body).name },
+        dispatchStop: { status: "workspace_preserved" } }), { status: 200 });
+    };
+    const namesake = { ...recorded("aaaaaaaa"), name: "970661a0" };
+    const runs = [recorded("12345678"), recorded("970661a0"), recorded("970661ff"), namesake];
+    // The backend lists Runs by name or ID, or in operation order after a cursor.
+    const requestBackend = vi.fn(async (_profile, { operation, body }) => {
+      expect(operation).toBe("agent_spawn.list");
+      return { result: { schemaVersion: 1, nextCursor: null, runs: runs.filter((entry) => (body.selector
+        ? [entry.name, entry.agentId, entry.operationId].includes(body.selector) : entry.operationId > body.after)) } };
+    });
+    const remove = (selector, registry = { state: "available", agents: [] }, backendId) => collectAgentRemoval({
+      selector, appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
+      requestBackend, backendId });
+    expect(await remove("123456")).toMatchObject({ ok: true, agent: { id: `agent-${part("12345678")}` } });
+    const refused = await remove("970661");
+    expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
+    expect(formatAgentRemovalReport(refused, "970661").split("\n")).toEqual([
+      "run_selector_ambiguous: 2 Runs match 970661. Retry with one of them:",
+      // Text retries by the beginning that selects only it, which remove takes, as above.
+      "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a0 --yes",
+      "  worker-970661ff\tdure\tsucceeded", "    dure remove 970661ff --yes",
+    ]);
+    // A name that is also the beginning of other Agents' IDs selects none of
+    // them: a removal is permanent, and text shows Agents by beginnings. The
+    // refusal names each by its 8 characters, which select only it.
+    const named = (name) => ({ state: "available", agents: [{ id: `agent-${part("4cce086b")}`, name }] });
+    const both = await remove("970661", named("970661"));
+    expect(both).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
+    expect(formatAgentRemovalReport(both, "970661").split("\n")).toEqual([
+      "run_selector_ambiguous: 3 Agents match 970661: by name and by the beginning of an ID. Retry with one of them:",
+      "  970661\t-\t-", "    dure remove 4cce086b --yes",
+      "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a0 --yes",
+      "  worker-970661ff\tdure\tsucceeded", "    dure remove 970661ff --yes",
+    ]);
+    // So is a Run's name, as the records have it; the retry by beginning is
+    // never the word that was refused.
+    const runName = await remove("970661a0");
+    expect(runName).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous",
+      candidates: [{ agentId: namesake.agentId }, { agentId: `agent-${part("970661a0")}` }] } });
+    expect(formatAgentRemovalReport(runName, "970661a0").split("\n").slice(1)).toEqual([
+      "  970661a0\tdure\tsucceeded", "    dure remove aaaaaaaa --yes",
+      "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a00 --yes",
+    ]);
+    // A retry asks the backend that was asked, as dure storage's hint names it.
+    expect((await remove("970661a0", undefined, "local")).error.candidates.map(({ retry }) => retry)).toEqual([
+      ["remove", namesake.agentId, "--backend", "local", "--yes"],
+      ["remove", `agent-${part("970661a0")}`, "--backend", "local", "--yes"]]);
+    // A name that looks like a beginning but begins no other ID goes to the app as it is.
+    expect(await remove("fedcba", named("fedcba"))).toMatchObject({ ok: true });
+    // An Agent of the app's list on another backend: the app removes it there.
+    const remote = { id: `agent-${part("abcdef12")}`, name: "remote", sessionId: `session-${part("abcdef12")}`,
+      runtimeBinding: { source: "ssh", hostId: "host-1", backendProfileId: "devbox" } };
+    expect(await remove("abcdef", { state: "available", agents: [remote] })).toMatchObject({ ok: true });
+    expect(names).toEqual([`agent-${part("12345678")}`, "fedcba", remote.id]);
+  });
+
+  it("asks the app with the beginning as typed when the backend can't be reached, and reports what it says", async () => {
+    const requestApp = async () => new Response(JSON.stringify(appReceipt), { status: 409 });
+    for (const resolveBackend of [async () => { throw new Error("no profile"); }, async () => ({ error: { code: "x" } })]) {
+      const report = await collectAgentRemoval({ selector: "970661", appServer: { port: 4321, token: "t" },
+        registry: { state: "available", agents: [] }, resolveBackend, requestApp,
+        requestBackend: async () => { throw new Error("unreachable"); } });
+      expect(report).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: false });
+    }
   });
 
   it("resumes an authorized stop at its recorded revision without planning another", async () => {
@@ -224,5 +299,76 @@ describe("removing a Run the app has not opened", () => {
     });
     expect(await f.stop()).toMatchObject({ ok: false, error: { code: "agent_dispatch_stop_response_invalid" } });
     expect(f.operations()).not.toContain("dispatch.stop.apply");
+  });
+
+  describe("a Run whose agent never started (#3532)", () => {
+    const failedRun = { ...run, launchState: "retry_required" };
+    const ended = { schemaVersion: 1, receipt: { operationId: run.operationId, state: "failed",
+      plan: { agentId: run.agentId } } };
+    const refusal = (code, details) => () => { throw new BackendTransportError(code, { details }); };
+
+    it("is ended without a stop, whichever state it was left in", async () => {
+      for (const launchState of ["applying", "inspect_before_retry", "retry_required", "failed"]) {
+        const f = stopWith({ "agent_spawn.discard": ended }, [{ ...run, launchState }]);
+        const report = await f.stop();
+        expect(report).toEqual({ ok: true, agent: { id: run.agentId, name: run.name },
+          discarded: { operationId: run.operationId, launchState: "failed" } });
+        expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard"]);
+        expect(f.requestBackend.mock.calls[1][1]).toMatchObject({ requiredCapabilities: ["agent_spawn.discard.v1"],
+          body: { schemaVersion: 1, operationId: run.operationId } });
+        expect(formatAgentRemovalReport(report, run.name))
+          .toBe("nightly-review removed; it never started. Its worktree and branch are kept.");
+      }
+    });
+
+    it("is stopped the ordinary way once the backend finds a runtime", async () => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_remote_error", { code: "agent_spawn_discard_runtime_present" }),
+        "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3),
+      }, [failedRun]);
+      expect(await f.stop()).toMatchObject({ ok: true, dispatchStop: { status: "workspace_preserved" } });
+      expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard", "dispatch.stop.status"]);
+    });
+
+    it("says why it stays when its start left a session that no stop can name", async () => {
+      const message = "This agent has a session that its start didn't record.";
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_remote_error", { code: "agent_spawn_discard_runtime_present", message }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code: "agent_dispatch_stop_runtime_not_found" }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe("agent_spawn_discard_runtime_present");
+    });
+
+    it.each(["agent_dispatch_stop_runtime_not_found", "agent_dispatch_stop_ownership_unsupported"])(
+      "keeps an older backend's %s and says to update that backend", async (code) => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_capability_missing", { capability: "agent_spawn.discard.v1" }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe(code);
+      expect(error.message).toMatch(/can't remove an agent that never started\. .*[Uu]pdate/u);
+    });
+
+    it("says nothing of an update when an older backend refuses to stop a runtime", async () => {
+      const f = stopWith({
+        "agent_spawn.discard": refusal("backend_transport_capability_missing", { capability: "agent_spawn.discard.v1" }),
+        "dispatch.stop.status": { schemaVersion: 1, receipt: null },
+        "dispatch.stop.preview": refusal("backend_transport_remote_error", { code: "agent_dispatch_stop_runtime_unavailable" }),
+      }, [failedRun]);
+      const { error } = await f.stop();
+      expect(error.remoteCode).toBe("agent_dispatch_stop_runtime_unavailable");
+      expect(error.message).not.toContain("never started");
+    });
+
+    it("reports any other refusal and stops nothing", async () => {
+      const f = stopWith({ "agent_spawn.discard": refusal("backend_transport_remote_error",
+        { code: "agent_spawn_revision_conflict" }) }, [failedRun]);
+      expect(await f.stop()).toMatchObject({ ok: false, error: { remoteCode: "agent_spawn_revision_conflict" } });
+      expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard"]);
+    });
   });
 });

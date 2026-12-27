@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
+	agentManagerSourceHere,
 	agentManagerUnsupported,
 	chooseAgentManager,
 	readAgentManagerLinks,
+	setAgentName,
 } from "@/lib/ipc/dureAgentManager";
 import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
 
@@ -31,10 +34,11 @@ describe("readAgentManagerLinks", () => {
 					},
 				],
 				unread: ["worker-4"],
+				leadsNotTold: ["worker-1"],
 			}),
 		);
 		const read = await readAgentManagerLinks(
-			profileId,
+			{ profileId },
 			["worker-1", "worker-2", "worker-3", "worker-4", "worker-5"],
 			invokeCommand,
 		);
@@ -47,18 +51,74 @@ describe("readAgentManagerLinks", () => {
 		});
 		expect(read).toEqual({
 			links: new Map([
-				["worker-1", { runParent: lead }],
-				["worker-2", { managerChoice: { topLevel: true } }],
+				["worker-1", { runParent: lead, managerChoice: null, leadNotTold: true }],
+				["worker-2", { managerChoice: { topLevel: true }, leadNotTold: false }],
 				[
 					"worker-3",
 					{
 						runParent: { agentId: "lead" },
 						managerChoice: { agentId: "other" },
+						leadNotTold: false,
 					},
 				],
+				// None is an answer too, and no answer is none.
+				["worker-5", { managerChoice: null, leadNotTold: false }],
 			]),
 			unread: new Set(["worker-4"]),
-			choices: true,
+		});
+	});
+
+	it("reads what each Agent is called, and refuses a malformed name", async () => {
+		const read = (names: unknown) =>
+			readAgentManagerLinks(
+				{ profileId },
+				["worker-1", "worker-2", "worker-3"],
+				vi.fn().mockResolvedValue(
+					answer({ schemaVersion: 1, links: [], unread: [], names }),
+				),
+			);
+		expect(
+			(await read({ "worker-1": "서버 메시지", "worker-2": null })).names,
+		).toEqual(
+			new Map([
+				["worker-1", "서버 메시지"],
+				["worker-2", null],
+			]),
+		);
+		expect((await read(undefined)).names).toBeUndefined();
+		for (const names of [[], null, "names", { "worker-1": 1 }, { stranger: "x" }]) {
+			await expect(read(names)).rejects.toMatchObject({
+				code: "agent_manager_response_invalid",
+			});
+		}
+	});
+
+	it("refuses a malformed list of leads that are told nothing (#4149)", async () => {
+		for (const leadsNotTold of [{}, null, [1], ["stranger"]]) {
+			const invokeCommand = vi
+				.fn()
+				.mockResolvedValue(answer({ schemaVersion: 1, links: [], unread: [], leadsNotTold }));
+			await expect(
+				readAgentManagerLinks({ profileId }, ["worker-1"], invokeCommand),
+			).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
+		}
+	});
+
+	it("reads the schedule that began an Agent's Run beside the names", async () => {
+		const read = (scheduleNames: unknown) =>
+			readAgentManagerLinks(
+				{ profileId },
+				["worker-1"],
+				vi.fn().mockResolvedValue(
+					answer({ schemaVersion: 1, links: [], unread: [], names: { "worker-1": null }, scheduleNames }),
+				),
+			);
+		expect((await read({ "worker-1": "Morning triage" })).scheduleNames).toEqual(
+			new Map([["worker-1", "Morning triage"]]),
+		);
+		expect((await read(undefined)).scheduleNames).toEqual(new Map());
+		await expect(read({ "worker-1": null })).rejects.toMatchObject({
+			code: "agent_manager_response_invalid",
 		});
 	});
 
@@ -74,7 +134,7 @@ describe("readAgentManagerLinks", () => {
 				}),
 			);
 		const read = await readAgentManagerLinks(
-			profileId,
+			{ profileId },
 			["worker-1"],
 			invokeCommand,
 		);
@@ -84,7 +144,6 @@ describe("readAgentManagerLinks", () => {
 		expect(read).toEqual({
 			links: new Map([["worker-1", { runParent: lead }]]),
 			unread: new Set(),
-			choices: false,
 		});
 	});
 
@@ -103,7 +162,7 @@ describe("readAgentManagerLinks", () => {
 				answer({ schemaVersion: 1, links: [entry], unread: [] }),
 			);
 		await expect(
-			readAgentManagerLinks(profileId, ["worker-1"], invokeCommand),
+			readAgentManagerLinks({ profileId }, ["worker-1"], invokeCommand),
 		).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
 	});
 });
@@ -124,6 +183,7 @@ describe("chooseAgentManager", () => {
 			profileId,
 			["worker-1", "worker-2"],
 			{ agentId: "lead" },
+			false,
 			invokeCommand,
 		);
 		expect(invokeCommand.mock.calls[0][1]).toMatchObject({
@@ -146,6 +206,7 @@ describe("chooseAgentManager", () => {
 				profileId,
 				["worker-1", "worker-2"],
 				{ agentId: "lead" },
+				false,
 				invokeCommand,
 			),
 		).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
@@ -158,7 +219,13 @@ describe("chooseAgentManager", () => {
 			details: { disposition: "terminal" },
 		});
 		await expect(
-			chooseAgentManager(profileId, ["worker-1"], { topLevel: true }, refusing),
+			chooseAgentManager(
+				profileId,
+				["worker-1"],
+				{ topLevel: true },
+				false,
+				refusing,
+			),
 		).rejects.toMatchObject({
 			code: "agent_manager_manager_below",
 			failure: { kind: "operation", disposition: "terminal" },
@@ -168,8 +235,148 @@ describe("chooseAgentManager", () => {
 			profileId,
 			["worker-1"],
 			{ topLevel: true },
+			false,
 			older,
 		).catch((reason: unknown) => reason);
 		expect(agentManagerUnsupported(error)).toBe(true);
+	});
+
+	/** Every backend asked, what it was asked to record, and its receipt. */
+	function backends(fails: (body: Record<string, unknown>) => unknown) {
+		const asked: unknown[] = [];
+		const invokeCommand = vi.fn(async (_command: string, args: unknown) => {
+			const { route, body } = args as {
+				route: { profileId: string };
+				body: { agentIds: string[]; managerChoice: unknown };
+			};
+			asked.push([route.profileId, body]);
+			const failure = fails(body);
+			if (failure) throw failure;
+			return {
+				...envelope,
+				routeAuthority: {
+					...envelope.routeAuthority,
+					profileId: route.profileId,
+				},
+				result: {
+					schemaVersion: 1,
+					managerChoice: body.managerChoice,
+					agents: body.agentIds.map((agentId) => ({ agentId, changed: true })),
+				},
+			};
+		});
+		return { asked, invokeCommand };
+	}
+	const under = { agentId: "lead-here" };
+	const letGo = {
+		schemaVersion: 1,
+		profileId: "build-box",
+		agentIds: ["worker"],
+		managerChoice: { runParent: true },
+	};
+
+	it("tells only this computer's backend that a server's Agent goes under one here", async () => {
+		const f = backends(() => undefined);
+		await chooseAgentManager(
+			"build-box",
+			["worker"],
+			under,
+			true,
+			f.invokeCommand,
+		);
+		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under }]]);
+	});
+
+	it("has this computer let go of a server's Agent that goes anywhere else", async () => {
+		const move = async (
+			managerChoice: AgentManagerChoiceV1,
+			fails: Parameters<typeof backends>[0] = () => undefined,
+		) => {
+			const f = backends(fails);
+			const error = await chooseAgentManager(
+				"build-box",
+				["worker"],
+				managerChoice,
+				false,
+				f.invokeCommand,
+			).catch((reason: unknown) => reason);
+			return { asked: f.asked, failed: error !== undefined };
+		};
+		const onServer = (managerChoice: AgentManagerChoiceV1) => [
+			"build-box",
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice },
+		];
+		const here = ["local", letGo];
+		const top = { topLevel: true } as const;
+		const there = { agentId: "lead-there" };
+		const back = { runParent: true } as const;
+		// Out from under any, it doesn't wait for a server that is away.
+		const away = (body: Record<string, unknown>) =>
+			!body.profileId && missing("x");
+		for (const choice of [top, back]) {
+			const asked = [here, onServer(choice)];
+			expect(await move(choice)).toEqual({ asked, failed: false });
+			expect(await move(choice, away)).toEqual({ asked, failed: true });
+		}
+		// Under another there, what the server refuses changes nothing here.
+		const asked = [onServer(there), here];
+		expect(await move(there)).toEqual({ asked, failed: false });
+		expect(await move(there, away)).toEqual({
+			asked: [onServer(there)],
+			failed: true,
+		});
+		// An older backend has no record to let go of; a failing one may.
+		const older = (body: Record<string, unknown>) =>
+			missing(body.profileId ? "agent_manager.servers.v1" : "agent_manager.v1");
+		expect((await move(back, older)).failed).toBe(false);
+		expect((await move(top, older)).failed).toBe(true);
+		expect(await move(top, (body) => body.profileId && missing("x"))).toEqual({
+			asked: [here],
+			failed: true,
+		});
+	});
+});
+
+it("asks this computer's backend about a server's Agents by that server's profile", async () => {
+	const invokeCommand = vi
+		.fn()
+		.mockRejectedValue(missing("agent_manager.servers.v1"));
+	const error = await readAgentManagerLinks(
+		agentManagerSourceHere("build-box"),
+		["worker"],
+		invokeCommand,
+	).catch((reason: unknown) => reason);
+	// It isn't asked for Run parents instead: it has none of a server's.
+	expect(agentManagerUnsupported(error)).toBe(true);
+	expect(invokeCommand).toHaveBeenCalledExactlyOnceWith(
+		"dure_backend_request",
+		expect.objectContaining({
+			route: expect.objectContaining({ profileId: "local" }),
+			body: { schemaVersion: 1, profileId: "build-box", agentIds: ["worker"] },
+		}),
+	);
+});
+
+describe("setAgentName", () => {
+	const answering = (result: unknown) => vi.fn().mockResolvedValue(answer(result));
+
+	it("gives an Agent a name and resolves to the one that stands", async () => {
+		const invokeCommand = answering({ schemaVersion: 1, name: "Release", changed: false });
+		const change = { agentId: "agent-1", name: "Login", initial: true } as const;
+		expect(await setAgentName(profileId, change, invokeCommand)).toBe("Release");
+		expect(invokeCommand.mock.calls[0][1]).toMatchObject({
+			operation: "agent_name.set",
+			body: { schemaVersion: 1, ...change },
+		});
+	});
+
+	it("resolves to null once nobody names the Agent, and refuses a malformed answer", async () => {
+		const change = { agentId: "agent-1", name: null };
+		expect(
+			await setAgentName(profileId, change, answering({ schemaVersion: 1, name: null })),
+		).toBeNull();
+		await expect(
+			setAgentName(profileId, change, answering({ schemaVersion: 1 })),
+		).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
 	});
 });

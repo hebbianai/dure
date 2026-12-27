@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-	type FinishedCard,
-	RECENTLY_FINISHED_WINDOW_MS,
-} from "./homeProjection";
-import {
 	agentOnScreen,
 	createSeenResults,
+	SEEN_WINDOW_MS,
 	SHOWN_SETTLE_MS,
 } from "./seenResults";
 
@@ -56,11 +53,8 @@ function memory(initial?: string) {
 	};
 }
 
-const card = (id: string, activityAt: number) =>
-	({ key: keyOf(id), view: { activityAt } }) as unknown as FinishedCard;
-
 describe("agentOnScreen", () => {
-	it("is the card key of the agent an agent's screen shows", () => {
+	it("is the key of the agent an agent's screen shows", () => {
 		expect(agentOnScreen(agent("a"))).toBe(keyOf("a"));
 		expect(agentOnScreen(agent("b", "agent-chat"))).toBe(keyOf("b"));
 	});
@@ -103,24 +97,11 @@ describe("createSeenResults", () => {
 		expect(seen.current().get(keyOf("b"))).toBe(now + 90_000);
 	});
 
-	it("sees a dismissed card's result by its turn, on the computer's clock alone", () => {
-		const seen = createSeenResults(memory(), () => now);
-		seen.dismiss(card("ahead", now + 5_000));
-		seen.dismiss(card("older", now - 60_000));
-		expect([...seen.current()]).toEqual([
-			[keyOf("ahead"), now + 5_000],
-			[keyOf("older"), now - 60_000],
-		]);
-		const before = seen.current();
-		seen.dismiss(card("older", now - 60_000));
-		expect(seen.current()).toBe(before);
-	});
-
-	it("is read again at the next launch, without what the section's window left behind", () => {
+	it("is read again at the next launch, without what is older than a day", () => {
 		const storage = memory();
-		createSeenResults(storage, () => now).dismiss(card("old", now - 10_000));
-		createSeenResults(storage, () => now).dismiss(card("new", now));
-		const later = now + RECENTLY_FINISHED_WINDOW_MS - 5_000;
+		createSeenResults(storage, () => now - 10_000).look(agent("old"));
+		createSeenResults(storage, () => now).look(agent("new"));
+		const later = now + SEEN_WINDOW_MS - 5_000;
 		expect([...createSeenResults(storage, () => later).current()]).toEqual([
 			[keyOf("new"), now],
 		]);
@@ -195,11 +176,12 @@ describe("createSeenResults", () => {
 	it("forgets it all with the phone, and brings none of it back", () => {
 		const storage = memory();
 		const seen = createSeenResults(storage, () => now);
-		seen.dismiss(card("before", now));
+		seen.look(agent("before"));
+		seen.look(home);
 		// Forget this phone clears every key the origin holds.
 		storage.items.clear();
 		expect([...seen.current()]).toEqual([]);
-		seen.dismiss(card("after", now));
+		seen.look(agent("after"));
 		expect([...seen.current()]).toEqual([[keyOf("after"), now]]);
 		expect(storage.items.get("dure.homeSeenResults.v1")).toBe(
 			JSON.stringify([[keyOf("after"), now]]),
@@ -236,7 +218,7 @@ describe("createSeenResults", () => {
 			},
 		};
 		const seen = createSeenResults(refusing, () => now);
-		seen.dismiss(card("a", now));
+		seen.look(agent("a"));
 		expect(seen.current().get(keyOf("a"))).toBe(now);
 		// Writes refused, reads allowed: the run still keeps what it saw.
 		const readOnly = { getItem: () => null, setItem: refusing.setItem };
@@ -247,18 +229,18 @@ describe("createSeenResults", () => {
 });
 
 describe("telling the computer what was seen", () => {
-	it("names each agent whose results the person saw or dismissed", () => {
+	it("names each agent whose results the person saw", () => {
 		const heard: string[] = [];
 		let clock = now;
 		const seen = createSeenResults(memory(), () => clock, fakePage(), (key) =>
 			heard.push(key),
 		);
 		seen.look(agent("a"));
-		seen.dismiss(card("b", now - 1_000));
+		seen.look(agent("b"));
 		seen.look(home);
 		clock += 1_000;
 		seen.look(home);
-		expect(heard).toEqual([keyOf("a"), keyOf("b"), keyOf("a")]);
+		expect(heard).toEqual([keyOf("a"), keyOf("a"), keyOf("b"), keyOf("b")]);
 		seen.dispose();
 	});
 });

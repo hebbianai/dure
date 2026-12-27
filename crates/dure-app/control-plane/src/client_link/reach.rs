@@ -147,6 +147,15 @@ impl Reached {
                 && self.destination.is_the_endpoint_of(&other.destination))
     }
 
+    /// Where this profile points and what it pins, as a record keeps it.
+    pub(super) fn end(&self) -> ClientLinkRelayEndV1 {
+        ClientLinkRelayEndV1 {
+            profile_id: self.profile_id.clone(),
+            destination: self.destination.clone(),
+            host_key_pin: self.host_key_pin.clone(),
+        }
+    }
+
     /// Whether the relay's end `end` was given for where this profile points
     /// and what it pins.
     pub(super) fn is_the_end(&self, end: &ClientLinkRelayEndV1) -> bool {
@@ -208,7 +217,7 @@ pub(super) fn profile_ids(home: &Path) -> Result<Vec<String>, ()> {
 /// removed profiles names is left out, also once added again: what was kept
 /// for it is for where it pointed before. `Err` while the catalog or that
 /// record can't be read.
-fn others(home: &Path, but: &str) -> Result<Vec<Reached>, ()> {
+pub(super) fn others(home: &Path, but: &str) -> Result<Vec<Reached>, ()> {
     let removals = profile_removals(home).map_err(|_| ())?;
     Ok(profile_ids(home)?
         .iter()

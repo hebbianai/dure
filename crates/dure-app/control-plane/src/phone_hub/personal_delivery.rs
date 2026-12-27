@@ -1,0 +1,647 @@
+//! Work's delivery lines read the launch, queue and inbox receipts that own
+//! delivery. These are transient annotations on authorized pages and events,
+//! never another delivery journal.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use agent_orchestration::contract::{DeliveryState as InboxState, DeliveryWakeState};
+use dure_app::{
+    AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
+    AgentQueuedTurnStateV1, AgentQueuedTurnStore, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
+    AgentTurnEffectStateV1,
+};
+use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
+use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
+use dure_team::id::{LimitKind, PrincipalId, ResourceId};
+use futures_util::future::join_all;
+use tokio::time::{Instant, timeout_at};
+
+use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
+use crate::agent_final_response::inspect_terminal;
+use crate::agent_inbox::Attempt;
+use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
+use crate::run_links::{ChildRuntime, child_runtime};
+use crate::team::{Opened, PersonalError, UNCONFIRMED};
+use crate::{BackendDispatchError, ServiceState};
+use crate::{agent_spawn_apply, agent_start};
+
+use super::personal_ops::personal_error;
+use super::personal_route::mention_ids;
+
+/// An explicit queue edit or progress update should refresh Work immediately,
+/// even when it removed the last input or arrived as a watch was ending.
+pub(crate) async fn changed(
+    state: &ServiceState,
+    updates: &mut tokio::sync::watch::Receiver<i64>,
+) -> Result<(), BackendDispatchError> {
+    tokio::select! {
+        _ = updates.changed() => Ok(()),
+        changed = queued_activity(state) => changed,
+    }
+}
+
+/// Waits only while the backend owns queued input. Streamed prose does not
+/// refresh Work; a committed input/request change coalesces for one second.
+async fn queued_activity(state: &ServiceState) -> Result<(), BackendDispatchError> {
+    use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
+    use dure_app::AgentTimelineStore;
+    let mut notifications = state.agent_conversations.state_notifications();
+    let queued = state
+        .store
+        .agents_with_queued_turns()
+        .await
+        .map_err(unreadable)?;
+    if queued.is_empty() {
+        drop(notifications);
+        return std::future::pending().await;
+    }
+    while let Ok(notification) = notifications.recv().await {
+        if notification
+            .kinds
+            .iter()
+            .all(|kind| matches!(kind, Kind::LiveText | Kind::Goal | Kind::Recovery))
+        {
+            continue;
+        }
+        if let Some(binding) = state
+            .store
+            .agent_interaction(&notification.interaction_session_id)
+            .await
+            .map_err(unreadable)?
+            && queued.contains(&binding.agent_id)
+        {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn unreadable(error: impl std::fmt::Display) -> BackendDispatchError {
+    BackendDispatchError::from(format!("personal_delivery_read_failed: {error}"))
+}
+
+/// The stored input and its actual provider effect. A dispatched queue
+/// receipt by itself is not evidence that a provider read the words.
+pub(crate) struct ChatInputProgress {
+    pub(crate) input: Option<AgentInputReceiptV1>,
+    pub(crate) effect: Option<AgentTurnEffectReceiptV1>,
+}
+
+pub(crate) async fn read_chat_input(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    input_id: &str,
+) -> Result<ChatInputProgress, BackendDispatchError> {
+    let session = &binding.interaction_session_id;
+    let original = AgentClientMessageIdV1::new(input_id).map_err(unreadable)?;
+    let original_effect = state
+        .store
+        .agent_input_effect(session, &original)
+        .await
+        .map_err(unreadable)?;
+    // A refused steer keeps its journal and queues one second ID. Read that
+    // first, so a refused attempt never hides the input that still waits.
+    let mut ids = Vec::new();
+    if let Ok(queued) = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(input_id)) {
+        ids.push(queued);
+    }
+    ids.push(original.clone());
+    for id in ids {
+        let input = state
+            .store
+            .inspect_agent_input(session, &id)
+            .await
+            .map_err(unreadable)?;
+        if input.is_some() {
+            // A previous backend may have queued a retry after losing the
+            // acknowledgement. That waiting copy is not a confirmed refusal.
+            // Keep actual delivery or withdrawal of a fallback authoritative.
+            if id != original
+                && matches!(&input, Some(AgentInputReceiptV1::Queued { receipt })
+                    if receipt.state == AgentQueuedTurnStateV1::Queued)
+                && original_effect.as_ref().is_some_and(|effect| {
+                    dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+                })
+            {
+                let input = state
+                    .store
+                    .inspect_agent_input(session, &original)
+                    .await
+                    .map_err(unreadable)?;
+                return Ok(ChatInputProgress {
+                    input,
+                    effect: original_effect,
+                });
+            }
+            let effect = if id == original {
+                original_effect
+            } else {
+                state
+                    .store
+                    .agent_input_effect(session, &id)
+                    .await
+                    .map_err(unreadable)?
+            };
+            return Ok(ChatInputProgress { input, effect });
+        }
+    }
+    Ok(ChatInputProgress {
+        input: None,
+        effect: None,
+    })
+}
+
+/// Keep the preview and its author intact. Only an explicit cancellation
+/// can end the wait for a message that the person wrote last.
+pub(super) async fn annotate_recent(
+    state: &ServiceState,
+    opened: &Opened,
+    page: &mut RecentPage,
+) -> Result<(), BackendDispatchError> {
+    for row in &mut page.items {
+        let Some(newest) = row.newest.as_ref().filter(|m| m.author == opened.person) else {
+            continue;
+        };
+        let Some(agent) = row.with.iter().find_map(|party| party.agent_id.as_ref()) else {
+            continue;
+        };
+        let Ok(id) = AgentIdV1::new(agent.as_str()) else {
+            continue;
+        };
+        let check = |seqs| withdrawn(state, opened, &row.conversation, &id, seqs);
+        if !check(vec![newest.seq]).await? {
+            continue;
+        }
+        // An earlier input may still need an answer, even after it left
+        // the queue. Walk back to the last reply only after a cancellation.
+        let Some(reply) = opened
+            .reply_status(row.conversation.clone())
+            .await
+            .map_err(personal_error)?
+        else {
+            continue;
+        };
+        let mut end = newest.seq;
+        let start = reply.answered.saturating_add(1);
+        while end > start {
+            let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
+            let earlier = opened
+                .reply_inputs(
+                    row.conversation.clone(),
+                    first - 1,
+                    Range::Before(end),
+                    (end - first) as usize,
+                )
+                .await
+                .map_err(personal_error)?;
+            if !check(earlier.iter().map(|message| message.seq).collect()).await? {
+                break;
+            }
+            end = first;
+        }
+        row.messages_withdrawn = end <= start;
+    }
+    Ok(())
+}
+
+/// An input without a queue receipt retains its original wait.
+async fn withdrawn(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: &ResourceId,
+    agent: &AgentIdV1,
+    seqs: Vec<u64>,
+) -> Result<bool, BackendDispatchError> {
+    let count = seqs.len();
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), seqs)
+        .await
+        .map_err(personal_error)?;
+    if deliveries.len() != count {
+        return Ok(false);
+    }
+    for delivery in deliveries {
+        if delivery.agent.as_str() != agent.as_str() {
+            return Ok(false);
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+        if !state
+            .store
+            .agent_input_withdrawn(agent, &input)
+            .await
+            .map_err(unreadable)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn chat_wait(
+    state: &ServiceState,
+    opened: &Opened,
+    page: &AgentTimelinePageV1,
+    delivery: &Delivery,
+) -> Result<Option<&'static str>, BackendDispatchError> {
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
+    // A recorded input is not provider acceptance. Keep the
+    // delivery notice after a crash leaves its effect uncertain.
+    if progress.effect.as_ref().is_some_and(|effect| {
+        matches!(
+            effect.state,
+            AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
+        ) || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+    }) {
+        return Ok(Some("delivery.unconfirmed"));
+    }
+    let waiting = match &progress.input {
+        Some(AgentInputReceiptV1::Queued { receipt }) => {
+            receipt.state == AgentQueuedTurnStateV1::Queued
+        }
+        Some(AgentInputReceiptV1::Turn { .. }) => false,
+        None => false,
+    };
+    if !waiting
+        || progress
+            .effect
+            .as_ref()
+            .is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted)
+    {
+        return Ok(None);
+    }
+    let activity = ConversationActivity::from_page(page);
+    Ok(Some(match activity.attention {
+        ConversationAttention::ApprovalRequired => "agent.approval",
+        ConversationAttention::InputRequired => "agent.question",
+        _ if page.active_turn.is_some() => "agent.step",
+        _ => "delivery.waiting",
+    }))
+}
+
+async fn inbox_wait(
+    state: &ServiceState,
+    opened: &Opened,
+    delivery: &Delivery,
+    event: bool,
+) -> bool {
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let Ok(progress) = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+    else {
+        return false;
+    };
+    // A post wakes both the route and the watch. Even Uncertain is the
+    // route's claim while it writes the wake. Only an explicit deferral
+    // can put a wait on the event. Pages keep their existing queue rules.
+    if progress.is_empty() {
+        // A terminal without an inbox never creates a wake. Taken ends
+        // its wait, while real queued inbox receipts still speak below.
+        return !event && delivery.state != DeliveryState::Taken;
+    }
+    progress.iter().all(|entry| {
+        entry.receipt.state == InboxState::Queued
+            && match entry.receipt.wake.as_ref().map(|wake| wake.state) {
+                Some(DeliveryWakeState::Triggered) => false,
+                Some(DeliveryWakeState::QueuedUntilNextTurn) => true,
+                _ => !event,
+            }
+    })
+}
+
+type Wait<'a> = (&'a Delivery, &'static str);
+
+/// Resolve the cheap delivery facts before asking this recipient's Host.
+/// A missing Host cannot undo a known hold or a durable settlement.
+async fn waiting<'a>(
+    state: &ServiceState,
+    opened: &Opened,
+    agent: AgentIdV1,
+    deliveries: Vec<&'a Delivery>,
+    event: bool,
+    waits: &mut Vec<Wait<'a>>,
+) {
+    let mut note = None;
+    let mut ordinary = Vec::new();
+    for delivery in deliveries {
+        if !agent_start::is_note_delivery(&delivery.id) {
+            ordinary.push(delivery);
+        } else if delivery.state == DeliveryState::Held
+            && let Some(receipt) = agent_start::terminal_note(state, &agent, &delivery.id).await
+            && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
+        {
+            note = Some((delivery, receipt));
+        }
+    }
+    if note.is_none() && ordinary.is_empty() {
+        return;
+    }
+    let (selection, authority) = match child_runtime(state, &agent).await {
+        Ok(ChildRuntime::Terminal(selection, authority)) => (selection, authority),
+        Ok(ChildRuntime::Chat(binding)) => {
+            // On an event the message may still be on its way.
+            if !event && let Ok(Some(page)) = read_tail(&state.store, &binding, 1).await {
+                for delivery in ordinary {
+                    if let Ok(Some(reason)) = chat_wait(state, opened, &page, delivery).await {
+                        waits.push((delivery, reason));
+                    }
+                }
+            }
+            return;
+        }
+        // Nothing holds a message for an agent that doesn't run.
+        _ => return,
+    };
+    if let Some((delivery, _)) = &note {
+        waits.push((*delivery, "delivery.waiting"));
+    }
+    for delivery in ordinary {
+        if inbox_wait(state, opened, delivery, event).await {
+            waits.push((delivery, "delivery.waiting"));
+        }
+    }
+    if waits.is_empty() {
+        return;
+    }
+    let Ok(Some(host)) = inspect_terminal(state, &selection, &authority).await else {
+        return;
+    };
+    if let Some(runtime) = host.agent_runtime_state.as_ref() {
+        let reason = terminal_wait_reason(runtime);
+        for (_, why) in waits.iter_mut() {
+            *why = reason;
+        }
+    }
+    if let Some((delivery, receipt)) = note
+        && let Some(conversation) =
+            crate::agent_runtime_transition_apply::native_source_conversation(&authority, &host)
+        && let Some((digest, _)) =
+            crate::agent_runtime_native_io::native_initial_prompt(state, &selection, &conversation)
+                .await
+        && agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest))
+    {
+        // The prompt can be visible while its first turn is still running.
+        // Only the reply route settles the delivery.
+        waits.retain(|(item, _)| item.id != delivery.id);
+    }
+}
+
+/// Of the deliveries a stored attempt stands for: those whose result nobody
+/// knows, and those that still wait, as they are being typed or were refused.
+///
+/// A Host acceptance can outlive the workspace it was meant to settle.
+/// After replacement only the stored attempt and the agent's answer remain.
+async fn attempted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    attempts: Vec<Delivery>,
+) -> Result<(Vec<Delivery>, Vec<Delivery>), PersonalError> {
+    let attempt = |delivery: &Delivery| {
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        state.typed_messages.attempt(&ids.input_id)
+    };
+    let (mut waiting, mut ended) = (Vec::new(), Vec::new());
+    for delivery in attempts {
+        match attempt(&delivery) {
+            Attempt::Typing => waiting.push(delivery),
+            Attempt::Accepted => {}
+            Attempt::Unknown => ended.push(delivery),
+        }
+    }
+    if ended.is_empty() {
+        return Ok((ended, waiting));
+    }
+    if let Some(reply) = opened.reply_status(conversation).await? {
+        ended.retain(|item| item.agent != reply.agent || item.seq > reply.answered);
+    }
+    let (uncertain, cleared) = opened.still_unconfirmed(ended).await?;
+    // Its notice went with a refusal, or with an acceptance since.
+    waiting.extend(
+        cleared
+            .into_iter()
+            .filter(|delivery| attempt(delivery) != Attempt::Accepted),
+    );
+    Ok((uncertain, waiting))
+}
+
+/// Takes the stored attempts out of `notices`: whom each was made for.
+fn take_attempts(notices: &mut Vec<NotDelivered>) -> Vec<PrincipalId> {
+    let mut attempts = Vec::new();
+    notices.retain(|notice| {
+        let attempt = notice.limit.as_str() == UNCONFIRMED;
+        if attempt {
+            attempts.push(notice.agent.clone());
+        }
+        !attempt
+    });
+    attempts
+}
+
+fn notice(agent: &PrincipalId, reason: &str) -> Option<NotDelivered> {
+    Some(NotDelivered {
+        agent: agent.clone(),
+        limit: LimitKind::new(reason).ok()?,
+        until_ms: None,
+    })
+}
+
+/// A repeated post is answered with the notices its message has. An attempt
+/// is told there only where a page tells it.
+pub(super) async fn posted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    seq: u64,
+    notices: &mut Vec<NotDelivered>,
+) {
+    let attempts = take_attempts(notices);
+    if attempts.is_empty() {
+        return;
+    }
+    let Ok(mut found) = opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await
+    else {
+        return;
+    };
+    found.retain(|item| attempts.contains(&item.principal));
+    if let Ok((uncertain, _)) = attempted(state, opened, conversation, found).await {
+        notices.extend(
+            uncertain
+                .iter()
+                .filter_map(|item| notice(&item.principal, UNCONFIRMED)),
+        );
+    }
+}
+
+pub(crate) async fn annotate(
+    state: &ServiceState,
+    opened: &Opened,
+    answer: &mut Answer,
+    budget: Duration,
+) {
+    let deadline = Instant::now() + budget;
+    let event = matches!(answer, Answer::Watched(_));
+    // A watch can replay a post and edits of the same message across a
+    // page read. Give every copy the same annotation, scoped by conversation.
+    let mut messages: Vec<_> = match answer {
+        Answer::Messages(page) => page.messages.iter_mut().collect(),
+        Answer::Watched(watched) => watched
+            .events
+            .iter_mut()
+            .filter_map(|event| match event {
+                Event::Posted(message) | Event::Edited(message) | Event::Deleted(message) => {
+                    Some(message)
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => return,
+    };
+    // A stored notice records an attempt, not necessarily an unknown
+    // result. Never expose it verbatim, even if a lookup times out.
+    let mut by_conversation = BTreeMap::<_, (Vec<_>, BTreeSet<_>)>::new();
+    for message in &mut messages {
+        if message.deleted_at_ms.is_some() {
+            message.not_delivered.clear();
+            continue;
+        }
+        let (seqs, attempts) = by_conversation
+            .entry(message.conversation.clone())
+            .or_default();
+        let seq = message.seq;
+        seqs.push(seq);
+        let made = take_attempts(&mut message.not_delivered);
+        attempts.extend(made.into_iter().map(|agent| (seq, agent)));
+    }
+    let mut deliveries = Vec::new();
+    let mut uncertain = Vec::new();
+    for (conversation, (seqs, attempts)) in by_conversation {
+        let found = match timeout_at(
+            deadline,
+            opened.message_deliveries(conversation.clone(), seqs),
+        )
+        .await
+        {
+            Ok(Ok(found)) => found,
+            Ok(Err(_)) => continue,
+            Err(_) => break,
+        };
+        if attempts.is_empty() {
+            deliveries.extend(found);
+            continue;
+        }
+        let (typed, ordinary): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|item| attempts.contains(&(item.seq, item.principal.clone())));
+        deliveries.extend(ordinary);
+        let check = attempted(state, opened, conversation, typed);
+        if let Ok(Ok((unknown, waiting))) = timeout_at(deadline, check).await {
+            uncertain.extend(unknown);
+            deliveries.extend(waiting);
+        }
+    }
+    let mut recipients = BTreeMap::<_, Vec<_>>::new();
+    for delivery in &deliveries {
+        if matches!(
+            delivery.state,
+            DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
+        ) && let Ok(agent) = AgentIdV1::new(delivery.agent.as_str())
+        {
+            recipients.entry(agent).or_default().push(delivery);
+        }
+    }
+    // One lookup per recipient, all sharing the same deadline, including
+    // when a watch already spent most of the client's budget listening.
+    let lookups = recipients.into_iter().map(|(agent, items)| async move {
+        // Keep the journal and inbox waits already found if the Host stalls.
+        let mut waits = Vec::new();
+        let _ = timeout_at(
+            deadline,
+            waiting(state, opened, agent, items, event, &mut waits),
+        )
+        .await;
+        waits
+    });
+    let attempts = uncertain.iter().map(|item| (item, UNCONFIRMED));
+    for (delivery, reason) in attempts.chain(join_all(lookups).await.into_iter().flatten()) {
+        for message in messages.iter_mut().filter(|message| {
+            message.deleted_at_ms.is_none()
+                && message.conversation == delivery.conversation
+                && message.seq == delivery.seq
+                && !message
+                    .not_delivered
+                    .iter()
+                    .any(|entry| entry.agent == delivery.principal)
+        }) {
+            message
+                .not_delivered
+                .extend(notice(&delivery.principal, reason));
+        }
+    }
+}
+
+/// Why a terminal agent's inbox wake has not been accepted yet. Background work
+/// running beside a ready prompt (`background_work: true`) is not a foreground
+/// step, so it never claims the agent is mid-step (`agent.step`).
+fn terminal_wait_reason(runtime: &AgentRuntimeState) -> &'static str {
+    match runtime.attention {
+        AgentRuntimeAttention::ApprovalRequired => "agent.approval",
+        AgentRuntimeAttention::InputRequired => "agent.question",
+        _ if runtime.is_turn_running() => "agent.step",
+        _ => "delivery.waiting",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_wait_reason;
+    use crate::hmux_session_inspection::AgentRuntimeState;
+    use serde_json::json;
+
+    fn runtime(activity: &str, attention: &str, background_work: bool) -> AgentRuntimeState {
+        serde_json::from_value(json!({
+            "terminal_epoch": "terminal-epoch-1",
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "turn_completed_count": "1",
+            "source": "provider_event",
+            "lifecycle": "running",
+            "activity": activity,
+            "attention": attention,
+            "attention_id": (attention != "none").then_some("att-1"),
+            "background_work": background_work,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn terminal_wait_reason_distinguishes_foreground_steps_from_background_work() {
+        assert_eq!(
+            terminal_wait_reason(&runtime("working", "none", false)),
+            "agent.step"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("working", "none", true)),
+            "delivery.waiting"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "none", false)),
+            "delivery.waiting"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "approval_required", false)),
+            "agent.approval"
+        );
+        assert_eq!(
+            terminal_wait_reason(&runtime("waiting", "input_required", false)),
+            "agent.question"
+        );
+    }
+}

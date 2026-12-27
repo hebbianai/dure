@@ -12,6 +12,31 @@ import {
 } from "@/lib/workspace/pane/paneTitle";
 
 describe("pane title policy", () => {
+  it("uses the schedule name across Work and saved panes without overriding a rename", () => {
+    const branch = `automation-${"a".repeat(64)}`;
+    const agent = { name: "scheduled-aaaaaaaaaaaa", nameSupplied: false, scheduleName: "Morning triage" };
+    const evidence = { agent, directoryCandidates: [`/work/${branch}`] };
+    expect(chosenAgentTitle(agent)).toBeUndefined();
+    expect(resolveAgentPaneTitle(evidence)).toBe("Morning triage");
+    expect(savedPaneTitle({ agent, savedTitle: branch })).toBe("Morning triage");
+    expect(resolveAgentPaneTitle({ ...evidence, agent: { ...agent, displayName: "Mine" } })).toBe("Mine");
+    expect(savedPaneTitle({ agent, savedTitle: branch, paneTitle: "My pane" })).toBe("My pane");
+  });
+
+  it("keeps a generated worktree digest out of a scheduled title on an older computer", () => {
+    const branch = `automation-${"a".repeat(64)}`;
+    const agent = { name: "scheduled-aaaaaaaaaaaa", nameSupplied: false };
+    const evidence = { agent, directoryCandidates: [`C:\\work\\${branch}`] };
+    const title = resolveAgentPaneTitle(evidence);
+    expect(title).toContain("aaaaaaaa");
+    expect(title).not.toContain("automation-");
+    expect(resolveAgentPaneTitle({ ...evidence, runtimeTitle: branch })).toBe(title);
+    expect(savedPaneTitle({ agent, savedTitle: branch })).toBe(title);
+    expect(resolveAgentPaneTitle({ ...evidence, runtimeTitle: "Build report" })).toBe("Build report");
+    expect(resolveAgentPaneTitle({ ...evidence, agent: { name: "other" } })).toBe(branch);
+    expect(resolveAgentPaneTitle({ ...evidence, agent: { ...agent, nameSupplied: true } })).toBe(agent.name);
+  });
+
   it("names an agent pane from its live directory without a provider prefix", () => {
     expect(agentPaneTitle("komojini-1", "/work/HebbianIDE/hmux")).toBe("hmux");
   });

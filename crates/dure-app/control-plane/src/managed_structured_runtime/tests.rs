@@ -1,6 +1,7 @@
 use super::*;
 use crate::codex_timeline_bridge::CodexTimelineBridge;
 use crate::fixture_executable::write_fixture_executable;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,11 +53,20 @@ mod runtime_scale_launch;
 #[path = "runtime_scale_roles.rs"]
 mod runtime_scale_roles;
 
-#[path = "slack_conversation_smoke.rs"]
-mod slack_conversation_smoke;
-
 #[path = "goal_conversation_smoke.rs"]
 mod goal_conversation_smoke;
+
+#[path = "left_login_tests.rs"]
+mod left_login_tests;
+
+#[path = "forgotten_account_tests.rs"]
+mod forgotten_account_tests;
+#[path = "refused_attach_tests.rs"]
+mod refused_attach_tests;
+#[path = "switch_target_login_tests.rs"]
+mod switch_target_login_tests;
+#[path = "unanswered_attach_tests.rs"]
+mod unanswered_attach_tests;
 
 use process_metrics::{
     HardwareContext, RoleMeasurement, descendant_pids, duration_millis, hardware_context,
@@ -68,6 +78,31 @@ const COUNTS: [usize; 3] = [1, 5, 20];
 const SETTLE_WINDOW: Duration = Duration::from_secs(1);
 const IDLE_WINDOW: Duration = Duration::from_secs(3);
 const PROCESS_WAIT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux and the control-plane driver"]
+async fn failed_codex_chat_launch_reports_only_the_driver_exit_code() {
+    let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let executable = root.path().join("codex");
+    write_fixture_executable(&executable, "#!/bin/sh\necho PRIVATE >&2\nexit 1\n");
+    let (_, _, manager) =
+        conformance_support::fixture(root.path(), false, ManagedProviderKind::Codex, executable)
+            .await;
+    let request = conformance_support::open_request(
+        &AgentIdV1::new("agent-codex-scale-0").unwrap(),
+        None,
+        &ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+    );
+    let failure = manager.open(request).await.unwrap_err();
+    // Hmux can report the exit during create or after it returned a ready Host,
+    // while the backend is waiting for the driver's endpoint.
+    assert_eq!(failure.kind, ErrorKind::LaunchFailed, "{failure:?}");
+    assert_eq!(
+        failure.detail.as_deref(),
+        Some("dure_codex_connection_driver_upstream_exited"),
+        "{failure:?}"
+    );
+}
 
 fn installed_codex_wrapper() -> Option<PathBuf> {
     std::env::var_os("PATH")
@@ -270,8 +305,10 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
         "failed attach must preserve the exact selected binding"
     );
 
+    // The probe keeps the source and says what stopped it, not "busy" (#2662).
     let error = manager.stop_binding(&binding, true).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::SourceBusy, "{error:?}");
+    assert_eq!(error.kind, ErrorKind::RuntimeUnavailable, "{error:?}");
+    assert_eq!(error.code, "managed_provider_recovery_pending");
     assert!(error.retains_source());
     assert_eq!(
         fs::read_to_string(hmux_runtime.with_extension("calls")).unwrap(),
@@ -437,6 +474,27 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap_err();
 
     assert_eq!(error.kind, ErrorKind::LaunchFailed, "{error:?}");
+    // The backend's log says the runtime was replaced because its provider
+    // was gone, and names the runtime; the fixture's agent ID has no shape
+    // of Dure's own, so it is left out (#3099).
+    let replaced = crate::backend_log::event::chat_runtime_replaced(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::ReplaceCause::DriverGone,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|line| line.repeats(&replaced))
+            .count(),
+        1,
+        "{recorded:?}"
+    );
+    assert!(
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation).is_some()
+    );
     let replacement = conversation_service
         .binding(&binding.interaction_session_id)
         .await
@@ -444,6 +502,7 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap();
     assert_eq!(replacement.binding_revision, binding.binding_revision + 1);
     assert_ne!(replacement.runtime, binding.runtime);
+    assert_eq!(error.failed_relaunch.as_deref(), Some(&replacement.runtime));
     assert_eq!(
         replacement.provider_conversation_ref,
         binding.provider_conversation_ref,
@@ -566,7 +625,9 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
         let (stream, _) = listener.accept().await.unwrap();
         let _socket = accept_async(stream).await.unwrap();
     });
-    let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+    let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+        .await
+        .unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let bridge = Arc::new(
         CodexTimelineBridge::new(
@@ -729,7 +790,9 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
                 }
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
         let bridge = Arc::new(
             CodexTimelineBridge::new(
@@ -826,9 +889,12 @@ async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
 }
 
 /// A connection that breaks while the backend runs on is handled as
-/// before: the provider is stopped and its runtime released.
+/// before: the provider is stopped and its runtime released. The backend's
+/// log names the lost connection and what the stop found, so a provider
+/// stopped in its turn shows (#3099); this fixture's stop fails.
 #[tokio::test]
 async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
+    let _ = crate::backend_log::take_recorded();
     let fixture = detach_fixture(&[Peer::Breaks]).await;
     let (slot, bridge, _) = &fixture.runtimes[0];
 
@@ -838,6 +904,25 @@ async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
         fs::read_to_string(fixture.executable.with_extension("calls"))
             .is_ok_and(|calls| !calls.is_empty()),
         "a broken connection's provider is stopped"
+    );
+    let binding = fixture
+        .manager
+        .store
+        .agent_interaction_for_agent(&AgentIdV1::new("agent-codex-scale-0").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let lost = crate::backend_log::event::chat_connection_lost(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::LostProvider::StopFailed,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded.iter().filter(|line| line.repeats(&lost)).count(),
+        1,
+        "{recorded:?}"
     );
 }
 
@@ -1011,11 +1096,15 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
 
     let socket_path = root.path().join("bridge.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
+    let (close, closed) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let _socket = accept_async(stream).await.unwrap();
+        let _ = closed.await;
     });
-    let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+    let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+        .await
+        .unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let bridge = Arc::new(
         CodexTimelineBridge::new(
@@ -1036,7 +1125,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         descriptor: live_descriptor(&session.session_id, &session.workspace_id),
         files: runtime_files(&manager.configuration, &binding).unwrap(),
         settings,
-        bridge,
+        bridge: Arc::clone(&bridge) as Arc<dyn ManagedProviderConnection>,
     })));
     manager
         .slots
@@ -1044,7 +1133,49 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         .await
         .insert(binding.interaction_session_id.clone(), Arc::clone(&slot));
 
-    assert_eq!(manager.hosted_binding(&session).await, Some(binding));
+    // What the live provider is doing reaches an idle-only transition before
+    // admission, so it refuses a running turn with its reason (#2662).
+    assert_eq!(
+        manager.source_activity(&binding).await,
+        Some(AgentActivityEvidence::default())
+    );
+    bridge
+        .hydrate_active_turn(Some(&serde_json::json!({
+            "id": "provider-turn-running",
+            "status": "inProgress",
+            "items": [],
+        })))
+        .await
+        .unwrap();
+    let activity = manager.source_activity(&binding).await.unwrap();
+    assert_eq!(activity.busy_reason(), Some(AgentBusyReason::Working));
+    assert_eq!(manager.source_activity(&replaced).await, None);
+    assert_eq!(
+        manager.live_generation(&binding).await,
+        Some(Generation::of(&session))
+    );
+    assert_eq!(manager.live_generation(&replaced).await, None);
+    let descriptor = live_descriptor(&session.session_id, &session.workspace_id);
+    let agent = binding.agent_id.as_str();
+    let host = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+    let proven_host =
+        |generation: Option<Generation>| manager.started_hosts.of(agent, &generation?);
+    manager
+        .started_hosts
+        .chat_started(&binding, &descriptor, None);
+    assert!(proven_host(manager.live_generation(&binding).await).is_none());
+    manager
+        .started_hosts
+        .chat_started(&binding, &descriptor, Some(host.clone()));
+    assert_eq!(
+        proven_host(manager.live_generation(&binding).await),
+        Some(host)
+    );
+
+    assert_eq!(
+        manager.hosted_binding(&session).await,
+        Some(binding.clone())
+    );
     let mut successor = session.clone();
     successor.terminal_epoch = "terminal-successor".into();
     assert_eq!(manager.hosted_binding(&successor).await, None);
@@ -1052,13 +1183,27 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     elsewhere.workspace_id = "workspace-elsewhere".into();
     assert_eq!(manager.hosted_binding(&elsewhere).await, None);
     let busy = slot.lock().await;
+    assert_eq!(manager.live_generation(&binding).await, None);
     assert_eq!(
         manager.hosted_binding(&session).await,
         None,
         "a slot busy launching or stopping cannot say"
     );
+    assert_eq!(manager.source_activity(&binding).await, None);
     drop(busy);
+
+    // A provider whose connection is gone can't end the turn it recorded.
+    close.send(()).unwrap();
     server.await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bridge.is_connected() {
+        assert!(Instant::now() < deadline, "the bridge saw its socket close");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(manager.source_activity(&binding).await, None);
+    assert_eq!(manager.live_generation(&binding).await, None);
+    assert!(slot.lock().await.is_some());
+    assert!(proven_host(manager.live_generation(&binding).await).is_none());
 }
 
 #[tokio::test]
@@ -1146,6 +1291,8 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             workspace_move: None,
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1188,6 +1335,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_execution_profile: first.execution_profile.clone(),
             provider_conversation_ref: first.provider_conversation_ref.clone(),
             replaced_at_ms: 13,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1205,6 +1353,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_execution_profile: second.execution_profile.clone(),
             provider_conversation_ref: second.provider_conversation_ref.clone(),
             replaced_at_ms: 14,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1362,6 +1511,8 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
         workspace_move: None,
         requested_at_ms: source.updated_at_ms + 1,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
     })
     .unwrap();
     let stopped = dure_app::advance_agent_runtime_transition_v1(
@@ -1553,6 +1704,8 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
             workspace_move: None,
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1659,6 +1812,8 @@ async fn settle_history(
         .unwrap()
 }
 
+/// A stop whose idle check could not run keeps the source, and says what
+/// stopped the check rather than calling the source busy (#2662).
 #[test]
 fn failed_idle_probe_always_retains_the_selected_source() {
     for kind in [
@@ -1666,17 +1821,13 @@ fn failed_idle_probe_always_retains_the_selected_source() {
         ErrorKind::RuntimeUnavailable,
         ErrorKind::StopFailed,
         ErrorKind::CredentialUnavailable,
+        ErrorKind::CredentialStale,
     ] {
-        let error = source_retaining_stop_probe_error(Error::new(kind, "probe_failed"));
-        assert_eq!(error.kind, ErrorKind::SourceBusy);
+        let error = Error::new(kind, "probe_failed").retaining_source();
+        assert_eq!(error.kind, kind);
+        assert_eq!(error.code, "probe_failed");
         assert!(error.retains_source());
     }
-    let stale = source_retaining_stop_probe_error(Error::new(
-        ErrorKind::CredentialStale,
-        "credential_stale",
-    ));
-    assert_eq!(stale.kind, ErrorKind::CredentialStale);
-    assert!(stale.retains_source());
 }
 
 #[derive(Clone)]
@@ -2201,7 +2352,10 @@ async fn run_phase(
     };
     if policy.stop_after_measurement {
         for binding in &bindings {
-            assert!(manager.stop_binding(binding, false).await.unwrap());
+            assert_eq!(
+                manager.stop_binding(binding, false).await.unwrap().outcome,
+                hmux_client::ManagedStopOutcome::Stopped
+            );
         }
         wait_for_descriptor_absence(&descriptors);
     }

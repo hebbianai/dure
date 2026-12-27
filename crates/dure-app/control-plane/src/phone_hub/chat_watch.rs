@@ -20,7 +20,7 @@ use dure_app_sqlite::{AgentTimelineRowKey, SqliteDomainStore};
 use dure_phone_hub::attention::{Episode, EpisodeKind, Heard, Reading};
 use dure_phone_hub::row_state::{self, ChatActivity, TimelineMark};
 use dure_phone_hub::watched_rows::{WatchedRows, Writer};
-use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
+use hmux_session_protocol::AgentRuntimeLifecycle;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
@@ -29,6 +29,7 @@ use crate::agent_conversation::AgentConversationNotificationV1;
 use crate::agent_conversation_activity::{
     ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1,
 };
+use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 
 /// Changes announced within this time are read once. A phone can wait a
 /// second, and a busy conversation is then read that often at most.
@@ -82,11 +83,18 @@ impl ChatFeed {
     /// `rows`, before its news waits for the watch.
     pub(super) fn open(
         store: Arc<SqliteDomainStore>,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         rows: Option<RowsSink>,
     ) -> Self {
         let latest = Arc::new(Latest::default());
-        let reader = tokio::spawn(read(store, notifications, Arc::clone(&latest), rows));
+        let reader = tokio::spawn(read(
+            store,
+            runtimes,
+            notifications,
+            Arc::clone(&latest),
+            rows,
+        ));
         Self { latest, reader }
     }
 
@@ -167,11 +175,12 @@ impl Waiting {
 
 async fn read(
     store: Arc<SqliteDomainStore>,
+    runtimes: Arc<AgentConversationRuntimeRegistry>,
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
     latest: Arc<Latest>,
     rows: Option<RowsSink>,
 ) {
-    let opened = ActivityFeed::open_with(&store, notifications, COALESCE).await;
+    let opened = ActivityFeed::open_with(&store, runtimes, notifications, COALESCE).await;
     let Ok((mut feed, snapshot)) = opened else {
         return;
     };
@@ -291,6 +300,7 @@ pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
         activity: activity.activity.to_owned(),
         attention: activity.attention.to_owned(),
         attention_id: activity.attention_id.clone(),
+        attention_since_ms: activity.attention_since_ms,
         turn_completed_sequence: activity.turn_completed_sequence.clone(),
     }
 }
@@ -300,10 +310,11 @@ impl Conversation {
     /// resumed or filled from its provider's records gains rows of turns that
     /// ended long ago, and may start a timeline anew.
     ///
-    /// So a finished turn counts while it is fresh, and so does a failed one
-    /// in a timeline nothing was heard of. A failure in a known timeline
-    /// stands until someone goes on, however late it is told. What cannot be
-    /// read is told: one alert too many costs less than one lost.
+    /// So a failed turn in a timeline nothing was heard of counts while it is
+    /// fresh. A failure in a known timeline stands until someone goes on,
+    /// however late it is told. What cannot be read is told: one alert too
+    /// many costs less than one lost. A finished turn alerts nothing by
+    /// itself (#3124), so it is never due here.
     pub(super) async fn already_past(
         &self,
         store: &SqliteDomainStore,
@@ -313,21 +324,12 @@ impl Conversation {
         now_ms: u64,
     ) -> bool {
         let new_here = known.is_none_or(|heard| heard.epoch != reading.terminal_epoch);
-        let row = match (episode.kind, reading.attention) {
-            (EpisodeKind::TurnFinished, _) => {
-                let Ok(sequence) = i64::try_from(reading.turn_completed_count) else {
-                    return false;
-                };
-                AgentTimelineRowKey::Sequence(sequence)
-            }
-            (EpisodeKind::Approval, AgentRuntimeAttention::Error) if new_here => {
-                let Some(failure) = reading.attention_id.as_deref() else {
-                    return false;
-                };
-                AgentTimelineRowKey::Item(failure)
-            }
-            _ => return false,
+        let (EpisodeKind::Failure, true, Some(failure)) =
+            (episode.kind, new_here, reading.attention_id.as_deref())
+        else {
+            return false;
         };
+        let row = AgentTimelineRowKey::Item(failure);
         let written = store
             .agent_timeline_row_time(&self.interaction_session_id, &self.timeline_epoch, row)
             .await;

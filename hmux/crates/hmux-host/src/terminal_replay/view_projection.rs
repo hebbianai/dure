@@ -863,9 +863,6 @@ impl TerminalReplay {
                     ViewportIntentDisposition::NoChange
                 }
             }
-            viewport_intent::Intent::TerminalDefaultColors(_) => {
-                ViewportIntentDisposition::NoChange
-            }
             viewport_intent::Intent::FindInHistory(find) => {
                 self.apply_find(projection, find, intent.intent_seq)?
             }
@@ -1410,6 +1407,7 @@ mod tests {
     use crate::local_discovery::{DiscoveryKey, DiscoveryRoot};
     use crate::local_protocol::SessionFence;
     use crate::terminal_replay::{TerminalCheckpoint, TerminalReplayLimits};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Barrier, Mutex, mpsc};
 
     struct ParkedViewportAnchor {
@@ -1598,19 +1596,43 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "ghostty-core")]
+    /// Waits until cold history settles, for as long as the commit worker
+    /// keeps retiring transfers. A commit that never settles stops them,
+    /// while a busy runner only slows them, so how fast the machine is
+    /// decides nothing.
     fn wait_for_cold_storage(replay: &mut TerminalReplay) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if replay.reconcile_terminal_history().unwrap() {
-                return;
+        const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+        // A hang guard for a change that would slow every transfer without
+        // stopping any.
+        const CEILING: std::time::Duration = std::time::Duration::from_secs(300);
+        let retired = |replay: &mut TerminalReplay| {
+            replay
+                .terminal
+                .history_transfer_source()
+                .retired_history_transfer_watermark()
+                .unwrap()
+        };
+        let started = std::time::Instant::now();
+        let mut progressed = started;
+        let mut retired_through = retired(replay);
+        while !replay.reconcile_terminal_history().unwrap() {
+            let now_retired = retired(replay);
+            if now_retired != retired_through {
+                retired_through = now_retired;
+                progressed = std::time::Instant::now();
             }
+            assert!(
+                progressed.elapsed() < STALL,
+                "cold PAGE publication did not settle: no transfer retired for {STALL:?} after transfer {retired_through}"
+            );
+            assert!(
+                started.elapsed() < CEILING,
+                "cold PAGE publication did not settle within {CEILING:?}, through transfer {retired_through}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        panic!("cold PAGE publication did not settle");
     }
 
-    #[cfg(feature = "ghostty-core")]
     fn checkpoint_after_cold_storage_settles(replay: &mut TerminalReplay) -> TerminalCheckpoint {
         wait_for_cold_storage(replay);
         replay.checkpoint().unwrap()
@@ -1697,7 +1719,8 @@ mod tests {
 
     #[test]
     fn captured_viewport_validation_preserves_the_failed_invariant_without_content() {
-        let cases: [(fn(&mut CapturedViewportFrame), &str); 6] = [
+        type Invalidate = fn(&mut CapturedViewportFrame);
+        let cases: [(Invalidate, &str); 6] = [
             (
                 |capture| capture.state_revision = 0,
                 "state revision must be nonzero",
@@ -1919,7 +1942,6 @@ mod tests {
     /// the primary screen while autowrap is off. The truncated wide pair must
     /// be repaired in the engine itself, or every presentation checkpoint
     /// fails while the cell exists.
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn column_shrink_through_a_wide_pair_still_checkpoints_and_restores() {
         for (screen, mode) in [
@@ -2173,7 +2195,6 @@ mod tests {
         assert_eq!(canonical.projection_revision, 1);
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn non_projecting_output_still_advances_the_viewport_high_water() {
         let mut replay = replay();
@@ -2299,6 +2320,10 @@ mod tests {
             .expect("the real anchor source projection must be parked");
 
         let progress_replay = Arc::clone(&replay);
+        // Each mutation, and each step after them, counts, so the wait below
+        // tells a terminal that the parked projection holds from a slow one.
+        let steps = Arc::new(AtomicU64::new(0));
+        let progress_steps = Arc::clone(&steps);
         let (progress_tx, progress_rx) = mpsc::channel();
         let progress = std::thread::spawn(move || {
             let mut replay = progress_replay.lock().unwrap();
@@ -2312,8 +2337,10 @@ mod tests {
                     b"\x1b[2;1H"
                 };
                 replay.ingest_output(cursor_motion).unwrap();
+                progress_steps.fetch_add(1, Ordering::Relaxed);
             }
             replay.resize(5, 24).unwrap();
+            progress_steps.fetch_add(1, Ordering::Relaxed);
             let encoded_input = replay
                 .encode_structured_input(&terminal_state_protocol::InputIntent {
                     intent: Some(terminal_state_protocol::input_intent::Intent::Text(
@@ -2330,6 +2357,7 @@ mod tests {
             let latest_source = replay
                 .capture_viewport_source(std::slice::from_ref(&latest_request), usize::MAX)
                 .unwrap();
+            progress_steps.fetch_add(1, Ordering::Relaxed);
             drop(replay);
             let latest = latest_source
                 .capture_latest_viewport_frame(&mut live_projection)
@@ -2342,11 +2370,11 @@ mod tests {
                 .unwrap();
         });
 
-        let observed = progress_rx
-            .recv_timeout(std::time::Duration::from_secs(15))
-            .expect(
-                "a parked projection and large hot history must not delay 100k terminal mutations",
-            );
+        let observed = recv_while_progressing(
+            &progress_rx,
+            &steps,
+            "a parked projection and large hot history must not block terminal mutation",
+        );
         release_tx.send(()).unwrap();
         let _ = parked.join().unwrap().unwrap();
         progress.join().unwrap();
@@ -2355,6 +2383,39 @@ mod tests {
         assert_eq!(state_revision, initial_revision + 100_001);
         assert_eq!(latest.through_output_seq, output_seq);
         assert_eq!(latest.state_revision, state_revision);
+    }
+
+    /// Waits for `result` for as long as `steps` keeps rising. A thread that
+    /// a lock holds stops counting, while one that a busy runner only slows
+    /// keeps counting, so how fast the machine is decides nothing.
+    fn recv_while_progressing<T>(result: &mpsc::Receiver<T>, steps: &AtomicU64, claim: &str) -> T {
+        const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+        // A hang guard far past what the work takes on a busy machine (about
+        // 30 s on one core shared with eight busy loops), for a change that
+        // would slow every step without stopping any.
+        const CEILING: std::time::Duration = std::time::Duration::from_secs(300);
+        let started = std::time::Instant::now();
+        let mut counted = steps.load(Ordering::Relaxed);
+        loop {
+            match result.recv_timeout(STALL) {
+                Ok(value) => return value,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now = steps.load(Ordering::Relaxed);
+                    assert_ne!(
+                        now, counted,
+                        "{claim}: no step for {STALL:?} after {now} steps"
+                    );
+                    assert!(
+                        started.elapsed() < CEILING,
+                        "{claim}: still not done after {CEILING:?} and {now} steps"
+                    );
+                    counted = now;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("{claim}: the mutating thread ended without a result")
+                }
+            }
+        }
     }
 
     #[test]
@@ -2462,15 +2523,15 @@ mod tests {
         assert_ne!(row_text(frame(&initial), 0), row_text(frame(&scrolled), 0));
     }
 
-    #[cfg(feature = "ghostty-core")]
-    #[test]
-    fn recovered_visible_rows_survive_successor_redraw_as_normal_history() {
-        let mut source = replay();
-        source
-            .ingest_output(b"SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE")
-            .unwrap();
-        let checkpoint = source.checkpoint().unwrap();
-        let source_fence = checkpoint.fence.clone();
+    /// The two ways a successor takes over its predecessor's presentation.
+    #[derive(Clone, Copy, Debug)]
+    enum Rehost {
+        NativeCheckpoint,
+        Repaint,
+    }
+
+    fn rehost(source: &mut TerminalReplay, how: Rehost) -> TerminalReplay {
+        let source_fence = source.fence().clone();
         let mut successor_fence = source_fence.clone();
         successor_fence.session_id = "successor-session".into();
         successor_fence.runner_instance = "runner-2".into();
@@ -2478,35 +2539,99 @@ mod tests {
         successor_fence.terminal_epoch = "terminal-successor".into();
         let mut successor =
             TerminalReplay::new(successor_fence, 4, 24, TerminalReplayLimits::default()).unwrap();
+        let recovered = crate::local_protocol::RecoveredPresentation {
+            source_fence,
+            sequence_through: source.current_output_seq(),
+            captured_unix_ms: 1,
+            truncated: false,
+        };
+        match how {
+            Rehost::NativeCheckpoint => {
+                let checkpoint = source.checkpoint().unwrap();
+                successor.restore_checkpoint(recovered, checkpoint).unwrap();
+            }
+            Rehost::Repaint => {
+                let snapshot = source
+                    .snapshot(crate::local_protocol::ScreenSnapshotProfile::Full)
+                    .unwrap();
+                successor
+                    .restore_presentation(
+                        recovered,
+                        snapshot.rows,
+                        snapshot.columns,
+                        &snapshot.repaint_bytes,
+                    )
+                    .unwrap();
+            }
+        }
         successor
-            .restore_checkpoint(
-                crate::local_protocol::RecoveredPresentation {
-                    source_fence,
-                    sequence_through: checkpoint.sequence_through,
-                    captured_unix_ms: 1,
-                    truncated: false,
-                },
-                checkpoint,
-            )
-            .unwrap();
+    }
 
-        successor
-            .ingest_output(b"\x1b[2J\x1b[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B")
-            .unwrap();
-        let mut projection = successor.attach_view_projection().unwrap();
-        configure(&mut successor, &mut projection, 1, 3);
-        let tail = take_frame(&mut successor, &mut projection);
-        assert!(
-            (0..frame(&tail).rows.len())
-                .any(|row| row_text(frame(&tail), row).contains("SUCCESSOR_REDRAW"))
-        );
+    /// The text of every row the Host keeps, read through a three-row view
+    /// scrolled up from the tail until it stops at the oldest row.
+    fn retained_row_texts(replay: &mut TerminalReplay) -> Vec<String> {
+        let mut projection = replay.attach_view_projection().unwrap();
+        configure(replay, &mut projection, 1, 3);
+        let mut record = take_frame(replay, &mut projection);
+        let mut texts = Vec::new();
+        for record_id in 2..200 {
+            texts.extend((0..frame(&record).rows.len()).map(|row| row_text(frame(&record), row)));
+            if !frame(&record).has_more_before {
+                return texts;
+            }
+            scroll(replay, &mut projection, record_id, 3);
+            record = take_frame(replay, &mut projection);
+        }
+        panic!("the view never reached the oldest row");
+    }
 
-        scroll(&mut successor, &mut projection, 2, 4);
-        let history = take_frame(&mut successor, &mut projection);
+    #[test]
+    fn recovered_visible_rows_survive_successor_redraw_as_normal_history() {
+        for how in [Rehost::NativeCheckpoint, Rehost::Repaint] {
+            let mut source = replay();
+            // More rows than the screen, so a repaint carries history too.
+            source
+                .ingest_output(
+                    b"OLDER_0\r\nOLDER_1\r\n\x1b[31mOLDER_2\x1b[0m\r\nOLDER_3\r\n\
+                      SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE",
+                )
+                .unwrap();
+            let mut successor = rehost(&mut source, how);
+
+            successor
+                .ingest_output(b"\x1b[2J\x1b[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B")
+                .unwrap();
+            let texts = retained_row_texts(&mut successor);
+            for text in [
+                "OLDER_0",
+                "OLDER_2",
+                "LATEST_SOURCE_EXCHANGE",
+                "SUCCESSOR_REDRAW_B",
+            ] {
+                assert!(
+                    texts.iter().any(|row| row == text),
+                    "{how:?}: {text} must stay reachable through Host-owned history: {texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_native_checkpoint_keeps_the_inactive_normal_buffer_in_host_history() {
+        let mut source = replay();
+        source.ingest_output(b"NORMAL_HISTORY_MARKER\r\n").unwrap();
+        source
+            .ingest_output(b"\x1b[?1049h\x1b[HCODEX_ALT_MARKER")
+            .unwrap();
+        let mut successor = rehost(&mut source, Rehost::NativeCheckpoint);
+        assert!(successor.terminal.alternate_screen());
+        assert!(successor.screen_contents().contains("CODEX_ALT_MARKER"));
+
+        successor.ingest_output(b"\x1b[?1049l").unwrap();
+        let texts = retained_row_texts(&mut successor);
         assert!(
-            (0..frame(&history).rows.len())
-                .any(|row| row_text(frame(&history), row).contains("LATEST_SOURCE_EXCHANGE")),
-            "the exact pre-rehost visible exchange must remain reachable through Host-owned history"
+            texts.iter().any(|row| row == "NORMAL_HISTORY_MARKER"),
+            "the normal buffer behind the alternate screen must stay reachable through Host-owned history: {texts:?}"
         );
     }
 
@@ -2610,7 +2735,6 @@ mod tests {
         assert!(!frame(&tail_after).has_more_after);
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_alternate_viewport_keeps_hot_row_ids_in_its_namespace() {
         let mut replay = replay();
@@ -2627,7 +2751,6 @@ mod tests {
         assert!(frame.rows.iter().all(|row| row.row_id & (1 << 63) == 0));
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_cold_anchor_survives_history_cap_and_reflow() {
         let mut replay = TerminalReplay::new(
@@ -2739,7 +2862,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_cold_projection_bounds_work_for_a_128k_soft_wrapped_line() {
         let mut replay = TerminalReplay::new(
@@ -2864,7 +2986,6 @@ mod tests {
         assert!(resized.work.chunks_visited <= 16, "{:?}", resized.work);
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn complex_cold_bulk_move_reports_partial_work_without_claiming_start() {
         let mut replay = TerminalReplay::new(
@@ -2947,7 +3068,6 @@ mod tests {
         assert!(work.cells_visited <= 128 * 1024, "{work:?}");
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn ghostty_cold_anchor_survives_distinct_session_checkpoint_rehost_and_reflow() {
         use sha2::{Digest, Sha256};
@@ -3264,7 +3384,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn failed_recovered_hot_restore_discards_selected_cold_history_before_attach() {
         let directory = tempfile::tempdir().unwrap();
@@ -3382,7 +3501,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn durable_reopen_enforces_aggregate_bytes_before_a_later_missing_chunk() {
         let directory = tempfile::tempdir().unwrap();

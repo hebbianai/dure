@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   sshReadFile: vi.fn(),
   sshWriteFile: vi.fn(),
   revealedLine: vi.fn(),
+  /** The unsaved edits kept on disk. */
+  drafts: new Map<string, FileDraft>(),
+  /** What a write of an unsaved edit waits for before it lands. */
+  draftWriteHeld: Promise.resolve(),
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -21,13 +25,22 @@ vi.mock("@/lib/ipc", () => ({
   sshWriteFile: mocks.sshWriteFile,
   writeFile: vi.fn(),
 }));
+vi.mock("@/lib/ipc/fileDrafts", () => ({
+  readFileDraft: async (key: string) => mocks.drafts.get(key) ?? null,
+  writeFileDraft: async (key: string, draft: FileDraft) => {
+    await mocks.draftWriteHeld;
+    mocks.drafts.set(key, draft);
+  },
+  removeFileDraft: async (key: string) => void mocks.drafts.delete(key),
+}));
 vi.mock("@/components/editor/LazyCodeEditor", async () => {
   const { useEffect } = await import("react");
   return {
     LazyCodeEditor: (props: {
       value: string;
-      onChange: (value: string) => void;
-      onSave: () => void;
+      readOnly?: boolean;
+      onChange?: (value: string) => void;
+      onSave?: () => void;
       reveal?: { id: number; line: number };
       onRevealed?: (id: number) => void;
     }) => {
@@ -41,10 +54,11 @@ vi.mock("@/components/editor/LazyCodeEditor", async () => {
         <textarea
           aria-label="code editor"
           value={props.value}
-          onChange={(event) => props.onChange(event.target.value)}
+          readOnly={props.readOnly}
+          onChange={(event) => props.onChange?.(event.target.value)}
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-              props.onSave();
+              props.onSave?.();
             }
           }}
         />
@@ -68,10 +82,13 @@ import {
 } from "@/components/files/FileViewerPanel";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
+import type { FileDraft } from "@/lib/ipc/fileDrafts";
+import { sha256Hex } from "@/lib/platform/sha256";
 import { readFile, writeFile, findFileCandidates, type FileContent } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { publishFileDeletion } from "@/lib/files/fileDeletionEvents";
 import { FileDocumentIOContext } from "@/components/files/fileDocumentIOContext";
+import { fileDraftsSettled } from "@/lib/files/fileDocument";
 import { fileDocumentIO } from "@/lib/files/fileDocumentIO";
 import { readFileReveal, requestFileReveal } from "@/lib/files/fileReveal";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -93,7 +110,8 @@ beforeEach(() => {
     user: "dev",
     auth: "auto",
   };
-  useStore.setState((state) => ({ sshHosts: [host], fileDrafts: {}, uiPrefs: { ...state.uiPrefs, autoSaveFiles: false } }));
+  mocks.drafts.clear();
+  useStore.setState((state) => ({ sshHosts: [host], uiPrefs: { ...state.uiPrefs, autoSaveFiles: false } }));
   mocks.sshReadFile.mockResolvedValue({
     name: "notes.txt",
     path: "/srv/repo/notes.txt",
@@ -105,7 +123,63 @@ beforeEach(() => {
   mocks.sshWriteFile.mockResolvedValue(5);
 });
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(async () => {
+  cleanup();
+  vi.useRealTimers();
+  // Closing writes the unsaved edit a little later. The next test puts its own
+  // copy in the store directly, not in turn, so nothing may still be on its way.
+  await fileDraftsSettled();
+});
+
+async function keepDraft(key: string, content: string, startedFrom: string) {
+  mocks.drafts.set(key, { content, base: await sha256Hex(new TextEncoder().encode(startedFrom)), token: "earlier" });
+}
+
+describe("an unsaved edit of a file that changed on disk meanwhile (#4123)", () => {
+  async function open() {
+    vi.mocked(readFile).mockResolvedValue(textFile("/repo/a.ts", "theirs"));
+    await keepDraft("local::/repo/a.ts", "mine", "older");
+    render(<FileViewerPanel {...panelProps({ path: "/repo/a.ts", source: "local" })} />);
+    const text = async (name: string) =>
+      (within(await screen.findByRole("region", { name })).getByRole("textbox") as HTMLTextAreaElement).value;
+    expect(await text(t("panels.fileViewer.diskVersion"))).toBe("theirs");
+    expect(await text(t("panels.fileViewer.editVersion"))).toBe("mine");
+    expect(screen.queryByRole("button", { name: t("common.save") })).toBeNull();
+  }
+
+  it("goes on with the person's edit, which still has to be saved", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.keepEditVersion") }));
+    expect(editor().value).toBe("mine");
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: t("common.save") })).toBeTruthy();
+  });
+
+  it("opens both at the first line that differs, whatever the line endings", async () => {
+    vi.mocked(readFile).mockResolvedValue(textFile("/repo/a.ts", "same\r\nsame\r\ntheirs\r\n"));
+    await keepDraft("local::/repo/a.ts", "same\nsame\nmine\n", "older");
+    render(<FileViewerPanel {...panelProps({ path: "/repo/a.ts", source: "local" })} />);
+    await screen.findByText(t("panels.fileViewer.diskChanged"));
+    expect(mocks.revealedLine.mock.calls).toEqual([[3], [3]]);
+  });
+
+  it("keeps the edit when the file is read again before the choice", async () => {
+    await open();
+    vi.mocked(readFile).mockResolvedValue(textFile("/repo/a.ts", "theirs, later"));
+    fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+    expect(await screen.findByDisplayValue("theirs, later")).toBeTruthy();
+    expect(screen.getByDisplayValue("mine")).toBeTruthy();
+    expect(mocks.drafts.get("local::/repo/a.ts")?.content).toBe("mine");
+  });
+
+  it("uses the file on disk and lets go of the edit", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.useDiskVersion") }));
+    expect(editor().value).toBe("theirs");
+    await waitFor(() => expect(mocks.drafts.size).toBe(0));
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+});
 
 describe("FileViewerPanel SSH editing", () => {
   it("edits and saves through host options without a live SSH terminal", async () => {
@@ -182,11 +256,40 @@ it("changes the document when path props change and retains each path's own draf
   fireEvent.change(editor(), { target: { value: "draft one" } });
   view.rerender(<FileViewerPanel {...panelProps({ path: "/two.txt", source: "local" })} />);
   await waitFor(() => expect(editor().value).toBe("/two.txt"));
-  expect(useStore.getState().fileDrafts["local::/one.txt"]).toBe("draft one");
+  await waitFor(() => expect(mocks.drafts.get("local::/one.txt")?.content).toBe("draft one"));
   fireEvent.change(editor(), { target: { value: "draft two" } });
   view.rerender(<FileViewerPanel {...panelProps({ path: "/one.txt", source: "local" })} />);
   await waitFor(() => expect(editor().value).toBe("draft one"));
-  expect(useStore.getState().fileDrafts["local::/two.txt"]).toBe("draft two");
+  await waitFor(() => expect(mocks.drafts.get("local::/two.txt")?.content).toBe("draft two"));
+});
+
+it("shows an edit once when its file is opened again while the edit is still being written (#4255)", async () => {
+  vi.mocked(readFile).mockResolvedValue(textFile("/one.txt", "disk"));
+  const held = deferred<void>();
+  mocks.draftWriteHeld = held.promise;
+  try {
+    const closing = render(<FileViewerPanel {...panelProps({ path: "/one.txt", source: "local" })} />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "code editor" }), { target: { value: "unsaved" } });
+    closing.unmount();
+    render(<FileViewerPanel {...panelProps({ path: "/one.txt", source: "local" })} />);
+    await settle();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(mocks.drafts.size).toBe(0);
+  } finally {
+    // The clean-up after a test waits for every write.
+    await act(async () => held.resolve());
+  }
+  await screen.findByRole("textbox", { name: "code editor" });
+  expect(editor().value).toBe("unsaved");
+  expect(screen.queryByText(t("panels.fileViewer.diskChanged"))).toBeNull();
+});
+
+it("says in one sentence, in place, that a file opened from a path is gone", async () => {
+  vi.mocked(readFile).mockRejectedValue(new Error("No such file or directory (os error 2)"));
+  render(<FileViewerPanel {...panelProps({ path: "/repo/briefs/review.md", source: "local" })} />);
+  expect(await screen.findByText(t("panels.fileViewer.fileGone"))).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
 });
 
 it.each(["read", "candidates"])("ignores an old %s response after the execution target changes", async (kind) => {
@@ -195,6 +298,7 @@ it.each(["read", "candidates"])("ignores an old %s response after the execution 
   vi.mocked(readFile).mockReturnValue(pending.promise);
   vi.mocked(findFileCandidates).mockReturnValue(candidates.promise);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "local" })} />);
+  await waitFor(() => expect(readFile).toHaveBeenCalled());
   if (kind === "candidates") {
     await act(async () => pending.reject(new Error("No such file")));
     expect(findFileCandidates).toHaveBeenCalledWith("/notes.txt");
@@ -242,6 +346,13 @@ it("retains text typed during a write and reverts to the confirmed saved baselin
 
 
 async function settle() { await act(async () => {}); }
+/** The editor, once the file is read. `findByRole` can't wait under fake timers. */
+function shownEditor() {
+  return vi.waitFor(async () => {
+    await settle();
+    return editor();
+  });
+}
 function autoSave(enabled: boolean, delay = 200) {
   act(() => useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, autoSaveFiles: enabled, autoSaveDelayMs: delay } })));
 }
@@ -250,8 +361,7 @@ it("disabling autosave after StrictMode replay cancels rather than flushes the p
   vi.useFakeTimers();
   autoSave(true);
   render(<StrictMode><FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} /></StrictMode>);
-  await settle();
-  fireEvent.change(editor(), { target: { value: "pending edit" } });
+  fireEvent.change(await shownEditor(), { target: { value: "pending edit" } });
   autoSave(false);
   await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(mocks.sshWriteFile).not.toHaveBeenCalled();
@@ -264,16 +374,18 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   const pending = deferred<number>();
   mocks.sshWriteFile.mockReturnValueOnce(pending.promise).mockResolvedValue(20);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
-  await settle();
-  fireEvent.change(editor(), { target: { value: "first" } });
+  fireEvent.change(await shownEditor(), { target: { value: "first" } });
   await act(async () => vi.advanceTimersByTimeAsync(200));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
   fireEvent.change(editor(), { target: { value: "last edit before close" } });
   view.unmount();
+  // The server has the first save now.
+  mocks.sshReadFile.mockResolvedValue({ ...(await mocks.sshReadFile.mock.results[0].value), content: "first" });
   await act(async () => pending.resolve(5));
-  expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2);
+  // The save line takes real time for its digests.
+  await vi.waitFor(() => expect(mocks.sshWriteFile).toHaveBeenCalledTimes(2));
   expect(mocks.sshWriteFile).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/notes.txt", content: "last edit before close" }));
-  expect(useStore.getState().fileDrafts["ssh:ssh-1:/notes.txt"]).toBeUndefined();
+  await vi.waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
 });
 
 it("keeps a deleted remote document closed when its earlier save completes", async () => {
@@ -295,20 +407,19 @@ it("does not queue a close-flush write after the remote file is deleted during a
   const pending = deferred<number>();
   mocks.sshWriteFile.mockReturnValueOnce(pending.promise).mockResolvedValue(20);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
-  await settle();
-  fireEvent.change(editor(), { target: { value: "first" } });
+  fireEvent.change(await shownEditor(), { target: { value: "first" } });
   await act(async () => vi.advanceTimersByTimeAsync(200));
   fireEvent.change(editor(), { target: { value: "last edit" } });
   view.unmount();
   act(() => publishFileDeletion({ source: "ssh", hostId: "ssh-1", path: "/notes.txt", isDirectory: false }));
   await act(async () => pending.resolve(5));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
-  expect(useStore.getState().fileDrafts["ssh:ssh-1:/notes.txt"]).toBeUndefined();
+  await vi.waitFor(() => expect(mocks.drafts.has("ssh:ssh-1:/notes.txt")).toBe(false));
 });
 
 it("restores Markdown in source mode and keeps that mode when explicitly discarding edits", async () => {
   vi.mocked(readFile).mockResolvedValue({ ...textFile("/notes.md", "# Disk"), kind: "markdown" });
-  useStore.setState({ fileDrafts: { "local::/notes.md": "# Restored" } });
+  await keepDraft("local::/notes.md", "# Restored", "# Disk");
   render(<FileViewerPanel {...panelProps({ path: "/notes.md", source: "local" })} />);
   await screen.findByRole("textbox", { name: "code editor" });
   expect(editor().value).toBe("# Restored");
@@ -318,7 +429,7 @@ it("restores Markdown in source mode and keeps that mode when explicitly discard
   fireEvent.change(editor(), { target: { value: "# Discard this" } });
   fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
   await waitFor(() => expect(editor().value).toBe("# Disk"));
-  expect(useStore.getState().fileDrafts["local::/notes.md"]).toBeUndefined();
+  expect(mocks.drafts.has("local::/notes.md")).toBe(false);
 });
 
 it("shows the line a link asked for, in the source of a Markdown file", async () => {
@@ -503,7 +614,7 @@ describe("HTML pages", () => {
 
   it("restores unsaved HTML edits in source mode", async () => {
     vi.mocked(readFile).mockResolvedValue(textFile("/work/report.html", "<p>Disk</p>"));
-    useStore.setState({ fileDrafts: { "local::/work/report.html": "<p>Restored</p>" } });
+    await keepDraft("local::/work/report.html", "<p>Restored</p>", "<p>Disk</p>");
     render(<FileViewerPanel {...panelProps({ path: "/work/report.html", source: "local" })} />);
     await screen.findByRole("textbox", { name: "code editor" });
     expect(editor().value).toBe("<p>Restored</p>");
@@ -521,6 +632,46 @@ describe("HTML pages", () => {
     expect(screen.getByText(t("panels.fileViewer.htmlScriptsBlocked"))).toBeTruthy();
     expect(screen.queryByRole("button", { name: t("panels.fileViewer.openInDefaultApp") })).toBeNull();
     expect(readFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file shown only", () => {
+  it("shows text in a read-only editor that never saves", async () => {
+    vi.mocked(readFile).mockResolvedValue(textFile("/tmp/dure-received-x/notes.txt", "from the agent"));
+    autoSave(true, 50);
+    render(<FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/notes.txt", source: "local" })} readOnly />);
+    await screen.findByRole("textbox", { name: "code editor" });
+    expect(editor().value).toBe("from the agent");
+    expect(editor().readOnly).toBe(true);
+    fireEvent.change(editor(), { target: { value: "changed" } });
+    fireEvent.keyDown(editor(), { key: "s", metaKey: true });
+    // A save writes a task later, and autosave after its delay.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    expect(editor().value).toBe("from the agent");
+    expect(screen.queryByRole("button", { name: t("common.save") })).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("renders Markdown and HTML with no source toggle, ignoring an unsaved draft", async () => {
+    vi.mocked(readFile).mockImplementation(async (path) =>
+      path.endsWith(".md") ? { ...textFile(path, "# Plan"), kind: "markdown" } : textFile(path, "<h1>Results</h1>"),
+    );
+    await keepDraft("local::/tmp/dure-received-x/report.html", "<p>Draft</p>", "<h1>Results</h1>");
+    const { unmount } = render(
+      <FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/plan.md", source: "local" })} readOnly />,
+    );
+    expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.editSource") })).toBeNull();
+    unmount();
+
+    render(<FileViewerPanel {...panelProps({ path: "/tmp/dure-received-x/report.html", source: "local" })} readOnly />);
+    const page = await screen.findByTitle("report.html");
+    await waitFor(() => expect(page.getAttribute("srcdoc")).toContain("<h1>Results</h1>"));
+    expect(page.getAttribute("srcdoc")).not.toContain("Draft");
+    expect(screen.queryByRole("textbox", { name: "code editor" })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.editSource") })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("panels.fileViewer.revert") })).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
   });
 });
 

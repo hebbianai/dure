@@ -4,6 +4,7 @@
 //! the hub's host names (`HubServices::browsing_folders_in`): a hub that was
 //! given none opens no folder.
 
+use crate::permission::{self, PhonePermission};
 use dure_hub_protocol::folder_browser::{FolderEntry, HubFolderBrowserResult};
 use hebbian_bounded_process::launch_umask;
 use std::path::{Component, Path, PathBuf};
@@ -20,11 +21,16 @@ pub fn browse(home: Option<&Path>, path: Option<&str>) -> HubFolderBrowserResult
     }
 }
 
-pub fn create(home: Option<&Path>, parent: &str, name: &str) -> HubFolderBrowserResult {
+pub fn create(
+    home: Option<&Path>,
+    parent: &str,
+    name: &str,
+    permission: &PhonePermission,
+) -> HubFolderBrowserResult {
     let Some(home) = home else {
         return HubFolderBrowserResult::refused(NO_HOME, "folder_unavailable");
     };
-    create_inside(home, parent, name)
+    create_inside(home, parent, name, permission)
 }
 
 /// Resolve one phone-supplied launch folder inside this account's home.
@@ -33,7 +39,12 @@ pub fn resolve(home: Option<&Path>, path: &str) -> Result<String, String> {
     resolve_inside(home, path).map(|path| path.to_string_lossy().into_owned())
 }
 
-fn create_inside(home: &Path, parent: &str, name: &str) -> HubFolderBrowserResult {
+fn create_inside(
+    home: &Path,
+    parent: &str,
+    name: &str,
+    permission: &PhonePermission,
+) -> HubFolderBrowserResult {
     let Some(name) = folder_name(name) else {
         return HubFolderBrowserResult::refused(
             "The folder name cannot contain a path",
@@ -65,6 +76,9 @@ fn create_inside(home: &Path, parent: &str, name: &str) -> HubFolderBrowserResul
         }
     };
     let target = parent.join(name);
+    if permission.to_write().is_err() {
+        return HubFolderBrowserResult::refused(permission::ENDED, "folder_create_failed");
+    }
     match launch_umask::create_dir(&target) {
         Ok(()) => {}
         // A retry after response loss stays idempotent: an existing directory
@@ -162,6 +176,7 @@ mod tests {
             root.path(),
             root.path().to_str().expect("path"),
             "../elsewhere",
+            &crate::permission::PhonePermission::always(),
         );
 
         assert!(!result.ok);
@@ -181,8 +196,24 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let parent = root.path().to_str().expect("path");
 
-        assert!(create_inside(root.path(), parent, "work").ok);
-        assert!(create_inside(root.path(), parent, "work").ok);
+        assert!(
+            create_inside(
+                root.path(),
+                parent,
+                "work",
+                &crate::permission::PhonePermission::always()
+            )
+            .ok
+        );
+        assert!(
+            create_inside(
+                root.path(),
+                parent,
+                "work",
+                &crate::permission::PhonePermission::always()
+            )
+            .ok
+        );
     }
 
     #[test]

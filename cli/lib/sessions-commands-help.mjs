@@ -23,13 +23,13 @@ export const SESSIONS_COMMANDS = Object.freeze({
     },
     {
       name: "show",
-      usage: ["dure sessions show <session-id> [--workspace ID] [--backend ID] [--json]"],
+      usage: ["dure sessions show <agent-or-session> [--workspace ID] [--backend ID] [--json]"],
       summary: ["Inspect the exact session runtime and its Agent/pane projection"],
     },
     {
       name: "show",
-      usage: ["dure inspect <session-id> [--workspace ID] [--backend ID] [--json]"],
-      summary: ["Alias for sessions show; same read-only receipt"],
+      usage: ["dure inspect <agent-or-session> [--workspace ID] [--backend ID] [--json]"],
+      summary: ["Same as sessions show; an Agent's name or ID shows the Session it runs in now"],
     },
     {
       name: "recent",
@@ -40,7 +40,8 @@ export const SESSIONS_COMMANDS = Object.freeze({
   notes: [
     {
       about: ["list", "show"],
-      text: `List and inspect read canonical backend Sessions without requiring a running app.`,
+      text: `List and inspect read canonical backend Sessions without requiring a running app.
+--deadline-ms takes an integer from 1 to 10000 per backend (default 2500).`,
     },
     {
       about: ["show"],
@@ -91,30 +92,64 @@ Claude's question whether to trust the folder, before it read anything.
 folderQuestion ({agentId, name, backendProfileId}) names the agent, from its Run's
 record on this machine's backend; it is null on every other row, for a backend
 reached over SSH and when the backend cannot say, and ACTIVITY then shows
-input_required. A person answers in the agent's pane; Dure never does. The brief
-goes in after that, so don't send it again.
+input_required. Dure asks the person itself while its app is open there, so this shows
+only where it couldn't. They answer in the agent's pane in the app. The brief goes in
+after that, so don't send it again.
+ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
+code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
+until the account says yes. Only a person answers it, in the agent's terminal. An
+agent that goes on after a move, a resume or an update is not asked: where the
+account has not said yes, it goes on without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
-input_required when the provider did not ask: terminal_dialog, first_run_prompt or
-held_prompts.`,
+input_required when the provider did not ask: terminal_dialog, first_run_prompt,
+held_prompts or start_held. start_held is an agent that has reported nothing for 30
+seconds after its start: something in its terminal keeps it from starting, and it reads
+nothing until a person sees to it. Where the account is not signed in, ACTIVITY shows
+signed_out instead.`,
     },
     {
       about: ["list", "show"],
-      text: `A Chat runtime's provider runs in a Session whose Host is never told when a
-turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
-the backend that runs it reads it and the app shows it: working during a turn,
-otherwise waiting or the attention it needs. chatRuntime holds it
-({agentId, name, interactionSessionId, timelineEpoch, lifecycle, activity,
-attention, attentionId, turnCompletedSequence, accountReference}); it is null
-on every other row and from backends that predate it. name is the Agent's name
-as that backend records it, null from backends that predate it.`,
+      text: `A Chat runtime's provider runs in a Session whose Host is never told when a turn
+starts. On such a row, ACTIVITY is what the Agent's conversation says, as the
+backend that runs it reads it: working during a turn, otherwise waiting or the
+attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
+timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
+reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
+backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
+it. name is the
+Agent's name as that backend records it, null from backends that predate it.
+After a turn, ACTIVITY shows waiting+background, activity working and
+backgroundWork true while work its provider started, such as a shell or a
+subagent, still runs, as on a terminal row. backgroundWork is false when the
+provider says none does, and absent during a turn, while the Agent needs
+attention, when its provider can't say within a second (Claude's can) and from
+backends that predate it. turnFailure is why its last turn failed, shown after
+error: in ACTIVITY: the reasons above, authentication_failed,
+context_window_exceeded or runtime_replaced. limitResetsAtMs is when the limit
+it stopped at resets, as its provider or that machine's usage readings say; it
+is null while recovery may still move the Agent and once the Agent runs on
+another account. Both are null while the Agent isn't in error, when nothing says
+and from backends that predate them. reasonCode names the Agent's own login
+that its backend could not start it on while a prompt waits for it, by a code
+dure runs resume names for that login: ACTIVITY then shows signed_out, and a
+line below the table says why. It is null otherwise and from backends that
+predate it.`,
     },
     {
       about: ["list", "show"],
       text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure
-never sends it. HELD shows - and heldPrompts is null when none are held, and
-for Hosts that predate the fact.`,
+never sends it. With openedByEnter: true, what a person's Enter opened there,
+such as a /status panel, holds them instead, until it is closed. After 5
+minutes or 5 messages the row needs input, with inputReason held_prompts for
+text and terminal_dialog for what is open. HELD shows - and heldPrompts is null
+when none are held, and for Hosts that predate the fact.
+
+On a Chat row, HELD says how many messages wait in the conversation's queue until a
+turn can take them, and for how long the oldest has: chatRuntime.queuedInputs
+({count, sinceMs}). It counts Dure's own notices too. It is absent when none waits
+and from backends that predate it. Do not send them again.`,
     },
     {
       about: ["list", "show"],
@@ -124,7 +159,39 @@ that stopped them resets (see dure recovery --help), read from the backend
 that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
+cannot say. For a Chat agent stopped at a limit that recovery does not continue,
+CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
+reset alone starts nothing, so send the agent a message after it.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `MODEL and turnModels ([{agentId, selected: {model, effort}, latestTurn: {model,
+effort, atMs}, differs}]) say which model and effort the latest turn of each of a live
+row's Claude and Codex Agents ran on, as its provider recorded them. selected is what
+the Agent is set to; its model is null for the account's default. When a turn asked
+since then ran on another model, differs is true and MODEL adds (set to MODEL). latestTurn is
+null until a turn is found. MODEL shows - and turnModels is [] when there is nothing to
+say; MODEL shows unknown and turnModels is null when the backend that owns the row
 cannot say.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `LIVE shows resting, and for how long, on an exited Session whose Agent was stopped
+while it was idle. Such an Agent keeps its conversation, and a message starts it
+again where it can. resting holds it ({agentId, name, sinceMs}), read from the
+backend that owns the row; it is null on every other row and when that backend
+cannot say. liveness still says what the Host observed, exited.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `HOST and hostBuild ({id, version, installedId, installedVersion, state}) name
+the Dure release the Session's Host runs. A Host keeps the release it started
+with, so after an update a Session that was already running keeps its bugs
+until it moves to a new Host. Against the Hmux this command lists through,
+state is current, older (HOST adds (older)) or other (HOST adds (not
+installed)); a line below the table counts the live Sessions that are not
+current. Rows a backend lists stay unknown: it does not say which release it
+installs. hostBuild is null when the Host names no build.`,
     },
     {
       about: ["list", "show"],
@@ -184,9 +251,14 @@ on stderr.`,
                             not hide the others. A backend that two profiles reach
                             with the same host keys is listed once; the other
                             profile is named, with --json as sameBackendAs.
-                            --deadline-ms applies to each backend.
                             Exits 2 only when no backend answered. To page one backend,
                             use --backend ID with --cursor. Not with --backend or --cursor.`,
+    },
+    {
+      about: ["list"],
+      text: `When live agents share a name on a backend, the last lines give their IDs,
+how many failed to start their last turn and a command to remove those IDs.
+--json lists these groups in duplicateAgentNames. An incomplete count says at least.`,
     },
     { about: ["list"], text: "dure list is the same command as dure ls." },
   ],

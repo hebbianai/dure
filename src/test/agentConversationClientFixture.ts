@@ -5,9 +5,24 @@ import {
 	agentChatSubmissionKey,
 } from "@/lib/agents/chat/agentChatSubmission";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
-import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import {
+	DELIVER_INPUT_CAPABILITY,
+	type DureAgentConversationClient,
+} from "@/lib/ipc/dureAgentConversation";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+
+/** What the transport says of a backend that predates `deliver_input`,
+ * having sent nothing: the client then follows its own rule. */
+export function backendWithoutDeliverInput() {
+	return new DureBackendRequestError(
+		"backend_transport_capability_missing",
+		"missing",
+		{ kind: "operation", disposition: "terminal" },
+		{ capability: DELIVER_INPUT_CAPABILITY },
+	);
+}
 
 /** A conversation client over the page `current()` returns, so a test can
  * change it between reads. Inspect, read and subscribe answer with that page,
@@ -50,6 +65,9 @@ export function conversationClientFixture(
 			throw new Error("Unexpected automatic continuation in this fixture");
 		},
 		startTurn: vi.fn(),
+		deliverInput: vi.fn(async () => {
+			throw backendWithoutDeliverInput();
+		}),
 		steerTurn: vi.fn(),
 		answerPending: vi.fn(),
 		interruptTurn: vi.fn(),

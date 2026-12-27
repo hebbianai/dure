@@ -22,7 +22,7 @@ use dure_app::{
 use hmux_client::{
     FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
     ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
-    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
+    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor, ProcessDescriptor,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass, SessionDescriptor,
     SessionFence, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
@@ -38,6 +38,7 @@ const LAUNCH_PROMPT_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
 const MANAGED_CREATE_PENDING_CODE: &str = "hmux_managed_create_pending";
 
 mod checkout;
+pub(crate) mod started_hosts;
 pub(crate) use checkout::launch_independent;
 mod managed_create;
 pub(crate) use managed_create::managed_create_request;
@@ -46,6 +47,8 @@ pub(crate) use managed_create::managed_create_request;
 pub(crate) struct HmuxWorkflowSessionLauncher {
     runtime_executable: PathBuf,
     discovery_root: PathBuf,
+    /// The Host of each session its runtime started, in memory only.
+    started: Arc<started_hosts::StartedHosts>,
 }
 
 /// Ephemeral provider-state material stays in the control-plane adapter and
@@ -58,6 +61,33 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
         provider_state_environment: ProviderStateEnvironment,
         presentation_predecessor: Option<PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1;
+
+    /// `agent` runs in `session` now, just launched (#2843): it has the
+    /// Host this launcher's runtime started for it, and no other. A launcher
+    /// that starts no Host keeps nothing.
+    fn give_started_host(&self, _agent: &str, _session: &WorkflowSessionGenerationV1) {}
+
+    /// The Host of `agent`'s session `generation`, when this launcher's
+    /// runtime started it for the agent: none for any other.
+    fn started_host(
+        &self,
+        _agent: &str,
+        _generation: &started_hosts::Generation,
+    ) -> Option<ProcessDescriptor> {
+        None
+    }
+
+    /// The Hosts this launcher's runtime started and gave agents, for the
+    /// backend that replaces this one.
+    fn started_hosts_to_carry(&self) -> Vec<started_hosts::Carried> {
+        Vec::new()
+    }
+
+    /// The Hosts the backend this one replaced gave its agents, taken as
+    /// [`started_hosts::StartedHosts::take_carried`] says. How many it took.
+    fn take_carried_hosts(&self, _carried: Vec<started_hosts::Carried>) -> usize {
+        0
+    }
 
     /// Tell the Host that the provider just launched into `session` stops at
     /// a first-run prompt before it reads any input, so its agent runtime
@@ -101,6 +131,9 @@ pub(crate) enum LaunchPromptObservation {
     /// The Host raised a first-run question the launch asked for, which holds
     /// the provider before it reads anything (`first_run_prompt`).
     FirstRunPrompt,
+    /// The Host raised the provider's silence since its start, which nothing
+    /// it reads explains (`start_held`).
+    StartHeld,
 }
 
 /// What the start of a provider's first turn proves about its launch prompt.
@@ -114,10 +147,10 @@ pub(crate) enum LaunchPromptWatch {
     /// login and ends that same turn at sign-in when the login is missing or
     /// expired.
     TurnStartUnrefusedFor(Duration),
-    /// The Host's own wait for a first-run question the launch named, which
-    /// it raises at most this long from now, over a brief it holds. A turn
-    /// start shows the provider got past any such question.
-    FirstRunPromptWithin(Duration),
+    /// The Host's own wait for what the provider's own state says stands in
+    /// the way of its start, which it raises at most this long from now, over
+    /// a brief it holds. A turn start shows the provider got past it.
+    StartWaitWithin(Duration),
 }
 
 pub(crate) type LaunchPromptObservationFuture<'a> =
@@ -153,7 +186,12 @@ impl HmuxWorkflowSessionLauncher {
         Self {
             runtime_executable,
             discovery_root,
+            started: Arc::default(),
         }
+    }
+
+    pub(crate) fn started_hosts(&self) -> &Arc<started_hosts::StartedHosts> {
+        &self.started
     }
 
     fn launch_with_environment(
@@ -164,6 +202,7 @@ impl HmuxWorkflowSessionLauncher {
     ) -> WorkflowSessionLaunchFutureV1 {
         let runtime_executable = self.runtime_executable.clone();
         let discovery_root = self.discovery_root.clone();
+        let started = Arc::clone(&self.started);
         Box::pin(async move {
             request
                 .validate()
@@ -171,11 +210,20 @@ impl HmuxWorkflowSessionLauncher {
             if request.runtime_kind_id.as_str() != "runtime.hmux" {
                 return Err(rejected_failure("workflow_runtime_unsupported"));
             }
+            let runtime = if request.initial_prompt.is_some()
+                && dure_provider_adapter::ManagedInput::for_provider(request.provider_id.as_str())
+                    .is_some()
+            {
+                crate::hmux_build_info::read(&runtime_executable).await
+            } else {
+                None
+            };
             tokio::task::spawn_blocking(move || {
-                let managed = managed_create_request(
+                let managed = managed_create::prepare(
                     &request,
                     provider_state_environment,
                     presentation_predecessor,
+                    runtime.as_ref(),
                 )?;
                 let resolution = ManagedSessionCreator::new(&runtime_executable)
                     .with_discovery_root(&discovery_root)
@@ -186,18 +234,25 @@ impl HmuxWorkflowSessionLauncher {
                         | ManagedCreateAdvanceResolution::Advanced(created),
                     ) => {
                         let descriptor = created.session().descriptor();
+                        let session = WorkflowSessionGenerationV1 {
+                            session_id: descriptor.session_id.clone(),
+                            workspace_id: descriptor.workspace_id.clone(),
+                            provider_id: request.provider_id,
+                            runner_principal: descriptor.runner_principal.clone(),
+                            runner_instance: descriptor.runner_instance.clone(),
+                            channel_epoch: descriptor.channel_epoch.clone(),
+                            host_instance_id: descriptor.host_instance_id.clone(),
+                            terminal_epoch: descriptor.terminal_epoch.clone(),
+                        };
+                        // Only a Host the runtime started now, never one a
+                        // ledger names.
+                        if let Some(host) = created.spawned_host() {
+                            let generation = started_hosts::Generation::of(&session);
+                            started.started(generation, host.clone());
+                        }
                         Ok(WorkflowSessionLaunchReceiptV1 {
                             launch_idempotency_key: created.receipt().idempotency_key().to_owned(),
-                            session: WorkflowSessionGenerationV1 {
-                                session_id: descriptor.session_id.clone(),
-                                workspace_id: descriptor.workspace_id.clone(),
-                                provider_id: request.provider_id,
-                                runner_principal: descriptor.runner_principal.clone(),
-                                runner_instance: descriptor.runner_instance.clone(),
-                                channel_epoch: descriptor.channel_epoch.clone(),
-                                host_instance_id: descriptor.host_instance_id.clone(),
-                                terminal_epoch: descriptor.terminal_epoch.clone(),
-                            },
+                            session,
                         })
                     }
                     Ok(ManagedCreateAdvanceResolution::Pending) => {
@@ -233,6 +288,27 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
         )
     }
 
+    fn give_started_host(&self, agent: &str, session: &WorkflowSessionGenerationV1) {
+        self.started
+            .give(agent, &started_hosts::Generation::of(session));
+    }
+
+    fn started_host(
+        &self,
+        agent: &str,
+        generation: &started_hosts::Generation,
+    ) -> Option<ProcessDescriptor> {
+        self.started.of(agent, generation)
+    }
+
+    fn started_hosts_to_carry(&self) -> Vec<started_hosts::Carried> {
+        self.started.to_carry()
+    }
+
+    fn take_carried_hosts(&self, carried: Vec<started_hosts::Carried>) -> usize {
+        self.started.take_carried(carried)
+    }
+
     fn report_startup_gate(
         &self,
         session: WorkflowSessionGenerationV1,
@@ -251,11 +327,17 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
                 let cwd = std::env::current_dir()
                     .map_err(|_| "startup_gate_report_cwd_unavailable".to_string())?;
                 // The fence pins the report to the generation this launch
-                // created, so a successor Host never inherits the gate.
-                let outcome = hmux_client::ManagedAgentStateReporter::new(runtime_executable, cwd)
-                    .with_discovery_root(discovery_root)
-                    .report_agent_state_for_fence(request, startup_gate_report(), fence)
-                    .map_err(|error| error.code().to_string())?;
+                // created, so a successor Host never inherits the gate. It is
+                // reported once, and only this launch's own receipt waits for
+                // it, so a late Host gets its time.
+                let outcome = hmux_client::ManagedAgentStateReporter::new(
+                    runtime_executable,
+                    cwd,
+                    hmux_client::ReportWait::Patient,
+                )
+                .with_discovery_root(discovery_root)
+                .report_agent_state_for_fence(request, startup_gate_report(), fence)
+                .map_err(|error| error.code().to_string())?;
                 match outcome {
                     hmux_client::AgentStateReportOutcome::Applied
                     | hmux_client::AgentStateReportOutcome::NoOp => Ok(()),
@@ -305,7 +387,7 @@ fn observe_launch_prompt(
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
     let mut deadline = std::time::Instant::now() + timeout;
-    if let LaunchPromptWatch::FirstRunPromptWithin(within) = watch {
+    if let LaunchPromptWatch::StartWaitWithin(within) = watch {
         deadline = deadline.min(std::time::Instant::now() + within);
     }
     let mut observer = LocalSessionObserver::connect(
@@ -430,6 +512,10 @@ fn launch_prompt_state(
     {
         LaunchPromptState::Settled(LaunchPromptObservation::FirstRunPrompt)
     } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
+        && state.input_reason == Some(hmux_client::AgentInputReason::StartHeld)
+    {
+        LaunchPromptState::Settled(LaunchPromptObservation::StartHeld)
+    } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
         // A wait the Host raises itself (a dialog in the terminal, prompts
         // unsent text holds) is no sign-in gate. A reason this build does not
         // know reads as a plain input wait.
@@ -462,7 +548,7 @@ fn launch_prompt_step(
 ) -> LaunchPromptStep {
     match (launch_prompt_state(state, terminal_epoch), watch) {
         (LaunchPromptState::Pending, _) => LaunchPromptStep::Pending,
-        (LaunchPromptState::TurnStarted, LaunchPromptWatch::FirstRunPromptWithin(_)) => {
+        (LaunchPromptState::TurnStarted, LaunchPromptWatch::StartWaitWithin(_)) => {
             LaunchPromptStep::Settled(None)
         }
         (LaunchPromptState::TurnStarted, LaunchPromptWatch::TurnStart) => {
@@ -504,6 +590,7 @@ mod launch_prompt_tests {
             lifecycle,
             activity,
             attention,
+            attention_since_unix_ms: None,
             attention_id: (attention != Attention::None).then(|| "attention-1".into()),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: turns.into(),
@@ -637,6 +724,15 @@ mod launch_prompt_tests {
             read(&first_run),
             Some(Some(LaunchPromptObservation::FirstRunPrompt))
         );
+        // So does a silence since the start that nothing explains.
+        let start_held = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::StartHeld),
+            ..first_run
+        };
+        assert_eq!(
+            read(&start_held),
+            Some(Some(LaunchPromptObservation::StartHeld))
+        );
         // A reason a newer Host adds is a plain input wait.
         let unknown = AgentRuntimeStateDescriptor {
             input_reason: Some(hmux_client::AgentInputReason::Unknown),
@@ -710,7 +806,7 @@ mod launch_prompt_tests {
             launch_prompt_step(
                 state,
                 "terminal-1",
-                LaunchPromptWatch::FirstRunPromptWithin(Duration::from_secs(10)),
+                LaunchPromptWatch::StartWaitWithin(Duration::from_secs(10)),
             )
         };
         assert_eq!(
@@ -1094,8 +1190,11 @@ mod permission_tests {
     #[test]
     fn setup_runs_before_the_provider_in_the_same_managed_session() {
         assert_eq!(
-            managed_launch_command(&launch_request(Some("pnpm install && printf '%s' done")))
-                .unwrap(),
+            managed_launch_command(
+                &launch_request(Some("pnpm install && printf '%s' done")),
+                None
+            )
+            .unwrap(),
             vec![
                 "/bin/sh",
                 "-c",
@@ -1110,7 +1209,7 @@ mod permission_tests {
     #[test]
     fn a_launch_without_setup_executes_the_provider_directly() {
         assert_eq!(
-            managed_launch_command(&launch_request(None)).unwrap(),
+            managed_launch_command(&launch_request(None), None).unwrap(),
             vec!["/opt/dure/bin/codex"]
         );
     }
@@ -1121,7 +1220,7 @@ mod permission_tests {
             let mut request = launch_request(setup);
             request.provider_arguments = vec!["resume".into(), "conversation-1".into()];
             request.initial_prompt = Some("continue here".into());
-            let command = managed_launch_command(&request).unwrap();
+            let command = managed_launch_command(&request, None).unwrap();
             assert_eq!(
                 &command[command.len() - 5..],
                 [
@@ -1135,6 +1234,146 @@ mod permission_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn managed_input_and_provider_launch_accept_the_same_prompt_bounds() {
+        let request = managed_create_request(
+            &launch_request(None),
+            ProviderStateEnvironment::default(),
+            None,
+        )
+        .unwrap();
+        for text in [
+            String::new(),
+            "a\0b".into(),
+            "é".repeat(8192),
+            "x".repeat(16385),
+        ] {
+            assert_eq!(
+                dure_app::agent_provider_launch_prompt_is_valid(&text),
+                request.clone().with_private_input(text).is_ok(),
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_stdin_is_negotiated_before_fresh_or_resumed_create() {
+        let marker = "first line\n--literal $HOME";
+        let old = serde_json::from_str(r#"{"capabilities":["managed_create_v6"]}"#).unwrap();
+        let unknown = serde_json::from_str(r#"{"error":"unavailable"}"#).unwrap();
+        let capable = serde_json::from_value(serde_json::json!({"capabilities": [
+            hmux_runtime_contract::MANAGED_CREATE_CAPABILITY,
+            hmux_runtime_contract::MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY
+        ]}))
+        .unwrap();
+        for setup in [None, Some("true")] {
+            let mut request = launch_request(setup);
+            request.provider_id = dure_app::ProviderIdV1::new("openclaude").unwrap();
+            request.provider_executable = "/fixture/launcher".into();
+            request.provider_arguments = vec!["/fixture/provider".into()];
+            request.initial_prompt = Some(marker.into());
+            for conversation in [None, Some("exact")] {
+                if let Some(id) = conversation {
+                    request.provider_conversation_ref = Some(id.into());
+                    request
+                        .provider_arguments
+                        .extend(["--resume".into(), id.into()]);
+                }
+                let prepare = |info| {
+                    managed_create::prepare(
+                        &request,
+                        ProviderStateEnvironment::default(),
+                        None,
+                        info,
+                    )
+                };
+                assert!(prepare(None).is_err());
+                assert!(prepare(Some(&unknown)).is_err());
+                let legacy = prepare(Some(&old)).unwrap();
+                assert!(legacy.private_input().is_none());
+                assert_eq!(legacy.command().last().unwrap(), &format!("\n{marker}"));
+                let negotiated = prepare(Some(&capable)).unwrap();
+                assert_eq!(
+                    negotiated.private_input().unwrap().as_bytes(),
+                    marker.as_bytes()
+                );
+                assert!(negotiated.command().ends_with(&request.provider_arguments));
+                assert!(negotiated.command().iter().all(|arg| !arg.contains(marker)));
+                assert!(negotiated.command().iter().any(|arg| arg.contains("<&3")));
+                if setup.is_some() {
+                    assert!(negotiated.command()[2].contains("3<&-"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_input_requires_a_reopenable_descriptor_for_fresh_and_exact_launches() {
+        use hmux_runtime_contract::{
+            MANAGED_CREATE_CAPABILITY, MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY,
+            MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY,
+        };
+        let prompt = "--literal $HOME\nsecond line";
+        for setup in [None, Some("true")] {
+            let mut request = launch_request(setup);
+            request.provider_id = dure_app::ProviderIdV1::new("goose").unwrap();
+            request.provider_executable = "/fixture/goose".into();
+            request.provider_arguments = ["run", "--interactive", "--text=", "--model", "fixture"]
+                .map(String::from)
+                .into();
+            request.initial_prompt = Some(prompt.into());
+            for conversation in [None, Some("exact")] {
+                if let Some(id) = conversation {
+                    request.provider_conversation_ref = Some(id.into());
+                    request.provider_arguments.extend([
+                        "--resume".into(),
+                        "--session-id".into(),
+                        id.into(),
+                    ]);
+                }
+                let prepare = |capability| {
+                    let info = serde_json::from_value(serde_json::json!({"capabilities": [
+                        MANAGED_CREATE_CAPABILITY, capability
+                    ]}))
+                    .unwrap();
+                    managed_create::prepare(
+                        &request,
+                        ProviderStateEnvironment::default(),
+                        None,
+                        Some(&info),
+                    )
+                    .unwrap()
+                };
+                let legacy = prepare(MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY);
+                assert!(legacy.private_input().is_none());
+                assert!(legacy.command().contains(&format!("--text={prompt}")));
+                let file = prepare(MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY);
+                assert_eq!(file.private_input().unwrap().as_bytes(), prompt.as_bytes());
+                let mut expected = vec![
+                    "/fixture/goose",
+                    "run",
+                    "--interactive",
+                    "--instructions",
+                    "/dev/fd/3",
+                    "--model",
+                    "fixture",
+                ];
+                if let Some(id) = conversation {
+                    expected.extend(["--resume", "--session-id", id]);
+                }
+                assert_eq!(
+                    &file.command()[file.command().len() - expected.len()..],
+                    expected
+                );
+                assert!(file.command().iter().all(|arg| !arg.contains(prompt)));
+                if setup.is_some() {
+                    assert!(file.command()[2].contains("3<&-"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn opencode_launch_uses_the_named_prompt_without_replacing_prepared_settings() {
         let mut request = launch_request(None);
@@ -1144,7 +1383,7 @@ mod permission_tests {
             vec!["--model".into(), "fixture/model".into(), "--auto".into()];
         request.initial_prompt = Some("한글 입력\ncontinue here".into());
         assert_eq!(
-            managed_launch_command(&request).unwrap(),
+            managed_launch_command(&request, None).unwrap(),
             vec![
                 "/opt/dure/bin/opencode",
                 "--model",
@@ -1155,7 +1394,7 @@ mod permission_tests {
             ]
         );
         request.provider_conversation_ref = Some("ses_exact_fixture".into());
-        assert!(managed_launch_command(&request).is_err());
+        assert!(managed_launch_command(&request, None).is_err());
     }
 
     #[test]
@@ -1186,7 +1425,7 @@ mod permission_tests {
                 .unwrap()
                 .arguments;
         request.provider_executable = provider.to_string_lossy().into_owned();
-        let command = managed_launch_command(&request).unwrap();
+        let command = managed_launch_command(&request, None).unwrap();
         let status = Command::new(&command[0])
             .args(&command[1..])
             .env("DURE_PROVIDER_ARGV_CAPTURE", &capture)
@@ -1208,7 +1447,7 @@ mod permission_tests {
     fn setup_failure_prevents_provider_launch_and_success_preserves_output_order() {
         let mut successful = launch_request(Some("printf 'setup\\n'"));
         successful.provider_executable = "/bin/echo".into();
-        let command = managed_launch_command(&successful).unwrap();
+        let command = managed_launch_command(&successful, None).unwrap();
         let output = std::process::Command::new(&command[0])
             .args(&command[1..])
             .output()
@@ -1218,7 +1457,7 @@ mod permission_tests {
 
         let mut failed = launch_request(Some("printf 'setup failed\\n'; exit 7"));
         failed.provider_executable = "/bin/echo".into();
-        let command = managed_launch_command(&failed).unwrap();
+        let command = managed_launch_command(&failed, None).unwrap();
         let output = std::process::Command::new(&command[0])
             .args(&command[1..])
             .output()
@@ -1394,10 +1633,17 @@ fn deliver_agent_prompt(
             .unwrap_or_default()
         {
             AgentProviderPromptTargetV1::ProviderEvent => {
-                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
-                    request.handoff.clone(),
-                    PROMPT_DELIVERY_TIMEOUT,
-                );
+                let delivered = match request.start_wait {
+                    Some(start_wait) => surface.send_or_hold_fresh_agent_prompt_within(
+                        request.handoff.clone(),
+                        start_wait,
+                        PROMPT_DELIVERY_TIMEOUT,
+                    ),
+                    None => surface.send_or_hold_fresh_agent_prompt_confirmed(
+                        request.handoff.clone(),
+                        PROMPT_DELIVERY_TIMEOUT,
+                    ),
+                };
                 let _ = surface.detach();
                 return match delivered {
                     Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
@@ -1431,16 +1677,30 @@ fn deliver_agent_prompt(
             provider_conversation_id,
             limit_resets_at_ms,
             held_messages,
-        } => surface.send_existing_agent_message_confirmed(
-            request.handoff.clone(),
-            &expected_conversation(request, provider_conversation_id)?,
-            dure_provider_adapter::native_provider_accepts_input_while_working(
-                &request.session.provider_id,
-            ),
-            limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
-            held_messages.as_ref().map(hmux_held_messages).as_ref(),
-            PROMPT_DELIVERY_TIMEOUT,
-        ),
+        } => {
+            let expected = expected_conversation(request, provider_conversation_id)?;
+            surface
+                .send_existing_agent_message_confirmed(
+                    request.handoff.clone(),
+                    &expected,
+                    dure_provider_adapter::native_provider_accepts_input_while_working(
+                        &request.session.provider_id,
+                    ),
+                    limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
+                    held_messages.as_ref().map(hmux_held_messages).as_ref(),
+                    PROMPT_DELIVERY_TIMEOUT,
+                )
+                .or_else(|refused| {
+                    TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+                        &catalog,
+                        &fence,
+                        &expected,
+                        &request.handoff,
+                        refused,
+                        PROMPT_DELIVERY_TIMEOUT,
+                    )
+                })
+        }
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
@@ -1768,8 +2028,12 @@ mod prompt_delivery_integration_tests {
             terminal_epoch: descriptor.terminal_epoch.clone(),
         };
         let report = |activity, attention| {
-            let reporter = hmux_client::ManagedAgentStateReporter::new(&runtime, &cwd)
-                .with_discovery_root(&discovery_root);
+            let reporter = hmux_client::ManagedAgentStateReporter::new(
+                &runtime,
+                &cwd,
+                hmux_client::ReportWait::Patient,
+            )
+            .with_discovery_root(&discovery_root);
             let request =
                 hmux_client::ManagedAttachRequest::new(&session.session_id, &session.workspace_id)
                     .unwrap();
@@ -1778,7 +2042,7 @@ mod prompt_delivery_integration_tests {
                 activity,
                 attention,
                 working_ttl_ms: (activity == hmux_client::AgentRuntimeActivity::Working)
-                    .then_some(86_400_000),
+                    .then_some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
                 ..startup_gate_report()
             };
             tokio::task::spawn_blocking(move || {
@@ -1961,6 +2225,7 @@ mod prompt_delivery_integration_tests {
                     session,
                     intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
                     handoff: "dure workflow prompt".into(),
+                    start_wait: None,
                 })
                 .await
         });
@@ -2011,5 +2276,39 @@ mod prompt_delivery_integration_tests {
             WorkflowPromptDeliveryOperationV1::AgentPrompt
         );
         assert_eq!(agent_prompt.terminal_epoch, descriptor.terminal_epoch);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod late_host_tests {
+    use super::*;
+    use crate::late_host::{Answer, Fixture};
+    use dure_app::ProviderIdV1;
+
+    /// A launch reports its gate once, so it waits past a Host's late hello
+    /// instead of leaving the person's question unseen (#3588).
+    #[tokio::test]
+    async fn a_launch_waits_for_a_host_that_answers_its_gate_report_late() {
+        let host = Fixture::new();
+        let served = host.host(vec![Answer::LeavesHello, Answer::AppliesReport]);
+        let fence = host.fence();
+        let session = WorkflowSessionGenerationV1 {
+            session_id: fence.session_id,
+            workspace_id: fence.workspace_id,
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            runner_principal: fence.runner_principal,
+            runner_instance: fence.runner_instance,
+            channel_epoch: fence.channel_epoch.to_string(),
+            host_instance_id: fence.host_instance_id,
+            terminal_epoch: fence.terminal_epoch,
+        };
+
+        HmuxWorkflowSessionLauncher::new(host.runtime(), host.path().join("discovery"))
+            .report_startup_gate(session, AgentSpawnStartupGateKindV1::WorkspaceTrust)
+            .await
+            .unwrap();
+
+        let served = served.join().unwrap();
+        assert_eq!((served[0].reports, served[1].reports), (0, 1));
     }
 }

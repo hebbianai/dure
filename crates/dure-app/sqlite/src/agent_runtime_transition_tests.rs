@@ -8,12 +8,11 @@ use dure_app::{
     AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRepairRequestV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1,
-    AgentSpawnModelSelectionV1, AgentTimelineEpochV1, AgentTimelineStore,
-    CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1, OperationIdV1, ProjectIdV1,
-    ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1,
-    SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentRuntimeTransitionSupersedeRequestV1, AgentSpawnModelSelectionV1, AgentTimelineEpochV1,
+    AgentTimelineStore, CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1,
+    OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
+    RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use tempfile::TempDir;
 use tokio::sync::Barrier;
@@ -21,12 +20,17 @@ use tokio::sync::Barrier;
 use super::SqliteDomainStore;
 use super::schema::downgrade_workflow_launch_fixture_to_v31;
 
+mod at_rest;
 mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
+mod in_place;
+mod older_repairs;
+mod provider_move;
 mod queued_input;
 mod recorded_session_agents;
 mod request_replay;
+mod target_registration_fold;
 mod workspace_move;
 
 fn database_path(temp_dir: &TempDir) -> std::path::PathBuf {
@@ -142,6 +146,8 @@ fn intent(operation: &str, idempotency_key: &str) -> AgentRuntimeTransitionInten
         workspace_move: None,
         requested_at_ms: 110,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
     }
 }
 
@@ -197,6 +203,36 @@ fn advance(
         advance,
         advanced_at_ms,
     }
+}
+
+/// A stored switch that tells its target to continue opens whatever later
+/// becomes of the policy that recorded it: the read checks only its shape
+/// (#2790). `provider_error` stands for a reason the policy may one day not
+/// count.
+#[tokio::test]
+async fn a_stored_continued_turn_opens_whatever_its_reason() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let mut plan = intent("transition-continued", "switch-agent-1-to-another-account");
+    plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-home".into(),
+        credential_generation: Some("home-generation".into()),
+    };
+    plan.continues_turn_stopped_by = Some(dure_app::AgentTurnFailureReasonV1::ProviderError);
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    assert_eq!(admitted.intent, plan);
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
 }
 
 #[tokio::test]
@@ -509,86 +545,6 @@ async fn source_stop_policy_is_durable_idempotency_authority() {
 }
 
 #[tokio::test]
-async fn repair_authorization_is_exact_and_replay_cannot_authorize_another_effect() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = initialized_store(&database_path(&temp_dir)).await;
-    store
-        .initialize_agent_runtime_selection(&native_selection())
-        .await
-        .unwrap();
-    let plan = intent("transition-repair", "switch-repair");
-    store.admit_agent_runtime_transition(&plan).await.unwrap();
-    store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            1,
-            AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            120,
-        ))
-        .await
-        .unwrap();
-    let failure = AgentRuntimeTargetFailureV1::new(
-        AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-        "claude_credential_unavailable",
-    )
-    .unwrap();
-    let parked = store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            2,
-            AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                replacement_workspace: None,
-                failure: failure.clone(),
-                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-            },
-            130,
-        ))
-        .await
-        .unwrap();
-    let request = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: plan.operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        repair_operation_id: OperationIdV1::new("repair-operation-1").unwrap(),
-        repaired_at_ms: 140,
-    };
-    let authorization = store
-        .authorize_agent_runtime_transition_repair(&request)
-        .await
-        .unwrap();
-    let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(authorized) = authorization else {
-        panic!("the first exact repair must grant one authorization")
-    };
-    assert_eq!(
-        authorized.state,
-        AgentRuntimeTransitionStateV1::SourceStopped
-    );
-    assert_eq!(authorized.target_failure, None);
-
-    let failed_again = store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            authorized.journal_revision,
-            AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                replacement_workspace: None,
-                failure,
-                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-            },
-            150,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .authorize_agent_runtime_transition_repair(&request)
-            .await
-            .unwrap(),
-        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(failed_again),
-        "transport replay observes the later journal state without reopening it"
-    );
-}
-
-#[tokio::test]
 async fn corrected_target_atomically_replaces_one_failed_intent() {
     let temp_dir = TempDir::new().unwrap();
     let store = initialized_store(&database_path(&temp_dir)).await;
@@ -776,7 +732,10 @@ async fn retained_source_releases_the_active_slot_without_discarding_history() {
         .advance_agent_runtime_transition(&advance(
             &first.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             120,
         ))
         .await
@@ -1096,7 +1055,10 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         .advance_agent_runtime_transition(&advance(
             &plan.operation_id,
             1,
-            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             120,
         ))
         .await
@@ -1213,5 +1175,338 @@ async fn schema_eighty_two_migrates_for_admitted_superseded_transition() {
     assert_eq!(
         superseded.superseded_by_operation_id.as_ref(),
         Some(&resume_op)
+    );
+}
+
+#[tokio::test]
+async fn non_workspace_post_start_rejection_persists_and_rehost_advances_past_retired_native_target()
+ {
+    use dure_app::{
+        AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostRepairTransitionV1,
+        AgentRuntimeNativeRehostSourceV1, AgentRuntimeReplacementAuthorityV1,
+    };
+
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("domain.sqlite");
+    let store = initialized_store(&path).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let source_authority = store
+        .agent_checkpoint_binding_authority(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut plan = intent("post-start-native-1", "post-start-native-1-key");
+    plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-b".into(),
+        credential_generation: Some("credential-b-1".into()),
+    };
+    let launch_identity = dure_app::agent_runtime_native_launch_identity_v1(&plan.operation_id);
+    let mut started_target = source_authority.clone();
+    started_target.binding.session_id = launch_identity.session_id.clone();
+    started_target.binding.credential_reference_id = Some("account-b".into());
+    started_target.binding.binding_generation = source_authority.binding.binding_generation + 1;
+    started_target.binding.bound_at_ms = 120;
+    started_target.runner_instance = "runner-instance-2".into();
+    started_target.host_instance_id = "host-instance-2".into();
+    started_target.terminal_epoch = "terminal-epoch-2".into();
+    started_target.updated_at_ms = 120;
+
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    let stopped = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 115,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_agent_checkpoint_binding_authority(&started_target)
+        .await
+        .unwrap();
+    let started = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: stopped.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli {
+                    authority: started_target.clone(),
+                }),
+                launch_idempotency_key: Some(launch_identity.launch_idempotency_key),
+                workspace: None,
+            },
+            advanced_at_ms: 120,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap(),
+        vec![source.agent_id.clone()]
+    );
+
+    let parked = store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: plan.operation_id.clone(),
+            expected_journal_revision: started.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::AuthorityPublishFailed,
+                    "agent_runtime_transition_commit_failed",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(
+                        AgentRuntimeBindingAuthorityV1::NativeCli {
+                            authority: started_target.clone(),
+                        },
+                    ))),
+                },
+                replacement_workspace: None,
+            },
+            advanced_at_ms: 130,
+        })
+        .await
+        .unwrap();
+    assert_eq!(parked.state, AgentRuntimeTransitionStateV1::RepairRequired);
+    assert_eq!(parked.post_start_rejections, 1);
+    assert!(
+        store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty(),
+        "a transition parked in repair_required must leave the recovery candidate queue"
+    );
+    store.close().await;
+
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(parked.clone())
+    );
+
+    let mut rehost_target = started_target.clone();
+    rehost_target.binding.session_id = "session-after-retired-native".into();
+    rehost_target.binding.credential_reference_id = Some("account-work".into());
+    rehost_target.binding.binding_generation = started_target.binding.binding_generation + 1;
+    rehost_target.binding.bound_at_ms = 150;
+    rehost_target.runner_instance = "runner-instance-3".into();
+    rehost_target.host_instance_id = "host-instance-3".into();
+    rehost_target.terminal_epoch = "terminal-epoch-3".into();
+    rehost_target.updated_at_ms = 150;
+    let rehost_op = OperationIdV1::new("rehost-past-retired-native").unwrap();
+    let receipt = reopened
+        .commit_agent_runtime_native_rehost(&AgentRuntimeNativeRehostCommitV1 {
+            schema_version: 1,
+            operation_id: rehost_op.clone(),
+            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(&started_target),
+            source_selection: source.clone(),
+            source_authority,
+            repair_transition: Some(AgentRuntimeNativeRehostRepairTransitionV1 {
+                operation_id: parked.intent.operation_id.clone(),
+                expected_journal_revision: parked.journal_revision,
+                retain_replacement_authority: false,
+                retired_replacement_authority: Some(AgentRuntimeReplacementAuthorityV1(
+                    AgentRuntimeBindingAuthorityV1::NativeCli {
+                        authority: started_target,
+                    },
+                )),
+            }),
+            target_authority: rehost_target.clone(),
+            target_execution_profile: source.execution_profile.clone(),
+            target_permission_mode: source.permission_mode.clone(),
+            target_launch_idempotency_key: rehost_op.clone(),
+            target_provider_launch_reference: None,
+            committed_at_ms: 150,
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt.authority, rehost_target);
+    assert_eq!(receipt.selection.revision, source.revision + 1);
+    assert_eq!(
+        reopened
+            .agent_checkpoint_binding_authority(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(rehost_target)
+    );
+    let superseded = reopened
+        .agent_runtime_transition(&plan.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert!(superseded.replacement_authority.is_none());
+    assert_eq!(
+        superseded.superseded_by_operation_id.as_ref(),
+        Some(&rehost_op)
+    );
+}
+
+#[tokio::test]
+async fn replacing_an_admitted_account_switch_is_atomic_and_stops_at_restart() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&temp_dir)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let (plan, admitted) = admit_login_switch(&store, &source).await;
+    let mut request = AgentRuntimeTransitionSupersedeRequestV1 {
+        schema_version: 1,
+        operation_id: plan.operation_id.clone(),
+        expected_journal_revision: 1,
+        successor_intent: AgentRuntimeTransitionIntentV1 {
+            operation_id: OperationIdV1::new("to-default").unwrap(),
+            idempotency_key: "switch-default".into(),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            requested_at_ms: 140,
+            ..plan.clone()
+        },
+        superseded_at_ms: 140,
+    };
+    sqlx::query("CREATE TRIGGER fail_new_switch BEFORE INSERT ON agent_runtime_transitions BEGIN SELECT RAISE(ABORT, 'injected switch failure'); END")
+        .execute(&store.pool).await.unwrap();
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::Storage { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    sqlx::query("DROP TRIGGER fail_new_switch")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::RevisionConflict { .. })
+    ));
+    request.expected_journal_revision = stopped.journal_revision;
+    assert!(matches!(
+        store.supersede_agent_runtime_transition(&request).await,
+        Err(DomainStoreErrorV1::InvalidEventStream { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(stopped)
+    );
+}
+
+async fn admit_login_switch(
+    store: &SqliteDomainStore,
+    source: &AgentRuntimeSelectionV1,
+) -> (
+    AgentRuntimeTransitionIntentV1,
+    dure_app::AgentRuntimeTransitionRecordV1,
+) {
+    let mut plan = intent("to-home", "switch-home");
+    plan.target_interaction_profile = source.interaction_profile;
+    plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "home".into(),
+        credential_generation: Some("generation-home".into()),
+    };
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    (plan, admitted)
+}
+
+#[tokio::test]
+async fn keeping_the_login_rolls_back_with_the_receipt_and_refuses_after_stop() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let source = store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let (plan, admitted) = admit_login_switch(&store, &source).await;
+    let keep = advance(
+        &plan.operation_id,
+        1,
+        AgentRuntimeTransitionAdvanceV1::SourceRetained {
+            reason: None,
+            login: None,
+        },
+        120,
+    );
+    let stay = || {
+        store.record_agent_runtime_unchanged_request(
+            "stay",
+            "fingerprint",
+            &source,
+            &plan.source_authority,
+            Some(&keep),
+        )
+    };
+    sqlx::query("CREATE TRIGGER fail_stay BEFORE INSERT ON agent_runtime_transition_requests BEGIN SELECT RAISE(ABORT, 'receipt failure'); END")
+        .execute(&store.pool).await.unwrap();
+    assert!(matches!(
+        stay().await,
+        Err(DomainStoreErrorV1::Storage { .. })
+    ));
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+    sqlx::query("DROP TRIGGER fail_stay")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let stopped = store
+        .advance_agent_runtime_transition(&advance(
+            &plan.operation_id,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        ))
+        .await
+        .unwrap();
+    assert!(stay().await.is_err());
+    assert_eq!(
+        store
+            .active_agent_runtime_transition(&source.agent_id)
+            .await
+            .unwrap(),
+        Some(stopped)
+    );
+    assert!(
+        store
+            .agent_runtime_request_receipt("stay")
+            .await
+            .unwrap()
+            .is_none()
     );
 }

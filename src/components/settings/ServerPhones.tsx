@@ -7,7 +7,7 @@
 import { Server } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
-import { FailureLine } from "@/components/settings/FailureLine";
+import { FailureLine } from "@/components/common/FailureLine";
 import { DeviceRow } from "@/components/settings/PairedDeviceList";
 import type {
 	ServerPhonesRow,
@@ -127,6 +127,7 @@ function ServerRow({
 						<li key={device.device_id} className="flex items-center gap-3">
 							<DeviceRow
 								device={device}
+								server={server}
 								// A server that can't be reached can't remove one either.
 								remove={
 									read.kind === "read"

@@ -312,6 +312,31 @@ async fn only_the_phone_that_failed_is_tried_again() {
     assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
 }
 
+#[tokio::test]
+async fn an_unsupported_failure_is_counted_once_and_stays_settled() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.service
+        .answer("aa", Ok(Answer::saying(422, "unsupported_kind")));
+    let owner = hub.owner();
+    let failed = alert("hmux:s:7:attention:f-1", Occasion::Failure);
+    let _ = backend_log::take_recorded();
+    assert!(matches!(
+        hub.raise(&owner, failed.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [sent("aa", &failed)]);
+    hub.later(Duration::from_secs(120));
+    assert_eq!(hub.raise(&owner, failed).await, Raised::AlreadySent);
+    assert!(hub.service.take().is_empty());
+    let recorded = backend_log::take_recorded();
+    let dropped = recorded.iter().filter(|event| {
+        event.name() == "phone_alert_not_sent"
+            && event.field("why") == Some(&serde_json::json!("unsupported_kind"))
+    });
+    assert_eq!(dropped.count(), 1);
+}
+
 /// 403 and 422 are final for that phone; 429 is tried again when the
 /// service says, not sooner.
 #[tokio::test]
@@ -402,7 +427,20 @@ async fn a_record_that_cannot_be_read_is_set_aside() {
             std::fs::write(hub.file(), unreadable).unwrap();
             std::fs::set_permissions(hub.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
         }
+        let _ = crate::backend_log::take_recorded();
         let owner = hub.owner();
+        let told: Vec<_> = crate::backend_log::take_recorded()
+            .iter()
+            .map(|event| {
+                let field = |name| event.field(name).cloned().unwrap_or_default();
+                (event.name(), field("file"), field("step"))
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [("own_file_failed", "phone_alerts".into(), "read".into())],
+            "case {number}"
+        );
         let aside = hub.home.path().join(format!("{FILE}.unreadable-1"));
         assert_eq!(
             std::fs::read_to_string(aside).unwrap(),
@@ -482,10 +520,7 @@ async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     assert_eq!(
         hub.raise_as(&owner, finished("1"), Producer::Watch, muted)
             .await,
@@ -500,17 +535,6 @@ async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
     );
 }
 
-const MANAGED: AgentFacts = AgentFacts {
-    muted: false,
-    dispatched_worker: false,
-    managed: true,
-};
-
-const MANAGED_TURNS: AlertRules = AlertRules {
-    managed_agent_done: true,
-    agent_messages: false,
-};
-
 /// The person's rules the screen told are written at once, so the next host
 /// in this home follows them, also after a crash. Until a screen tells
 /// them, they are off.
@@ -520,17 +544,15 @@ async fn the_persons_rules_are_the_next_hosts() {
     hub.phone("aa");
     let owner = hub.owner();
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
-            .await,
-        Raised::Held(Held::ManagedAgent)
+        hub.notice_by_held_rules(&owner, notice("1")).await,
+        Raised::Held(Held::MessagesOff)
     );
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
 
     // The host stops without closing the record.
     let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&next, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -551,9 +573,25 @@ async fn a_record_from_before_the_rules_reads_them_as_off() {
         "the record was read"
     );
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
-            .await,
-        Raised::Held(Held::ManagedAgent)
+        hub.notice_by_held_rules(&owner, notice("1")).await,
+        Raised::Held(Held::MessagesOff)
+    );
+}
+
+/// A record an older build wrote with the rule for the finished turns of
+/// managed agents is read, its other rules kept (#3124).
+#[tokio::test]
+async fn a_record_with_the_retired_rule_keeps_the_others() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.write_record(
+        r#"{"alerts_version":1,"seeded":true,"rules":{"managed_agent_done":true,"agent_messages":true}}"#,
+    );
+    let owner = hub.owner();
+    assert_eq!(owner.rules(), MESSAGES_ON);
+    assert_eq!(
+        hub.notice_by_held_rules(&owner, notice("1")).await,
+        Raised::Sent { phones: 1 }
     );
 }
 
@@ -565,17 +603,16 @@ async fn the_persons_rules_outlive_their_last_phone() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     owner.tend(Switch::Off, true);
     assert!(!hub.file().exists());
     owner.tend(Switch::On, true);
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     owner.close(true);
 
     let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&next, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -588,15 +625,14 @@ async fn rules_that_could_not_be_written_are_written_with_what_the_watch_heard()
     hub.phone("aa");
     let owner = hub.owner();
     std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     std::fs::remove_dir_all(hub.file()).unwrap();
     owner.keep_heard().await;
 
     // The host stops without closing the record.
     let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&next, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -609,11 +645,10 @@ async fn rules_that_could_not_be_written_hold_here() {
     hub.phone("aa");
     let owner = hub.owner();
     std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     assert!(hub.file().is_dir());
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&owner, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -1213,14 +1248,13 @@ async fn the_owner_sends_the_screens_alert_as_it_comes() {
 fn notice(id: &str) -> Alert {
     alert(
         &format!("notify:n.{id}"),
-        Occasion::Notice(PushId::try_from(format!("n.{id}")).unwrap()),
+        Occasion::Notice(Some(PushId::try_from(format!("n.{id}")).unwrap())),
     )
 }
 
 /// The person's rules with messages from agents on, as the desktop's switch
 /// is by default.
 const MESSAGES_ON: AlertRules = AlertRules {
-    managed_agent_done: false,
     agent_messages: true,
 };
 
@@ -1228,6 +1262,19 @@ impl Hub {
     /// Raise a notice, with messages from agents on.
     async fn notify(&self, owner: &Arc<AlertOwner>, alert: Alert) -> Raised {
         owner.follow_rules(MESSAGES_ON);
+        owner
+            .raise_notice(
+                Arc::clone(&self.registry),
+                Arc::clone(&self.push),
+                alert,
+                AgentFacts::default(),
+                &[],
+            )
+            .await
+    }
+
+    /// Raise a notice by the rules the owner holds now.
+    async fn notice_by_held_rules(&self, owner: &Arc<AlertOwner>, alert: Alert) -> Raised {
         owner
             .raise_notice(
                 Arc::clone(&self.registry),
@@ -1293,10 +1340,7 @@ async fn a_muted_agents_notice_and_a_phone_for_approvals_only_take_none() {
     let owner = hub.owner();
     assert_eq!(hub.notify(&owner, notice("1")).await, Raised::NoPhone);
     hub.phone("bb");
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     let raised = owner
         .raise_notice(
             Arc::clone(&hub.registry),
@@ -1411,10 +1455,7 @@ async fn notices_leave_the_record_as_it_was() {
         hub.notify(&owner, notice("1")).await,
         Raised::Failed(_)
     ));
-    let muted = AgentFacts {
-        muted: true,
-        ..AgentFacts::default()
-    };
+    let muted = AgentFacts { muted: true };
     let held = owner
         .raise_notice(
             Arc::clone(&hub.registry),
@@ -1535,17 +1576,19 @@ async fn messages_from_agents_off_holds_every_notice() {
     );
 }
 
-/// A command's notice names no agent. It goes to the phones that take
-/// messages as the push service's own sentence, without its notice id: the
-/// service refuses an id without an agent, and no phone could read it (#1246
-/// S3 PR 10).
+/// A command's notice names no agent. This computer's own keeps no words, so
+/// it goes to the phones that take messages as the push service's own
+/// sentence, without a notice id (#1246 S3 PR 10). One relayed from a server
+/// is kept, so its alert names the notice a phone reads it by, still without
+/// an agent (#1297).
 #[tokio::test]
-async fn a_command_s_notice_is_sent_without_an_agent_or_its_id() {
+async fn a_command_s_notice_names_no_agent_and_its_id_only_when_its_words_are_kept() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
     let command = Alert {
         about: None,
+        occasion: Occasion::Notice(None),
         ..notice("1")
     };
     assert_eq!(
@@ -1557,6 +1600,19 @@ async fn a_command_s_notice_is_sent_without_an_agent_or_its_id() {
         Raised::Sent { phones: 1 }
     );
     assert_eq!(hub.service.take(), [sent("aa", &command)]);
+    let relayed = Alert {
+        about: None,
+        ..notice("3")
+    };
+    assert_eq!(
+        serde_json::to_value(relayed.push_event()).unwrap(),
+        serde_json::json!({ "kind": "message", "eventId": "notify:n.3", "notice": "n.3" })
+    );
+    assert_eq!(
+        hub.notify(&owner, relayed.clone()).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("aa", &relayed)]);
     // An agent's names both.
     let event = serde_json::to_value(notice("2").push_event()).unwrap();
     assert!(
@@ -1699,12 +1755,12 @@ async fn without_a_phone_nothing_is_recorded() {
     owner.tend(Switch::Off, true);
     assert!(!aside.exists() && !hub.file().exists());
 
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     hub.raise(&owner, finished("1")).await;
     assert!(!hub.file().exists());
-    assert_eq!(owner.rules(), MANAGED_TURNS);
+    assert_eq!(owner.rules(), MESSAGES_ON);
     owner.tend(Switch::Off, false);
-    assert_eq!(owner.rules(), MANAGED_TURNS, "a screen may just have come");
+    assert_eq!(owner.rules(), MESSAGES_ON, "a screen may just have come");
     owner.screen_left();
     assert_eq!(owner.rules(), AlertRules::default());
     owner.close(true);
@@ -1779,7 +1835,7 @@ async fn a_host_without_a_phone_deletes_the_last_ones_record() {
     let hub = Hub::new();
     hub.phone("aa");
     let last = hub.owner();
-    last.follow_rules(MANAGED_TURNS);
+    last.follow_rules(MESSAGES_ON);
     last.close(true);
     let next = AlertOwner::new(hub.home.path());
     next.tend(Switch::Off, false);

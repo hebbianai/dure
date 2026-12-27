@@ -16,6 +16,7 @@ import { runEntryPoint } from "./process-exit.mjs";
 import { completionRequestSchema } from "./contracts/orchestration-completion.mjs";
 import { answerDecisionRequestSchema, interactionOpenRequestSchema } from "./contracts/orchestration-interaction.mjs";
 import {
+  INBOX_WAKE_GUIDANCE,
   checkpointedCursor,
   currentOrchestrationCheckpoint,
   parseOrchestrationIntegrationReceipt,
@@ -123,7 +124,11 @@ const tools = [
   {
     name: "orchestration_events_read",
     description:
-      "Read this managed Session's durable Events after its persisted acknowledgement cursor. Set includeInteractions to also get the Message or Decision each Event refers to, so a backlog is read in one call before acting on any of it. Set compact to leave out the routing identifiers when you read often. To triage a large backlog, set order to newest_first or sender to one sender's selector. Such a read never acknowledges or moves your position: its nextCursor stays at your acknowledged cursor, and an acknowledgement is refused while an earlier Event is still unread, so acknowledge with an ordinary in-order read.",
+      "Read this managed Session's durable Events after its persisted acknowledgement cursor. " +
+      "Set includeInteractions to get each Event's Message or Decision in the same call. " +
+      INBOX_WAKE_GUIDANCE +
+      " Set compact to omit routing identifiers. To triage a backlog, set order to newest_first or sender to one sender's selector. " +
+      "Selected reads never acknowledge or advance nextCursor. Use an in-order read to acknowledge only through the last handled Event. Earlier unread Events block acknowledgement.",
     inputSchema: {
       type: "object",
       properties: {

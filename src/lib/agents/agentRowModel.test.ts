@@ -6,6 +6,20 @@ import {
 } from "@/lib/agents/agentRowModel";
 
 describe("agentRowModel", () => {
+	it("says since when an agent rests, with the mark of an idle one, until a session of it runs", () => {
+		const resting = { agentId: "a", title: "t", restingSinceMs: 5 };
+		expect(agentRowModel({ ...resting, state: "exited" })).toMatchObject({ restingSinceMs: 5, dot: { state: "waiting" } });
+		expect(agentRowModel({ ...resting, state: "working" })).not.toHaveProperty("restingSinceMs");
+		// One whose last turn failed keeps that mark, and says that it rests
+		// where nothing else says why it is listed.
+		for (const state of ["exited", "unknown"] as const) {
+			expect(agentRowModel({ ...resting, state, restsAfterFailure: true })).toMatchObject({
+				restingSinceMs: 5,
+				dot: { state: "error" },
+			});
+		}
+	});
+
 	it("keeps only the facts it has: every agent still gets a row", () => {
 		expect(agentRowModel({ agentId: "a", title: "Fix the build" })).toEqual({
 			agentId: "a",
@@ -110,7 +124,7 @@ describe("agentRowModel", () => {
 		});
 		expect(waiting.continuesAtMs).toBe(9_000);
 		expect(waiting.status).toBeUndefined();
-		expect(waiting.dot).toEqual({ state: "error", unread: false });
+		expect(waiting.dot).toEqual({ state: "waiting", unread: false });
 		// A person answered before the reset: the agent works again.
 		expect(
 			agentRowModel({ agentId: "a", title: "t", state: "working", continuesAtMs: 9_000 }),
@@ -319,6 +333,33 @@ describe("the activity line", () => {
 		expect(
 			agentRowModel({ ...input, hostWait: { reason: "terminal_dialog" } }).activity,
 		).toEqual({ kind: "terminal_wait", reason: "dialog" });
+		// Claude's one-time question names itself, over an older report.
+		expect(
+			agentRowModel({
+				...input,
+				hostWait: { reason: "first_run_prompt" },
+				programNotice: { kind: "question", app: "Claude Code" },
+			}).activity,
+		).toEqual({ kind: "terminal_wait", reason: "code_mode" });
+		// So does an agent that has reported nothing since it started.
+		expect(
+			agentRowModel({
+				...input,
+				hostWait: { reason: "start_held" },
+				programNotice: { kind: "question", app: "Claude Code" },
+			}).activity,
+		).toEqual({ kind: "terminal_wait", reason: "start" });
+		// A provider that is signed out waits in its terminal too.
+		const signedOut = { ...base, needsPerson: { reason: "sign_in" as const } };
+		expect(agentRowModel({ ...signedOut, providerName: "Claude" }).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "auth",
+			app: "Claude",
+		});
+		expect(agentRowModel(signedOut).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "auth",
+		});
 		// A failure keeps the program's words, attributed.
 		expect(
 			agentRowModel({
@@ -349,5 +390,25 @@ describe("the activity line", () => {
 			activity: { kind: "asked", text: "Fix the build" },
 		});
 		expect(agentRowModel({ ...base, hostWait }).status).toBeUndefined();
+	});
+
+	it("gives a start that waits for an answer about its folder the attention dot, and a failed one its own (#3460)", () => {
+		const facts = { agentId: "a", title: "t", state: "waiting" as const, stateUnreported: true };
+		expect(agentRowModel({ ...facts, needsPerson: { reason: "folder_trust" } }).dot).toMatchObject({ state: "input", unnamed: true });
+		expect(agentRowModel({ ...facts, needsPerson: { reason: "start_failed" } }).dot.state).toBe("waiting");
+	});
+
+	it("marks an unreported quiet state as unnamed on the dot", () => {
+		const row = agentRowModel({
+			agentId: "shell:1",
+			title: "app",
+			state: "waiting",
+			stateUnreported: true,
+		});
+		expect(row.dot).toEqual({
+			state: "waiting",
+			unread: false,
+			unnamed: true,
+		});
 	});
 });

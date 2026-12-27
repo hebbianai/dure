@@ -12,17 +12,22 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
 afterEach(cleanup);
 
+/** What `hub_personal` says for a backend from before the personal
+ * workspace (#2651). */
+const OLD_BACKEND = { code: "team_hosting_failed", because: "update" };
+
 function Shown() {
 	return <p>{useChannelsTabShown() ? "channels shown" : "no channels"}</p>;
 }
 
 describe("the team space root", () => {
 	it("mounts no client and makes no team call where the backend's status has no team link", async () => {
-		// A release's phone hub: hosting, and no team link; the window was left
-		// on Channels.
-		mocks.invoke.mockImplementation(async (command: string) =>
-			command === "hub_team_space" ? { link: false, hosted: 0 } : undefined,
-		);
+		// A release's phone hub: hosting, no team link and no personal
+		// workspace; the window was left on Channels.
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "hub_personal") throw OLD_BACKEND;
+			return command === "hub_team_space" ? { link: false, hosted: 0 } : undefined;
+		});
 		useWindowSidebarStore.getState().setTab("spaces");
 		useWindowSidebarStore.getState().setTab("channels");
 		render(
@@ -204,5 +209,85 @@ describe("the team space root", () => {
 		} finally {
 			vi.doUnmock("@/lib/team/chatAlertService");
 		}
+	});
+
+	it("shows Channels while the personal workspace is on, with team chat off, and asks no team host", async () => {
+		vi.resetModules();
+		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
+		const { useOptionalTeamChannels } = await import("@/components/team/TeamChannelsContext");
+		// The store the fresh root leaves the tab in.
+		const { useWindowSidebarStore: sidebar } = await import("@/lib/sidebar/windowSidebarStore");
+		mocks.invoke.mockReset();
+		mocks.invoke.mockImplementation(
+			async (command: string, args?: { operation?: string; body?: Record<string, unknown> }) => {
+				if (command === "hub_team_space") return { link: false, hosted: 0 };
+				if (command !== "hub_personal") return undefined;
+				switch (args?.operation) {
+					case "status":
+						return { schemaVersion: 1, personal: { on: true, organizationId: "org-mine", person: "prn-me" } };
+					case "agents":
+						return { schemaVersion: 1, agents: [] };
+					// Nothing new comes.
+					case "watch":
+						return new Promise(() => {});
+					default:
+						throw { code: "team_unreachable" };
+				}
+			},
+		);
+		sidebar.getState().setTab("channels");
+		function Probe() {
+			const organizations = useOptionalTeamChannels()?.snapshot.organizations ?? [];
+			return (
+				<p>
+					{shown() ? "channels shown" : "no channels"}:{organizations.map((each) => each.id).join()}
+				</p>
+			);
+		}
+		render(
+			<Fresh>
+				<Probe />
+			</Fresh>,
+		);
+		await vi.waitFor(() => expect(screen.getByText("channels shown:org-mine")).toBeTruthy());
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(mocks.invoke.mock.calls.filter(([command]) => String(command).startsWith("plugin:team|"))).toEqual([]);
+		expect(sidebar.getState().tab).toBe("channels");
+	});
+
+	it("shows no Channels while the personal workspace is on and could not be opened", async () => {
+		vi.resetModules();
+		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
+		const { useOptionalTeamChannels } = await import("@/components/team/TeamChannelsContext");
+		// The store the fresh root leaves the tab in.
+		const { useWindowSidebarStore: sidebar } = await import("@/lib/sidebar/windowSidebarStore");
+		mocks.invoke.mockReset();
+		mocks.invoke.mockImplementation(async (command: string, args?: { operation?: string }) => {
+			if (command === "hub_team_space") return { link: false, hosted: 0 };
+			if (command !== "hub_personal") return undefined;
+			// On, and its store could not open it: no workspace named.
+			if (args?.operation === "status") return { schemaVersion: 1, personal: { on: true } };
+			throw { code: "team_unreachable" };
+		});
+		sidebar.getState().setTab("channels");
+		function Probe() {
+			return (
+				<p>
+					{shown() ? "channels shown" : "no channels"}:{useOptionalTeamChannels() ? "source" : "none"}
+				</p>
+			);
+		}
+		render(
+			<Fresh>
+				<Probe />
+			</Fresh>,
+		);
+		await vi.waitFor(() =>
+			expect(mocks.invoke.mock.calls.some(([command]) => command === "hub_personal")).toBe(true),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// The tab would open a view with nothing under it.
+		expect(screen.getByText("no channels:none")).toBeTruthy();
+		expect(sidebar.getState().tab).toBe("spaces");
 	});
 });

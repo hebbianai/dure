@@ -5,7 +5,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
-import { withAgentId } from "./run-reference.mjs";
+import { runCommandLine, withAgentId } from "./run-reference.mjs";
+import { shortId, shortIds } from "./short-id.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
@@ -30,11 +31,16 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * sessions that run the conversation now; `heldBy` are the Agents that have the conversation: only this Run's own,
  * which an earlier try of the same request started, may be among them.
  * `mayHaveIt(folder)` finds the Agents whose conversation nobody knows: those
- * that worked `here` and don't run, and how many `others`. Each Agent comes
- * with the command that continues it, as `retry`. */
+ * that worked `here` and don't run, and how many `others`.
+ * `runsItNow(except)` looks once more, after a session that took the
+ * conversation since refused the start, for the ID of the one Agent other than
+ * `except` that runs it now, or undefined. `earlierAgents(except)` finds, once
+ * the new Agent started, the IDs of those it took over from; `continuation.stopEarlier`
+ * has the command that ends each and keeps it. Each Agent in `heldBy` and
+ * `mayHaveIt` comes with the command that continues it, as `retry`. */
 export async function collectRunConversationResume({
-  conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
-  agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
+  conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey, previewWait,
+  agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, earlierAgents, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -54,7 +60,7 @@ export async function collectRunConversationResume({
   }
   const spawn = (action, extra) => collectAgentSpawnQuery({ action, backend, requestBackend, ...extra });
   const preview = await spawn("preview", {
-    projectId, projectPath, providerId, agentName: name,
+    previewWait, projectId, projectPath, providerId, agentName: name,
     agentNameSupplied: agentName !== undefined,
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
@@ -129,20 +135,36 @@ export async function collectRunConversationResume({
     // A replayed plan registers too: the app keeps one record of a Run.
     const registration = await register({ report: { kind: "dure.agent_spawn.apply", receipt },
       profile: backend.profile, projectPath: preview.presentationProject?.root, descriptor });
+    // The new Agent runs, whatever this look finds. After a repeat of an Apply
+    // that had succeeded, whoever has the conversation may have come later.
+    const earlier = planned.state === "succeeded" ? []
+      : await earlierAgents?.(planned.plan.agentId).catch(() => undefined) ?? [];
     return { ...prepared, state: "completed", execution: "completed", sessionId: summary.sessionId, receipt,
+      ...(earlier.length === 0 ? {} : { continuation: { ...prepared.continuation,
+        stopEarlier: earlier.map((agentId) => ["stop", agentId, "--keep", "--backend", backendId]) } }),
       ...(registration ? { registration } : {}) };
   }
   const code = receipt.terminalCode ?? receipt.recovery?.error_code ?? "agent_spawn_incomplete";
   if (code === CONVERSATION_WRITER_CONFLICT) {
+    const refused = { ...prepared, ok: false, state: "refused", execution: "refused", receipt };
     const [, holder, waits] = SWITCH_HOLDER.exec(receipt.recovery?.error_detail ?? "") ?? [];
-    return { ...prepared, ok: false, state: "refused", execution: "refused", receipt, error: { code,
-      message: holder
-        ? `Agent ${holder} is moving this conversation to a new session` +
-          (waits === "which waits" ? " and waits for its old session to stop" : ", which starts next") +
-          `, so nothing started. Once its switch has finished (dure runtime get ${holder}), continue the ` +
-          "conversation with that Agent."
-        : "Another session still holds this conversation, so nothing started and that session was " +
-          "left running. Continue it with its own Agent (dure ls), or run this Apply again after it exits." } };
+    if (holder) {
+      return { ...refused, error: { code, message: `Agent ${holder} is moving this conversation to a new session` +
+        (waits === "which waits" ? " and waits for its old session to stop" : ", which starts next") +
+        `, so nothing started. Once its switch has finished (dure runtime get ${holder}), continue the ` +
+        "conversation with that Agent." } };
+    }
+    // Anything the look can't establish names nobody.
+    const now = await runsItNow?.(planned.plan.agentId).catch(() => undefined);
+    // It runs, so it is opened, not resumed.
+    if (now) {
+      return { ...refused, runningAgentId: now, error: { code, message: `Agent ${now} runs this conversation now, ` +
+        "so nothing started and its session was left running. Open that Agent, below, to continue the conversation " +
+        "there, or run this Apply again after it exits." } };
+    }
+    return { ...refused, error: { code, message: "Another session still holds this conversation, so nothing started " +
+      "and that session was left running. Continue it with its own Agent (dure ls), or run this Apply again after it " +
+      "exits." } };
   }
   return { ...prepared, ok: false, state: "unconfirmed", execution: receipt.state, receipt,
     error: { code, message: `The new Agent's launch is ${receipt.state}. Inspect status before retrying this Apply.` } };
@@ -165,9 +187,10 @@ const notChecked = (count, providerId) => `Not checked: ${count} other ${provide
 
 export function formatRunConversationResume(report) {
   const head = `${report.providerId} conversation ${report.conversationId}: ${report.state}`;
+  const show = shortIds([report.sessionId, report.agentId].filter((id) => id !== undefined));
   return withAgentId([
     head,
-    ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
+    ...(report.agentId ? [`Agent: ${report.agentName} in project ${shortId(report.projectId)}` +
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
       ...(report.notice ? [report.notice] : []),
@@ -175,16 +198,22 @@ export function formatRunConversationResume(report) {
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
-    ...(report.sessionId ? [`Session: ${report.sessionId}`, `Open: dure runs open ${report.agentId} --space <space-id>`] : []),
+    ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,
+      `Open: ${dureCommandLine(["runs", "open", show(report.agentId)])} --space <space-id>`] : []),
+    ...(report.continuation?.stopEarlier ?? []).map((command) => `Next: ${command[1]} still has this conversation and is ` +
+      `not ended. To end it and keep it for reading: ${dureCommandLine(command)}`),
     ...(report.registration?.state === "failed"
       ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
     ...(report.candidates ?? []).map(({ retry }) =>
       `  ${dureCommandLine([...retry, ...(report.backendProfileId ? ["--backend", report.backendProfileId] : [])])}`),
+    ...(report.runningAgentId ? [`Open: ${runCommandLine({ selector: report.runningAgentId,
+      backendId: report.backendProfileId }, "open")} --space <space-id>`] : []),
     ...(report.notChecked ? [notChecked(report.notChecked, report.providerId)] : []),
     ...(report.continuation && report.state !== "completed" ? [
       `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
       `Status: ${dureCommandLine(report.continuation.status)}`,
     ] : []),
-  ], report).join("\n");
+    // A Session means its Run record is there, which selects it by its short ID.
+  ], { agentId: report.agentId, ...(report.sessionId ? { show } : {}) }).join("\n");
 }

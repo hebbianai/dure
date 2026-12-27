@@ -94,6 +94,8 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
         workspace_move: None,
         requested_at_ms: selection.updated_at_ms + 1,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     state
         .store
@@ -106,7 +108,10 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
             schema_version: 1,
             operation_id: operation_id.clone(),
             expected_journal_revision: 1,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                reason: None,
+                login: None,
+            },
             advanced_at_ms: intent.requested_at_ms + 1,
         })
         .await
@@ -117,9 +122,14 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
             .unwrap(),
     );
     let original = hmux.session(&source);
-    call(&state, "hibernate", &prior_attempt, prior.clone())
-        .await
-        .unwrap();
+    // The retained attempt answers its replay as retained, and stops nothing.
+    assert_eq!(
+        call(&state, "hibernate", &prior_attempt, prior.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "agent_runtime_source_retained"
+    );
     assert_eq!(hmux.requests().len(), 1);
     let conflict = call(&state, "hibernate", &prior_attempt, fresh.clone())
         .await
@@ -157,6 +167,7 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
         "expectedJournalRevision": asleep["journalRevision"], "expectedProviderConversationRef": CONVERSATION,
     })).await.unwrap();
     assert_eq!(awake["receipt"]["providerConversationRef"], CONVERSATION);
+    let awake = answer_to_replay(&state, &agent_id, awake).await;
     assert_eq!(
         call(&state, "hibernate", &attempt(&fresh), fresh)
             .await
@@ -166,8 +177,9 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
     assert_eq!(
         call(&state, "hibernate", &prior_attempt, prior)
             .await
-            .unwrap(),
-        awake
+            .unwrap_err()
+            .code,
+        "agent_runtime_source_retained"
     );
     assert_eq!(
         hmux.requests().len(),
@@ -203,7 +215,18 @@ enum CredentialState {
     Replaced,
 }
 
-async fn legacy_credential_target(credential: CredentialState) {
+/// A terminal that rests on an account adopted without its generation.
+struct LegacyTerminal {
+    state: ServiceState,
+    hmux: RealHmux,
+    agent_id: AgentIdV1,
+    source: WorkflowSessionGenerationV1,
+    profile: std::path::PathBuf,
+    accounts: std::path::PathBuf,
+    generation: Option<String>,
+}
+
+async fn legacy_terminal(credential: &CredentialState) -> LegacyTerminal {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(
         root.path().join("codex-fixture"),
@@ -269,6 +292,101 @@ async fn legacy_credential_target(credential: CredentialState) {
         AgentRuntimeAttention::None,
         true,
     );
+    LegacyTerminal {
+        generation: registration.map(|registered| registered.credential_generation),
+        state,
+        hmux,
+        agent_id,
+        source,
+        profile,
+        accounts,
+    }
+}
+
+/// A change of the permission mode alone pins the login as a sleep does.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux and disposable credential registration"]
+async fn runtime_legacy_credential_restarts_in_another_permission_mode_real_hmux() {
+    let LegacyTerminal {
+        state,
+        hmux,
+        agent_id,
+        generation,
+        ..
+    } = legacy_terminal(&CredentialState::Current).await;
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+        "targetInteractionProfile": "native_cli",
+        "targetLaunchSelection": { "permissionMode": "auto_edit" },
+    });
+    let restart = || {
+        call(
+            &state,
+            "transition",
+            "legacy-account-permission",
+            body.clone(),
+        )
+    };
+    let restarted = restart().await.unwrap();
+    // The same request again, as after a lost answer, starts nothing.
+    assert_eq!(
+        restart().await.unwrap()["receipt"]["selectionRevision"],
+        restarted["receipt"]["selectionRevision"]
+    );
+    assert_eq!(hmux.requests().len(), 2);
+    let receipt = inspect(&state, &agent_id).await["receipt"].clone();
+    assert_eq!(receipt["permissionMode"], "auto_edit");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        receipt["executionProfile"],
+        json!({ "kind": "credential_reference", "reference_id": "idle-account",
+            "credential_generation": generation })
+    );
+}
+
+/// Its start failed after the old session had stopped: the repair, which names
+/// no account either, starts it on the same one.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn runtime_legacy_credential_repairs_a_failed_permission_restart_real_hmux() {
+    let LegacyTerminal {
+        state,
+        hmux,
+        agent_id,
+        generation,
+        ..
+    } = legacy_terminal(&CredentialState::Current).await;
+    let body = json!({
+        "schemaVersion": 1, "agentId": agent_id, "expectedSourceRevision": 1,
+        "targetInteractionProfile": "native_cli",
+        "targetLaunchSelection": { "permissionMode": "auto_edit" },
+    });
+    hmux.refuse_next_launch("qa_target_rejected");
+    let failed = call(&state, "transition", "legacy-failed", body.clone()).await;
+    assert_eq!(failed.unwrap_err().code, "agent_runtime_repair_required");
+
+    call(&state, "transition", "legacy-repair", body)
+        .await
+        .unwrap();
+    let receipt = inspect(&state, &agent_id).await["receipt"].clone();
+    assert_eq!(receipt["permissionMode"], "auto_edit");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        receipt["executionProfile"]["credential_generation"],
+        json!(generation)
+    );
+}
+
+async fn legacy_credential_target(credential: CredentialState) {
+    let LegacyTerminal {
+        state,
+        hmux,
+        agent_id,
+        source,
+        profile,
+        accounts,
+        generation,
+    } = legacy_terminal(&credential).await;
     let body = observe_idle_body(&state, &hmux, &agent_id, &source).await;
     let original = hmux.session(&source);
     if matches!(credential, CredentialState::Replaced) {
@@ -330,7 +448,7 @@ async fn legacy_credential_target(credential: CredentialState) {
         transition.intent.target_execution_profile,
         AgentExecutionProfileV1::CredentialReference {
             reference_id: "idle-account".into(),
-            credential_generation: Some(registration.unwrap().credential_generation),
+            credential_generation: generation,
         }
     );
     let awake = call(&state, "wake", "wake-legacy-account", json!({
@@ -338,6 +456,7 @@ async fn legacy_credential_target(credential: CredentialState) {
         "expectedJournalRevision": asleep["journalRevision"], "expectedProviderConversationRef": CONVERSATION,
     })).await.unwrap();
     assert_eq!(awake["receipt"]["providerConversationRef"], CONVERSATION);
+    let awake = answer_to_replay(&state, &agent_id, awake).await;
     assert_eq!(
         call(&state, "hibernate", "legacy-account-idle", body)
             .await

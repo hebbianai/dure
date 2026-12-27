@@ -1,32 +1,13 @@
 /** State and IPC wiring for Figma 3369:35182, 3372:85638, and 3372:85748. */
 
-import {
-	displayPath,
-	type FolderBrowserHost,
-	type FolderBrowserStage,
-	folderName,
-	type NewFolderDraft,
+import type {
+	FolderBrowserHost,
+	FolderBrowserStage,
+	NewFolderDraft,
 } from "./folderBrowser";
 import { renderFolderBrowserScreen } from "./folderBrowserView";
 import { t } from "./i18n";
-import type { FolderBrowserOutcome, LaunchOffer } from "./ipc";
-import {
-	emptyForm,
-	type LaunchForm,
-	type LaunchPress,
-	preselect,
-} from "./launch";
-import type { LaunchMenu, LaunchStage } from "./launchView";
-
-export interface LaunchScreen {
-	readonly kind: "launch";
-	readonly hubId: string;
-	readonly boxLabel: string;
-	readonly stage: LaunchStage;
-	readonly form: LaunchForm;
-	readonly menu: LaunchMenu;
-	readonly press?: LaunchPress;
-}
+import type { FolderBrowserOutcome } from "./ipc";
 
 export interface FolderBrowserScreen {
 	readonly kind: "folder-browser";
@@ -36,7 +17,6 @@ export interface FolderBrowserScreen {
 	readonly stage: FolderBrowserStage;
 	readonly hostOpen: boolean;
 	readonly create?: NewFolderDraft;
-	readonly returnTo: LaunchScreen;
 }
 
 export interface FolderBrowserFlowPorts {
@@ -50,11 +30,9 @@ export interface FolderBrowserFlowPorts {
 		parent: string,
 		name: string,
 	) => Promise<FolderBrowserOutcome>;
-	readonly offer: (hubId: string) => Promise<LaunchOffer>;
-	readonly show: (
-		screen: LaunchScreen | FolderBrowserScreen,
-		clearBanner?: boolean,
-	) => void;
+	readonly close: () => void;
+	readonly choose: (hubId: string, path: string) => void;
+	readonly show: (screen: FolderBrowserScreen) => void;
 	readonly remember: (screen: FolderBrowserScreen) => void;
 	readonly current: () => FolderBrowserScreen | undefined;
 	readonly describeError: (error: unknown) => string;
@@ -116,19 +94,18 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 	}
 
 	function open(
-		returnTo: LaunchScreen,
+		hub: { hubId: string; boxLabel: string },
 		hosts: readonly FolderBrowserHost[],
 	): void {
 		const screen: FolderBrowserScreen = {
 			kind: "folder-browser",
-			hubId: returnTo.hubId,
-			boxLabel: returnTo.boxLabel,
+			hubId: hub.hubId,
+			boxLabel: hub.boxLabel,
 			hosts,
 			stage: { kind: "loading" },
 			hostOpen: false,
-			returnTo: { ...returnTo, menu: undefined },
 		};
-		ports.show(screen, true);
+		ports.show(screen);
 		void browse(screen);
 	}
 
@@ -152,10 +129,7 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 			stage: { kind: "loading" },
 		});
 		try {
-			const [offer, folders] = await Promise.all([
-				ports.offer(hubId),
-				ports.browse(hubId),
-			]);
+			const folders = await ports.browse(hubId);
 			if (!folders.ok || !folders.path) {
 				throw new Error(folders.detail ?? t("폴더를 열지 못했습니다"));
 			}
@@ -166,8 +140,6 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 				current.hubId !== hubId
 			)
 				return;
-			const previous = screen.returnTo.form;
-			const selected = preselect(offer);
 			ports.show({
 				...current,
 				stage: {
@@ -175,20 +147,6 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 					rootPath: folders.path,
 					path: folders.path,
 					entries: folders.entries,
-				},
-				returnTo: {
-					kind: "launch",
-					hubId,
-					boxLabel: host.label,
-					stage: { kind: "ready", offer },
-					form: {
-						...emptyForm(),
-						useWorktree: previous.useWorktree,
-						branch: previous.branch,
-						...selected,
-						kindId: previous.kindId ?? selected.kindId,
-					},
-					menu: undefined,
 				},
 			});
 		} catch (error) {
@@ -259,21 +217,13 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 
 	function render(screen: FolderBrowserScreen): HTMLElement {
 		const actions = {
-			close: () => ports.show(screen.returnTo),
+			close: ports.close,
 			toggleHost: () => ports.show({ ...screen, hostOpen: !screen.hostOpen }),
 			selectHost: (hubId) => void selectHost(screen, hubId),
 			browse: (path) => void browse(screen, path),
 			choose: (path) => {
 				if (screen.stage.kind !== "ready") return;
-				ports.show({
-					...screen.returnTo,
-					form: {
-						...screen.returnTo.form,
-						folderPath: path,
-						folderLabel: folderName(path),
-						folderHint: displayPath(screen.stage.rootPath, path),
-					},
-				});
+				ports.choose(screen.hubId, path);
 			},
 			openCreate: () =>
 				ports.show({
@@ -282,7 +232,7 @@ export function createFolderBrowserFlow(ports: FolderBrowserFlowPorts) {
 					create: { name: "", busy: false },
 				}),
 			// Preserve the focused input node while typing; the view updates its
-			// own submit state just like the launch branch field.
+			// own submit state without replacing the focused input.
 			editCreateName: (name) =>
 				ports.remember({ ...screen, create: { name, busy: false } }),
 			cancelCreate: () => ports.show({ ...screen, create: undefined }),

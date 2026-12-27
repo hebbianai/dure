@@ -6,7 +6,10 @@ use tokio::net::UnixStream;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
-use crate::{agent_conversation_api, client_link, client_outbox, storage_api};
+use crate::{
+    account_usage, agent_conversation_api, agent_spawn_discard, client_link, client_outbox,
+    folder_questions, signed_folder_trust, storage_api,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -86,17 +89,27 @@ pub(super) fn policy_for(
             response_deadline: request_deadline.saturating_add(client_outbox::READ_WAIT),
             action: ResponseDeadlineAction::CancelOperation,
         },
+        // A usage refresh waits for its round that long, and then answers
+        // that the round has not ended.
+        account_usage::REFRESH_OPERATION => RequestExecutionPolicy {
+            response_deadline: request_deadline.saturating_add(account_usage::REFRESH_DEADLINE),
+            action: ResponseDeadlineAction::CancelOperation,
+        },
         "workflow.delegate_once"
         | "browser.resource"
         | "dispatch.stop.apply"
+        | "agent_spawn.start"
         | "agent_spawn.apply"
+        | agent_spawn_discard::OPERATION
+        | folder_questions::SETTLE
+        | signed_folder_trust::GIVE
+        | signed_folder_trust::TAKE_BACK
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
-        | "agent_runtime.repair"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
         | agent_conversation_api::RECOVER_OPERATION
@@ -104,6 +117,7 @@ pub(super) fn policy_for(
         | agent_conversation_api::CONTINUE_TURN_OPERATION
         | agent_conversation_api::STEER_TURN_OPERATION
         | agent_conversation_api::ENQUEUE_TURN_OPERATION
+        | agent_conversation_api::DELIVER_INPUT_OPERATION
         | agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION
         | agent_conversation_api::ANSWER_PENDING_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
@@ -193,6 +207,20 @@ mod tests {
         );
     }
 
+    /// A usage refresh may wait 60 s for its round, so it has an ordinary
+    /// request's 20 s and those 60 s: its `unreachable` answer always comes
+    /// before the request's deadline, inside what the gateway relays.
+    #[test]
+    fn a_usage_refresh_has_its_wait_beyond_an_ordinary_deadline() {
+        let request = Duration::from_secs(20);
+        let workflow = Duration::from_secs(180);
+        let refresh = policy_for(account_usage::REFRESH_OPERATION, request, workflow);
+        assert_eq!(refresh.response_deadline, Duration::from_secs(80));
+        assert!(refresh.response_deadline > account_usage::REFRESH_DEADLINE);
+        assert_eq!(refresh.action, ResponseDeadlineAction::CancelOperation);
+        assert!(refresh.response_deadline <= longest_response_deadline(request, workflow));
+    }
+
     #[test]
     fn waiting_for_consent_has_the_prompts_wait_beyond_an_ordinary_deadline() {
         let request = Duration::from_secs(20);
@@ -238,6 +266,7 @@ mod tests {
             agent_conversation_api::CONTINUE_TURN_OPERATION,
             agent_conversation_api::STEER_TURN_OPERATION,
             agent_conversation_api::ENQUEUE_TURN_OPERATION,
+            agent_conversation_api::DELIVER_INPUT_OPERATION,
             agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION,
             agent_conversation_api::ANSWER_PENDING_OPERATION,
             agent_conversation_api::INTERRUPT_TURN_OPERATION,
@@ -288,13 +317,16 @@ mod tests {
             "browser.resource",
             "dispatch.stop.apply",
             "agent_spawn.apply",
+            agent_spawn_discard::OPERATION,
+            folder_questions::SETTLE,
+            signed_folder_trust::GIVE,
+            signed_folder_trust::TAKE_BACK,
             "agent_runtime.native_rehost.reconcile",
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",
             "agent_runtime.transition",
             "agent_runtime.hibernate",
             "agent_runtime.wake",
-            "agent_runtime.repair",
             "agent_runtime.stop",
             "agent_runtime.remove",
             agent_conversation_api::RECOVER_OPERATION,
@@ -302,6 +334,7 @@ mod tests {
             agent_conversation_api::CONTINUE_TURN_OPERATION,
             agent_conversation_api::STEER_TURN_OPERATION,
             agent_conversation_api::ENQUEUE_TURN_OPERATION,
+            agent_conversation_api::DELIVER_INPUT_OPERATION,
             agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION,
             agent_conversation_api::ANSWER_PENDING_OPERATION,
         ] {

@@ -15,6 +15,7 @@ export const NO_PREVIOUS_BACKEND: ShownPreviousBackend = Object.freeze({
 	end: null,
 	underWay: false,
 	startingCurrent: false,
+	updatingData: false,
 });
 
 export const usePreviousBackendStore = create<{
@@ -51,7 +52,8 @@ export function previousBackendInTheWay({
 type PreviousBackendLine =
 	| `end.${PreviousBackendEnd}`
 	| `state.${PreviousBackend["state"]}`
-	| "state.beingEnded";
+	| "state.beingEnded"
+	| "updatingData";
 
 /** Said of one that can still be ended. Of anything else in the way, what it
  * is says more than that nothing was ended. */
@@ -73,14 +75,23 @@ interface PreviousBackendView {
 	readonly details: boolean;
 }
 
-/** What the row shows, or null while nothing is in the way. */
+/** What the row shows, or null while nothing is in the way or updating. */
 export function previousBackendView({
 	backend,
 	end,
 	underWay,
+	updatingData,
 }: ShownPreviousBackend): PreviousBackendView | null {
-	if (!backend) return null;
 	const gone = end !== null && GONE.has(end);
+	if (updatingData && (!backend || gone)) {
+		return {
+			line: "updatingData",
+			failedCheck: null,
+			endable: null,
+			details: false,
+		};
+	}
+	if (!backend) return null;
 	const saysEnd =
 		end !== null && (backend.state === "hung" || !ENDED_NOTHING.has(end));
 	return {

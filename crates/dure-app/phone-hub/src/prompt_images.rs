@@ -38,6 +38,8 @@
 //! stopped are `unavailable`, which a phone may ask again.
 
 use super::conversation::{self, BoxRoute, ConversationSink, PromptRequest};
+use super::permission::{self, PhonePermission};
+use super::session_file::{PasteBudget, retry_after};
 use dure_hub_protocol::conversation::{
     AgentPromptState, ConversationRefusal, HubAgentPromptResult,
 };
@@ -47,6 +49,7 @@ use dure_hub_protocol::prompt_image::{
 use dure_private_files::{PrivateFiles, free_space, leaves_the_floor};
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const DIRECTORY_PREFIX: &str = "phone-";
 
@@ -64,15 +67,46 @@ const _: () = {
     assert!(MOST_PICTURE_BYTES <= hmux_client::session_files::MAX_BYTES);
 };
 
-/// Answer an `AgentPromptV2`: read its pictures off `stream`, save them, and
-/// prompt with them, or refuse.
+/// Answer an `AgentPromptV2`: check the device's budget, read its pictures off
+/// `stream`, save them, and prompt with them, or refuse.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn answer(
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
     attachments: Option<&Path>,
+    budget: &PasteBudget,
+    device: &str,
     request: PromptRequest,
     headers: &[PromptImageHeader],
     stream: &mut impl Read,
+    permission: &PhonePermission,
+) -> HubAgentPromptResult {
+    answer_at(
+        sink,
+        route,
+        attachments,
+        budget,
+        device,
+        Instant::now(),
+        request,
+        headers,
+        stream,
+        permission,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn answer_at(
+    sink: Option<&dyn ConversationSink>,
+    route: BoxRoute,
+    attachments: Option<&Path>,
+    budget: &PasteBudget,
+    device: &str,
+    now: Instant,
+    request: PromptRequest,
+    headers: &[PromptImageHeader],
+    stream: &mut impl Read,
+    permission: &PhonePermission,
 ) -> HubAgentPromptResult {
     if let Err(error) = prompt_image::check_bounds(headers) {
         return refused(ConversationRefusal::InvalidRequest, error);
@@ -81,20 +115,25 @@ pub(crate) fn answer(
         conversation::checked_prompt(sink, route, request, true).and_then(|(sink, request)| {
             let kinds = prompt_image::check_types(headers)
                 .map_err(|error| refused(ConversationRefusal::InvalidRequest, error))?;
+            let charge = Charge::take(budget, device, now).map_err(rate_limited)?;
             let announced = headers.iter().map(|header| header.bytes).sum();
             let pictures = saving(attachments, announced, attachments.and_then(free_space))?;
-            Ok((sink, request, kinds, pictures))
+            Ok((sink, request, kinds, charge, pictures))
         });
-    let (sink, request, kinds, mut pictures) = match ready {
+    let (sink, request, kinds, charge, mut pictures) = match ready {
         Ok(ready) => ready,
         Err(refusal) => {
             skip(stream, headers);
             return refusal;
         }
     };
-    // An early return drops `pictures` unkept, which removes them.
+    // An early return drops `pictures` unkept, which removes them, and
+    // `charge` unkept, which gives it back.
     for (index, (header, kind)) in headers.iter().zip(kinds).enumerate() {
         let refusal = match prompt_image::read_image(stream, header, kind) {
+            Ok(_) if permission.to_write().is_err() => {
+                return refused(ConversationRefusal::Unavailable, permission::ENDED);
+            }
             Ok(bytes) => match pictures.add(&format!("image.{}", kind.extension()), &bytes) {
                 Ok(_) => continue,
                 Err(detail) => refused(ConversationRefusal::Unavailable, detail),
@@ -115,21 +154,68 @@ pub(crate) fn answer(
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let result = sink.prompt(PromptRequest {
+    let request = PromptRequest {
         attachments: paths,
         ..request
-    });
+    };
+    let result = sink.prompt(request, permission);
     if matches!(
         result.state,
         AgentPromptState::WrittenToPty | AgentPromptState::Unknown
     ) {
         let _ = pictures.keep();
+        charge.keep();
     }
     result
 }
 
+/// What one prompt with pictures took from its device's budget. It goes back
+/// unless the agent got the prompt, or may have: the phone sends a prompt
+/// again by itself while the agent takes none ("not now"), and those tries
+/// must not use up what the person may send.
+struct Charge<'a> {
+    budget: &'a PasteBudget,
+    device: &'a str,
+    at: Instant,
+    kept: bool,
+}
+
+impl<'a> Charge<'a> {
+    fn take(budget: &'a PasteBudget, device: &'a str, at: Instant) -> Result<Self, Duration> {
+        budget.take(device, at)?;
+        Ok(Self {
+            budget,
+            device,
+            at,
+            kept: false,
+        })
+    }
+
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Charge<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.budget.refund(self.device, self.at);
+        }
+    }
+}
+
 fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptResult {
     HubAgentPromptResult::refused(code, detail.to_string())
+}
+
+fn rate_limited(wait: Duration) -> HubAgentPromptResult {
+    let when = retry_after(wait);
+    HubAgentPromptResult::rate_limited(
+        wait,
+        format!(
+            "This phone has attached as many pictures as this computer takes for now. Try again in {when}"
+        ),
+    )
 }
 
 /// A new private folder for a prompt's pictures, `announced` bytes in all,
@@ -174,7 +260,8 @@ fn skip(stream: &mut impl Read, headers: &[PromptImageHeader]) {
 mod tests {
     use super::*;
     use crate::conversation::{
-        ApprovalAnswerRequest, ImageRequest, Refusal, SessionRequest, TranscriptRequest,
+        ApprovalAnswerRequest, ImageRequest, QuestionAnswerRequest, Refusal, SessionRequest,
+        TranscriptRequest,
     };
     use crate::test_hub::{BOX_ID, TestHub};
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
@@ -222,7 +309,11 @@ mod tests {
         fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
             unreachable!("only prompts here")
         }
-        fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            request: PromptRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             let bytes = request
                 .attachments
                 .iter()
@@ -234,7 +325,19 @@ mod tests {
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
             unreachable!("only prompts here")
         }
-        fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
+            unreachable!("only prompts here")
+        }
+
+        fn question_answer(
+            &self,
+            _: QuestionAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("only prompts here")
         }
         fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -302,7 +405,18 @@ mod tests {
     ) -> (HubAgentPromptResult, usize) {
         let sent = frames(pictures);
         let mut stream = sent.as_slice();
-        let result = answer(Some(desk), route, root, request(text), headers, &mut stream);
+        let budget = PasteBudget::default();
+        let result = answer(
+            Some(desk),
+            route,
+            root,
+            &budget,
+            "phone-1",
+            request(text),
+            headers,
+            &mut stream,
+            &crate::permission::PhonePermission::always(),
+        );
         (result, stream.len())
     }
 
@@ -375,6 +489,29 @@ mod tests {
         assert!(left(home.path()).is_empty());
     }
 
+    /// The pictures of a phone that was removed while it sent them are not saved, and
+    /// nobody is asked to prompt with them.
+    #[test]
+    fn a_removed_phones_pictures_are_not_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let budget = PasteBudget::default();
+        let result = answer(
+            Some(&desk),
+            BoxRoute::Local,
+            Some(home.path()),
+            &budget,
+            "phone-1",
+            request("Look"),
+            &[header("image/png", png_shot())],
+            &mut frames(&[png_shot()]).as_slice(),
+            &PhonePermission::given_while(|| false),
+        );
+        assert_eq!(result.detail.as_deref(), Some(permission::ENDED));
+        assert!(desk.prompts.lock().unwrap().is_empty());
+        assert!(left(home.path()).is_empty());
+    }
+
     /// It may have been written: the conversation may name the pictures.
     #[test]
     fn a_prompt_that_may_have_been_written_keeps_its_pictures() {
@@ -432,16 +569,20 @@ mod tests {
         for asked in [words, epoch, conversation, session] {
             let sent = frames(&[png_shot(), jpeg_shot()]);
             let mut stream = sent.as_slice();
+            let budget = PasteBudget::default();
             let result = answer(
                 Some(&desk),
                 BoxRoute::Local,
                 Some(&root),
+                &budget,
+                "phone-1",
                 asked,
                 &[
                     header("image/png", png_shot()),
                     header("image/jpeg", jpeg_shot()),
                 ],
                 &mut stream,
+                &crate::permission::PhonePermission::always(),
             );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
             assert!(stream.is_empty());
@@ -538,16 +679,20 @@ mod tests {
             &whole[..whole.len() - 1],
             &whole[..frames(&[png_shot()]).len()],
         ] {
+            let budget = PasteBudget::default();
             let result = answer(
                 Some(&desk),
                 BoxRoute::Local,
                 Some(home.path()),
+                &budget,
+                "phone-1",
                 request("Look"),
                 &[
                     header("image/png", png_shot()),
                     header("image/jpeg", jpeg_shot()),
                 ],
                 &mut &sent[..],
+                &crate::permission::PhonePermission::always(),
             );
             assert_eq!(result.code, Some(ConversationRefusal::Unavailable));
             assert!(
@@ -642,13 +787,17 @@ mod tests {
             }],
             Vec::new(),
         ] {
+            let budget = PasteBudget::default();
             let result = answer(
                 Some(&desk),
                 BoxRoute::Local,
                 Some(&root),
+                &budget,
+                "phone-1",
                 request("Look"),
                 &headers,
                 &mut [].as_slice(),
+                &crate::permission::PhonePermission::always(),
             );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
         }
@@ -727,5 +876,167 @@ mod tests {
         );
         assert_eq!(prompts[0].1, [jpeg_shot().to_vec()]);
         assert!(Path::new(&prompts[0].0.attachments[0]).starts_with(&root));
+    }
+
+    /// A phone past its per-device budget is refused `rate_limited` with its
+    /// picture frames drained and nothing saved; another device keeps its own
+    /// budget, and refilling restores the first device.
+    #[test]
+    fn prompts_past_the_device_budget_are_refused_without_saving() {
+        use crate::session_file::PASTE_PACE;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let budget = PasteBudget::default();
+        let start = Instant::now();
+        let ask = |device: &str, at: Instant, root: &Path| {
+            let sent = frames(&[png_shot(), jpeg_shot()]);
+            let mut stream = sent.as_slice();
+            let result = answer_at(
+                Some(&desk),
+                BoxRoute::Local,
+                Some(root),
+                &budget,
+                device,
+                at,
+                request("Look"),
+                &[
+                    header("image/png", png_shot()),
+                    header("image/jpeg", jpeg_shot()),
+                ],
+                &mut stream,
+                &crate::permission::PhonePermission::always(),
+            );
+            (result, stream.len())
+        };
+
+        for _ in 0..PASTE_PACE.burst {
+            let (result, unread) = ask("phone-1", start, &root);
+            assert_eq!(result.state, AgentPromptState::WrittenToPty);
+            assert_eq!(unread, 0);
+        }
+        let saved_before = left(&root).len();
+        assert_eq!(saved_before, PASTE_PACE.burst as usize);
+
+        // Next prompt from the same phone is refused before saving, with its
+        // picture frames drained so the phone hears the refusal.
+        let over_root = home.path().join("over-budget");
+        let (limited, unread) = ask("phone-1", start, &over_root);
+        assert_eq!(limited.state, AgentPromptState::Refused);
+        assert_eq!(limited.code, Some(ConversationRefusal::RateLimited));
+        assert_eq!(
+            limited.retry_after_ms,
+            Some(PASTE_PACE.refill.as_millis() as u64)
+        );
+        assert!(
+            limited
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("Try again"))
+        );
+        assert_eq!(unread, 0);
+        assert!(!over_root.exists());
+        assert_eq!(
+            desk.prompts.lock().unwrap().len(),
+            PASTE_PACE.burst as usize
+        );
+
+        // Another phone has its own budget.
+        let (other, unread) = ask("phone-2", start, &root);
+        assert_eq!(other.state, AgentPromptState::WrittenToPty);
+        assert_eq!(unread, 0);
+
+        // After one refill interval, phone-1 may attach pictures again.
+        let (refilled, unread) = ask("phone-1", start + PASTE_PACE.refill, &root);
+        assert_eq!(refilled.state, AgentPromptState::WrittenToPty);
+        assert_eq!(unread, 0);
+    }
+
+    /// The phone sends a prompt again by itself while the agent takes none.
+    /// Those tries leave nothing behind, so they use up nothing.
+    #[test]
+    fn a_prompt_the_agent_did_not_take_is_not_counted() {
+        use crate::session_file::PASTE_PACE;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let busy = Desk::answering(HubAgentPromptResult::refused(
+            ConversationRefusal::NotIdle,
+            "The agent is working",
+        ));
+        let idle = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let budget = PasteBudget::default();
+        let start = Instant::now();
+        let ask_in = |desk: &Desk, root: Option<&Path>| {
+            answer_at(
+                Some(desk),
+                BoxRoute::Local,
+                root,
+                &budget,
+                "phone-1",
+                start,
+                request("Look"),
+                &[header("image/png", png_shot())],
+                &mut frames(&[png_shot()]).as_slice(),
+                &crate::permission::PhonePermission::always(),
+            )
+            .code
+        };
+        let ask = |desk: &Desk| ask_in(desk, Some(&root));
+        for _ in 0..PASTE_PACE.burst * 3 {
+            assert_eq!(ask(&busy), Some(ConversationRefusal::NotIdle));
+            // Nowhere to save them: refused before the agent was asked.
+            assert_eq!(ask_in(&idle, None), Some(ConversationRefusal::Unavailable));
+        }
+        assert!(left(&root).is_empty());
+        for _ in 0..PASTE_PACE.burst {
+            assert_eq!(ask(&idle), None);
+        }
+        assert_eq!(ask(&idle), Some(ConversationRefusal::RateLimited));
+    }
+
+    /// End-to-end through the hub: a burst past the budget is refused with
+    /// `rate_limited` over the wire and leaves nothing saved on disk.
+    #[test]
+    fn hub_refuses_prompt_pictures_past_the_device_budget() {
+        use crate::session_file::PASTE_PACE;
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let desk = Arc::new(Desk::answering(HubAgentPromptResult::written(
+            "terminal-1",
+            "7",
+        )));
+        let served = Arc::clone(&desk);
+        let hub = TestHub::start(|services| {
+            services
+                .serving_conversations(served)
+                .saving_attachments_in(root.clone())
+        });
+        let send_one = || {
+            let mut phone = hub.ask(HubRequest::AgentPromptV2 {
+                box_id: BOX_ID.into(),
+                workspace_id: "workspace-1".into(),
+                session_id: "session-1".into(),
+                text: "Look".into(),
+                expected_terminal_epoch: "terminal-1".into(),
+                expected_conversation_id: Some("conversation-1".into()),
+                images: vec![header("image/jpeg", jpeg_shot())],
+            });
+            write_image(&mut phone, jpeg_shot()).unwrap();
+            read_prompt(&mut phone).unwrap()
+        };
+        for _ in 0..PASTE_PACE.burst {
+            assert_eq!(send_one().state, AgentPromptState::WrittenToPty);
+        }
+        let refused = send_one();
+        assert_eq!(refused.state, AgentPromptState::Refused);
+        assert_eq!(refused.code, Some(ConversationRefusal::RateLimited));
+        assert_eq!(left(&root).len(), PASTE_PACE.burst as usize);
+        assert_eq!(
+            desk.prompts.lock().unwrap().len(),
+            PASTE_PACE.burst as usize
+        );
     }
 }

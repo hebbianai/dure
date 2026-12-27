@@ -18,3 +18,15 @@ export function replyClaudeMessage(response, model, content, stopReason, id = "m
   send("message_stop", {});
   response.end();
 }
+
+/** Answer one Messages API request as a login at its weekly usage limit,
+ * which resets `resetsInSeconds` from now: the 429 and headers Claude Code
+ * reads as that limit, not as a passing rate limit. */
+export function replyClaudeLimit(response, resetsInSeconds = 86_400) {
+  response.writeHead(429, { "content-type": "application/json",
+    "anthropic-ratelimit-unified-status": "rejected",
+    "anthropic-ratelimit-unified-reset": String(Math.floor(Date.now() / 1000) + resetsInSeconds),
+    "anthropic-ratelimit-unified-representative-claim": "seven_day" });
+  response.end(JSON.stringify({ type: "error",
+    error: { type: "rate_limit_error", message: "This request would exceed your account's rate limit." } }));
+}

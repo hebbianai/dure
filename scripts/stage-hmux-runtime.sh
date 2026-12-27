@@ -24,25 +24,6 @@ case "$hmux_profile" in
     ;;
 esac
 
-# HMUX_STAGE_RUNTIME_ONLY=1 builds and stages hmux-runtime alone. CI's desktop
-# checks run the runtime but only need the CLI's file, so they stand in for it.
-hmux_stage_programs="hmux-runtime hmux"
-case "${HMUX_STAGE_RUNTIME_ONLY:-0}" in
-  0) ;;
-  1)
-    if [ "$hmux_profile" != debug ] || [ -n "$hmux_dev_channel" ]; then
-      echo "HMUX_STAGE_RUNTIME_ONLY is only for a debug stage without HMUX_DEV_CHANNEL" >&2
-      exit 2
-    fi
-    hmux_cargo_packages="--package hmux-runtime"
-    hmux_stage_programs=hmux-runtime
-    ;;
-  *)
-    echo "HMUX_STAGE_RUNTIME_ONLY must be 0 or 1" >&2
-    exit 2
-    ;;
-esac
-
 hmux_base_target_root=${CARGO_TARGET_DIR:-hmux/target}
 if [ "$hmux_profile" = debug ]; then
   if ! printf '%s\n' "$hmux_build_id" |
@@ -117,7 +98,7 @@ else
   hmux_owned_stage_artifact_directory=$hmux_stage_artifact_directory
 fi
 
-for hmux_binary in $hmux_stage_programs; do
+for hmux_binary in hmux-runtime hmux; do
   hmux_source="$hmux_built_artifact_directory/${hmux_binary}${hmux_suffix}"
   hmux_private_artifact="$hmux_stage_artifact_directory/${hmux_binary}${hmux_suffix}"
   if [ -e "$hmux_private_artifact" ] || [ -L "$hmux_private_artifact" ]; then
@@ -138,7 +119,7 @@ if [ "$hmux_profile" = debug ]; then
         echo "cannot normalize a macOS Hmux dev build on a non-macOS host" >&2
         exit 1
       fi
-      for hmux_binary in $hmux_stage_programs; do
+      for hmux_binary in hmux-runtime hmux; do
         hmux_private_artifact="$hmux_stage_artifact_directory/${hmux_binary}${hmux_suffix}"
         /usr/bin/strip -S "$hmux_private_artifact"
         /usr/bin/codesign --force --sign - "$hmux_private_artifact"
@@ -198,7 +179,7 @@ mkdir -p src-tauri/binaries
 # 페어링 규칙을 앱에 다시 구현하는 대신 CLI를 그대로 부르기로 했기 때문에 이
 # 바이너리가 필요하다 — 2026-07-29에 같은 규칙을 두 곳에 두었다가 Tailscale
 # 호스트에서만 터지는 버그를 겪었고, 그 판단의 대가가 여기 5MB다.
-for hmux_binary in $hmux_stage_programs; do
+for hmux_binary in hmux-runtime hmux; do
   hmux_source="$hmux_stage_artifact_directory/${hmux_binary}${hmux_suffix}"
   hmux_destination="src-tauri/binaries/${hmux_binary}-${hmux_target_triple}${hmux_suffix}"
   hmux_tauri_staging_file=$(mktemp "src-tauri/binaries/.${hmux_binary}-${hmux_target_triple}.XXXXXX")

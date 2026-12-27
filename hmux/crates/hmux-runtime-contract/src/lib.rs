@@ -6,7 +6,7 @@ use hmux_session_protocol::{
     AgentStateReportOutcome, FrameBody, FrameLimits, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
-    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, PROTOCOL_V1, SessionFence, WireFrame,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, PROTOCOL_V1, ProcessProof, SessionFence, WireFrame,
 };
 use serde::de::DeserializeOwned;
 use serde::ser::SerializeMap;
@@ -31,9 +31,7 @@ pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
 #[cfg(unix)]
 pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
 
-pub use client_session_environment::{
-    is_launching_client_session_env_key, launching_client_session_env_keys,
-};
+pub use client_session_environment::launching_client_session_env_keys;
 
 pub use standalone_create_operation::{
     AdmittedStandaloneCreateOperation, STANDALONE_CREATE_OPERATION_CAPABILITY,
@@ -52,6 +50,11 @@ pub const STANDALONE_CREATE_BROKER_SUBCOMMAND: &str = "internal-hmux-standalone-
 /// The full managed create grammar, including provider-state removals.
 /// Host attachment protocol compatibility does not imply broker compatibility.
 pub const MANAGED_CREATE_CAPABILITY: &str = "managed_create_v6";
+/// Local Unix managed creation can deliver one private input on descriptor 3.
+pub const MANAGED_CREATE_PRIVATE_INPUT_CAPABILITY: &str = "managed_create_private_input_v1";
+/// The read-once descriptor can also be opened as /dev/fd/3.
+pub const MANAGED_CREATE_PRIVATE_INPUT_FILE_CAPABILITY: &str =
+    "managed_create_private_input_file_v1";
 /// Request-bound standalone identities must never become general resurrection recipes.
 pub const STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY: &str = "standalone_request_bound_create_v1";
 pub const MANAGED_CREATE_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-create";
@@ -76,6 +79,9 @@ pub const MANAGED_ATTACH_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-attach
 pub const MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND: &str =
     "internal-hmux-managed-agent-state-report";
 pub const MANAGED_STOP_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-stop";
+/// A broker with this build capability distinguishes an accepted managed
+/// stop from an exit observed without the Host's acknowledgement.
+pub const MANAGED_STOP_ACCEPTANCE_CAPABILITY: &str = "managed_stop_acceptance_v1";
 pub const MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-stop-reconcile";
 pub const MANAGED_REHOST_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-rehost";
 pub const MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND: &str =
@@ -132,6 +138,8 @@ const MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA: &str = "hmux-managed-create
 const MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA_VERSION: u16 = 5;
 const MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA: &str = "hmux-managed-create-v6";
 const MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION: u16 = 6;
+const MANAGED_CREATE_PRIVATE_INPUT_SCHEMA: &str = "hmux-managed-create-v7";
+const MANAGED_CREATE_PRIVATE_INPUT_SCHEMA_VERSION: u16 = 7;
 const MANAGED_CREATE_RECONCILE_SCHEMA: &str = "hmux-managed-create-reconcile-v1";
 const MANAGED_CREATE_RECONCILE_SCHEMA_VERSION: u16 = 1;
 const MANAGED_CREATE_ADVANCE_SCHEMA: &str = "hmux-managed-create-advance-v2";
@@ -253,9 +261,6 @@ pub const TERMINAL_VIEWPORT_MULTIPART_CAPABILITY: &str = "terminal_viewport_mult
 /// correlated binary final receipts. Admission is connection-scoped and does
 /// not depend on client colocation or a controller lease.
 pub const TERMINAL_INPUT_INTENT_CAPABILITY: &str = "terminal_input_intent_v1";
-/// Allows a writable structured surface to update the terminal core defaults
-/// used for OSC 10/11 replies through the existing ordered viewport stream.
-pub const TERMINAL_DEFAULT_COLORS_CAPABILITY: &str = "terminal_default_colors_v1";
 /// Opt-in attachment role: successful width proposals from this writable
 /// viewport take precedence over ordinary writers until it detaches. Selecting
 /// this role does not resize the terminal or grant input authority by itself.
@@ -345,12 +350,6 @@ pub const TERMINAL_VIEWPORT_MULTIPART_PROTOCOL_VERSION: TerminalViewportProtocol
         envelope_minor: 5,
     };
 
-pub const TERMINAL_DEFAULT_COLORS_PROTOCOL_VERSION: TerminalViewportProtocolVersion =
-    TerminalViewportProtocolVersion {
-        envelope_major: 1,
-        envelope_minor: 6,
-    };
-
 pub const TERMINAL_HISTORY_FIND_PROTOCOL_VERSION: TerminalViewportProtocolVersion =
     TerminalViewportProtocolVersion {
         envelope_major: 1,
@@ -378,7 +377,6 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || process_observed_agent_prompt
         || requested(TERMINAL_VIEWPORT_WHEEL_CAPABILITY)
         || requested(TERMINAL_VIEWPORT_MULTIPART_CAPABILITY)
-        || requested(TERMINAL_DEFAULT_COLORS_CAPABILITY)
         || requested(TERMINAL_PREFERRED_WIDTH_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
@@ -444,16 +442,9 @@ pub fn terminal_viewport_wheel_permitted(selected_capabilities: &[String]) -> bo
     })
 }
 
-/// Whether this writable attachment selected minor-6 default-color intents.
-#[must_use]
-pub fn terminal_default_colors_permitted(selected_capabilities: &[String]) -> bool {
-    writable_surface_permits(selected_capabilities, TERMINAL_DEFAULT_COLORS_CAPABILITY)
-}
-
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 6] = [
-    TERMINAL_DEFAULT_COLORS_CAPABILITY,
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 5] = [
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
@@ -618,9 +609,28 @@ const TERMINAL_ENVIRONMENT_KEYS: &[&str] = &[
 /// variable. An absent key inherits the interactive profile: TERM/COLORTERM
 /// defaults are set, inherited NO_COLOR and FORCE_COLOR are removed, and other
 /// color variables remain untouched.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct TerminalEnvironment(BTreeMap<String, Option<String>>);
+
+/// Names only, as for [`ProviderStateEnvironment`]: a value, even one not yet
+/// validated, never reaches a log, a panic or a failed test.
+impl fmt::Debug for TerminalEnvironment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = |set: bool| {
+            self.0
+                .iter()
+                .filter(|(_, value)| value.is_some() == set)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        formatter
+            .debug_struct("TerminalEnvironment")
+            .field("set_keys", &keys(true))
+            .field("removed_keys", &keys(false))
+            .finish()
+    }
+}
 
 impl TerminalEnvironment {
     pub fn new(values: BTreeMap<String, Option<String>>) -> Result<Self, RuntimeContractError> {
@@ -837,10 +847,22 @@ impl<'de> Deserialize<'de> for ProviderStateEnvironment {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Shown by name alone, as [`TerminalEnvironment`] is: it carries that
+/// environment's values, checked or not.
+#[derive(Clone, Eq, PartialEq)]
 pub struct TerminalEnvironmentPolicy {
     set: BTreeMap<String, String>,
     remove: BTreeSet<String>,
+}
+
+impl fmt::Debug for TerminalEnvironmentPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TerminalEnvironmentPolicy")
+            .field("set_keys", &self.set.keys().collect::<Vec<_>>())
+            .field("removed_keys", &self.remove)
+            .finish()
+    }
 }
 
 impl TerminalEnvironmentPolicy {
@@ -1873,6 +1895,8 @@ pub struct ManagedCreateRequest {
     permission_mode: PermissionMode,
     provider_cwd: PathBuf,
     command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_input: Option<PrivateLaunchInput>,
     initial_rows: u16,
     initial_columns: u16,
     #[serde(default, skip_serializing_if = "TerminalEnvironment::is_empty")]
@@ -1892,11 +1916,42 @@ pub struct ManagedCreateRequest {
     /// The launch's first-run prompts: launch features its provider asks
     /// about once before it turns them on. The Host reads the provider's own
     /// answer where the provider runs and raises `first_run_prompt` while the
-    /// provider is silent behind one. Advisory: it changes no launch, so it
-    /// is no create identity and no Host is required to know it; runtimes
-    /// that predate it ignore it.
+    /// provider is silent behind one. Advisory: naming one changes no launch,
+    /// so it is no create identity and no Host is required to know it;
+    /// runtimes that predate it ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+}
+
+/// Transient broker and Host frames only. The ledger binds these bytes
+/// through the request digest. Rehost recipes never replay them.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct PrivateLaunchInput(String);
+
+impl fmt::Debug for PrivateLaunchInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PrivateLaunchInput(..)")
+    }
+}
+
+impl PrivateLaunchInput {
+    pub const MAX_BYTES: usize = 16 * 1024;
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    pub fn validate(&self) -> Result<(), RuntimeContractError> {
+        if !cfg!(unix)
+            || self.0.is_empty()
+            || self.0.len() > Self::MAX_BYTES
+            || self.0.contains('\0')
+        {
+            return Err(RuntimeContractError::new("invalid managed launch input"));
+        }
+        Ok(())
+    }
 }
 
 impl ManagedCreateRequest {
@@ -1922,6 +1977,7 @@ impl ManagedCreateRequest {
             permission_mode,
             provider_cwd: provider_cwd.into(),
             command,
+            private_input: None,
             initial_rows,
             initial_columns,
             terminal_environment: TerminalEnvironment::default(),
@@ -1935,6 +1991,18 @@ impl ManagedCreateRequest {
         };
         request.validate()?;
         Ok(request)
+    }
+
+    pub fn with_private_input(mut self, input: String) -> Result<Self, RuntimeContractError> {
+        self.private_input = Some(PrivateLaunchInput(input));
+        self.refresh_schema();
+        self.validate()?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn private_input(&self) -> Option<&PrivateLaunchInput> {
+        self.private_input.as_ref()
     }
 
     pub fn with_terminal_environment(
@@ -2202,7 +2270,10 @@ impl ManagedCreateRequest {
     }
 
     fn refresh_schema(&mut self) {
-        if !self.provider_state_environment.removals().is_empty() {
+        if self.private_input.is_some() {
+            self.schema = MANAGED_CREATE_PRIVATE_INPUT_SCHEMA.to_string();
+            self.schema_version = MANAGED_CREATE_PRIVATE_INPUT_SCHEMA_VERSION;
+        } else if !self.provider_state_environment.removals().is_empty() {
             self.schema = MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA.to_string();
             self.schema_version = MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION;
         } else if self.terminal_default_colors.is_some() {
@@ -2255,37 +2326,31 @@ impl ManagedCreateRequest {
                 .is_some_and(|version| {
                     managed_create_stop_requirement_capability(version).is_some()
                 });
-        let terminal_default_colors_schema = self.schema
-            == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA
-            && self.schema_version == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA_VERSION
-            && !has_removals
-            && self.terminal_default_colors.is_some()
-            && self
-                .required_managed_stop_request_version
-                .is_none_or(|version| {
-                    managed_create_stop_requirement_capability(version).is_some()
-                })
+        let current_requirements = self
+            .required_managed_stop_request_version
+            .is_none_or(|version| managed_create_stop_requirement_capability(version).is_some())
             && (self.managed_rehost_recipe.is_none()
                 || self.required_managed_stop_request_version.is_some());
-        let provider_state_removal_schema = self.schema
-            == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA
-            && self.schema_version == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION
-            && has_removals
-            && self
-                .required_managed_stop_request_version
-                .is_none_or(|version| {
-                    managed_create_stop_requirement_capability(version).is_some()
-                })
-            && (self.managed_rehost_recipe.is_none()
-                || self.required_managed_stop_request_version.is_some());
-        let previous_schema = legacy_schema
-            || provider_state_schema
-            || lifecycle_requirements_schema
-            || rehost_recipe_schema;
-        if !provider_state_removal_schema
-            && !terminal_default_colors_schema
-            && (self.terminal_default_colors.is_some() || !previous_schema)
-        {
+        let supported = if let Some(input) = &self.private_input {
+            input.validate()?;
+            self.schema == MANAGED_CREATE_PRIVATE_INPUT_SCHEMA
+                && self.schema_version == MANAGED_CREATE_PRIVATE_INPUT_SCHEMA_VERSION
+                && current_requirements
+        } else if has_removals {
+            self.schema == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA
+                && self.schema_version == MANAGED_CREATE_PROVIDER_STATE_REMOVAL_SCHEMA_VERSION
+                && current_requirements
+        } else if self.terminal_default_colors.is_some() {
+            self.schema == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA
+                && self.schema_version == MANAGED_CREATE_TERMINAL_DEFAULT_COLORS_SCHEMA_VERSION
+                && current_requirements
+        } else {
+            legacy_schema
+                || provider_state_schema
+                || lifecycle_requirements_schema
+                || rehost_recipe_schema
+        };
+        if !supported {
             return Err(RuntimeContractError::new(
                 "managed create request has an unsupported schema",
             ));
@@ -2440,6 +2505,13 @@ pub struct ManagedCreateReceipt {
     outcome: ManagedCreateOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation_fence: Option<ManagedCreateGenerationFence>,
+    /// The Host this broker started, as the OS named it when it spawned the
+    /// process. Written only into the answer of the broker that spawned it,
+    /// and never read back: a receipt read from a ledger, a checkpoint or
+    /// any other file names no Host, whatever the file says. The client
+    /// takes it from the live answer itself ([`spawned_host_in_answer`]).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    spawned_host: Option<ProcessProof>,
 }
 
 impl ManagedCreateReceipt {
@@ -2464,9 +2536,31 @@ impl ManagedCreateReceipt {
             discovery_root: discovery_root.into(),
             outcome,
             generation_fence: None,
+            spawned_host: None,
         };
         receipt.validate()?;
         Ok(receipt)
+    }
+
+    /// The receipt as the broker that spawned `host` answers with it.
+    #[must_use]
+    pub fn with_spawned_host(mut self, host: ProcessProof) -> Self {
+        self.spawned_host = Some(host);
+        self
+    }
+
+    #[must_use]
+    pub fn spawned_host(&self) -> Option<&ProcessProof> {
+        self.spawned_host.as_ref()
+    }
+
+    /// The receipt as a ledger or checkpoint keeps it: without the Host.
+    #[must_use]
+    pub fn without_spawned_host(&self) -> Self {
+        Self {
+            spawned_host: None,
+            ..self.clone()
+        }
     }
 
     #[must_use]
@@ -2583,6 +2677,15 @@ pub enum ManagedCreateFailureDisposition {
     /// must be reconciled by replaying the same idempotency key.
     #[default]
     Retryable,
+}
+
+/// The Host a managed-create broker's answer names (#2843), read from the
+/// answer line itself: a create or advance answer carries it in its
+/// receipt's payload, and only the broker that spawned the Host writes it.
+/// [`ManagedCreateReceipt`] never reads it back, so only this reads it.
+pub fn spawned_host_in_answer(answer: &serde_json::Value) -> Option<ProcessProof> {
+    let host = answer.get("payload")?.get("spawnedHost")?;
+    ProcessProof::deserialize(host).ok()
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -2765,6 +2868,13 @@ impl ManagedCreateAdvanceRequest {
             && self.schema_version == MANAGED_CREATE_ADVANCE_SCHEMA_VERSION;
         let replaces = self.schema == MANAGED_CREATE_REPLACE_CURRENT_SCHEMA
             && self.schema_version == MANAGED_CREATE_REPLACE_CURRENT_SCHEMA_VERSION;
+        // Replacement freezes the entire source request in its recovery
+        // journal. Only ordinary create/advance has a digest-only record.
+        if replaces && self.request.private_input.is_some() {
+            return Err(RuntimeContractError::new(
+                "private input cannot be journaled for replacement",
+            ));
+        }
         if !advances && !replaces {
             return Err(RuntimeContractError::new(
                 "managed create advance request has an unsupported schema",
@@ -4368,6 +4478,31 @@ impl ManagedStopReceipt {
 pub struct ManagedStopFailure {
     pub code: String,
     pub message: String,
+    /// Why nothing was stopped, beside the code every reader knows. An older
+    /// broker doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ManagedStopRefusalReason>,
+}
+
+/// Why a managed stop was refused before anything stopped.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedStopRefusalReason {
+    /// The Host says its runtime is not as the request's fences have it. It
+    /// answers the same when it could not compare them just then, as while
+    /// something else holds the session's input.
+    RuntimeChanged,
+    /// The Host refused for anything else.
+    HostRefused,
+    /// The Host doesn't have what the request's fences need.
+    HostLacksCapability,
+    /// The session's Host is still starting.
+    StillStarting,
+    /// The session runs as another generation than the request names.
+    GenerationChanged,
+    /// One that a newer broker names.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -4520,6 +4655,7 @@ impl ManagedStopBrokerResponse {
         Self::Refused(ManagedStopFailure {
             code: code.into(),
             message: message.into(),
+            reason: None,
         })
     }
 }
@@ -4579,6 +4715,13 @@ pub struct ManagedRehostReplacement {
     rehost: ManagedRehostRecipe,
     #[serde(default, skip_serializing_if = "ManagedRehostLaunch::is_exact_resume")]
     launch: ManagedRehostLaunch,
+    /// The replacement launch's first-run prompts, as
+    /// `ManagedCreateRequest::first_run_prompts`; empty when it asks none.
+    /// Absent, the successor keeps its source's. Advisory: it changes no
+    /// launch and no schema, and a runtime that predates it reads past it
+    /// and keeps the source's too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_run_prompts: Option<Vec<String>>,
 }
 
 /// The one launch decision carried by a managed replacement. Exact rehost and
@@ -4648,6 +4791,7 @@ impl ManagedRehostReplacement {
             provider_state_environment,
             rehost,
             launch: ManagedRehostLaunch::ExactResume,
+            first_run_prompts: None,
         };
         replacement.validate()?;
         Ok(replacement)
@@ -4712,6 +4856,22 @@ impl ManagedRehostReplacement {
         &self.launch
     }
 
+    /// Names the replacement launch's first-run prompts (see
+    /// `first_run_prompts`).
+    pub fn with_first_run_prompts(
+        mut self,
+        prompts: Vec<String>,
+    ) -> Result<Self, RuntimeContractError> {
+        self.first_run_prompts = Some(prompts);
+        self.validate()?;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn first_run_prompts(&self) -> Option<&[String]> {
+        self.first_run_prompts.as_deref()
+    }
+
     pub fn validate(&self) -> Result<(), RuntimeContractError> {
         validate_identifier(&self.provider_id, "managed rehost replacement provider id")?;
         if !self.provider_cwd.is_absolute() {
@@ -4731,6 +4891,9 @@ impl ManagedRehostReplacement {
         self.provider_state_environment.validate()?;
         self.rehost.validate()?;
         self.launch.validate()?;
+        if let Some(prompts) = &self.first_run_prompts {
+            validate_first_run_prompts(prompts)?;
+        }
         if self.rehost.launch_reference() != self.launch_reference.as_deref() {
             return Err(RuntimeContractError::new(
                 "managed rehost replacement recipe launch reference changed",
@@ -6253,6 +6416,71 @@ pub fn read_json_frame<T: DeserializeOwned>(
 mod tests {
     use super::*;
 
+    /// The Host a broker spawned goes only into its live answer (#2843):
+    /// the client reads it there, and a receipt read back from a file, as
+    /// every ledger and checkpoint is, names none whatever the file says.
+    #[test]
+    fn only_the_live_answer_names_the_host_the_broker_spawned() {
+        let receipt = ManagedCreateReceipt::new(
+            "spawn_host",
+            "session_host",
+            "workspace_1",
+            "codex",
+            PermissionMode::Default,
+            "/tmp/discovery",
+            ManagedCreateOutcome::Created,
+        )
+        .unwrap();
+        let host = ProcessProof {
+            process_id: 4242,
+            start_marker: "linux-boot:1:start:99".into(),
+        };
+        let answered = receipt.clone().with_spawned_host(host.clone());
+        let answer = serde_json::to_value(ManagedCreateBrokerResponse::Completed(Box::new(
+            answered.clone(),
+        )))
+        .unwrap();
+        assert_eq!(spawned_host_in_answer(&answer), Some(host));
+        let advanced = serde_json::to_value(ManagedCreateAdvanceBrokerResponse::Advanced(
+            Box::new(answered.clone()),
+        ))
+        .unwrap();
+        assert!(spawned_host_in_answer(&advanced).is_some());
+
+        let kept: ManagedCreateReceipt =
+            serde_json::from_str(&serde_json::to_string(&answered).unwrap()).unwrap();
+        assert_eq!(kept.spawned_host(), None);
+        assert_eq!(kept, receipt);
+        assert_eq!(answered.without_spawned_host(), receipt);
+        let plain = serde_json::to_value(ManagedCreateBrokerResponse::Completed(Box::new(receipt)))
+            .unwrap();
+        assert_eq!(spawned_host_in_answer(&plain), None);
+        assert!(!plain.to_string().contains("spawnedHost"));
+        let refused =
+            serde_json::to_value(ManagedCreateBrokerResponse::refused("code", "no")).unwrap();
+        assert_eq!(spawned_host_in_answer(&refused), None);
+    }
+    #[test]
+    fn a_terminal_environment_and_its_policy_show_their_names_alone() {
+        let environment = TerminalEnvironment(BTreeMap::from([
+            ("TERM".to_owned(), Some("fixture-secret-term".to_owned())),
+            ("NO_COLOR".to_owned(), None),
+        ]));
+        let policy = interactive_terminal_environment_policy(&environment);
+        for shown in [
+            format!("{environment:?}"),
+            format!("{environment:#?}"),
+            format!("{policy:?}"),
+            format!("{policy:#?}"),
+        ] {
+            assert!(
+                shown.contains("TERM") && shown.contains("NO_COLOR"),
+                "{shown}"
+            );
+            assert!(!shown.contains("fixture-secret-term"), "{shown}");
+        }
+    }
+
     #[test]
     fn managed_agent_state_report_broker_preserves_the_exact_source_fence() {
         let fence = SessionFence {
@@ -6872,20 +7100,14 @@ mod tests {
         );
         assert!(!terminal_viewport_multipart_permitted(&base_surface));
         assert!(!terminal_viewport_wheel_permitted(&base_surface));
-        for capability in [
-            TERMINAL_INPUT_INTENT_CAPABILITY,
-            TERMINAL_DEFAULT_COLORS_CAPABILITY,
+        for selection in [
+            None,
+            Some(AgentPromptCapabilitySelection::Targeted),
+            Some(AgentPromptCapabilitySelection::LegacyFresh),
         ] {
             assert!(terminal_capability_permitted_for_agent_prompt(
-                None, capability,
-            ));
-            assert!(terminal_capability_permitted_for_agent_prompt(
-                Some(AgentPromptCapabilitySelection::Targeted),
-                capability,
-            ));
-            assert!(terminal_capability_permitted_for_agent_prompt(
-                Some(AgentPromptCapabilitySelection::LegacyFresh),
-                capability,
+                selection,
+                TERMINAL_INPUT_INTENT_CAPABILITY,
             ));
         }
         for (selection, capability, permitted) in [
@@ -6980,29 +7202,6 @@ mod tests {
         assert_eq!(
             selected_terminal_base_protocol_minor(&all_minor_five_records),
             Some(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
-        );
-
-        let colors_without_writer = vec![
-            TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
-            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
-            TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string(),
-        ];
-        assert!(terminal_capability_request_is_consistent(
-            &colors_without_writer
-        ));
-        assert!(!terminal_default_colors_permitted(&colors_without_writer));
-
-        let color_writer = vec![
-            TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
-            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
-            TERMINAL_INPUT_INTENT_CAPABILITY.to_string(),
-            TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string(),
-        ];
-        assert!(terminal_default_colors_permitted(&color_writer));
-        assert_eq!(
-            selected_terminal_base_protocol_minor(&color_writer),
-            Some(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
-            "default colors must not raise the envelope minor of existing records",
         );
     }
 

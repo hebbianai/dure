@@ -1,3 +1,4 @@
+import { useSurfaceCommit } from "@/components/common/usePageWork";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect } from "react";
 import {
@@ -8,6 +9,7 @@ import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
+import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
@@ -17,15 +19,17 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import {
+	isSwitchReplaceable,
+	isSwitchUnderWay,
+} from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
-import {
-	useRuntimeOwnedRequest,
-	useRuntimeOwnedValue,
-} from "@/components/agents/useRuntimeOwnedValue";
+import { useAgentConversations } from "@/components/agents/useAgentConversations";
+import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { presentForkInAgentPanelDesktop } from "@/components/panels/AgentPanelToolbarFrame";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import {
@@ -36,20 +40,22 @@ import {
 	useAgentLargeViewSource,
 } from "@/components/workspace/AgentLargeViewSourceProxy";
 import { useAgentSessionPanePublication } from "@/components/workspace/useAgentSessionPaneChannel";
+import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import {
 	type StructuredAgentPaneSurface,
 	StructuredAgentPaneRefusal,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import {
+	backendKeepsCurrentLogin,
+	keptLoginOf,
+} from "@/lib/agents/keepCurrentLogin";
 import { agentRuntimeTransitionRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { publishAgentSessionChatPane } from "@/lib/workspace/window/agentSessionWindowChatPane";
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
-import {
-	conversationHistoryCredentialProfile,
-	managedLiveConversationHistoryAvailable,
-} from "@/lib/agents/agentConversationHistory";
+import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
@@ -62,30 +68,27 @@ import {
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
+import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { providerMoveTarget } from "@/lib/agents/providerMove";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
-	providerLoginCmd,
 	supportsAccounts,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
-import {
-	type Conversation,
-	hostToOpts,
-	listConversations,
-	sshListConversations,
-} from "@/lib/ipc";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
 import {
 	launchManagedConversationTargetInSibling,
 	managedConversationLaunchFailureMessage,
 } from "@/lib/sessions/managed/managedConversationLaunch";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { resolveAgentPaneTitle } from "@/lib/workspace/pane/paneTitle";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 export function StructuredAgentPanel({
 	agent,
@@ -112,6 +115,7 @@ export function StructuredAgentPanel({
 	switchCredential: (
 		agentId: string,
 		targetCredentialId: string | null,
+		options?: { targetProviderId?: Provider; keepCurrentLogin?: true },
 	) => Promise<AgentCredentialTransitionResult>;
 	switchToNativeTerminal: (
 		agentId: string,
@@ -119,6 +123,7 @@ export function StructuredAgentPanel({
 		expectedSourceRevision?: number,
 	) => Promise<void>;
 }) {
+	useSurfaceCommit("commit.chatPane");
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
 	const {
 		agentCwd,
@@ -163,6 +168,20 @@ export function StructuredAgentPanel({
 	}, [agent.id, chatActivity, setAgentActivity]);
 	const [accountFailure, setAccountFailure] =
 		useRuntimeOwnedValue<string>(runtimeOwnerKey);
+	// The account a switch the backend already admitted waits for, while
+	// the failure says it is under way (#2662), and whether choosing the
+	// account the agent still runs on keeps it (#3836).
+	const [waitingAccount, setWaitingAccount] = useRuntimeOwnedValue<{
+		accountId: string | null;
+		/** Unset after a switch that couldn't end that way, a move to another
+		 * provider; false when the backend needs an update for it. */
+		keepsCurrent?: boolean;
+	}>(runtimeOwnerKey);
+	// The account a switch that failed was moving to, which the switcher
+	// offers to sign in when that switch found it signed out (#2662).
+	const [failedAccount, setFailedAccount] = useRuntimeOwnedValue<{
+		accountId: string | null;
+	}>(runtimeOwnerKey);
 	const [ownedAccountBusy, setAccountBusy] =
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
 	const [ownedProfileBusy, setProfileBusy] =
@@ -171,16 +190,39 @@ export function StructuredAgentPanel({
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
 	const [conversationFailure, setConversationFailure] =
 		useRuntimeOwnedValue<string>(runtimeOwnerKey);
-	const [ownedConversations, setConversations] = useRuntimeOwnedValue<
-		Conversation[] | null
-	>(runtimeOwnerKey);
-	const beginConversationLoad = useRuntimeOwnedRequest(runtimeOwnerKey);
-	const conversations = ownedConversations ?? null;
+	const { conversations, load: loadConversations } = useAgentConversations({
+		agent,
+		accounts,
+		project,
+		sshHosts,
+		onFailure: (error) =>
+			setConversationFailure(
+				error === undefined
+					? undefined
+					: error instanceof Error
+						? error.message
+						: String(error),
+			),
+	});
 	const accountBusy = ownedAccountBusy ?? false;
 	const profileBusy = ownedProfileBusy ?? false;
 	const projectMoveBusy = ownedProjectMoveBusy ?? false;
 	const chatInputLocked = accountBusy || profileBusy || projectMoveBusy;
 	const paneId = panelProps.api.id;
+	// The pane keeps its launch pills while its large window shows the
+	// conversation, or its status card does: the window follows the pills the
+	// pane publishes, and its picks run here (#2718). Work's box makes its own
+	// from the same launch selection (#4171).
+	const launchControls = useChatLaunchSelectionOwner(session, {
+		agentId: agent.id,
+		launch: launchSelection,
+		catalogSource: agentProviderCatalogSource(agent, project, accounts),
+		busy: chatInputLocked,
+	});
+	useAgentSessionLaunchSelectionPublication(
+		paneId,
+		launchControls.launchSelection,
+	);
 	const paneDesktopId = useWorkspaceRuntimeDesktopId();
 	const largeView = useAgentLargeViewSource(
 		{
@@ -200,13 +242,14 @@ export function StructuredAgentPanel({
 		provider: agent.provider,
 	});
 	const launchNewConversation = async () => {
+		const target = { kind: "fresh" } as const;
 		const ran = await historyActionLease
-			.run(async () => {
+			.run(target, async () => {
 				await launchManagedConversationTargetInSibling({
 					sourceAgentId: agent.id,
 					desktopId: paneDesktopId ?? getActiveSpaceId(),
 					referencePanelId: paneId,
-					target: { kind: "fresh" },
+					target,
 				});
 			})
 			.catch((error: unknown) => {
@@ -259,47 +302,26 @@ export function StructuredAgentPanel({
 		false,
 	);
 	const accountPool = accountChoices.choices;
+	// Where every account of its own is at the limit, a Chat agent can go on
+	// with another provider's login as the same agent (#2857); never while its
+	// own logins are unread, which would read as none with room.
+	const ownLoginsRead =
+		!accountChoices.backend?.loading && !accountChoices.backend?.failed;
+	const moveTarget =
+		launchSelection.loaded && ownLoginsRead
+			? providerMoveTarget(agent.provider, launchSelection.permissionMode)
+			: undefined;
+	const moveChoices = useAgentAccountChoices(
+		agent,
+		{ accounts, project, provider: moveTarget },
+		false,
+	);
 	const credentialReferenceId = agentCredentialReferenceId(agent);
 	const currentAccount = accountChoices.current(credentialReferenceId);
 	const remoteHost =
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
 			: undefined;
-	const loadConversations = async () => {
-		const isCurrent = beginConversationLoad();
-		setConversationFailure(undefined);
-		setConversations(null);
-		try {
-			const credentialProfile = conversationHistoryCredentialProfile({
-				agent,
-				accounts,
-				remote: project?.kind === "ssh",
-			});
-			const conversations =
-				project?.kind === "ssh"
-					? remoteHost
-						? await sshListConversations({
-								connectOpts: hostToOpts(remoteHost),
-								cwd: agent.worktreePath,
-								provider: agent.provider,
-								credentialProfile,
-							})
-						: []
-					: await listConversations(
-							agent.worktreePath,
-							agent.provider,
-							credentialProfile,
-						);
-			if (!isCurrent()) return;
-			setConversations(conversations);
-		} catch (error) {
-			if (!isCurrent()) return;
-			setConversations([]);
-			setConversationFailure(
-				error instanceof Error ? error.message : String(error),
-			);
-		}
-	};
 	const chatMutationBusy =
 		answeringRequestId !== undefined || session.sending || session.interrupting;
 	const structuredActionBusy =
@@ -328,38 +350,72 @@ export function StructuredAgentPanel({
 	// banner, the usage-limit handoff, and the pane actions all run this.
 	const performAccountSwitch = (
 		accountId: string | null,
+		targetProviderId?: Provider,
 	): Promise<AgentCredentialTransitionResult> => {
-		const targetAccount = accountChoices.choiceOf(accountId);
-		if (accountId && !targetAccount) {
+		const targetAccount = (
+			targetProviderId ? moveChoices : accountChoices
+		).choiceOf(accountId);
+		if ((accountId || targetProviderId) && !targetAccount) {
 			return Promise.reject(new Error("credential_reference_unavailable"));
 		}
+		// The account the agent runs on, chosen where the menu offered to stay
+		// on it, ends the switch that waits: it never switches (#3836).
+		const kept = targetProviderId
+			? undefined
+			: keptLoginOf({
+					pickedId: accountId,
+					referenceId: credentialReferenceId,
+					current: currentAccount,
+					waiting: waitingAccount,
+					underWay: isSwitchReplaceable(accountFailure),
+				});
 		setAccountFailure(undefined);
+		setFailedAccount(undefined);
 		setAccountBusy(true);
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
             : undefined;
-		return switchCredential(agent.id, accountId)
+		return (
+			targetProviderId
+				? switchCredential(agent.id, accountId, { targetProviderId })
+				: kept !== undefined
+					? switchCredential(agent.id, kept, { keepCurrentLogin: true })
+					: switchCredential(agent.id, accountId)
+		)
 			.then((result) => {
 				// Manual toolbar/CLI recovery consumes the same failed attempt.
 				// Only an actual completed transition can clear its shared error.
 				if (result.kind === "completed" && recoveryAttempt) {
 					usageLimitHandoffState.settle(recoveryAttempt, {
 						kind: "completed",
-						outcome: {
-							fromName: currentAccount?.name,
-							toName: targetAccount?.name ?? t("agents.account.defaultCli"),
-						},
+						continues: result.runtime?.continuesTurnStoppedBy !== undefined,
 					});
 				}
 				return result;
 			})
-			.catch((error: unknown) => {
+			.catch(async (error: unknown) => {
 				if (recoveryAttempt) {
 					usageLimitHandoffState.settle(recoveryAttempt, {
 						kind: "failed",
 						error: error instanceof Error ? error.message : String(error),
 					});
 				}
+				// A switch to another provider can't end by keeping this login.
+				const underWay = isSwitchUnderWay(error);
+				const keepsCurrent =
+					underWay && !targetProviderId
+						? await backendKeepsCurrentLogin(
+								agentRuntimeTransitionBackendProfileId(agent, project),
+							)
+						: undefined;
+				setWaitingAccount(
+					underWay
+						? { accountId, ...(keepsCurrent !== undefined && { keepsCurrent }) }
+						: undefined,
+				);
+				setFailedAccount(
+					underWay || targetProviderId ? undefined : { accountId },
+				);
 				setAccountFailure(
 					error instanceof Error ? error.message : String(error),
 				);
@@ -385,7 +441,13 @@ export function StructuredAgentPanel({
 				account: accountName ?? t("common.default"),
 			}
 		: undefined;
-	const { view: handoffView, requestHandoff } = useUsageLimitHandoff({
+	const {
+		view: handoffView,
+		requestHandoff,
+		providerMove,
+		providerMoveFailure,
+		requestProviderMove,
+	} = useUsageLimitHandoff({
 		agentId: agent.id,
 		provider: agent.provider,
 		recovery: pageRecovery,
@@ -395,6 +457,14 @@ export function StructuredAgentPanel({
 		pool: accountPool,
 		failure: turnFailure,
 		performAccountSwitch,
+		...(moveTarget && {
+			moveTo: {
+				provider: moveTarget,
+				pool: moveChoices.choices,
+				perform: (credentialId: string) =>
+					performAccountSwitch(credentialId, moveTarget),
+			},
+		}),
 	});
 	const handoffDecision =
 		handoffView.kind === "decided" ||
@@ -405,27 +475,10 @@ export function StructuredAgentPanel({
 	const presentedAccountFailure =
 		accountFailure ??
 		(handoffView.kind === "failed" ? handoffView.error : undefined);
-	// A handled episode no longer offers another account handoff. Resending
-	// its retained input is a separate, explicit action shared by GUI and CLI.
+	// A handled episode no longer offers another account handoff: the move
+	// continues its turn, which the conversation's notice says (#2790).
 	const openTurnFailure =
 		handoffView.kind === "handled" ? undefined : turnFailure;
-	const retainedInput = turnFailure?.userInput;
-	const resendLastMessage =
-		handoffView.kind === "handled" &&
-		handoffView.outcome &&
-		handoffView.outcome.resume !== "accepted" &&
-		handoffView.outcome.resume !== "uncertain" &&
-		turnFailure &&
-		retainedInput !== undefined &&
-		session.phase === "ready" &&
-		!session.reconnecting &&
-		!accountMovesLocked &&
-		!session.retryTurnAvailable
-			? {
-					failureId: turnFailure.itemId,
-					run: () => session.resend(retainedInput),
-				}
-			: undefined;
 	useChatPaneActions(
 		{
 			paneId,
@@ -451,7 +504,6 @@ export function StructuredAgentPanel({
 			handoffRefusal:
 				handoffDecision?.kind === "refused" ? handoffDecision.code : undefined,
 			interrupt: session.interrupt,
-			resendLastMessage,
 			handoff: handoffDecision?.kind === "handoff" ? requestHandoff : undefined,
 			switchAccount: {
 				...Object.fromEntries(
@@ -478,9 +530,15 @@ export function StructuredAgentPanel({
 	);
 
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
-	const signInOffered = project?.kind !== "ssh";
+	const signInTarget = agentSignIn(
+		agent,
+		accountChoices,
+		project?.kind === "ssh" ? { host: remoteHost } : undefined,
+	);
+	const signIn = signInTarget?.action;
+	const signInLabel = signInTarget?.label ?? null;
 	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
-		canSignIn: supportsAccounts(agent.provider) && signInOffered,
+		canSignIn: signIn !== undefined,
 		canChooseAccount: supportsAccounts(agent.provider),
 	});
 	// The pane's own state and actions as one surface: rendered here, and
@@ -493,6 +551,17 @@ export function StructuredAgentPanel({
 			accountMovesLocked,
 			accountBusy,
 			accountFailure: boundedPaneText(presentedAccountFailure),
+			...(failedAccount && accountFailure !== undefined
+				? { failedAccountId: failedAccount.accountId }
+				: {}),
+			...(waitingAccount && isSwitchUnderWay(presentedAccountFailure)
+				? {
+						waitingAccountId: waitingAccount.accountId,
+						...(waitingAccount.keepsCurrent !== undefined && {
+							waitingKeepsCurrent: waitingAccount.keepsCurrent,
+						}),
+					}
+				: {}),
 			runtimeSwitchLocked,
 			runtimeSwitchBusy: runtimeProfileSwitchBusy,
 			newConversation: newConversationOffered,
@@ -503,21 +572,31 @@ export function StructuredAgentPanel({
 							handoffDecision?.kind === "handoff"
 								? handoffDecision.targetName
 								: null,
-						signIn: signInOffered,
-						handedOff:
-							handoffView.kind === "handled" && handoffView.outcome
-								? {
-										...(handoffView.outcome.fromName !== undefined
-											? { fromName: handoffView.outcome.fromName }
-											: {}),
-										toName: handoffView.outcome.toName,
-										resend: resendLastMessage !== undefined,
-									}
-								: null,
+						signIn: signInLabel,
+						signInDirectory:
+							signIn?.kind === "backend" ? signIn.directory : null,
+						answered: handoffView.kind === "handled" && handoffView.answered,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
+						goOnWith: providerMove
+							? {
+									provider: providerMove.provider,
+									moving: providerMove.moving === true,
+								}
+							: null,
+						moveFailure: providerMoveFailure
+							? {
+									provider: providerMoveFailure.provider,
+									reason: (
+										credentialSwitchFailureDescription(
+											providerMoveFailure.error,
+										) || t("agents.account.switchFailed")
+									).slice(0, 4_096),
+									failed: providerMoveFailure.failed,
+								}
+							: null,
 					}
 				: null,
 			runtimeRepair: runtimeRepair?.presentation ?? null,
@@ -560,9 +639,10 @@ export function StructuredAgentPanel({
 						throw new StructuredAgentPaneRefusal();
 					await requestHandoff();
 					return;
-				case "resend_last_message":
-					if (!resendLastMessage) throw new StructuredAgentPaneRefusal();
-					await resendLastMessage.run();
+				case "recovery_move_provider":
+					if (!providerMove || providerMove.moving)
+						throw new StructuredAgentPaneRefusal();
+					await requestProviderMove();
 					return;
 				case "resume_runtime_repair":
 					if (
@@ -572,17 +652,30 @@ export function StructuredAgentPanel({
 						throw new StructuredAgentPaneRefusal();
 					runtimeRepair.resume();
 					return;
-				case "sign_in":
-					if (!supportsAccounts(agent.provider) || !signInOffered)
+				case "sign_in": {
+					// A remote backend's login signs in on the surface that asks.
+					if (!signIn || !signInLabel || signIn.kind === "backend")
 						throw new StructuredAgentPaneRefusal();
-					openCommandTerminalOn(panelProps.containerApi, {
-						title: t("agents.chat.recovery.signIn"),
-						command: providerLoginCmd(
-							agent.provider,
-							accountChoices.localAccount(credentialReferenceId),
-						),
-						closeOnSuccess: true,
-					});
+					const title = signInLabel;
+					if (signIn.kind === "command") {
+						openCommandTerminalOn(panelProps.containerApi, {
+							title,
+							command: signIn.command,
+							closeOnSuccess: true,
+						});
+					} else {
+						await openTerminal(panelProps.containerApi, {
+							kind: "ssh",
+							hostId: signIn.host.id,
+							hostName: signIn.host.name,
+							commandLine: signIn.commandLine,
+							title,
+						});
+					}
+					runtimeRepair?.noteSignIn();
+					return;
+				}
+				case "signed_in":
 					runtimeRepair?.noteSignIn();
 					return;
 			}
@@ -655,11 +748,8 @@ export function StructuredAgentPanel({
 				transitioning: false,
 				setTransitioning: setProjectMoveBusy,
 				paneStatus,
-				composer: {
-					paneApi: panelProps.api,
-					launchSelection,
-					catalogSource: agentProviderCatalogSource(agent, project, accounts),
-				},
+				launchSelection: launchControls.launchSelection,
+				composer: { ...launchControls.composer, paneApi: panelProps.api },
 				history,
 			}}
 		/>

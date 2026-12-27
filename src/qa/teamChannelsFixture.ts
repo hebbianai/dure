@@ -3,7 +3,11 @@
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
+import { atlasAsks } from "@/qa/teamChannelsAsks";
+import { fixtureTextAttachment } from "@/qa/teamChannelsTexts";
 import { withRestore } from "@/qa/teamRestoreFixture";
+import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
+import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -14,10 +18,7 @@ import {
 	type TeamListedConversation,
 	type TeamMessage,
 	type TeamMilestone,
-	type TeamMissingMessages,
 	type TeamPrincipal,
-	type TeamRefusedChange,
-	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
 /** `client` is `few` read through the client state over the fake host. */
@@ -45,35 +46,21 @@ export type TeamChannelsScenario =
 	| "host-restored-not-owner"
 	| "owner"
 	| "unsent"
-	| "refused";
+	| "refused"
+	| "personal"
+	| "personal-many"
+	| "personal-channel";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
 	start?: { organization: string; conversation?: ConversationKey };
-}
-
-type WrittenListed = Omit<TeamListedConversation, "key">;
-/** A fixture as it is written here: by each conversation's id. */
-interface Written {
-	snapshot: Omit<
-		TeamChannelsSnapshot,
-		"conversations" | "members" | "moreMembers" | "messages" | "milestones" | "missing" | "unsent" | "refused"
-	> & {
-		conversations: ReadonlyMap<string, readonly WrittenListed[]>;
-		members: ReadonlyMap<string, readonly PrincipalId[]>;
-		messages: ReadonlyMap<string, readonly TeamMessage[]>;
-		milestones: ReadonlyMap<string, readonly TeamMilestone[]>;
-		missing?: ReadonlyMap<string, readonly TeamMissingMessages[]>;
-		unsent?: ReadonlyMap<string, readonly TeamUnsent[]>;
-		refused?: ReadonlyMap<string, readonly TeamRefusedChange[]>;
-	};
-	start?: { organization: string; conversation?: string };
+	app?: TeamChannelsApp;
 }
 
 /** A written fixture with every conversation under its workspace, as the
  * view takes it. */
-function byKey({ snapshot, start }: Written): TeamChannelsFixture {
+function byKey({ snapshot, start, app }: Written): TeamChannelsFixture {
 	const keys = new Map<string, ConversationKey>();
 	for (const [organization, all] of snapshot.conversations) {
 		for (const { conversation } of all) {
@@ -106,6 +93,7 @@ function byKey({ snapshot, start }: Written): TeamChannelsFixture {
 			...(refused ? { refused: keyed(refused) } : {}),
 		},
 		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}) } } : {}),
+		...(app ? { app } : {}),
 	};
 }
 
@@ -315,35 +303,8 @@ function designTimeline(conversation: string): {
 				{ agent: "a-juno", reason: "delivery.expired" },
 			],
 		}),
-		message(c, 11, "a-atlas", at(10, 31), "Which nonce strategy should the CSP use for the one inline style left in the splash screen?", {
-			question: {
-				response: {
-					kind: "select",
-					options: [
-						{ id: "nonce", label: "A nonce per load" },
-						{ id: "hash", label: "A hash of the style" },
-						{ id: "move", label: "Move it to a stylesheet" },
-					],
-					minSelections: 1,
-					maxSelections: 1,
-				},
-				answerers: [VIEWER],
-			},
-		}),
-		message(c, 12, "a-juno", at(10, 40), "Which locales should the empty-state copy go to first?", {
-			question: {
-				response: {
-					kind: "select",
-					options: [
-						{ id: "all", label: "All seven" },
-						{ id: "en", label: "English, then the rest" },
-					],
-					minSelections: 1,
-					maxSelections: 1,
-				},
-				answerers: ["p-ana"],
-			},
-		}),
+		message(c, 11, "a-atlas", at(10, 31), "Which nonce strategy should the CSP use for the one inline style left in the splash screen?", {}),
+		message(c, 12, "a-juno", at(10, 40), "Which locales should the empty-state copy go to first?", {}),
 		message(c, 13, "a-sable", at(10, 52), "@probe please run the layout smoke on the new tokens.", {
 			mentions: ["a-probe"],
 			notDelivered: [{ agent: "a-probe", reason: "conversation.agent_run" }],
@@ -380,6 +341,16 @@ function fewFixture(): Written {
 	const dmAtlas = [
 		message("d-atlas", 1, VIEWER, at(8, 50), "Keep an eye on #design today, Ray may ask you for the CSP check."),
 		message("d-atlas", 2, "a-atlas", at(8, 51), "Will do."),
+		...atlasAsks(at, VIEWER),
+		// Text files an agent sends: a Markdown note, code, and a log over the
+		// 64 KB a card reads (#3114).
+		message("d-atlas", 3 + atlasAsks(at, VIEWER).length, "a-atlas", at(10, 30), "The copy rules I checked against, the renderer, and last night's build log.", {
+			attachments: [
+				fixtureTextAttachment("rules-md", "message-rules.md"),
+				fixtureTextAttachment("render-ts", "renderMessage.ts"),
+				fixtureTextAttachment("build-log", "build.log"),
+			],
+		}),
 	];
 	const notes = [
 		message("c-notes", 1, VIEWER, at(18, 0, 2), "Ideas for the onboarding flow:\n\n1. Start with one agent\n2. Show the Work view early\n3. Ask before the first push"),
@@ -412,7 +383,7 @@ function fewFixture(): Written {
 					listed("c-design", { name: "design", lastSeq: 14, unread: 4, mentions: 1 }),
 					listed("c-release", { name: "release", privateChannel: true }),
 					listed("d-ray", { dm: [VIEWER, "p-ray"], lastSeq: 1, unread: 1, mentions: 1 }),
-					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 2 }),
+					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 3 + atlasAsks(at, VIEWER).length }),
 				],
 			}),
 			members: keyed(members),
@@ -627,7 +598,10 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-restored-not-owner" ||
 		value === "owner" ||
 		value === "unsent" ||
-		value === "refused"
+		value === "refused" ||
+		value === "personal" ||
+		value === "personal-many" ||
+		value === "personal-channel"
 		? value
 		: "few";
 }
@@ -810,8 +784,9 @@ export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
 		conversations: (snapshot.conversations.get(organization.id) ?? []).map((listed) => ({
 			conversation: listed.conversation,
 			members: [...(snapshot.members.get(listed.key) ?? [snapshot.viewer])],
+			// The fake host doesn't settle questions: they stay this view's.
 			messages: (snapshot.messages.get(listed.key) ?? []).map(
-				({ question: _question, attachments: _files, ...message }) => message,
+				({ attachments: _files, ask: _ask, ...message }) => message,
 			),
 			lastReadSeq: listed.lastReadSeq,
 			granted: listed.granted,
@@ -822,6 +797,15 @@ export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
 export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannelsFixture {
 	return byKey(written(scenario));
 }
+
+/** The person in their own workspace (#2651), and what the core grants them. */
+/** What the personal workspace's host grants: no files, which it doesn't
+ * offer (`PERSONAL_FEATURES`). */
+const PERSONAL = {
+	person: PEOPLE[0],
+	organizationActions: ORGANIZATION_ACTIONS,
+	conversationActions: EVERY_ACTION.filter((action) => !action.startsWith("file.")),
+};
 
 function written(scenario: TeamChannelsScenario): Written {
 	switch (scenario) {
@@ -872,5 +856,11 @@ function written(scenario: TeamChannelsScenario): Written {
 			return refusedFixture();
 		case "owner":
 			return ownerFixture();
+		case "personal":
+			return personalFixture(PERSONAL);
+		case "personal-many":
+			return personalFixture(PERSONAL, { many: true });
+		case "personal-channel":
+			return personalChannelFixture(PERSONAL);
 	}
 }

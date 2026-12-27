@@ -1,3 +1,4 @@
+import { supportsBackendRuntime } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { credentialMigrationIdentityBlock } from "@/lib/sessions/managed/conversationIdentityReadiness";
@@ -50,11 +51,23 @@ export function freshCredentialSwitchEligibility(
 	return { eligible: true };
 }
 
-/** Established-session migration remains identity-gated. A source without a
+/** The backend can own a Chat without any terminal binding. Only an SSH
+ * terminal with no backend still needs a host-side switch for these providers. */
+export function usesBackendCredentialSwitch(agent: Agent): boolean {
+	const binding = agent.runtimeBinding;
+	const directSsh =
+		agent.interactionProfile === undefined &&
+		binding?.runtime === "hmux_managed_v1" &&
+		binding.source === "ssh" &&
+		binding.backendProfileId === undefined;
+	return supportsBackendRuntime(agent.provider) && !directSsh;
+}
+
+/** What stops a switch the app carries out itself, without a backend.
+ * Established-session migration remains identity-gated. A source without a
  * conversation may take the journaled fresh replacement path. A provider
- * whose accounts each keep their conversations in their own folder
- * (`accountsThroughDure`) takes only that fresh path: a conversation it
- * started stays on its account. */
+ * that finds a conversation by its account (`accountsThroughDure`) takes only
+ * that fresh path: just a backend can let its accounts share one (#2046). */
 export function managedCredentialSwitchIdentityBlock(
 	agent: Agent,
 	runtime?: HmuxAgentRuntimeState,
@@ -88,7 +101,8 @@ export function managedCredentialSwitchFailureMessage(
 	agent: Agent | undefined,
 	error: unknown,
 ): string {
-	const failure = String(error);
+	// The error's own words: never its class name in front of them (#2662).
+	const failure = error instanceof Error ? error.message : String(error);
 	if (!agent) return failure;
 	const identityBlock = managedCredentialSwitchIdentityBlock(agent);
 	const reason = identityBlock?.reason;

@@ -1,26 +1,37 @@
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
+import { loginCodex } from "./accounts-login.mjs";
+import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
-import { addAccount, requestRegistration, SIGN_IN_ID, signInGuidance,
-  terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
+import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { SIGN_IN_ID, validAnswer, validProfileDirectory, validSignInName } from "./contracts/provider-sign-in.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS, wordList } from "./recovery-accounts.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
 const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
 
-export const ACCOUNTS_HELP = `dure accounts — sign in, list, register and remove provider logins on a backend host
+export const ACCOUNTS_HELP = `dure accounts — sign in, list, register, forget and remove provider logins on a backend host
 
+  dure accounts login codex [--device-auth]
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
+  dure accounts forget PROVIDER --account ID [--backend ID] [--json]
   dure accounts remove PROVIDER --account ID [--backend ID] [--json]
+
+login runs Codex interactively on this computer, in CODEX_HOME or ~/.codex.
+It opens a browser, or uses a device code with --device-auth or on a headless
+host. When cli_auth_credentials_store is "file" or unset, Dure replaces the
+file only after success. With "auto", "keyring", any other store or a linked
+auth.json, Codex signs in directly and canceling may lose the previous login.
+No backend is contacted and no account is registered.
 
 add signs ${wordList(SIGN_IN_PROVIDERS, "or")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's
@@ -66,6 +77,14 @@ the ones to move out.
 NAME is the directory name, not a path, and it is also the account ID, so
 running the command again keeps the same ID. Without --backend either command
 uses the default backend, normally local.
+register --json prints {complete: true, backend, providerId, accountId, profile}
+once the login is registered, or {complete: false, error} when it is not.
+
+forget forgets one account ID on the backend and keeps the account's folder
+with its sign-in, and any other ID the folder has. Agents already on the
+account keep running on it; new agents, account switches and recovery no
+longer take that ID. Forgetting an ID that is not registered changes nothing.
+Registering or adding the folder again brings the account back.
 
 remove removes a ${wordList(REMOVABLE_PROVIDERS, "or")} account, whose sign-in Dure keeps in
 the account's own folder: the backend has the provider sign it out there,
@@ -112,7 +131,8 @@ async function registerAccount({ providerId, directory, json }, { backend, reque
       message: "The backend returned an invalid account registration." });
   }
   const backendId = backend.profile.id;
-  output(json ? JSON.stringify(result) : [
+  output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.register", complete: true,
+    backend: backendId, providerId, accountId: directory, profile: result.profile }) : [
     `Registered ${providerId} account ${directory} on backend ${backendId}.`,
     `Switch a Run to it: dure runs switch-account RUN --account ${directory} --backend ${backendId} --confirm-restart`,
   ].join("\n"));
@@ -140,6 +160,13 @@ const directoryOption = (option, providerId) => new Error(`${option} takes one d
   `the backend's accounts folder, such as ${option === "--dir" ? `${providerId}-work` : "work"}, not a ` +
   `path.${option === "--dir" ? ` It must start with ${providerId}- and use only letters,`
     : " It must use only lowercase letters,"} digits, - and _.`);
+
+/** The account ID --account names. */
+function accountField(_, options) {
+  const accountId = options["--account"];
+  if (accountId === undefined || !isDureDomainIdV1(accountId)) throw new Error(ACCOUNTS_HELP);
+  return { accountId };
+}
 
 /** Each action: its options besides --json, whether it names a provider, the
  * fields it adds to the command, how it runs and how its failure reads. */
@@ -178,13 +205,13 @@ const ACTIONS = {
     failure: ({ directory }) => `Could not register ${directory}`,
     guidance: registerGuidance,
   },
+  forget: {
+    options: ["--account", "--backend"], providerRequired: true, run: forgetAccount, fields: accountField,
+    failure: ({ providerId, accountId }) => `Could not forget ${providerId} account ${accountId}`,
+    guidance: forgetGuidance,
+  },
   remove: {
-    options: ["--account", "--backend"], providerRequired: true, run: removeAccount,
-    fields: (_, options) => {
-      const accountId = options["--account"];
-      if (accountId === undefined || !isDureDomainIdV1(accountId)) throw new Error(ACCOUNTS_HELP);
-      return { accountId };
-    },
+    options: ["--account", "--backend"], providerRequired: true, run: removeAccount, fields: accountField,
     failure: ({ providerId, accountId }) => `Could not remove ${providerId} account ${accountId}`,
     guidance: removeGuidance,
   },
@@ -194,6 +221,12 @@ export function parseAccountsCommand(args) {
   const [action, ...rest] = args;
   if (!action || HELP_ARGUMENTS.has(action) || rest.some((value) => HELP_ARGUMENTS.has(value))) {
     return { action: "help" };
+  }
+  if (action === "login") {
+    if (rest[0] !== "codex" || !(rest.length === 1 || (rest.length === 2 && rest[1] === "--device-auth"))) {
+      throw new Error(ACCOUNTS_HELP);
+    }
+    return { action, deviceAuth: rest.length === 2 };
   }
   if (!Object.hasOwn(ACTIONS, action)) throw new Error(ACCOUNTS_HELP);
   const { options: allowed, providerRequired, fields } = ACTIONS[action];
@@ -217,8 +250,7 @@ export function parseAccountsCommand(args) {
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }
 
-/** Signs in, lists or registers provider logins on one backend. The sign-in
- * itself is the provider's own, run by the backend on its host. */
+/** Only login runs here. All other actions belong to the selected backend. */
 export async function runAccountsCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
@@ -235,6 +267,9 @@ export async function runAccountsCommand(args, {
   if (command.action === "help") {
     output(ACCOUNTS_HELP);
     return true;
+  }
+  if (command.action === "login") {
+    return loginCodex(command, { environment, homeDirectory, errorOutput, onInterrupt, sleep });
   }
   const action = ACTIONS[command.action];
   let backend;

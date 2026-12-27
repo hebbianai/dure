@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { hubHostState, onHubHostState } from "@/lib/ipc";
-import { type HubHostState, IN_APP_HOST } from "./hostState";
+import { type HubHostState, WAITING_HOST } from "./hostState";
 
 /**
  * Where this app's phone connection lives, kept current. Until the first read
- * answers, and if it fails, the app hosts as it always has.
+ * answers, and if it fails, it is waiting.
  */
 export function useHubHostState(): HubHostState {
-	const [state, setState] = useState<HubHostState>(IN_APP_HOST);
+	const [state, setState] = useState<HubHostState>(WAITING_HOST);
 	useEffect(() => {
 		let alive = true;
 		// A change that arrives while the first read is in flight is newer

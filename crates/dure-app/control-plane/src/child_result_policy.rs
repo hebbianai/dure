@@ -80,6 +80,7 @@ pub(crate) async fn invoke(
                 .put_child_result_policy(&policy)
                 .await
                 .map_err(|_| BackendDispatchError::from("child_result_policy_unavailable"))?;
+            state.agent_manager_changes.announce(&receipt.plan.agent_id);
             Some(policy)
         }
         None => state

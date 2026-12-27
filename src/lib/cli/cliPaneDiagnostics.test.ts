@@ -4,6 +4,7 @@ import { fireEvent } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { clearHmuxPaneHealth, publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { installTerminalReplacementInput } from "@/lib/terminal/interaction/terminalReplacementInput";
 import { readCliPaneDiagnostics } from "./cliPaneDiagnostics";
 
@@ -36,6 +37,7 @@ it.each(["agent:agent-1", "slot", "launcher:previous", "term:previous"])("expose
 	const surfaceId = `window:main:desktop:desk-1:pane:${paneId}`;
 	surface.dataset.terminalSurfaceId = surfaceId;
 	const input = document.createElement("textarea");
+	input.setAttribute(TERMINAL_INPUT_ATTRIBUTE, "");
 	surface.append(input);
 	document.body.append(surface);
 	const forward = vi.fn(async () => {});

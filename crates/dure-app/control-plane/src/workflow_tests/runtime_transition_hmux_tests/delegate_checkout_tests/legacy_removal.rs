@@ -191,11 +191,13 @@ pub(super) async fn replace_before_upgrade(
             workspace_move: None,
             requested_at_ms: now_ms().unwrap(),
             pending_scheduled_prompts: None,
+            continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
     assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&fixture.state, transition)
+        agent_runtime_transition_apply::drive_locked(&fixture.state, transition, None)
             .await
             .unwrap(),
         agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)

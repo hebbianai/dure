@@ -267,3 +267,75 @@ it("keeps a Chat message's files with the app's chat attachments on this compute
 		saveChatSessionAttachments(onHost, "interaction-1", files),
 	).rejects.toBeInstanceOf(ExternalFileDropError);
 });
+
+it("answers this computer's paths in its own form, a Windows one included, and a Host's only as / paths (#2521)", async () => {
+	const session = {
+		sessionId: "shell",
+		workspaceId: "workspace",
+		terminalEpoch: "epoch",
+	};
+	const temporary =
+		"C:\\Users\\a\\AppData\\Local\\Temp\\agent-ide-drop-1\\0-element.png";
+	mocks.save.mockResolvedValue([temporary]);
+	mocks.route.mockResolvedValue([temporary]);
+	await expect(saveSessionFiles(undefined, files, session)).resolves.toEqual([
+		temporary,
+	]);
+	await expect(saveSessionFiles(undefined, files)).resolves.toEqual([
+		temporary,
+	]);
+
+	const kept = "\\\\?\\C:\\Users\\a\\.dure\\chat-attachments\\native-1\\element.png";
+	mocks.chat.mockReset().mockResolvedValue([kept]);
+	mocks.route.mockResolvedValue([kept]);
+	await expect(
+		saveTerminalSessionAttachments(
+			{ source: "local", hostId: "local", ...session },
+			"epoch",
+			files,
+		),
+	).resolves.toEqual([kept]);
+
+	mocks.upload.mockResolvedValueOnce([temporary]);
+	await expect(saveSessionFiles(host.id, files)).rejects.toBeInstanceOf(
+		ExternalFileDropError,
+	);
+	mocks.route.mockResolvedValueOnce([temporary]);
+	await expect(saveSessionFiles(host.id, files, session)).rejects.toBeInstanceOf(
+		ExternalFileDropError,
+	);
+});
+
+it.each([
+	["a relative path", ["relative/element.png"]],
+	["a path with a line break", ["/tmp/element.png\nexit"]],
+	["fewer paths than files", []],
+	["more paths than files", ["/tmp/a.png", "/tmp/b.png"]],
+])(
+	"refuses an answer it could not type into a terminal: %s",
+	async (_case, answer) => {
+		const session = {
+			sessionId: "shell",
+			workspaceId: "workspace",
+			terminalEpoch: "epoch",
+		};
+		mocks.route.mockResolvedValue(answer);
+		await expect(saveSessionFiles(undefined, files, session)).rejects.toThrow(
+			expect.objectContaining({ code: "invalid_backend_result" }),
+		);
+		await expect(saveSessionFiles(host.id, files, session)).rejects.toThrow(
+			expect.objectContaining({ code: "invalid_backend_result" }),
+		);
+		await expect(
+			saveTerminalSessionAttachments(
+				{ source: "local", hostId: "local", sessionId: "shell", workspaceId: "workspace" },
+				"epoch",
+				files,
+			),
+		).rejects.toThrow(expect.objectContaining({ code: "invalid_backend_result" }));
+		mocks.chat.mockReset().mockResolvedValue(answer);
+		await expect(
+			saveChatSessionAttachments({ kind: "this_computer" }, "interaction-1", files),
+		).rejects.toThrow(expect.objectContaining({ code: "invalid_backend_result" }));
+	},
+);

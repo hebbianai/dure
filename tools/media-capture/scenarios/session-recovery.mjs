@@ -122,7 +122,6 @@ export function createSessionRecoveryScenario({ schemaVersion, clock }) {
       agentActivity: {},
       agentDisplayStates: {},
       gitStatuses: {},
-      diffBadges: {},
       diffReviews: {},
       terminalScreensByCwd: {},
       terminalSnapshots: {

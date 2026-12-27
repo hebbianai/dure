@@ -3,7 +3,7 @@
 //! they return, so every store records the same things.
 
 use super::audit::{Request, join_failed, witnessed};
-use super::decide::decide_framed;
+use super::decide::{decide_framed, decide_held};
 use super::join::{HostFrame, JoinerFrame, Joining, join};
 use super::query::answer_framed;
 use super::{Answer, Caller, Change, Command, Effect, Host, IdSource, Query, Refusal, Reply};
@@ -39,7 +39,38 @@ pub fn serve_framed_command(
     command: &Command,
     frame: &[String],
 ) -> Served<Reply> {
-    match decide_framed(host, ids, caller, command, frame) {
+    served(
+        host,
+        caller,
+        command,
+        decide_framed(host, ids, caller, command, frame),
+    )
+}
+
+/// Decides a command of the backend that holds its agents' secrets (#2843),
+/// which alone may ask for one and say that the person gave it. Nothing a
+/// client sends comes here.
+pub fn serve_held_command(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+) -> Served<Reply> {
+    served(
+        host,
+        caller,
+        command,
+        decide_held(host, ids, caller, command),
+    )
+}
+
+fn served(
+    host: &Host<'_>,
+    caller: &Caller,
+    command: &Command,
+    decided: Result<super::Outcome, Refusal>,
+) -> Served<Reply> {
+    match decided {
         Ok(outcome) => Served {
             answer: Ok(outcome.reply),
             changes: outcome.changes,

@@ -183,6 +183,9 @@ where
                 request_digest: request_digest.to_string(),
                 conversation_identity: conversation_identity.cloned(),
                 conversation_writer_released: false,
+                observed_conversation_identity: None,
+                observed_conversation_order: None,
+                prior_observed_conversations: Vec::new(),
                 canonical_rehost_recipe: canonical_rehost_recipe.clone(),
                 created_unix_ms: unix_time_ms(),
                 authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -235,6 +238,14 @@ where
         match (record.conversation_identity.as_ref(), conversation_identity) {
             (Some(existing), Some(incoming)) if existing == incoming => false,
             (None, None) => false,
+            // The record already claims the conversation its Host observed;
+            // a replay naming another one conflicts with it.
+            (None, Some(incoming)) if record.observed_conversation_identity.is_some() => {
+                if record.observed_conversation_identity.as_ref() != Some(incoming) {
+                    return Err(ManagedCreateAdmissionError::CanonicalConversationIdentityConflict);
+                }
+                false
+            }
             (None, Some(_)) if !direct_predecessor && record.request_digest == request_digest => {
                 true
             }

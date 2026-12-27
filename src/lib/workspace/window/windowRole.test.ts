@@ -48,6 +48,8 @@ describe("window role", () => {
 				},
 			},
 		],
+		// As the native side opens the quick message box (#3098).
+		["?quickMessage=1", { kind: "quickMessage" }],
 	])("reads %s", (url, role) => {
 		expect(currentWindowRole(url)).toEqual(role);
 	});
@@ -99,6 +101,7 @@ describe("window role", () => {
 			},
 			"index.html?sessionWindow=agent-2&sourceWindow=win-workspace-2&sourcePane=desktop-2%3Aagent%3Aagent-2",
 		],
+		[{ kind: "quickMessage" }, "index.html?quickMessage=1"],
 	])("opens %o at a URL that reads back the same role", (role, url) => {
 		expect(windowRoleUrl(role)).toBe(url);
 		expect(currentWindowRole(search(url))).toEqual(role);

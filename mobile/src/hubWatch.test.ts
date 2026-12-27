@@ -109,6 +109,32 @@ describe("createHubWatch", () => {
     }
   });
 
+  /**
+   * A computer that refuses every watch, as one that keeps no messages of its
+   * own refuses a phone from before servers while its app is closed (#3203):
+   * after the first waits, that phone asks once a minute, never sooner, and
+   * reads once at each ending.
+   */
+  it("asks a computer that refuses every watch once a minute after the first waits", async () => {
+    const opened: number[] = [];
+    const open = vi.fn(async (onNotice: (notice: WatchNotice) => void) => {
+      opened.push(Date.now());
+      // The phone's native side tells a refusal as the end of a watch never taken.
+      queueMicrotask(() => onNotice("ended"));
+      return vi.fn();
+    });
+    const ended = vi.fn();
+    const watch = createHubWatch({ open, changed: vi.fn(), ended });
+    watch.hold("own-box");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    const waits = opened.slice(1).map((at, index) => at - opened[index]);
+    expect(waits.slice(0, 5)).toEqual([2_000, 4_000, 8_000, 16_000, 32_000]);
+    expect(waits.slice(5).length).toBeGreaterThan(7);
+    expect(waits.slice(5).every((wait) => wait === REWATCH_MAX_MS)).toBe(true);
+    expect(ended).toHaveBeenCalledTimes(opened.length);
+    watch.hold(undefined);
+  });
+
   it("watches again after a watch ends, later after each one not taken", async () => {
     const open = vi.fn(async () => {
       throw new Error("unreachable");

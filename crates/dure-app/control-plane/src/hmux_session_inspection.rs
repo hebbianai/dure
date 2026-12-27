@@ -76,6 +76,8 @@ pub(crate) struct HmuxSessionInspection {
     pub(crate) runner_instance: String,
     pub(crate) channel_epoch: String,
     pub(crate) host_instance_id: String,
+    #[serde(default)]
+    pub(crate) host_build_version: String,
     pub(crate) terminal_epoch: String,
     #[serde(default)]
     pub(crate) output_seq: String,
@@ -96,9 +98,26 @@ pub(crate) struct HmuxSessionInspection {
     semantic_idle_age: SemanticIdleAge,
     #[serde(rename = "providerConversationIdentity")]
     pub(crate) provider_conversation_identity: Option<ProviderConversationIdentity>,
+    #[serde(default)]
+    provider_process: Option<ProviderProcess>,
+    #[serde(default, rename = "exitReason")]
+    exit_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ProviderProcess {
+    process_id: u32,
 }
 
 impl HmuxSessionInspection {
+    /// The process this session's Host runs the provider in, while it runs.
+    pub(crate) fn live_provider_process(&self) -> Option<u32> {
+        self.provider_process
+            .as_ref()
+            .filter(|_| !self.is_exited_exact())
+            .map(|process| process.process_id)
+    }
+
     /// Every public managed Host publishes its semantic idle age: the managed
     /// class implies `semantic_idle_observation_v1` (`IMPLIED_CAPABILITIES_V1`).
     pub(crate) fn semantic_idle_age(&self) -> Result<Duration, &'static str> {
@@ -134,6 +153,39 @@ impl HmuxSessionInspection {
             .is_some_and(|state| state.source.as_deref() == Some("provider_event"))
     }
 
+    /// Whether the Host shows nothing said here yet: no conversation and no
+    /// finished turn.
+    pub(crate) fn before_first_turn(&self) -> bool {
+        self.provider_conversation_identity.is_none() && self.turn_completed_count() == Some(0)
+    }
+
+    /// Whether this ended session's record shows that nothing was ever said in
+    /// it: its Host wrote the exit itself and had heard of no conversation. A
+    /// Host found dead left no word of one. A conversation only the launch
+    /// named may have had messages before that launch.
+    pub(crate) fn nothing_was_said(&self) -> bool {
+        self.provider_conversation_identity.is_none()
+            && self
+                .exit_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.starts_with("abandoned_"))
+    }
+
+    /// Why a restart can't start this source fresh, beyond a turn or a
+    /// conversation, or `None` when its Host can say there is nothing more to
+    /// lose. Only the provider's own reports count its turns, so a provider
+    /// that never reported from this process can't show none ran, and the
+    /// first prompt a Host holds for a start no report confirmed waits there
+    /// unseen. Typed text left unsent is lost with the session too. A Host
+    /// that can't say keeps the source (#2821).
+    pub(crate) fn fresh_start_refusal(&self) -> Option<AgentBusyReason> {
+        match self.controller_input_pending {
+            Some(true) => Some(AgentBusyReason::InputPending),
+            Some(false) if self.provider_reported() => None,
+            _ => Some(AgentBusyReason::StateUnavailable),
+        }
+    }
+
     /// The Host's count of the changes to what it publishes about the agent.
     pub(crate) fn runtime_revision(&self) -> Option<&str> {
         self.agent_runtime_state
@@ -145,6 +197,12 @@ impl HmuxSessionInspection {
     /// request gets a new ID, even within one turn.
     pub(crate) fn attention_id(&self) -> Option<&str> {
         self.agent_runtime_state.as_ref()?.attention_id.as_deref()
+    }
+
+    /// When the pending question, approval or error began, where the Host
+    /// says it.
+    pub(crate) fn attention_since_unix_ms(&self) -> Option<u64> {
+        self.agent_runtime_state.as_ref()?.attention_since_unix_ms
     }
 
     /// Whether the provider is stopped at its sign-in now, whatever else is
@@ -169,6 +227,11 @@ impl HmuxSessionInspection {
         serde_json::from_value(token)
             .ok()
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
+    }
+
+    /// See [`AgentRuntimeState::terminal_dialog`].
+    pub(crate) fn terminal_dialog(&self) -> Option<&str> {
+        self.agent_runtime_state.as_ref()?.terminal_dialog()
     }
 
     /// Whether a running provider does nothing until a person answers it in
@@ -205,6 +268,13 @@ impl HmuxSessionInspection {
         })
     }
 
+    /// Whether the provider's turn is over with nothing running and nothing
+    /// asked: idle, or with only prompts it scheduled to run later, which the
+    /// Host publishes as background work of a working provider.
+    pub(crate) fn is_agent_at_rest(&self) -> bool {
+        self.is_agent_quiescent() || self.only_scheduled_work() == Some(true)
+    }
+
     fn supports(&self, capability: &str) -> bool {
         let session_class = if self.session_class == "managed" {
             hmux_session_protocol::discovery::SessionClass::Managed
@@ -231,6 +301,12 @@ impl HmuxSessionInspection {
         })
     }
 
+    /// The provider's turn settled on an error, whether or not its reporter
+    /// named why, and no typed input is pending: not a sign-in.
+    pub(crate) fn is_settled_on_error(&self) -> bool {
+        self.settled_error_state().is_some()
+    }
+
     /// The provider's turn settled on an error whose reporter named no
     /// reason the Host knows, such as agy's (#1925), and no typed input is
     /// pending. Only another fact, such as the login's usage reading, can say
@@ -252,13 +328,70 @@ impl HmuxSessionInspection {
         self.supports(capability).then_some(reason)
     }
 
+    /// The failure the provider's last turn stopped on, with its reason where
+    /// the reporter named one this build knows.
+    pub(crate) fn last_turn_failure(&self) -> Option<dure_app::AgentRestAfterFailureV1> {
+        let state = self.agent_runtime_state.as_ref()?;
+        (state.attention == AgentRuntimeAttention::Error).then(|| {
+            dure_app::AgentRestAfterFailureV1 {
+                reason: state.turn_failure(),
+            }
+        })
+    }
+
     /// Whether a managed stop that preserves the conversation may end the
     /// provider here: it is idle, its turn settled on an error, or it is
     /// stopped at its sign-in, so a fenced stop ends it without losing work.
     /// A Host admits that stop at any settled error only when it says so; an
-    /// older Host only at a typed failure. Idle-only consumers (hibernation,
-    /// child results) keep using [`Self::is_agent_quiescent`].
+    /// older Host only at a typed failure. Typed input that was not sent is
+    /// work a stop would lose, so it is no boundary either, as for the Host's
+    /// own boundary and the stop fence (`managed_stop_fence`): a transition
+    /// refuses it up front as `controller_input_pending` instead of a
+    /// reasonless retained source (#2694). Consumers that need an idle
+    /// provider, such as child results, use [`Self::is_agent_quiescent`].
     pub(crate) fn is_stop_boundary(&self) -> bool {
+        self.controller_input_pending != Some(true) && self.is_stop_boundary_state()
+    }
+
+    /// Whether the provider's own turn is over with no open attention or
+    /// unsent typed input, and only background work it started keeps the
+    /// session busy. A restart that explicitly accepts stopping background
+    /// work (`stop_background_work`) admits a stop here, while still refusing
+    /// an active foreground turn, open attention, or unsent typed text.
+    pub(crate) fn is_settled_with_background_work(&self) -> bool {
+        self.lifecycle == "ready"
+            && self.health == "healthy"
+            && self.controller_input_pending != Some(true)
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.lifecycle == AgentRuntimeLifecycle::Running
+                    && state.background_work
+                    && state.attention == AgentRuntimeAttention::None
+                    && state.attention_id.is_none()
+            })
+    }
+
+    /// Why this observation cannot be stopped even by a restart that accepts
+    /// ending background work: unsent typed text beside background work names
+    /// `InputPending` rather than `BackgroundWork`, since background work is
+    /// not what refused the restart.
+    pub(crate) fn busy_reason_stopping_background_work(&self) -> AgentBusyReason {
+        if self.controller_input_pending == Some(true)
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.lifecycle == AgentRuntimeLifecycle::Running
+                    && state.background_work
+                    && state.attention == AgentRuntimeAttention::None
+                    && state.attention_id.is_none()
+            })
+        {
+            return AgentBusyReason::InputPending;
+        }
+        self.busy_reason()
+    }
+
+    /// The provider's state at a stop boundary, before typed input is asked
+    /// about: the stop fence names that input itself, after this, so its
+    /// refusals keep their order.
+    fn is_stop_boundary_state(&self) -> bool {
         self.is_agent_quiescent()
             || self.settled_turn_failure().is_some()
             || (self
@@ -289,7 +422,7 @@ impl HmuxSessionInspection {
         }
         AgentActivityEvidence {
             attention_required: state.attention != AgentRuntimeAttention::None && !holds_messages,
-            background_work: state.background_work,
+            background_work: Some(state.background_work),
             working: state.activity == AgentRuntimeActivity::Working,
             input_pending,
         }
@@ -301,10 +434,24 @@ impl HmuxSessionInspection {
         self.lifecycle == "exited" && self.health == "exited"
     }
 
+    /// The account's usage or rate limit the provider's turn settled on, as
+    /// the Host typed it, with or without work the turn left or unsent input
+    /// beside it: unlike `settled_turn_failure`, which those keep from being
+    /// a stop boundary. Nothing the provider runs goes on until the limit
+    /// resets (#2662). A Host stops reporting the prompts the provider
+    /// scheduled to run later once a turn settles there (measured on 0.2.142,
+    /// #2694), so whether a wakeup is still pending can't be told.
+    pub(crate) fn limit_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
+        self.agent_runtime_state
+            .as_ref()
+            .and_then(AgentRuntimeState::limit_failure)
+    }
+
     pub(crate) fn managed_stop_quiescence_fence(
         &self,
     ) -> Result<ManagedStopQuiescenceFence, &'static str> {
-        self.managed_stop_fence(|_| self.is_stop_boundary())
+        // The fence names typed input itself, after the provider's state.
+        self.managed_stop_fence(|_| self.is_stop_boundary_state())
     }
 
     /// Whether only prompts the provider scheduled to run later keep it busy,
@@ -358,7 +505,10 @@ impl HmuxSessionInspection {
 }
 
 /// Why an exact observation is not idle. Codes are the `reasonCode` of an
-/// `agent_runtime_source_busy` refusal; clients own the guidance they show.
+/// `agent_runtime_source_busy` refusal, and of an
+/// `agent_runtime_source_retained` one whose stop found the session busy;
+/// clients own the guidance they show. They read the list in
+/// `cli/lib/contracts/agent-busy-reasons.mjs`, which a test keeps equal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AgentBusyReason {
     /// No usable provider report: none yet, or one that cannot fence a stop.
@@ -383,8 +533,10 @@ pub(crate) enum AgentBusyReason {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct AgentActivityEvidence {
     pub(crate) attention_required: bool,
-    /// The turn ended while work the provider started is still running.
-    pub(crate) background_work: bool,
+    /// Whether the turn ended while work the provider started is still
+    /// running. `None` when the provider doesn't report it, which says
+    /// nothing either way.
+    pub(crate) background_work: Option<bool>,
     pub(crate) working: bool,
     pub(crate) input_pending: bool,
 }
@@ -394,7 +546,7 @@ impl AgentActivityEvidence {
     pub(crate) fn busy_reason(self) -> Option<AgentBusyReason> {
         if self.attention_required {
             Some(AgentBusyReason::AttentionRequired)
-        } else if self.background_work {
+        } else if self.background_work == Some(true) {
             Some(AgentBusyReason::BackgroundWork)
         } else if self.working {
             Some(AgentBusyReason::Working)
@@ -460,6 +612,10 @@ pub(crate) struct AgentRuntimeState {
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
     attention_id: Option<String>,
+    /// When that attention began, on its Host's clock in Unix milliseconds.
+    /// Older Hosts never say it.
+    #[serde(default)]
+    attention_since_unix_ms: Option<u64>,
     /// Projected beside `working` by Hosts that negotiate background work:
     /// the turn ended while work the provider started is still running.
     #[serde(default)]
@@ -514,6 +670,51 @@ impl AgentRuntimeState {
         self.attention_id.as_deref()
     }
 
+    /// Whether the provider's own foreground turn is running, rather than only
+    /// background work left beside a ready prompt (`hostTurnRuns`,
+    /// `row_state::turn_runs`).
+    pub(crate) fn is_turn_running(&self) -> bool {
+        self.activity == AgentRuntimeActivity::Working && !self.background_work
+    }
+
+    /// Whether this Host reading shows the session resting at its prompt and
+    /// ready to accept a queued inbox wake (#2410): running, prompt accepting
+    /// input (either waiting or resting beside background work after an ended
+    /// turn, matching `runtime_agent_prompt_admission`), and neither awaiting
+    /// a person's input nor stopped at a usage/rate limit.
+    pub(crate) fn ready_for_wake(&self, terminal_epoch: &str) -> bool {
+        self.is_well_formed(terminal_epoch)
+            && self.lifecycle == AgentRuntimeLifecycle::Running
+            && (self.activity == AgentRuntimeActivity::Waiting || self.background_work)
+            && match self.attention {
+                AgentRuntimeAttention::None => true,
+                AgentRuntimeAttention::Error => self.limit_failure().is_none(),
+                AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => {
+                    false
+                }
+            }
+    }
+
+    /// Whether this Host reading may show the Agent at rest (#3902): its
+    /// turn is over, nothing it started still runs but prompts it scheduled
+    /// for later, and it asks nothing. A turn that ended on an error rests
+    /// too, and one that ended on its account's limit whatever it left
+    /// running, which a change to another account goes over (#2662). Only
+    /// when to look: the change's admission reads the session itself.
+    pub(crate) fn may_be_at_rest(&self, terminal_epoch: &str) -> bool {
+        let asks_nothing = matches!(
+            self.attention,
+            AgentRuntimeAttention::None | AgentRuntimeAttention::Error
+        );
+        self.is_well_formed(terminal_epoch)
+            && self.lifecycle == AgentRuntimeLifecycle::Running
+            && ((self.activity == AgentRuntimeActivity::Waiting
+                && !self.background_work
+                && asks_nothing)
+                || self.is_settled_with_scheduled_work()
+                || self.limit_failure().is_some())
+    }
+
     /// The turn ended, nothing runs, and only prompts the provider scheduled
     /// keep the session busy: no attention is open.
     fn is_settled_with_scheduled_work(&self) -> bool {
@@ -524,6 +725,25 @@ impl AgentRuntimeState {
             && self.attention_id.is_none()
     }
 
+    /// The typed failure the provider's turn ended on, while its prompt
+    /// waits on that error, with or without work beside it.
+    fn typed_turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
+        if self.lifecycle != AgentRuntimeLifecycle::Running
+            || self.activity != AgentRuntimeActivity::Waiting
+            || self.attention != AgentRuntimeAttention::Error
+        {
+            return None;
+        }
+        self.turn_failure()
+    }
+
+    /// The typed failure the turn ended on, when the account's limit caused it.
+    pub(crate) fn limit_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
+        self.typed_turn_failure().filter(|reason| {
+            reason.account_recovery_cause() == Some(dure_app::AccountRecoveryCauseV1::Limit)
+        })
+    }
+
     /// The provider is stopped at its sign-in, as a Host that projects the
     /// gate reports it: it runs nothing and takes no prompt until a person
     /// signs in or recovery moves the conversation to another account.
@@ -532,6 +752,18 @@ impl AgentRuntimeState {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.as_deref()
                 == Some(hmux_session_protocol::AgentStartupGate::Login.as_str())
+    }
+
+    /// The attention of a dialog the running provider shows in its terminal,
+    /// which the Host waits on though no hook asked: it knows dialogs only as
+    /// such, so only another fact says what one is about.
+    pub(crate) fn terminal_dialog(&self) -> Option<&str> {
+        (self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.attention == AgentRuntimeAttention::InputRequired
+            && self.input_reason.as_deref()
+                == Some(hmux_session_protocol::AgentInputReason::TerminalDialog.as_str()))
+        .then_some(self.attention_id.as_deref())
+        .flatten()
     }
 
     /// The provider's turn settled on an error with no background work, and
@@ -547,10 +779,15 @@ impl AgentRuntimeState {
     }
 
     fn is_untyped_error(&self) -> bool {
+        self.turn_failure().is_none()
+    }
+
+    /// Why the provider's last turn failed, when its reporter named a reason
+    /// this backend knows.
+    pub(crate) fn turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
         self.turn_failure
             .as_deref()
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-            .is_none()
     }
 
     /// Why the provider's turn cannot go on without someone, from the
@@ -568,16 +805,12 @@ impl AgentRuntimeState {
             return None;
         }
         match self.attention {
-            AgentRuntimeAttention::Error => self
-                .turn_failure
-                .as_deref()
-                .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-                .map(|reason| {
-                    (
-                        reason,
-                        hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
-                    )
-                }),
+            AgentRuntimeAttention::Error => self.typed_turn_failure().map(|reason| {
+                (
+                    reason,
+                    hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                )
+            }),
             AgentRuntimeAttention::InputRequired => self.is_signed_out().then_some((
                 dure_app::AgentTurnFailureReasonV1::AuthenticationFailed,
                 hmux_session_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
@@ -598,6 +831,29 @@ pub(crate) struct ProviderConversationIdentity {
     terminal_epoch: String,
     provider_id: String,
     pub(crate) conversation_id: String,
+}
+
+impl ProviderConversationIdentity {
+    /// Whether this Host-reported conversation identity belongs to the exact
+    /// native checkpoint generation `authority` and names a valid conversation
+    /// token.
+    pub(crate) fn matches_authority(
+        &self,
+        authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+    ) -> bool {
+        self.session_id == authority.binding.session_id
+            && self.workspace_id == authority.runtime_workspace_id
+            && self.runner_principal == authority.runner_principal
+            && self.runner_instance == authority.runner_instance
+            && self.channel_epoch == authority.channel_epoch
+            && self.host_instance_id == authority.host_instance_id
+            && self.terminal_epoch == authority.terminal_epoch
+            && valid_token(&self.conversation_id)
+    }
+
+    pub(crate) fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
 }
 
 pub(crate) struct ExpectedHmuxSession<'a> {
@@ -706,6 +962,40 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Every busy reason, in order. Adding a variant fails this match: chain
+    /// it in before `None`, and the test below asks for its code in the list
+    /// the CLI and the app read.
+    fn next_busy_reason(reason: Option<AgentBusyReason>) -> Option<AgentBusyReason> {
+        use AgentBusyReason::*;
+        match reason {
+            None => Some(StateUnavailable),
+            Some(StateUnavailable) => Some(Starting),
+            Some(Starting) => Some(Working),
+            Some(Working) => Some(BackgroundWork),
+            Some(BackgroundWork) => Some(AttentionRequired),
+            Some(AttentionRequired) => Some(InputPending),
+            Some(InputPending) => Some(ObservationChanged),
+            Some(ObservationChanged) => None,
+        }
+    }
+
+    #[test]
+    fn busy_reason_codes_are_the_clients_list() {
+        let module = include_str!("../../../../cli/lib/contracts/agent-busy-reasons.mjs");
+        let list = module
+            .split_once("AGENT_BUSY_REASONS = Object.freeze([")
+            .and_then(|(_, rest)| rest.split_once("]);"))
+            .expect("the list the CLI and the app read")
+            .0;
+        let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        let codes: Vec<&str> = std::iter::successors(next_busy_reason(None), |reason| {
+            next_busy_reason(Some(*reason))
+        })
+        .map(AgentBusyReason::code)
+        .collect();
+        assert_eq!(codes, listed);
+    }
+
     fn inspection() -> serde_json::Value {
         json!({
             "schema_version": 1,
@@ -762,6 +1052,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_record_that_can_tell_shows_that_nothing_was_said() {
+        let nothing_was_said = |named: bool, exit: Option<&str>| {
+            let mut value = inspection();
+            value["lifecycle"] = json!("exited");
+            value["health"] = json!("exited");
+            value["exitReason"] = json!(exit);
+            if !named {
+                value["providerConversationIdentity"] = serde_json::Value::Null;
+            }
+            serde_json::from_value::<HmuxSessionInspection>(value)
+                .unwrap()
+                .nothing_was_said()
+        };
+        assert!(nothing_was_said(false, Some("provider_exit")));
+        assert!(!nothing_was_said(true, Some("provider_exit")));
+        // Its Host died without a word, or the record doesn't say how it ended.
+        assert!(!nothing_was_said(false, Some("abandoned_ready_generation")));
+        assert!(!nothing_was_said(false, None));
+    }
+
+    #[test]
     fn only_the_providers_own_report_counts_as_reported() {
         let parsed = |value: serde_json::Value| {
             serde_json::from_value::<HmuxSessionInspection>(value).unwrap()
@@ -776,6 +1087,56 @@ mod tests {
         let mut none = inspection();
         none["agentRuntimeState"] = json!(null);
         assert!(!parsed(none).provider_reported());
+    }
+
+    /// A fresh start needs the provider's own report and the Host's word that
+    /// nothing typed waits; anything less keeps the source (#2821).
+    #[test]
+    fn a_fresh_start_needs_the_providers_report_and_nothing_typed() {
+        let mut fresh = inspection();
+        fresh["controllerInputPending"] = json!(false);
+        fresh
+            .as_object_mut()
+            .unwrap()
+            .remove("providerConversationIdentity");
+        fresh["agentRuntimeState"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turn_completed_count");
+        let parsed = |value: &serde_json::Value| {
+            serde_json::from_value::<HmuxSessionInspection>(value.clone()).unwrap()
+        };
+        assert!(parsed(&fresh).before_first_turn());
+        assert_eq!(parsed(&fresh).fresh_start_refusal(), None);
+
+        let mut answered = fresh.clone();
+        answered["agentRuntimeState"]["turn_completed_count"] = json!("1");
+        assert!(!parsed(&answered).before_first_turn());
+        let mut resumed = fresh.clone();
+        resumed["providerConversationIdentity"] =
+            inspection()["providerConversationIdentity"].clone();
+        assert!(!parsed(&resumed).before_first_turn());
+
+        let mut typed = fresh.clone();
+        typed["controllerInputPending"] = json!(true);
+        assert_eq!(
+            parsed(&typed).fresh_start_refusal(),
+            Some(AgentBusyReason::InputPending)
+        );
+        let mut unknown = fresh.clone();
+        unknown
+            .as_object_mut()
+            .unwrap()
+            .remove("controllerInputPending");
+        let mut inferred = fresh.clone();
+        inferred["agentRuntimeState"]["source"] = json!("process_lifecycle");
+        for cannot_say in [unknown, inferred] {
+            assert_eq!(
+                parsed(&cannot_say).fresh_start_refusal(),
+                Some(AgentBusyReason::StateUnavailable),
+                "{cannot_say}"
+            );
+        }
     }
 
     /// The managed class implies semantic idle observation, so a managed
@@ -838,6 +1199,45 @@ mod tests {
             parse(&observed).semantic_idle_age(),
             Err("hmux_agent_runtime_not_quiescent")
         );
+    }
+
+    /// At a limit the Host may report the turn's failure with or without the
+    /// work beside it; either way the limit is what is named. Other failures,
+    /// and a limit the Host did not type, are not limits.
+    #[test]
+    fn a_turn_settled_on_a_usage_or_rate_limit_is_at_the_provider_limit() {
+        let at = |failure: &str, background_work: bool| {
+            let mut observed = inspection();
+            let state = &mut observed["agentRuntimeState"];
+            state["activity"] = json!("waiting");
+            state["attention"] = json!("error");
+            state["attention_id"] = json!("attention-3");
+            state["turn_failure"] = json!(failure);
+            state["background_work"] = json!(background_work);
+            parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected()).unwrap()
+        };
+        use dure_app::AgentTurnFailureReasonV1::{RateLimit, UsageLimit};
+        for (failure, background_work, limit) in [
+            ("usage_limit", false, Some(UsageLimit)),
+            ("rate_limit", false, Some(RateLimit)),
+            ("rate_limit", true, Some(RateLimit)),
+            ("authentication_failed", false, None),
+            ("provider_error", false, None),
+            ("quota_exhausted_v9", false, None),
+        ] {
+            assert_eq!(
+                at(failure, background_work).limit_failure(),
+                limit,
+                "{failure}, background work {background_work}"
+            );
+        }
+        // Beside work its turn left, the limit is no stop boundary, but it
+        // is the limit all the same.
+        assert_eq!(at("rate_limit", true).settled_turn_failure(), None);
+        let idle =
+            parse_exact_hmux_session(&serde_json::to_vec(&inspection()).unwrap(), &expected())
+                .unwrap();
+        assert_eq!(idle.limit_failure(), None);
     }
 
     #[test]
@@ -1150,8 +1550,13 @@ mod tests {
                 "input is not provider activity"
             );
             assert_eq!(parsed.controller_input_pending, pending);
+            // Unsent text is work a stop would lose: no stop boundary, and the
+            // refusal names it. Input a Host leaves unknown keeps the idle
+            // boundary, as the stop fence does (#2694).
+            assert_eq!(parsed.is_stop_boundary(), pending != Some(true));
             let result = parsed.managed_stop_quiescence_fence();
             if pending == Some(true) {
+                assert_eq!(parsed.busy_reason().code(), "controller_input_pending");
                 assert_eq!(result.unwrap_err(), "hmux_controller_input_pending");
             } else {
                 assert_eq!(result.unwrap().observed_through_output_seq(), 9);
@@ -1318,5 +1723,47 @@ mod tests {
         assert!(HmuxSessionInspectionFailure::DescriptorMismatch.proves_identity_mismatch());
         assert!(!HmuxSessionInspectionFailure::DescriptorUnavailable.proves_identity_mismatch());
         assert!(!HmuxSessionInspectionFailure::DescriptorTimeout.proves_identity_mismatch());
+    }
+
+    #[test]
+    fn background_work_beside_ready_prompt_is_not_a_running_turn_and_is_ready_for_wake() {
+        let parse = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected())
+                .unwrap()
+                .agent_runtime_state
+                .unwrap()
+        };
+
+        let waiting = parse(&inspection());
+        assert!(!waiting.is_turn_running());
+        assert!(waiting.ready_for_wake("terminal-epoch-1"));
+
+        let mut foreground = inspection();
+        foreground["agentRuntimeState"]["activity"] = json!("working");
+        foreground["agentRuntimeState"]["background_work"] = json!(false);
+        let foreground = parse(&foreground);
+        assert!(foreground.is_turn_running());
+        assert!(!foreground.ready_for_wake("terminal-epoch-1"));
+
+        for scheduled_only in [false, true] {
+            let mut background = inspection();
+            background["agentRuntimeState"]["activity"] = json!("working");
+            background["agentRuntimeState"]["background_work"] = json!(true);
+            background["agentRuntimeState"]["scheduled_only"] = json!(scheduled_only);
+            let background = parse(&background);
+            assert!(
+                !background.is_turn_running(),
+                "scheduled_only={scheduled_only}"
+            );
+            assert!(
+                background.ready_for_wake("terminal-epoch-1"),
+                "scheduled_only={scheduled_only}"
+            );
+        }
+
+        let mut approval = inspection();
+        approval["agentRuntimeState"]["attention"] = json!("approval_required");
+        approval["agentRuntimeState"]["attention_id"] = json!("att-1");
+        assert!(!parse(&approval).ready_for_wake("terminal-epoch-1"));
     }
 }

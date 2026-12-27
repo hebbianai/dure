@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
 use hmux_client::recovery_journal::managed_create_ledger::{
     self, ManagedCreateAdmissionError, ManagedCreateLedgerState, ManagedCreateReconcileLedgerState,
     ManagedCreateSuccessorIdentity, ManagedCreateSuccessorLedgerState, ManagedStartingGeneration,
@@ -49,14 +53,21 @@ use checkpointed_retry::CheckpointedRetryFixture;
 mod exact_close;
 #[path = "managed_create_reconcile/host_exit_before_ready.rs"]
 mod host_exit_before_ready;
+#[path = "managed_create_reconcile/observed_conversation.rs"]
+mod observed_conversation;
 #[path = "managed_create_reconcile/prepared_request.rs"]
 mod prepared_request;
+#[path = "support/published_process.rs"]
+mod published_process;
 #[path = "managed_create_reconcile/refused_source_stop.rs"]
 mod refused_source_stop;
 #[path = "managed_create_reconcile/replacement_recovery.rs"]
 mod replacement_recovery;
 #[path = "managed_create_reconcile/replacement_target_exit.rs"]
 mod replacement_target_exit;
+#[path = "../../hmux-client/src/state_wait.rs"]
+mod state_wait;
+use state_wait::STATE_WAIT;
 #[path = "managed_create_reconcile/writer_conflict.rs"]
 mod writer_conflict;
 
@@ -183,7 +194,7 @@ fn crashed_prepacket_create(
         } => host_process,
         _ => panic!("the current prepacket cut must retain an exact release guard"),
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while probe_local_process_generation(&host_process).unwrap()
         != LocalProcessGenerationStatus::Absent
     {
@@ -634,7 +645,7 @@ fn inject_existing_v3_edge_without_capacity_check(
 fn wait_for_exited(discovery_root: &std::path::Path, workspace_id: &str, session_id: &str) {
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(session_id, Some(workspace_id.to_string()));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&selector)
@@ -650,12 +661,40 @@ fn wait_for_exited(discovery_root: &std::path::Path, workspace_id: &str, session
     }
 }
 
+/// Waits until a launch the ledger still holds as released has published its
+/// provider's exit and its Host is gone.
+fn wait_for_unfinished_launch_to_exit(
+    discovery_root: &std::path::Path,
+    identity: &ManagedCreateReconcileRequest,
+) {
+    wait_for_exited(
+        discovery_root,
+        identity.workspace_id(),
+        identity.session_id(),
+    );
+    let ManagedCreateReconcileLedgerState::LaunchReleased { host_process, .. } =
+        reconcile_identity(discovery_root, identity).unwrap()
+    else {
+        panic!("the cut launch must stay released in the create ledger")
+    };
+    let deadline = Instant::now() + STATE_WAIT;
+    while probe_local_process_generation(&host_process).unwrap()
+        != LocalProcessGenerationStatus::Absent
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the exited provider's Host did not exit"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn wait_for_conversation_writer_release(
     discovery_root: &std::path::Path,
     workspace_id: &str,
     session_id: &str,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let released = fs::read_dir(discovery_root.join(".managed-create-v2"))
             .unwrap()
@@ -812,7 +851,12 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x > \"$FIXTURE_STATE_DIR/provider-spawns\"; sleep 5".into(),
+            // Outlives every wait below, so a provider that ran cannot pass for
+            // one that never started by ending on its own.
+            format!(
+                "printf x > \"$FIXTURE_STATE_DIR/provider-spawns\"; sleep {}",
+                STATE_WAIT.as_secs() * 2
+            ),
         ],
         24,
         80,
@@ -846,7 +890,7 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
     write_json_frame(broker.stdin.as_mut().unwrap(), &request).unwrap();
     drop(broker.stdin.take());
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while !release_observed.exists() {
         assert!(
             Instant::now() < deadline,
@@ -869,19 +913,10 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
     // SAFETY: the exact Host generation was observed immediately above and
     // this isolated fixture owns it.
     assert_eq!(unsafe { libc::kill(host_pid, libc::SIGKILL) }, 0);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while probe_local_process_generation(generation.host_process()).unwrap()
-        != LocalProcessGenerationStatus::Absent
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the exact Host generation did not exit"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_exact_process_absence(generation.host_process(), "Host generation");
     fs::write(&release_continue, b"continue").unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let provider_survived = loop {
         match probe_local_process_generation(generation.provider_process()).unwrap() {
             LocalProcessGenerationStatus::Absent => break false,
@@ -935,9 +970,9 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
 fn terminate_exact_process(process: &ProcessDescriptor, label: &str) {
     if probe_local_process_generation(process).unwrap() == LocalProcessGenerationStatus::Live {
         let process_id = libc::pid_t::try_from(process.process_id).unwrap();
-        // SAFETY: the caller supplies an exact generation owned by its isolated
+        // The caller supplies an exact generation owned by its isolated
         // fixture; the positive id signals only that process.
-        assert_eq!(unsafe { libc::kill(process_id, libc::SIGKILL) }, 0);
+        kill_unless_gone(process_id);
     }
     wait_for_exact_process_absence(process, label);
 }
@@ -945,15 +980,33 @@ fn terminate_exact_process(process: &ProcessDescriptor, label: &str) {
 fn terminate_exact_provider_session(process: &ProcessDescriptor, label: &str) {
     if probe_local_process_generation(process).unwrap() == LocalProcessGenerationStatus::Live {
         let session_id = -libc::pid_t::try_from(process.process_id).unwrap();
-        // SAFETY: checkpoint publication proves this exact provider owns the
-        // numeric POSIX session, and the fixture owns that complete session.
-        assert_eq!(unsafe { libc::kill(session_id, libc::SIGKILL) }, 0);
+        // Checkpoint publication proves this exact provider owns the numeric
+        // POSIX session, and the fixture owns that complete session.
+        kill_unless_gone(session_id);
     }
     wait_for_exact_process_absence(process, label);
 }
 
+/// Kills `target`, a process or, negative, its group. A process can exit by
+/// itself after it was seen alive, as a provider does when its Host dies, and
+/// then nothing is left to signal: `ESRCH`, or on Darwin `EPERM` while the
+/// group's last members are not reaped yet. Darwin also answers `EPERM` when a
+/// live member refuses the signal; the callers' wait for the exact process to
+/// be gone tells the two apart.
+fn kill_unless_gone(target: libc::pid_t) {
+    // SAFETY: the callers own the exact process or session `target` names.
+    if unsafe { libc::kill(target, libc::SIGKILL) } == 0 {
+        return;
+    }
+    let error = std::io::Error::last_os_error();
+    let code = error.raw_os_error();
+    let nothing_to_signal =
+        code == Some(libc::ESRCH) || (cfg!(target_os = "macos") && code == Some(libc::EPERM));
+    assert!(nothing_to_signal, "could not kill {target}: {error}");
+}
+
 fn wait_for_exact_process_absence(process: &ProcessDescriptor, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while probe_local_process_generation(process).unwrap() != LocalProcessGenerationStatus::Absent {
         assert!(Instant::now() < deadline, "the exact {label} did not exit");
         thread::sleep(Duration::from_millis(10));
@@ -1120,9 +1173,10 @@ fn same_create_retry_does_not_treat_an_ordinary_exit_archive_as_starting_retirem
         .with_discovery_root(&fixture.discovery_root)
         .create_with_disposition(fixture.request);
     let error = retry.expect_err("an ordinary exit archive must not reopen a checkpointed create");
+    assert_eq!(error.code(), hmux_client::MANAGED_CREATE_RETIRED_EXACT_CODE);
     assert_eq!(
         error.disposition(),
-        ManagedCreateFailureDisposition::Retryable
+        ManagedCreateFailureDisposition::Rejected
     );
     assert_eq!(
         fs::read_to_string(&fixture.provider_pids)
@@ -1182,7 +1236,7 @@ fn same_create_retry_replays_exact_archived_starting_retirement_after_crash() {
         .create_with_disposition(fixture.request.clone())
         .expect("the exact archived retirement must reopen the same create on retry");
     assert_eq!(created.receipt().outcome(), ManagedCreateOutcome::Created);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let spawn_count = fs::read_to_string(&fixture.provider_pids)
             .unwrap()
@@ -1266,7 +1320,7 @@ fn lose_terminal_reconcile_response(
     cwd: &std::path::Path,
     request: &ManagedCreateRequest,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let mut child = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .arg("--no-autostart")
@@ -1690,7 +1744,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
         // SAFETY: the exact start identity was observed immediately above and
         // this fixture owns the isolated managed Host generation.
         assert_eq!(unsafe { libc::kill(host_pid, libc::SIGKILL) }, 0);
-        let absence_deadline = Instant::now() + Duration::from_secs(3);
+        let absence_deadline = Instant::now() + STATE_WAIT;
         while probe_local_process_generation(&host).unwrap() != LocalProcessGenerationStatus::Absent
         {
             assert!(
@@ -1731,7 +1785,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
             "reconciliation must never release the checkpoint-gated provider"
         );
 
-        let broker_deadline = Instant::now() + Duration::from_secs(3);
+        let broker_deadline = Instant::now() + STATE_WAIT;
         loop {
             if broker.try_wait().unwrap().is_some() {
                 break;
@@ -2137,6 +2191,9 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     let first_session = first_successor["sessionId"].as_str().unwrap();
     wait_for_exited(&discovery_root, request.workspace_id(), first_session);
 
+    // Keep the final successor live across the root replay check so the
+    // fixture's 1-second default sleep cannot expire and trigger a third advance.
+    fs::write(state.path().join("hold-open"), b"1").unwrap();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("a root retry must traverse and retire the Exited successor");
@@ -2148,7 +2205,7 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     assert_eq!(successor_edges(&discovery_root).len(), 2);
 
     let replayed = creator
-        .create_or_reconcile_and_advance(request)
+        .create_or_reconcile_and_advance(request.clone())
         .expect("the complete chain must replay from its root");
     let ManagedCreateAdvanceResolution::Advanced(replayed) = replayed else {
         panic!("the complete chain must return its live tail")
@@ -2160,6 +2217,13 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     assert_eq!(
         replayed.receipt().generation_fence(),
         advanced.receipt().generation_fence()
+    );
+
+    fs::remove_file(state.path().join("hold-open")).unwrap();
+    wait_for_exited(
+        &discovery_root,
+        request.workspace_id(),
+        advanced.receipt().session_id(),
     );
 }
 
@@ -2714,7 +2778,7 @@ fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge()
     .unwrap();
     drop(broker.stdin.take());
 
-    let pause_deadline = Instant::now() + Duration::from_secs(3);
+    let pause_deadline = Instant::now() + STATE_WAIT;
     while !pause_marker.exists() {
         assert!(
             Instant::now() < pause_deadline,
@@ -2742,7 +2806,7 @@ fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge()
     );
 
     fs::write(&resume_marker, b"resume").unwrap();
-    let completion_deadline = Instant::now() + Duration::from_secs(3);
+    let completion_deadline = Instant::now() + STATE_WAIT;
     let status = loop {
         if let Some(status) = broker.try_wait().unwrap() {
             break status;
@@ -2805,13 +2869,19 @@ fn corrupted_successor_cycle_fails_closed_without_retry_hop_limits() {
     .unwrap();
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
+    // Every provider is held until its launch has answered. The fixture's
+    // 1-second default can end first on a loaded machine, and that launch fails.
+    let hold_open = state.path().join("hold-open");
+    fs::write(&hold_open, b"1").unwrap();
     creator.create(request.clone()).unwrap();
+    fs::remove_file(&hold_open).unwrap();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         request.session_id(),
     );
 
+    fs::write(&hold_open, b"1").unwrap();
     let (cut, response) = run_managed_create_advance(
         &discovery_root,
         &cwd,
@@ -2826,12 +2896,14 @@ fn corrupted_successor_cycle_fails_closed_without_retry_hop_limits() {
         .as_str()
         .unwrap()
         .to_string();
+    fs::remove_file(&hold_open).unwrap();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         &first_successor_session,
     );
 
+    fs::write(&hold_open, b"1").unwrap();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("the exited first successor must reserve a second edge");
@@ -2896,7 +2968,11 @@ fn completed_legacy_no_conversation_exited_generation_advances_with_crash_replay
 
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
+    // The source is held until its create has answered, then ends.
+    let hold_open = state.path().join("hold-open");
+    fs::write(&hold_open, b"1").unwrap();
     let source = creator.create(request.clone()).unwrap();
+    fs::remove_file(&hold_open).unwrap();
     let source_fence = source.receipt().generation_fence().unwrap().clone();
     wait_for_exited(
         &discovery_root,
@@ -2950,6 +3026,10 @@ fn completed_legacy_no_conversation_exited_generation_advances_with_crash_replay
     assert_eq!(cut.code(), Some(86));
     assert!(response.is_none());
 
+    // Only a successor that still runs replays: the next advance goes past one
+    // that has exited, as `root_retry_advances_past_an_exited_successor_after_create_response_loss`
+    // proves. The fixture's 1-second default can end before the replay looks.
+    fs::write(&hold_open, b"1").unwrap();
     let first = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("the exact retry must finish the durable successor");
@@ -2976,6 +3056,11 @@ fn completed_legacy_no_conversation_exited_generation_advances_with_crash_replay
     assert_eq!(
         replayed.receipt().generation_fence(),
         first.receipt().generation_fence()
+    );
+    assert_eq!(
+        successor_edges(&discovery_root).len(),
+        1,
+        "the crash replay must not allocate a second successor"
     );
 }
 
@@ -3102,7 +3187,7 @@ fn crash_after_unverified_reservation_converges_on_exact_retry() {
         .create(request)
         .expect("the exact retry must recheck absence and checkpoint durably");
     assert_eq!(created.receipt().session_id(), "unverified-session");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !provider_spawns.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -3456,7 +3541,7 @@ fn prepared_failure_reconcile_terminalizes_only_the_old_logical_identity() {
         .create(replacement)
         .unwrap();
     assert_eq!(created.receipt().session_id(), "replacement-session");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !provider_spawns.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }

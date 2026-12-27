@@ -14,6 +14,8 @@
 export interface ProjectPathRecord {
 	readonly id: string;
 	readonly path: string;
+	readonly sshHostId?: string;
+	readonly repositoryKey?: string;
 }
 
 export interface ProjectIndex<P extends ProjectPathRecord> {
@@ -22,6 +24,19 @@ export interface ProjectIndex<P extends ProjectPathRecord> {
 	 *  previous inline `filter(...).sort(byPathLengthDesc)[0]` (stable sort:
 	 *  equal-length ties keep registration order). */
 	resolveByCwd(cwd: string): P | undefined;
+	/** The registered copies of project `id`'s repository, in registry order:
+	 *  the projects with its repository key, or it alone while it has none. A
+	 *  shared name never counts. */
+	copiesOf(id: string): readonly P[];
+	/** The project that stands for `id`'s repository in every list: its first
+	 *  copy, so that one's fold and name go on as they were. */
+	repositoryId(id: string): string;
+	/** Whether those copies are on more than one computer, so that a row of
+	 *  one has to say which it is on. */
+	onSeveralComputers(id: string): boolean;
+	/** Whether `id`'s computer holds another of those copies, so that a row's
+	 *  path has to start with its copy's folder. */
+	besideAnotherCopy(id: string): boolean;
 }
 
 function ownsPath(projectPath: string, cwd: string): boolean {
@@ -36,8 +51,27 @@ function buildProjectIndex<P extends ProjectPathRecord>(
 	);
 	const byId = new Map(projects.map((project) => [project.id, project]));
 	const byCwd = new Map<string, P | undefined>();
+	// A key holds a slash and an id none, so the two never meet.
+	const copies = new Map<string, P[]>();
+	for (const project of projects) {
+		const repository = project.repositoryKey ?? project.id;
+		const known = copies.get(repository);
+		if (known) known.push(project);
+		else copies.set(repository, [project]);
+	}
+	const copiesOf = (id: string) =>
+		copies.get(byId.get(id)?.repositoryKey ?? id) ?? [];
 	return {
 		byId,
+		copiesOf,
+		repositoryId: (id) => copiesOf(id)[0]?.id ?? id,
+		onSeveralComputers: (id) =>
+			new Set(copiesOf(id).map((copy) => copy.sshHostId)).size > 1,
+		besideAnotherCopy: (id) =>
+			copiesOf(id).some(
+				(copy) =>
+					copy.id !== id && copy.sshHostId === byId.get(id)?.sshHostId,
+			),
 		resolveByCwd(cwd: string): P | undefined {
 			if (byCwd.has(cwd)) return byCwd.get(cwd);
 			const match = byLongestPath.find((project) =>

@@ -24,12 +24,15 @@ pub const CLIENT_OUTBOX_CAPABILITY_V1: &str = "client_outbox.v1";
 /// The longest message, in UTF-8 bytes. Each delivered message costs its
 /// recipient a turn.
 pub const CLIENT_OUTBOX_MAX_TEXT_BYTES_V1: usize = 16 * 1024;
-/// Entries one computer may have waiting.
-pub const CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1: u32 = 256;
+/// Entries one computer may have waiting. A computer's link may hold as many
+/// at once.
+pub const CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1: u32 = 512;
 /// Entries one agent on a computer may have waiting.
-pub const CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1: u32 = 32;
-/// Entries one sending agent may have waiting, over every computer.
-pub const CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1: u32 = 64;
+pub const CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1: u32 = 64;
+/// Entries one sending agent may have waiting, over every computer: more
+/// than one recipient may, so that one that can't receive now doesn't stop
+/// what its sender leaves for others.
+pub const CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1: u32 = 128;
 /// Rows in any state one computer, or one sender, keeps. A settled or
 /// expired row keeps where it stood, not what it said, and past these the
 /// oldest settled ones are forgotten early, so settled rows never block a
@@ -412,6 +415,20 @@ pub struct ClientOutboxStatusV1 {
     pub expires_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at_ms: Option<i64>,
+    /// While the entry waits: what waits for the same recipient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<ClientOutboxWaitingV1>,
+}
+
+/// What waits in this backend's own outbox for one recipient of one
+/// computer, as its senders named it: the computer says nothing about it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientOutboxWaitingV1 {
+    /// How many entries wait, the one asked about included.
+    pub count: u32,
+    /// When the oldest of them was left.
+    pub oldest_created_at_ms: i64,
 }
 
 /// `client_outbox.read`: a computer asks for its waiting entries after
@@ -561,9 +578,33 @@ pub enum ClientOutboxSendRefusalV1 {
     ClientAmbiguous,
     /// The named computer isn't linked.
     ClientUnknown,
-    /// As many entries as may wait already wait: for that agent, for that
-    /// computer, or from this sender.
-    Full,
+    /// As many entries as may wait already wait.
+    Full(ClientOutboxFullV1),
+}
+
+/// Which bound on what waits a refused entry would pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientOutboxLimitV1 {
+    /// For the agent it names on that computer.
+    Recipient,
+    /// For that computer.
+    Computer,
+    /// From its sender, whoever they are for.
+    Sender,
+}
+
+/// What waits at the bound a refused entry would pass, as this backend tells
+/// its own sender.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientOutboxFullV1 {
+    pub limit: ClientOutboxLimitV1,
+    pub count: u32,
+    pub oldest_created_at_ms: i64,
+    /// When the computer the entry is for last read this backend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer_last_read_at_ms: Option<i64>,
 }
 
 impl ClientOutboxSendRefusalV1 {
@@ -573,7 +614,7 @@ impl ClientOutboxSendRefusalV1 {
             Self::NoLinkedClient => "client_outbox_no_linked_client",
             Self::ClientAmbiguous => "client_outbox_client_ambiguous",
             Self::ClientUnknown => "client_outbox_client_unknown",
-            Self::Full => "client_outbox_full",
+            Self::Full(_) => "client_outbox_full",
         }
     }
 }
@@ -720,7 +761,7 @@ fn unquotable(character: char) -> bool {
     (character.is_control() && !matches!(character, '\n' | '\t')) || breaks_quoting(character)
 }
 
-fn breaks_quoting(character: char) -> bool {
+pub(crate) fn breaks_quoting(character: char) -> bool {
     matches!(
         character,
         '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'

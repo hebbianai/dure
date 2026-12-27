@@ -1,30 +1,31 @@
+import { createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
+import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
+import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
-import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { runPromptRefusal } from "./run-prompt.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
-import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
   checkoutRegistrationMatches,
   selectedCheckoutReference,
   validWorktree,
   worktreeDirectoryName,
 } from "./contracts/agent-spawn-worktree.mjs";
+import { isPermissionOverride, PERMISSION_OVERRIDE_MODES } from "./permission-override.mjs";
 
 const AGENT_SPAWN_QUERY_SCHEMA_VERSION = 1;
-const DEFAULT_AGENT_SPAWN_DEADLINE_MS = 2_500;
-export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = 185_000;
-// Preview and status are reads; apply provisions a worktree and launches a
+const DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS = 2_500;
+export const DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS = BACKEND_WORKFLOW_DEADLINE_MS;
+// Preview can journal a plan. Apply provisions a worktree and launches a
 // provider, and its default must sit under its own cap (e4174111b raised the
 // default above the single 60s cap, refusing every apply before transport).
-const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
 export const MAX_AGENT_SPAWN_APPLY_DEADLINE_MS = 300_000;
 const MAX_AGENT_SPAWN_OUTPUT_BYTES = 256 * 1024;
 const AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY =
@@ -66,13 +67,8 @@ const STATES = [
   "manual_intervention_required",
 ];
 const PERMISSION_MODES = ["default", "auto_edit", "plan", "skip_permissions"];
-const PERMISSION_OVERRIDES = [
-  "require_approvals",
-  "auto_edit",
-  "bypass_approvals",
-];
 
-function plannedStages(plan) {
+export function plannedStages(plan) {
   const launch = normalizedLaunch(plan);
   const stages = launch?.interactionProfile === "structured_protocol"
     ? STRUCTURED_STAGES
@@ -300,7 +296,7 @@ function validNormalizedRequest(value) {
   );
 }
 
-function validPreviewRequest(value) {
+function validPreviewRequest(value, newAgent) {
   if (!record(value)) return false;
   const hasProjectId = value.projectId !== undefined;
   const hasProjectPath = value.projectPath !== undefined;
@@ -345,9 +341,9 @@ function validPreviewRequest(value) {
     isDureDomainIdV1(value.idempotencyKey) &&
     isDureDomainIdV1(value.providerId) &&
     isDureSlugV1(value.agentName) &&
-    validWorktree(value.worktree, { allowUnresolvedBase: true }) &&
+    validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent }) &&
     (value.permissionOverride === undefined ||
-      PERMISSION_OVERRIDES.includes(value.permissionOverride)) &&
+      isPermissionOverride(value.permissionOverride)) &&
     (value.includePresentationProject === undefined ||
       value.includePresentationProject === true) &&
     (value.interactionPreference === undefined || value.interactionPreference === "native_cli") &&
@@ -372,7 +368,7 @@ function validProviderLaunchDefaultsResolution(value) {
     safeInteger(value.revision) &&
     SHA256.test(value.fingerprint) &&
     (value.permissionOverride === null ||
-      PERMISSION_OVERRIDES.includes(value.permissionOverride))
+      isPermissionOverride(value.permissionOverride))
   );
 }
 
@@ -406,7 +402,7 @@ function validCanonicalLaunch(value) {
   );
 }
 
-function normalizedLaunch(value) {
+export function normalizedLaunch(value) {
   if (!record(value)) return null;
   const hasCanonical = value.launch !== undefined;
   const hasLegacySession = value.sessionId !== undefined;
@@ -878,10 +874,10 @@ function workspaceProjection(plan, evidence) {
           rootPath: plan.request.worktree.instance.canonicalPath }
       : null;
   }
-  if (plan.request.worktree.kind === "project_root") {
+  if (plan.request.worktree.kind === "project_root" || plan.request.worktree.kind === "cloud") {
     return evidence.disposition === "adopted_existing" &&
       evidence.lease === undefined
-      ? { kind: "project_root" }
+      ? { kind: plan.request.worktree.kind }
       : null;
   }
   const branch = plan.request.worktree.branch;
@@ -1069,14 +1065,8 @@ function previewRequestMatches(plan, expectedRequest) {
     worktree: { ...normalized.worktree },
     executionProfile: normalizedExecutionProfile(expectedRequest.executionProfile),
     providerConversationRef: expectedRequest.providerConversationRef ?? null,
-    permissionMode:
-      expectedOverride === "require_approvals"
-        ? "default"
-        : expectedOverride === "auto_edit"
-          ? "auto_edit"
-          : expectedOverride === "bypass_approvals"
-            ? "skip_permissions"
-            : actual.permissionMode,
+    permissionMode: isPermissionOverride(expectedOverride)
+      ? PERMISSION_OVERRIDE_MODES[expectedOverride] : actual.permissionMode,
   };
   delete expected.permissionOverride;
   // The backend records a claimed parent from its own binding authority.
@@ -1189,75 +1179,10 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
   schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
   apiVersion: "dure.agent-spawn/v1",
   kind: "dure.agent_spawn.error",
-  defaultDeadlineMs: DEFAULT_AGENT_SPAWN_DEADLINE_MS,
+  defaultDeadlineMs: DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS,
   limits: { maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES },
 });
 
-const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
-  provider_executable_unavailable:
-    "The provider executable could not be resolved on the execution host. Install the selected provider there or fix the backend's PATH, then retry this request.",
-  permission_mode_unsupported:
-    "The selected provider does not support the requested permission mode. Choose another permission mode, then retry this request.",
-  model_selection_unsupported:
-    "The selected provider does not accept a model selection for this launch. Remove the model selection " +
-    "(dure provider-defaults get shows saved defaults), then retry this request.",
-  effort_selection_unsupported:
-    "The selected provider does not accept an effort selection for this launch. Remove the effort selection " +
-    "(dure provider-defaults get shows saved defaults), then retry this request.",
-});
-
-// Backends report the refused check as details.reasonCode since 0.2.58.
-const PROVIDER_PREFLIGHT_UNNAMED =
-  "The execution host refused the provider preflight but did not name the failed check. " +
-  "Dure backends before 0.2.58 do not report it. Update Dure on that host, " +
-  "then retry this request to see which check failed and how to fix it.";
-
-/** A backend failure's detail with the reviewed guidance for this request. */
-function spawnFailureDetail(detail, request) {
-  if (detail.remoteCode === "agent_spawn_project_not_found") {
-    // Older backends classified every string error as retry_same. A missing
-    // registration requires an explicit catalog or selector change first.
-    detail.disposition = "terminal";
-    detail.message =
-      "No registered project matches this selector on the selected backend. Check dure projects list. " +
-      "For an unregistered directory, run dure projects register <project-id> --path <absolute-path> explicitly, " +
-      "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
-      "--path selects a containing registered project; it does not register one.";
-  }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode));
-  if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
-    detail.disposition = "terminal";
-    detail.message =
-      "The branch already exists in this project, so nothing was started. A Run's worktree starts a new branch: " +
-      "pass --branch with a name that does not exist yet, or choose another --worktree name (its branch defaults to agent/<name>).";
-  }
-  // Only typed executable-resolution evidence carries setup advice. Arbitrary
-  // backend text stays private and an unknown lookup never implies absence.
-  if (detail.remoteCode === "agent_spawn_provider_unavailable") {
-    const guidance = {
-      provider_executable_not_found: "Provider executable not found on the execution host. Install the selected provider there or fix PATH, then retry this request.",
-      provider_executable_not_executable: "The provider executable cannot run. Check its path and execute permissions on the execution host, then retry this request.",
-      provider_executable_lookup_failed: "Dure could not inspect the provider executable on the execution host. Check path and access permissions, then retry this request.",
-      provider_executable_path_missing: "PATH is unavailable on the execution host. Restore PATH, then retry this request.",
-    }[detail.reasonCode];
-    if (typeof guidance === "string") detail.message = guidance;
-  }
-  // A refused provider plan names its check with a typed failure code. Codes
-  // without reviewed advice are still named rather than reported bare.
-  if (detail.remoteCode === "agent_spawn_provider_preflight_failed") {
-    if (typeof detail.reasonCode !== "string") {
-      // Every current refusal carries the check; only an older backend omits it.
-      detail.message = PROVIDER_PREFLIGHT_UNNAMED;
-    } else if (detail.reasonCode === "provider_runtime_integration_unavailable") {
-      detail.message = terminalIntegrationGuidance(request, detail);
-    } else {
-      detail.message = Object.hasOwn(PROVIDER_PREFLIGHT_GUIDANCE, detail.reasonCode)
-        ? PROVIDER_PREFLIGHT_GUIDANCE[detail.reasonCode]
-        : `Provider preflight check failed on the execution host: ${detail.reasonCode}.`;
-    }
-  }
-  return detail;
-}
 
 function backendErrorReport(action, error, profile, startedAt, deadlineMs, request) {
   return backendFailureReport(action, error, profile, startedAt, deadlineMs, (detail) =>
@@ -1268,10 +1193,6 @@ function promptDigest(prompt) {
   return typeof prompt === "string" && prompt.length > 0
     ? `sha256:${createHash("sha256").update(prompt).digest("hex")}`
     : null;
-}
-
-function validPromptHint(prompt) {
-  return prompt === undefined || boundedText(prompt, 16 * 1024, { multiline: true, rejectC1: true });
 }
 
 /** The parent fields a Run's request recorded. */
@@ -1316,6 +1237,9 @@ function previewRequest(options) {
 
 export async function collectAgentSpawnQuery({
   action,
+  newAgent = false,
+  implicitProject = false,
+  accountChoice,
   projectId,
   projectPath,
   providerId,
@@ -1339,6 +1263,7 @@ export async function collectAgentSpawnQuery({
   idempotencyKey,
   backend,
   deadlineMs,
+  previewWait = createPreviewWait({ deadlineMs }),
   requestBackend = performBackendProfileRequest,
   verbose = false,
 } = {}) {
@@ -1354,13 +1279,13 @@ export async function collectAgentSpawnQuery({
     agentNameSupplied === true &&
     backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY) === true;
   const request =
-    action === "preview"
+    action === "preview" || newAgent
       ? previewRequest({
           projectId,
           projectPath,
           providerId,
-          agentName,
-          agentNameSupplied: nameSuppliedRecorded,
+          agentName: newAgent ? startHandle(agentName) : agentName ?? "agent",
+          agentNameSupplied: newAgent || nameSuppliedRecorded,
           worktree,
           permissionOverride,
           model,
@@ -1384,96 +1309,85 @@ export async function collectAgentSpawnQuery({
             prompt: prompt ?? null,
           }
         : { operationId, idempotencyKey };
-  const effectiveDeadlineMs =
-    deadlineMs ??
-    (action === "apply"
-      ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS
-      : DEFAULT_AGENT_SPAWN_DEADLINE_MS);
-  const maxDeadlineMs =
-    action === "apply"
-      ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS
-      : MAX_AGENT_SPAWN_DEADLINE_MS;
+  const effectiveDeadlineMs = deadlineMs ?? (action === "apply" ? DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS
+    : action === "preview" ? DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS : DEFAULT_AGENT_SPAWN_STATUS_DEADLINE_MS);
+  const maxDeadlineMs = action === "apply" ? MAX_AGENT_SPAWN_APPLY_DEADLINE_MS : MAX_AGENT_SPAWN_DEADLINE_MS;
+  const promptRefusal = action === "status" ? undefined : runPromptRefusal(prompt);
   const invalid =
+    promptRefusal !== undefined ||
     !["preview", "apply", "status"].includes(action) ||
     !Number.isSafeInteger(effectiveDeadlineMs) ||
     effectiveDeadlineMs < 1 ||
     effectiveDeadlineMs > maxDeadlineMs ||
-    (action === "preview" &&
-      (!validPreviewRequest(request) || !validPromptHint(prompt))) ||
-    (action === "apply" &&
+    ((action === "preview" || newAgent) && !validPreviewRequest(request, newAgent)) ||
+    (action === "apply" && !newAgent &&
       (!isDureDomainIdV1(operationId) ||
         !SHA256.test(planToken ?? "") ||
         !Number.isSafeInteger(expectedLastSequence) ||
-        expectedLastSequence < 1 ||
-        !validPromptHint(prompt))) ||
+        expectedLastSequence < 1)) ||
     (action === "status" && ((operationId !== undefined) === (idempotencyKey !== undefined))) ||
     (action === "status" && operationId !== undefined && !isDureDomainIdV1(operationId)) ||
     (action === "status" && idempotencyKey !== undefined && !isDureDomainIdV1(idempotencyKey));
   if (invalid) {
     return errorReport(action, "agent_spawn_request_invalid", Date.now(), 0, {
       deadlineMs: effectiveDeadlineMs,
+      ...promptRefusal,
     });
   }
   const profile = backend?.profile;
-  if (backend?.error || !profile) {
-    return backendErrorReport(
-      action,
-      backend?.error,
-      profile,
-      startedAt,
-      effectiveDeadlineMs,
-      request,
-    );
-  }
+  const failure = (error) => backendErrorReport(action, error, profile, startedAt, effectiveDeadlineMs, request);
+  if (backend?.error || !profile) return failure(backend?.error);
+  const starts = newAgent && action !== "status";
+  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};
+  if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
+  const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
+  const body = starts
+    ? startRequest(request, { prompt, implicitProject, accountChoice: choice,
+        name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" })
+    : action === "status"
+      ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }
+      : request;
+  const envelope = {
+    operation,
+    body,
+    requiredCapabilities: starts ? required : action === "preview"
+      ? [
+          "agent_spawn.preview.v2",
+          ...(request.includePresentationProject
+            ? [AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY]
+            : []),
+          ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
+          ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
+          ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
+          ...(request.parentClient ? [CLIENT_OUTBOX_CAPABILITY] : []),
+          ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
+          ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
+          ...(request.worktree.kind === "existing_checkout_path"
+            ? [AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY]
+            : []),
+        ]
+      : [operation],
+  };
+  // Both previews journal at most one plan per key. Only prepareOnly: true
+  // makes start return before it keeps the note, creates a folder or launches.
+  const isPreview = operation === "agent_spawn.preview" || (operation === "agent_spawn.start" && body.prepareOnly === true);
+  // Only preparation may exceed the profile deadline. Launch still uses the original profile.
+  const target = isPreview ? { ...profile, deadlineMs: effectiveDeadlineMs } : profile;
+  const options = {
+    ...backend.transportOptions,
+    deadlineMs: effectiveDeadlineMs,
+    maxResponseBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
+  };
+  const send = () => requestBackend(target, envelope, options);
   let response;
   try {
-    response = await requestBackend(
-      profile,
-      {
-        operation: `agent_spawn.${action}`,
-        requiredCapabilities: action === "preview"
-          ? [
-              "agent_spawn.preview.v2",
-              ...(request.includePresentationProject
-                ? [AGENT_SPAWN_PRESENTATION_PROJECT_CAPABILITY]
-                : []),
-              ...(request.parent ? [AGENT_SPAWN_PARENT_LINK_CAPABILITY] : []),
-              ...(request.parentAgent ? [AGENT_SPAWN_PARENT_AGENT_CAPABILITY] : []),
-              ...(request.parentClaim ? [AGENT_SPAWN_PARENT_CLAIM_CAPABILITY] : []),
-              ...(request.parentClient ? [CLIENT_OUTBOX_CAPABILITY] : []),
-              ...(request.sendDelivery ? [AGENT_SPAWN_SEND_DELIVERY_CAPABILITY] : []),
-              ...(request.agentNameSupplied ? [AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY] : []),
-              ...(request.worktree.kind === "existing_checkout_path"
-                ? [AGENT_SPAWN_EXISTING_CHECKOUT_PATH_CAPABILITY]
-                : []),
-            ]
-          : [`agent_spawn.${action}`],
-        body: action === "preview"
-          ? request
-          : action === "apply"
-            ? request
-            : {
-                schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
-                ...(operationId !== undefined ? { operationId } : { idempotencyKey }),
-              },
-      },
-      {
-        ...backend.transportOptions,
-        deadlineMs: effectiveDeadlineMs,
-        maxResponseBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
-      },
-    );
+    response = isPreview ? await previewWait.waitFor(send, { retry: deadlineMs === undefined }) : await send();
   } catch (error) {
-    return backendErrorReport(
-      action,
-      error,
-      profile,
-      startedAt,
-      effectiveDeadlineMs,
-      request,
-    );
+    const report = failure(error);
+    if (isPreview) report.error = previewWait.timeout(report.error) ?? report.error;
+    return report;
   }
-  const parsed = backendPayload(response.result, action, request);
+  const parsed = starts ? startPayload(response.result, request, agentNameSupplied && request.agentName === agentName, backendPayload, choice) : backendPayload(response.result, action, request);
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
   if (parsed.error) {
@@ -1503,6 +1417,8 @@ export async function collectAgentSpawnQuery({
       maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
     },
     receipt: parsed.receipt,
+    ...(parsed.accountNotice ? { accountNotice: parsed.accountNotice } : {}),
+    ...(parsed.place ? { place: parsed.place, conversation: parsed.conversation } : {}),
     ...(parsed.presentationProject
       ? { presentationProject: parsed.presentationProject }
       : {}),
@@ -1522,36 +1438,4 @@ export function agentSpawnQueryExitCode(report) {
     return report.receipt?.state === "succeeded" ? 0 : 1;
   }
   return report.found ? 0 : 1;
-}
-
-export function formatAgentSpawnQuery(report) {
-  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
-  if (!report.found) return "Agent spawn receipt not found.";
-  const receipt = report.receipt;
-  const launch = normalizedLaunch(receipt.plan);
-  const lines = [
-    `operation\t${receipt.operationId}`,
-    `plan\t${receipt.plan.planToken}`,
-    `state\t${receipt.state}`,
-    `agent\t${receipt.plan.request.agentName}`,
-    `account\t${receipt.plan.request.executionProfile?.kind === "credential_reference" ? receipt.plan.request.executionProfile.reference_id : "provider_default"}`,
-    ...(receipt.plan.request.parent ? [`parent\t${receipt.plan.request.parent.sessionId}`] : []),
-    ...(receipt.plan.request.parentAgent ? [`parent_agent\t${receipt.plan.request.parentAgent.agentId}`] : []),
-    ...(receipt.plan.request.sendDelivery ? [`send_delivery\t${receipt.plan.request.sendDelivery}`] : []),
-  ];
-  lines.push(
-    launch?.interactionProfile === "native_cli"
-      ? `session\t${launch.sessionId}`
-      : "interaction\tstructured_protocol",
-  );
-  // A Run that stopped short says why: the gate the provider is stopped at
-  // and the failure the stage recorded, so nobody has to read the JSON.
-  const startupGate = receipt.completed.find((stage) => stage.stage === "runtime_launch")
-    ?.evidence.startup_gate;
-  if (startupGate) lines.push(`startup_gate\t${startupGate.kind}`);
-  if (receipt.recovery.stage) lines.push(`stage\t${receipt.recovery.stage}`);
-  if (receipt.recovery.error_code) lines.push(`error\t${receipt.recovery.error_code}`);
-  if (receipt.recovery.error_detail) lines.push(`detail\t${receipt.recovery.error_detail}`);
-  if (receipt.terminalCode) lines.push(`terminal\t${receipt.terminalCode}`);
-  return lines.join("\n");
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { sendManagedReport } from "./managed-hook-report.mjs";
+import { managedFence, sendManagedReport } from "./managed-hook-report.mjs";
 import {
-  applyOpenCodeEvent, claimOpenCodeReporter, createOpenCodeActivity, managedFence, nextOpenCodeReport,
+  applyOpenCodeEvent, claimOpenCodeReporter, createOpenCodeActivity, nextOpenCodeReport,
 } from "./managed-opencode-state.mjs";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";

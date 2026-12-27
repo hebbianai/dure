@@ -79,14 +79,17 @@ impl PushPreference {
 #[serde(rename_all = "snake_case")]
 pub enum PushKind {
     Approval,
+    /// The turn failed. The phone can open the session but has nothing to answer.
+    Failure,
     /// The agent finished its turn and waits for its next prompt.
     Done,
     /// The provider asks a question, or shows a trust or sign-in prompt, in
     /// its terminal. A prompt written now would answer it, so none is sent.
     Input,
-    /// An agent's notice (`dure notify`). Only the hub's own notices send
-    /// one, within their budget; its text stays on the computer, which the
-    /// phone asks by the notice's id.
+    /// A notice (`dure notify`): an agent's, or a command's. Only the hub's
+    /// own notices send one, within their budget. The words of an agent's,
+    /// and of a command's relayed from a server, stay on the computer, which
+    /// the phone asks by the notice's id.
     Message,
 }
 
@@ -216,15 +219,13 @@ pub struct PushAlertContext {
     /// The process a reply from a finished turn's alert reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<PushReply>,
-    /// The id an agent's message (`dure notify`) is kept under on the
-    /// computer, which the phone asks for its words (`HubRequest::NoticeV1`).
-    /// Only ever an id: the words never ride in the push.
+    /// The id a message's words (`dure notify`) are kept under on the
+    /// computer, which the phone asks for them (`HubRequest::NoticeV1`): an
+    /// agent's, or a command's relayed from a server. Only ever an id: the
+    /// words never ride in the push.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<PushId>,
 }
-
-/// The longest notice id a computer mints or keeps.
-const MAX_NOTICE_ID_BYTES: usize = 64;
 
 impl PushAlertContext {
     /// Reads the context from a delivered alert's whole JSON payload, field
@@ -252,7 +253,7 @@ impl PushAlertContext {
             notice: serde_json::from_value::<PushId>(field("notice"))
                 .ok()
                 .filter(|notice| {
-                    kind == Some(PushKind::Message) && notice.as_str().len() <= MAX_NOTICE_ID_BYTES
+                    kind == Some(PushKind::Message) && crate::notice::is_notice_id(notice.as_str())
                 }),
         }
     }
@@ -262,6 +263,30 @@ impl PushAlertContext {
     /// an older relay, which keeps its generic text.
     pub fn subject(&self) -> Option<(&str, &PushId, PushKind)> {
         Some((self.hub.as_deref()?, self.session.as_ref()?, self.kind?))
+    }
+
+    /// Only a group message names the Work list. Older phones still have
+    /// the representative session. No notice text or count crosses the relay.
+    #[must_use]
+    pub fn opens_work(&self) -> bool {
+        self.kind == Some(PushKind::Message)
+            && self
+                .notice
+                .as_ref()
+                .and_then(|id| id.as_str().strip_prefix(crate::notice::WORK_NOTICE_PREFIX))
+                .is_some_and(|suffix| {
+                    suffix.len() == 32 && suffix.bytes().all(|c| c.is_ascii_hexdigit())
+                })
+    }
+
+    /// The message this alert is about: the conversation its computer keeps
+    /// it in, and its number there. A kept message's notice is named by that
+    /// place (`<conversation>:<seq>`). None for a notice that is in no
+    /// conversation.
+    pub fn message(&self) -> Option<(&str, u64)> {
+        let (conversation, seq) = self.notice.as_ref()?.as_str().rsplit_once(':')?;
+        let numbered = seq.bytes().all(|byte| byte.is_ascii_digit());
+        (numbered && !conversation.is_empty()).then_some((conversation, seq.parse().ok()?))
     }
 
     /// What a reply from this alert needs: the computer to ask, the agent
@@ -313,11 +338,17 @@ mod tests {
             language: PushLanguage::En,
         };
         assert!(subscription.accepts(PushKind::Approval));
-        for kind in [PushKind::Done, PushKind::Input, PushKind::Message] {
+        for kind in [
+            PushKind::Done,
+            PushKind::Failure,
+            PushKind::Input,
+            PushKind::Message,
+        ] {
             assert!(!subscription.accepts(kind), "{kind:?}");
         }
         subscription.preference = PushPreference::All;
         assert!(subscription.accepts(PushKind::Done));
+        assert!(subscription.accepts(PushKind::Failure));
         assert!(subscription.accepts(PushKind::Message));
     }
 
@@ -411,6 +442,21 @@ mod tests {
             .map(String::from)
         };
         assert_eq!(notice("message", r#""n.7f3a""#), Some("n.7f3a".to_string()));
+        // A message kept in a conversation is named by its place there.
+        for (named, place) in [
+            ("cnv-0b:7", Some(("cnv-0b", 7))),
+            ("n.7f3a", None),
+            (":7", None),
+            ("cnv-0b:", None),
+            ("cnv-0b:+7", None),
+            ("cnv-0b:99999999999999999999", None),
+        ] {
+            let context = PushAlertContext {
+                notice: PushId::try_from(named.to_string()).ok(),
+                ..PushAlertContext::default()
+            };
+            assert_eq!(context.message(), place, "{named}");
+        }
         assert_eq!(
             notice("message", &format!(r#""n.{}""#, "a".repeat(62))).map(|id| id.len()),
             Some(64)

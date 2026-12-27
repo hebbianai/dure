@@ -1,3 +1,5 @@
+import { pageWork } from "./pageWork";
+
 export interface WindowEventLoopLagSnapshot {
 	visible: boolean;
 	focused: boolean;
@@ -143,6 +145,7 @@ function epochTime(monotonicNowMs: number): number {
 export function installWindowEventLoopLagMonitor(): () => void {
 	if (installedMonitor) return () => {};
 	const beginAt = performance.now();
+	pageWork.checkpoint(beginAt);
 	tracker.begin(currentContext(), beginAt, epochTime(beginAt));
 	const noteContext = () => {
 		const now = performance.now();
@@ -154,6 +157,7 @@ export function installWindowEventLoopLagMonitor(): () => void {
 	const monitor = {
 		timer: window.setInterval(() => {
 			const now = performance.now();
+			pageWork.checkpoint(now);
 			tracker.sample(currentContext(), now, epochTime(now));
 		}, SAMPLE_INTERVAL_MS),
 	};

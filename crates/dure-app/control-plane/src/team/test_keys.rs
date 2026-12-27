@@ -24,9 +24,7 @@ pub(crate) fn taken(dure_home: &Path) -> bool {
         crate::owner_write_access::account_home,
     );
     if taken {
-        eprintln!(
-            "[team-host] Test keys on: devices with keys in a file count as os_bound here ({QA_KEYS_VARIABLE}=1, development build, DURE_HOME outside the account home)"
-        );
+        crate::backend_log::record(crate::backend_log::event::team_test_keys_on());
     }
     taken
 }

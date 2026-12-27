@@ -1,38 +1,46 @@
 use dure_app::{
     AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeReplacementAuthorityUpdateV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
-    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentRuntimeTransitionSupersedeRequestV1, DomainStore, DomainStoreErrorV1, OperationIdV1,
-    ProviderIdV1,
+    AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRestAfterFailureV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeReplacementAuthorityUpdateV1, AgentRuntimeReplacementAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentRuntimeTargetFailureKindV1,
+    AgentRuntimeTargetFailureV1, AgentRuntimeTransitionAdvanceRequestV1,
+    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionEffectAuthorizationV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1, DomainStore,
+    DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent_runtime_projection::AgentRuntimeSourceSnapshotV1;
-use crate::agent_runtime_stop_boundary::{SOURCE_RETAINED_CODE, SourceStopFailure};
+use crate::agent_runtime_stop_boundary::{RetainedReason, SourceStopFailure, kept_source};
 use crate::hmux_session_inspection::{
     AgentBusyReason, HmuxSessionInspection, HmuxSessionInspectionFailure,
 };
 use crate::provider_credential_profile::{
-    PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
+    AccountLookup, PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorV1,
+    SourceDriver, StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,
+    StructuredProviderRuntimeErrorV1,
 };
 
 use super::{
     ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition, valid_token,
 };
 
+mod account_conversations;
 mod admission;
+mod at_rest;
+pub(crate) use at_rest::{
+    AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest,
+    try_locked as try_at_rest_locked,
+};
 mod inspection;
 pub(crate) mod project_move;
+mod provider_handover;
+mod provider_move;
 #[cfg(test)]
 pub(crate) use inspection::AgentRuntimeInspectObservationV1;
 use inspection::inspect_projection_locked;
@@ -42,24 +50,35 @@ pub(crate) use inspection::{
 pub(super) mod deferred;
 mod drive;
 pub(super) use drive::drive_locked;
+use drive::drive_prepared;
 mod request_replay;
-pub(super) use request_replay::{apply, apply_locked};
+pub(super) use request_replay::{apply, apply_locked, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
+pub(super) use replacement::retry_parked_chat;
+pub(super) mod schedule_notice;
 mod session_settings;
+pub(crate) use session_settings::limit_message;
 pub(super) mod source_background_work;
 mod successor_prompt;
+pub(crate) use provider_handover::newest_step;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
+pub(crate) use successor_prompt::tell_restored_session;
 mod workspace;
-use admission::{load_or_admit, validate_replay};
-use replacement::corrected_successor_intent;
+use admission::validate_replay;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, source_busy_refusal,
+    only_scheduled_prompts, recorded_running_work, refuse_busy_structured_source,
+    refuse_recorded_work, scheduled_work, shows_structured_rest, source_busy_refusal,
+    structured_source_busy_reason,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
 };
+
+/// Fixed diagnostic code recorded on `repair_required` when a started target's
+/// commit is refused for a deterministic reason that retrying cannot change.
+pub(crate) const COMMIT_REFUSED_CODE: &str = "agent_runtime_transition_commit_failed";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,6 +91,9 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     /// The exact journal being replaced, checked while holding the agent lock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_operation_id: Option<OperationIdV1>,
+    /// Keeping the current login is valid only before this exact switch starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expected_journal_revision: Option<i64>,
     #[serde(default)]
     pub(crate) source_stop_policy: AgentRuntimeSourceStopPolicyV1,
     /// Refuses a source that still runs, idle or not, so continuing an ended
@@ -79,11 +101,32 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     /// `agent_runtime.transition.only_if_ended.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) only_if_ended: bool,
+    /// The person saw that this switch makes an account share its
+    /// conversations, and agreed. A backend that takes it answers
+    /// `provider_recovery.get` with `ownConversations`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) share_conversations: bool,
     #[serde(default)]
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
+    /// Another provider the Agent goes on with, on `target_execution_profile`,
+    /// one of that provider's logins (#2857). A backend that takes it
+    /// declares `agent_runtime.transition.provider_move.v1`; one that
+    /// predates it refuses the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_provider_id: Option<ProviderIdV1>,
     /// Complete target launch selection; absent inherits the source values.
     #[serde(default)]
     pub(crate) target_launch_selection: Option<AgentRuntimeLaunchSelectionV1>,
+}
+
+impl AgentRuntimeTransitionApplyBodyV1 {
+    /// The provider this change moves an Agent on `source` to: none when it
+    /// names none, or the source's own.
+    pub(crate) fn provider_move_from(&self, source: &ProviderIdV1) -> Option<&ProviderIdV1> {
+        self.target_provider_id
+            .as_ref()
+            .filter(|provider| *provider != source)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -100,34 +143,6 @@ pub(crate) struct AgentRuntimeRepairIntentInspectBodyV1 {
     pub(crate) agent_id: AgentIdV1,
     pub(crate) operation_id: OperationIdV1,
     pub(crate) expected_journal_revision: i64,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AgentRuntimeRepairApplyBodyV1 {
-    pub(crate) schema_version: u16,
-    pub(crate) agent_id: AgentIdV1,
-    pub(crate) operation_id: OperationIdV1,
-    pub(crate) expected_journal_revision: i64,
-    pub(crate) action: AgentRuntimeRepairActionV1,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub(crate) enum AgentRuntimeRepairActionV1 {
-    Retry,
-    Supersede {
-        target_interaction_profile: AgentInteractionProfileV1,
-        #[serde(default)]
-        target_execution_profile: Option<AgentExecutionProfileV1>,
-        #[serde(default)]
-        target_launch_selection: Option<AgentRuntimeLaunchSelectionV1>,
-    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -148,11 +163,19 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     launch_idempotency_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transition_lineage: Option<AgentRuntimeTransitionLineageV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule_notice: Option<schedule_notice::ScheduleNotice>,
     /// What the previous provider had scheduled to run later when this
     /// transition ended it (`pending_scheduled_prompts`), so a client can say
     /// so where the target was not told.
     #[serde(skip_serializing_if = "Option::is_none")]
     scheduled_before_restart: Option<Vec<dure_app::AgentRuntimeScheduledPromptV1>>,
+    /// Why the previous provider's turn had stopped when this transition
+    /// moved it to another account, which continues it there
+    /// (`continues_turn_stopped_by`): a person's move tells the target, and
+    /// automatic recovery's own prompt does for its moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continues_turn_stopped_by: Option<dure_app::AgentTurnFailureReasonV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -197,9 +220,23 @@ enum InspectedIntentStatus {
 }
 
 enum AdmissionOutcome {
-    AlreadySelected(Box<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1)>),
-    Transition(Box<AgentRuntimeTransitionRecordV1>),
+    AlreadySelected {
+        source: Box<(AgentRuntimeSelectionV1, AgentRuntimeBindingAuthorityV1)>,
+        retain: Option<Box<AgentRuntimeTransitionAdvanceRequestV1>>,
+    },
+    /// A transition to drive, with its target login when the admission
+    /// prepared it before admitting the change (#2662).
+    Transition(
+        Box<AgentRuntimeTransitionRecordV1>,
+        Option<Box<PreparedProviderCredentialLaunchV1>>,
+    ),
     Replayed(Box<AgentRuntimeTransitionRecordV1>),
+    /// A request that asked to wait for its Agent's rest found the source
+    /// busy, after its target passed every check (#3902).
+    Kept(Box<at_rest::KeptSource>),
+    /// A waiting change applying itself found its target refused (#3902):
+    /// the source is at rest, and the change can't apply as things are.
+    TargetRefused(Box<super::BackendDispatchError>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -231,7 +268,10 @@ impl SourceObservationFailure {
 pub(super) enum TransitionDriveOutcome {
     Committed(Box<AgentRuntimeTransitionApplyReceiptV1>),
     Deferred,
-    SourceRetained,
+    /// The stop kept the source as it was; when it said why, the reason a
+    /// client explains (a busy source's reason, or the stop's own code), and
+    /// the login it is about when that isn't the Agent's own.
+    SourceRetained(RetainedReason),
     RepairRequired,
     Superseded,
 }
@@ -257,6 +297,22 @@ impl TargetStartFailure {
             ),
             replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
             replacement_workspace: None,
+        }
+    }
+
+    /// The same repair, naming the login check its target failed (#2662).
+    pub(super) fn with_check(self, check: Option<&str>) -> Self {
+        match self {
+            Self::RepairRequired {
+                failure,
+                replacement_authority,
+                replacement_workspace,
+            } => Self::RepairRequired {
+                failure: failure.with_check(check),
+                replacement_authority,
+                replacement_workspace,
+            },
+            retryable => retryable,
         }
     }
 
@@ -340,168 +396,10 @@ fn drive_outcome(
         TransitionDriveOutcome::Deferred => Err(super::BackendDispatchError::terminal(
             "agent_runtime_target_deferred",
         )),
-        TransitionDriveOutcome::SourceRetained => Err(source_retained_error()),
+        TransitionDriveOutcome::SourceRetained(reason) => Err(kept_source(reason)),
         TransitionDriveOutcome::RepairRequired => Err(repair_required_error()),
         TransitionDriveOutcome::Superseded => Err(superseded_error()),
     }
-}
-
-pub(crate) async fn repair(
-    state: &ServiceState,
-    attempt_id: &str,
-    body: AgentRuntimeRepairApplyBodyV1,
-) -> Result<AgentRuntimeTransitionApplyReceiptV1, super::BackendDispatchError> {
-    if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
-        || body.expected_journal_revision < 1
-    {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_request_invalid",
-        ));
-    }
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    let current = state
-        .store
-        .agent_runtime_transition(&body.operation_id)
-        .await
-        .map_err(repair_store_error)?
-        .ok_or_else(|| {
-            super::BackendDispatchError::terminal("agent_runtime_repair_transition_unavailable")
-        })?;
-    if current.intent.source.agent_id != body.agent_id {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_conflict",
-        ));
-    }
-
-    // An admitted transition has nothing to authorize: no source was stopped
-    // and no target started, so a Retry simply drives it in place. This is
-    // also the only API-reachable escape for a transition whose recovery
-    // drives fail silently (a wedged chat-to-terminal switch was unreachable
-    // by every operation for a day, 2026-08-31) - and the synchronous drive
-    // surfaces the real failure to the caller instead of a generic conflict.
-    if current.state == AgentRuntimeTransitionStateV1::Admitted
-        && matches!(body.action, AgentRuntimeRepairActionV1::Retry)
-    {
-        if current.journal_revision != body.expected_journal_revision {
-            return Err(super::BackendDispatchError::terminal(
-                "agent_runtime_repair_conflict",
-            ));
-        }
-        state.agent_runtime_recovery_wake.notify_one();
-        return drive_outcome(drive_locked(state, current).await?);
-    }
-
-    let (repair_operation_id, repair_idempotency_key) = runtime_repair_identity(
-        attempt_id,
-        &body.agent_id,
-        &body.operation_id,
-        body.expected_journal_revision,
-        &body.action,
-    )
-    .map_err(|_| super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid"))?;
-
-    let authorization = match &body.action {
-        AgentRuntimeRepairActionV1::Retry => state
-            .store
-            .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
-                schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                operation_id: body.operation_id.clone(),
-                expected_journal_revision: body.expected_journal_revision,
-                repair_operation_id,
-                repaired_at_ms: clock_at_least(current.updated_at_ms).map_err(|_| {
-                    super::BackendDispatchError::from("agent_runtime_repair_clock_unavailable")
-                })?,
-            })
-            .await
-            .map_err(repair_store_error)?,
-        AgentRuntimeRepairActionV1::Supersede {
-            target_interaction_profile,
-            target_execution_profile,
-            target_launch_selection,
-        } => {
-            let successor_operation_id = repair_operation_id;
-            let successor_idempotency_key = repair_idempotency_key;
-            let successor_intent = if current.state == AgentRuntimeTransitionStateV1::Superseded {
-                replayed_successor_intent(
-                    state,
-                    &current,
-                    &successor_operation_id,
-                    *target_interaction_profile,
-                    target_execution_profile.as_ref(),
-                    target_launch_selection.as_ref(),
-                )
-                .await?
-            } else {
-                corrected_successor_intent(
-                    state,
-                    &current,
-                    successor_operation_id,
-                    successor_idempotency_key,
-                    *target_interaction_profile,
-                    target_execution_profile.clone(),
-                    target_launch_selection.clone(),
-                )
-                .await?
-            };
-            state
-                .store
-                .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
-                    schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                    operation_id: body.operation_id.clone(),
-                    expected_journal_revision: body.expected_journal_revision,
-                    superseded_at_ms: successor_intent.requested_at_ms,
-                    successor_intent,
-                })
-                .await
-                .map_err(repair_store_error)?
-        }
-    };
-
-    // A repair or a superseding switch names a new target: its predecessor's
-    // handoff must not hold the conversation against it.
-    release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
-    match authorization {
-        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(transition) => {
-            state.agent_runtime_recovery_wake.notify_one();
-            drive_outcome(drive_locked(state, transition).await?)
-        }
-        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(transition) => {
-            observe_replayed_repair(state, &transition).await
-        }
-    }
-}
-
-async fn replayed_successor_intent(
-    state: &ServiceState,
-    current: &AgentRuntimeTransitionRecordV1,
-    successor_operation_id: &OperationIdV1,
-    target_interaction_profile: AgentInteractionProfileV1,
-    target_execution_profile: Option<&AgentExecutionProfileV1>,
-    target_launch_selection: Option<&AgentRuntimeLaunchSelectionV1>,
-) -> Result<AgentRuntimeTransitionIntentV1, super::BackendDispatchError> {
-    if current.superseded_by_operation_id.as_ref() != Some(successor_operation_id) {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_idempotency_conflict",
-        ));
-    }
-    let successor = state
-        .store
-        .agent_runtime_transition(successor_operation_id)
-        .await
-        .map_err(repair_store_error)?
-        .ok_or_else(|| super::BackendDispatchError::from("agent_runtime_repair_store_failed"))?;
-    let expected_execution = target_execution_profile
-        .cloned()
-        .unwrap_or_else(|| successor.intent.source.execution_profile.clone());
-    if successor.intent.target_interaction_profile != target_interaction_profile
-        || successor.intent.target_execution_profile != expected_execution
-        || successor.intent.target_launch_selection.as_ref() != target_launch_selection
-    {
-        return Err(super::BackendDispatchError::terminal(
-            "agent_runtime_repair_idempotency_conflict",
-        ));
-    }
-    Ok(successor.intent)
 }
 
 async fn observe_replayed_repair(
@@ -531,7 +429,9 @@ async fn observe_replayed_repair(
             let authority = transition.target_authority.as_ref().ok_or_else(|| {
                 super::BackendDispatchError::from("agent_runtime_repair_store_failed")
             })?;
-            transition_receipt(&selection, authority, transition).map_err(Into::into)
+            transition_receipt(state, &selection, authority, transition)
+                .await
+                .map_err(Into::into)
         }
         AgentRuntimeTransitionStateV1::RepairRequired => Err(repair_required_error()),
         AgentRuntimeTransitionStateV1::Superseded => Err(superseded_error()),
@@ -540,12 +440,10 @@ async fn observe_replayed_repair(
         | AgentRuntimeTransitionStateV1::TargetStarted => Err(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
-        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained_error()),
+        AgentRuntimeTransitionStateV1::SourceRetained => {
+            Err(kept_source(RetainedReason::of(transition)))
+        }
     }
-}
-
-fn source_retained_error() -> super::BackendDispatchError {
-    super::BackendDispatchError::terminal(SOURCE_RETAINED_CODE)
 }
 
 fn repair_required_error() -> super::BackendDispatchError {
@@ -622,15 +520,27 @@ pub(crate) async fn inspect_repair_intent(
 
 /// The receipt of a transition that has just applied its target: that
 /// target's authority still names the conversation the transition resumed.
-fn transition_receipt(
+async fn transition_receipt(
+    state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
-    let receipt = runtime_receipt(selection, authority, Some(transition))?;
+    let receipt = committed_receipt(state, selection, authority, transition).await?;
     authority
-        .validate_for_transition_target(selection, &transition.intent.provider_conversation_ref)
+        .validate_for_transition_target(selection, &transition.intent.target_conversation_plan())
         .map_err(store_error)?;
+    Ok(receipt)
+}
+
+async fn committed_receipt(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
+    let mut receipt = runtime_receipt(selection, authority, Some(transition))?;
+    receipt.schedule_notice = schedule_notice::pending(state, transition, authority).await?;
     Ok(receipt)
 }
 
@@ -697,8 +607,11 @@ fn runtime_receipt(
             operation_id: record.intent.operation_id.clone(),
             predecessor_operation_id: record.predecessor_operation_id.clone(),
         }),
+        schedule_notice: None,
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
+        continues_turn_stopped_by: transition
+            .and_then(|record| record.intent.continues_turn_stopped_by),
     })
 }
 
@@ -746,7 +659,7 @@ async fn stable_runtime_receipt(
         // live binding may follow a successor its Host verified (Claude's
         // `/clear` or a continued session id, #747) without a new selection,
         // so a stable read validates the binding against the selection only.
-        return runtime_receipt(selection, authority, Some(&transition));
+        return committed_receipt(state, selection, authority, &transition).await;
     }
     let AgentRuntimeBindingAuthorityV1::NativeCli {
         authority: native_authority,
@@ -787,10 +700,16 @@ async fn stop_structured_source(
         .ok_or_else(|| {
             SourceStopFailure::Failed("agent_runtime_structured_profile_unavailable".into())
         })?;
-    runtime
-        .stop_replacement_source(transition)
-        .await
-        .map_err(structured_stop_failure)?;
+    if let Err(error) = runtime.stop_replacement_source(transition).await {
+        let busy = match (&error.kind, &transition.intent.source_authority) {
+            (
+                StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            ) => structured_source_busy_reason(state, binding).await,
+            _ => None,
+        };
+        return Err(structured_stop_failure(error, busy));
+    }
     advance(
         state,
         transition,
@@ -800,26 +719,27 @@ async fn stop_structured_source(
     .map_err(SourceStopFailure::from)
 }
 
-fn structured_stop_failure(error: StructuredProviderRuntimeErrorV1) -> SourceStopFailure {
-    if error.retains_source() {
-        SourceStopFailure::SourceRetained
-    } else {
-        SourceStopFailure::Failed(error.code)
+/// A structured stop that kept its source says why (#2662). A busy source
+/// names what its provider reports doing, as a refusal before admission
+/// does, so a client can wait for it, or that it hasn't said it is idle;
+/// any other cause names the stop's code.
+fn structured_stop_failure(
+    error: StructuredProviderRuntimeErrorV1,
+    busy: Option<AgentBusyReason>,
+) -> SourceStopFailure {
+    if !error.retains_source() {
+        return SourceStopFailure::Failed(error.code);
     }
-}
-
-async fn start_target(
-    state: &ServiceState,
-    transition: &AgentRuntimeTransitionRecordV1,
-    prepared_profile: PreparedProviderCredentialLaunchV1,
-) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
-    match transition.intent.target_interaction_profile {
-        AgentInteractionProfileV1::NativeCli => {
-            native::start_target(state, transition, prepared_profile).await
-        }
-        AgentInteractionProfileV1::StructuredProtocol => {
-            start_structured_target(state, transition, prepared_profile).await
-        }
+    let reason = match error.kind {
+        StructuredProviderRuntimeErrorKindV1::SourceBusy => busy
+            .unwrap_or(AgentBusyReason::StateUnavailable)
+            .code()
+            .to_owned(),
+        _ => error.code,
+    };
+    match error.login {
+        Some(login) => SourceStopFailure::SourceRetainedFor { reason, login },
+        None => SourceStopFailure::SourceRetained(reason),
     }
 }
 
@@ -830,15 +750,15 @@ async fn start_structured_target(
 ) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     let runtime = state
         .structured_runtimes
-        .resolve(&transition.intent.source.provider_id)
+        .resolve(transition.intent.target_provider_id())
         .ok_or_else(|| {
             TargetStartFailure::retryable("agent_runtime_structured_profile_unavailable")
         })?;
     let launch = transition.intent.effective_launch_selection();
     project_move::preflight(state, &transition.intent)
         .await
-        .map_err(|code| {
-            TargetStartFailure::repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, code)
+        .map_err(|refused| {
+            TargetStartFailure::repair(AgentRuntimeTargetFailureKindV1::TargetInvalid, refused.code)
         })?;
     if transition.intent.workspace_move.is_none() {
         // A chat agent a schedule started may have lost its checkout while it
@@ -848,10 +768,15 @@ async fn start_structured_target(
             state,
             &transition.intent.source.agent_id,
             &transition.intent.operation_id,
+            (
+                transition.intent.target_provider_id(),
+                &transition.intent.target_execution_profile,
+            ),
         )
         .await
         .map_err(TargetStartFailure::retryable)?;
     }
+    native::retire_native_replacement_target(state, transition).await?;
     let request = StructuredProviderOpenRequestV1 {
         agent_id: transition.intent.source.agent_id.clone(),
         execution_profile: transition.intent.target_execution_profile.clone(),
@@ -860,7 +785,7 @@ async fn start_structured_target(
         effort: launch.effort,
         provider_conversation_ref: transition
             .intent
-            .provider_conversation_ref
+            .target_conversation_plan()
             .as_option()
             .map(str::to_owned),
     };
@@ -881,14 +806,34 @@ async fn start_structured_target(
         }
         (receipt.binding, Some(receipt.workspace))
     } else {
-        (
-            runtime
-                .open_replacement(request, transition, prepared_profile.environment())
-                .await
-                .map_err(structured_target_failure)?,
-            None,
-        )
+        use crate::structured_provider_runtime::StructuredProviderTargetQuiescenceV1::ExactFailedBinding;
+        let opened = runtime
+            .open_replacement(request, transition, prepared_profile.environment())
+            .await;
+        if let Err(error) = &opened
+            && error.code == crate::managed_structured_runtime::RECOVERY_REQUIRED
+            && replacement::is_chat_retry(transition)
+            && let ExactFailedBinding(binding) = &error.target_quiescence
+        {
+            crate::agent_runtime_recovery::record_failed_restart(
+                state,
+                binding,
+                &binding.runtime,
+                error,
+            )
+            .await;
+        }
+        (opened.map_err(structured_target_failure)?, None)
     };
+    record_structured_target(state, transition, opened, workspace).await
+}
+
+async fn record_structured_target(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    opened: dure_app::AgentInteractionBindingV1,
+    workspace: Option<dure_app::WorkspaceRecordV1>,
+) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     advance(
         state,
         transition,
@@ -935,11 +880,26 @@ fn structured_target_failure(error: StructuredProviderRuntimeErrorV1) -> TargetS
     }
 }
 
-async fn advance(
+enum AdvanceError {
+    Clock(String),
+    Store(DomainStoreErrorV1),
+}
+
+impl AdvanceError {
+    fn into_code(self) -> String {
+        match self {
+            Self::Clock(code) => code,
+            Self::Store(error) => store_error(error),
+        }
+    }
+}
+
+async fn advance_transition(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     advance: AgentRuntimeTransitionAdvanceV1,
-) -> Result<AgentRuntimeTransitionRecordV1, String> {
+) -> Result<AgentRuntimeTransitionRecordV1, AdvanceError> {
+    let advanced_at_ms = clock_at_least(transition.updated_at_ms).map_err(AdvanceError::Clock)?;
     let advanced = state
         .store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -947,10 +907,10 @@ async fn advance(
             operation_id: transition.intent.operation_id.clone(),
             expected_journal_revision: transition.journal_revision,
             advance,
-            advanced_at_ms: clock_at_least(transition.updated_at_ms)?,
+            advanced_at_ms,
         })
         .await
-        .map_err(store_error)?;
+        .map_err(AdvanceError::Store)?;
     if !matches!(
         advanced.state,
         AgentRuntimeTransitionStateV1::Admitted | AgentRuntimeTransitionStateV1::SourceStopped
@@ -959,6 +919,16 @@ async fn advance(
     }
     crate::agent_runtime_changes::announce(state, &transition.intent.source.agent_id).await;
     Ok(advanced)
+}
+
+async fn advance(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    advance: AgentRuntimeTransitionAdvanceV1,
+) -> Result<AgentRuntimeTransitionRecordV1, String> {
+    advance_transition(state, transition, advance)
+        .await
+        .map_err(AdvanceError::into_code)
 }
 
 /// End the conversation handoffs this backend's switches no longer need: one
@@ -1018,6 +988,17 @@ fn validate_source_observation(
     Ok(())
 }
 
+/// A restart whose target starts fresh: admission let a source with no
+/// conversation defer its target only for that.
+fn is_fresh_restart(transition: &AgentRuntimeTransitionRecordV1) -> bool {
+    transition.deferred_target.is_some()
+        && transition
+            .intent
+            .provider_conversation_ref
+            .as_option()
+            .is_none()
+}
+
 /// The conversation an exact native source runs now. Its Host verifies the
 /// conversation of the exact Session generation and follows Claude's `/clear`
 /// and in-process continuations, so its identity wins over the one the binding
@@ -1060,6 +1041,23 @@ async fn converge_native_provider_conversation(
     Ok((authority, provider_conversation))
 }
 
+/// Records `conversation` on an exact native source's binding when it differs
+/// from what the binding already names, keeping the selection and binding
+/// generation.
+pub(crate) async fn record_native_provider_conversation_id(
+    state: &ServiceState,
+    authority: dure_app::AgentCheckpointBindingAuthorityV1,
+    conversation: &str,
+) -> Result<dure_app::AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1> {
+    if authority.binding.provider_conversation_id.as_deref() == Some(conversation) {
+        return Ok(authority);
+    }
+    state
+        .store
+        .converge_agent_checkpoint_provider_conversation(&authority, conversation)
+        .await
+}
+
 /// Records on an exact native source's binding the conversation its Host
 /// names, keeping the selection and binding generation.
 pub(crate) async fn record_native_provider_conversation(
@@ -1068,15 +1066,10 @@ pub(crate) async fn record_native_provider_conversation(
     inspection: &HmuxSessionInspection,
 ) -> Result<dure_app::AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1> {
     match native_source_conversation(&authority, inspection) {
-        Some(conversation)
-            if authority.binding.provider_conversation_id.as_ref() != Some(&conversation) =>
-        {
-            state
-                .store
-                .converge_agent_checkpoint_provider_conversation(&authority, &conversation)
-                .await
+        Some(conversation) => {
+            record_native_provider_conversation_id(state, authority, &conversation).await
         }
-        _ => Ok(authority),
+        None => Ok(authority),
     }
 }
 
@@ -1134,33 +1127,14 @@ fn runtime_operation_identity(
     Ok((operation_id, idempotency_key))
 }
 
-fn runtime_repair_identity(
-    attempt_id: &str,
-    agent_id: &AgentIdV1,
-    transition_operation_id: &OperationIdV1,
-    expected_journal_revision: i64,
-    action: &AgentRuntimeRepairActionV1,
-) -> Result<(OperationIdV1, String), String> {
-    if expected_journal_revision < 1 {
-        return Err("agent_runtime_repair_request_invalid".into());
-    }
-    let canonical_action = serde_json::to_vec(action)
-        .map_err(|_| "agent_runtime_repair_request_invalid".to_string())?;
-    let mut digest = Sha256::new();
-    digest.update(b"dure-agent-runtime-repair-attempt/v2\0");
-    update_digest_field(&mut digest, agent_id.as_str().as_bytes());
-    update_digest_field(&mut digest, transition_operation_id.as_str().as_bytes());
-    update_digest_field(&mut digest, &expected_journal_revision.to_be_bytes());
-    update_digest_field(&mut digest, &canonical_action);
-    update_digest_field(&mut digest, attempt_id.as_bytes());
-    let digest = format!("{:x}", digest.finalize());
-    let idempotency_key = format!("runtime-repair-attempt-{digest}");
-    if !valid_token(&idempotency_key) {
-        return Err("agent_runtime_repair_request_invalid".into());
-    }
-    let operation_id = OperationIdV1::new(format!("runtime-repair-{digest}"))
-        .map_err(|_| "agent_runtime_repair_request_invalid".to_string())?;
-    Ok((operation_id, idempotency_key))
+/// What the ID of every stop a transition takes of its own source starts
+/// with. A person's stop, a target's cleanup and a Host's own `kill` name
+/// theirs otherwise.
+const SOURCE_STOP_PREFIX: &str = "runtime-stop-";
+
+/// Whether `stop_id` names a transition's stop of its own source.
+pub(super) fn is_source_stop_identity(stop_id: &str) -> bool {
+    stop_id.starts_with(SOURCE_STOP_PREFIX)
 }
 
 pub(super) fn stop_identity(operation_id: &OperationIdV1, runtime_revision: u64) -> String {
@@ -1171,7 +1145,7 @@ pub(super) fn stop_identity(operation_id: &OperationIdV1, runtime_revision: u64)
         )
         .as_bytes(),
     );
-    format!("runtime-stop-{digest:x}")
+    format!("{SOURCE_STOP_PREFIX}{digest:x}")
 }
 
 pub(super) fn quiescent_stop_identity(
@@ -1186,7 +1160,7 @@ pub(super) fn quiescent_stop_identity(
         )
         .as_bytes(),
     );
-    format!("runtime-stop-{digest:x}")
+    format!("{SOURCE_STOP_PREFIX}{digest:x}")
 }
 
 fn update_digest_field(digest: &mut Sha256, value: &[u8]) {
@@ -1230,6 +1204,9 @@ fn repair_store_error(error: DomainStoreErrorV1) -> super::BackendDispatchError 
     }
 }
 
+/// The refusal of a change whose source is not at rest.
+const SOURCE_BUSY_CODE: &str = "agent_runtime_source_busy";
+
 /// An idle-only stop refused before admission: nothing was stopped, switched
 /// or recorded, so the same request may be retried once the source is idle.
 /// The reason code names the Host evidence; clients own the guidance. The
@@ -1244,7 +1221,7 @@ fn source_busy(
         details["backgroundWork"] = work;
     }
     super::BackendDispatchError {
-        code: "agent_runtime_source_busy".into(),
+        code: SOURCE_BUSY_CODE.into(),
         message: format!(
             "The current session is not idle ({}). Nothing was stopped or changed; retry the same request once it is idle.",
             reason.code()
@@ -1252,6 +1229,17 @@ fn source_busy(
         details: Some(details),
         disposition: super::BackendFailureDispositionV1::RetrySame,
     }
+}
+
+/// Why a change was refused, as an idle status shows it: the Host evidence a
+/// `source_busy` refusal names, or the error's own code.
+pub(crate) fn refusal_reason(error: &super::BackendDispatchError) -> &str {
+    error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("reasonCode"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&error.code)
 }
 
 #[cfg(test)]
@@ -1286,52 +1274,6 @@ mod tests {
         assert_eq!(first, replay);
         assert_ne!(first, fresh_attempt);
         assert!(first.1.starts_with("runtime-attempt-"));
-    }
-
-    #[test]
-    fn repair_identity_is_bound_to_the_exact_durable_handle_and_action() {
-        let transition = OperationIdV1::new("runtime-transition-1").unwrap();
-        let agent = AgentIdV1::new("agent-1").unwrap();
-        let retry = AgentRuntimeRepairActionV1::Retry;
-        let exact = runtime_repair_identity("request-1", &agent, &transition, 3, &retry).unwrap();
-
-        assert_eq!(
-            exact,
-            runtime_repair_identity("request-1", &agent, &transition, 3, &retry).unwrap()
-        );
-        assert_ne!(
-            exact,
-            runtime_repair_identity(
-                "request-1",
-                &AgentIdV1::new("agent-2").unwrap(),
-                &transition,
-                3,
-                &retry,
-            )
-            .unwrap(),
-            "the same transport request cannot authorize another Agent"
-        );
-        assert_ne!(
-            exact,
-            runtime_repair_identity("request-1", &agent, &transition, 4, &retry).unwrap(),
-            "a fresh RepairRequired revision is a distinct authorization"
-        );
-        assert_ne!(
-            exact,
-            runtime_repair_identity(
-                "request-1",
-                &agent,
-                &transition,
-                3,
-                &AgentRuntimeRepairActionV1::Supersede {
-                    target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                    target_execution_profile: None,
-                    target_launch_selection: None,
-                },
-            )
-            .unwrap(),
-            "a retry and corrected successor cannot share effect identity"
-        );
     }
 
     #[test]
@@ -1542,15 +1484,86 @@ mod tests {
     }
 
     #[test]
+    fn only_a_transitions_stop_of_its_own_source_reads_as_one() {
+        let operation = OperationIdV1::new("runtime-transition-1").unwrap();
+        let exact = stop_identity(&operation, 0);
+        assert!(is_source_stop_identity(&exact));
+        assert!(is_source_stop_identity(&quiescent_stop_identity(
+            &operation, 3, 8
+        )));
+        // A person's stop, a target's cleanup and a Host's own kill.
+        for other in [
+            format!("close-{exact}"),
+            format!("target-{exact}"),
+            "cli_stop_0f8fad5b".to_owned(),
+        ] {
+            assert!(!is_source_stop_identity(&other), "{other}");
+        }
+    }
+
+    #[test]
     fn structured_stop_conflict_retains_the_selected_source() {
         let failure = structured_stop_failure(
             crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
                 StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
                 "provider_runtime_conflict",
             ),
+            None,
         );
 
-        assert!(matches!(failure, SourceStopFailure::SourceRetained));
+        assert!(matches!(
+            failure,
+            SourceStopFailure::SourceRetained(reason) if reason == "provider_runtime_conflict"
+        ));
+    }
+
+    /// A stop kept for the login a switch goes to keeps that login beside its
+    /// code (#2662).
+    #[test]
+    fn a_structured_stop_kept_for_the_target_login_names_that_login() {
+        let failure = structured_stop_failure(
+            crate::codex_structured_connection::signed_out()
+                .of_target_login()
+                .retaining_source(),
+            None,
+        );
+
+        assert!(matches!(
+            failure,
+            SourceStopFailure::SourceRetainedFor {
+                reason,
+                login: dure_app::AgentRuntimeRetainedLoginV1::Target,
+            } if reason == "codex_app_server_credential_unavailable"
+        ));
+    }
+
+    /// A stop that found its source busy names what keeps it busy, the
+    /// reason a refusal before admission gives, so a client can wait (#2662).
+    #[test]
+    fn a_busy_structured_stop_names_what_keeps_the_source_busy() {
+        let busy = || {
+            crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                "managed_provider_source_busy",
+            )
+        };
+        for (reported, reason) in [
+            (
+                Some(AgentBusyReason::AttentionRequired),
+                "agent_attention_required",
+            ),
+            (
+                Some(AgentBusyReason::BackgroundWork),
+                "agent_background_work",
+            ),
+            // The provider refused as busy, and its host can't say why.
+            (None, "agent_state_unavailable"),
+        ] {
+            assert!(matches!(
+                structured_stop_failure(busy(), reported),
+                SourceStopFailure::SourceRetained(code) if code == reason
+            ));
+        }
     }
 
     #[test]
@@ -1576,17 +1589,6 @@ mod tests {
                 replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
                 ..
             }
-        ));
-    }
-
-    #[test]
-    fn retained_attempt_is_terminal_for_transport_replay() {
-        let error = source_retained_error();
-
-        assert_eq!(error.code, SOURCE_RETAINED_CODE);
-        assert!(matches!(
-            error.disposition,
-            super::super::BackendFailureDispositionV1::Terminal
         ));
     }
 

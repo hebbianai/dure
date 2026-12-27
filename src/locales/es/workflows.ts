@@ -16,7 +16,6 @@ export const workflows: Record<string, string> = {
 	"workflows.delegation.sessionGenerationMultiplePanes": "La generación de sesión seleccionada está conectada a varios paneles de agente.",
 	"workflows.delegation.selectedAgentNotDurableTarget": "El agente existente seleccionado no es un destino de tarea durable.",
 	"workflows.delegation.selectedAgentNotSinglePane": "El agente existente seleccionado no se puede resolver en un solo panel.",
-	"workflows.delegation.completeRequestNotFound": "No se encontró la solicitud de delegación que se debía completar.",
 	"workflows.delegation.bindingGenerationInvalid": "La generación del enlace de delegación no es válida.",
 	"workflows.delegation.recoveryStoreUnavailable": "El almacenamiento de recuperación de delegaciones no está disponible.",
 	"workflows.delegation.receiptNoAttachableWorker": "El recibo de delegación no tiene una sesión de worker conectable.",

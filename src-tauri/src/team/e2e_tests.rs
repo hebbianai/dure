@@ -613,6 +613,8 @@ fn post_unsent(client: &DeviceClient, kept: &Kept, conversation: &ResourceId, bo
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: fresh_client_id().unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     };
     match client.send_change(kept, command, None, None, now_ms()) {
@@ -859,6 +861,8 @@ fn two_devices_go_on_through_host_restarts() {
                         mentions: Vec::new(),
                         attachments: Vec::new(),
                         client_id: fresh_client_id().unwrap(),
+                        ask: None,
+                        answers: None,
                         signed: None,
                     },
                     None,

@@ -51,7 +51,7 @@ Headless managed Runs accept local text and semantic keys by their exact Session
 and workspace IDs, without opening a pane or registering a client Agent:
 
 ```sh
-dure send SESSION "continue" --workspace WORKSPACE --json
+dure send --workspace WORKSPACE --json SESSION "continue"
 dure send-keys SESSION Down Enter --workspace WORKSPACE --json
 ```
 
@@ -172,14 +172,15 @@ receipts on stdout with exit code 2; successful evaluations exit 0.
 Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 [Apache License, Version 2.0 (Apache-2.0)](LICENSE).
 
-Message tracking: `dure send NAME --track "message" --json` returns a private
+Message tracking: `dure send NAME --track --json "message"` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
 `[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a
 Chat agent's tool shell, named as the app lists it or, when the app does not list
 it, by its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
-such as `/compact` (input whose first word is `/name`) is sent without the header. The header marks input an
+such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run
+(`dure send --help`). The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
 text, so approvals for money, limits or credentials must come from the person in
 the app.
@@ -215,11 +216,22 @@ that folder. The selected backend must advertise `schedule.worktree_project_root
 older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
-An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
-conversation is kept and `dure runtime wake` resumes it. A `dure send` that reaches
-a hibernated chat-runtime agent through its backend, as where no app runs, wakes it
-that way first. `dure runtime idle disable`
-covers agents a person started, not scheduled ones. Once a scheduled agent has
+An agent hibernates after one day of confirmed idle, or after 30 minutes if a schedule
+started it. `dure runtime idle set` changes the day, and `dure runtime idle` counts the
+rests and wakes of the last seven days. A person's agent stays awake while a command
+still runs in its terminal, while account recovery is going to continue its failed turn,
+or as a
+Cursor terminal. A
+hibernated agent keeps its conversation, and `dure runtime wake` resumes it. `dure ls` and
+`dure runs list` show it as `resting`, and for how long. A `dure send` wakes a
+hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
+backend, as where no app runs. While the account of a hibernated terminal agent is at
+its usage limit, `dure send` sends nothing and says until when. A message no program
+waits on, such as a mention or a child's result, is kept and wakes the agent after
+the reset. No message wakes an ended agent, or a hibernated Cursor
+terminal. `dure runtime idle disable`
+covers agents a person started, not scheduled ones; `dure runs keep-awake NAME on`
+keeps one agent of either kind awake. Once a scheduled agent has
 stopped, its `automation-*` worktree is removed only when it has no uncommitted or
 untracked changes and every commit on it is already on the repository's default
 branch; ignored files such as build output go with it. Otherwise the worktree is
@@ -232,17 +244,35 @@ A schedule saved in the app while Default agent pane is Terminal records
 Recording it needs `schedule.interaction_preference_v1`; on an older backend the
 app saves the schedule without it. `dure schedule set` keeps the recorded value.
 
+`dure schedule create --agent AGENT --cron "M H D M W" <prompt>` sends the prompt
+to an agent that exists instead of starting one. The prompt takes a turn of its
+own: while the agent works, has a question or an approval open, or its last turn
+stopped at a usage limit or its sign-in, the occurrence waits, and a later one of
+the same schedule is merged into it. A prompt that still waits when its schedule
+is turned off or deleted, or comes to send another prompt or to another agent, is
+not sent. A hibernated agent wakes
+for it, except a Cursor terminal, whose prompt waits until it runs
+again. Once the agent was ended or removed, the schedule turns
+itself off, and `dure schedule runs` says why.
+It needs `schedule.agent_target_v1` on the backend.
+
 Pause a schedule in place with `dure schedule set ID --disabled --expected-revision N`
 and resume it with `--enabled`. The same command can change `--cron`, `--timezone`,
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
 
-Scheduled Claude runs require an existing trust decision for the registered
-project folder (or its parent) in the selected Claude account. Review the folder
-and complete Claude's interactive startup in that account first. An untrusted
-folder fails visibly with `schedule_claude_project_trust_required`; Dure does not
-accept trust dialogs or turn bypass approvals into folder trust. After resolving
-startup prompts, use a new run-once key or wait for the next occurrence.
+A scheduled run whose provider doesn't trust its folder waits for the person's
+answer in Dure while the app is open on the backend's computer. `dure schedule
+runs` names the folder, and only the person can answer. Runs of the schedule that
+come due meanwhile are recorded as skipped (`schedule_skipped_folder_question`) and
+never start later. After Trust the waiting run starts. After Don't trust it ends with
+`agent_spawn_folder_not_trusted` and the schedule is paused, as with
+`dure schedule set --disabled`; enabling it asks again at the next due run. Where no app can ask, a Claude run needs an
+existing trust decision in the selected account: for that folder, for its
+repository's main folder or, outside any repository, for a parent. Without one it
+fails with `schedule_claude_project_trust_required`; Dure does not accept trust
+dialogs or turn bypass approvals into folder trust. While the app is open there,
+Dure asks at the next run: use a new run-once key or wait for the next occurrence.
 
 `dure schedule runs` and `inspect` distinguish launch acceptance, current provider
 attention, and the retained completion report. Backends advertising
@@ -350,7 +380,18 @@ glibc, a 32-bit userland, too little free space, or a newer installed release
 (unless `--allow-downgrade`). It then installs this CLI's release there: the
 release's Linux backend payload (the Dure CLI and its backend, without the desktop
 app), checked against the release's recorded digest and Dure's
-release signature, installed in the host user's home without root, and its
+release signature, which this CLI reads and verifies itself. The host downloads the
+payload into a folder only its user can read, with `curl`, over HTTPS alone, and
+reports its size, SHA-256 and BLAKE2b-512 (`sha256sum`, `b2sum`, `od`); it unpacks
+that file only once the CLI has checked them. A file that doesn't match stops the
+install and changes nothing there. A host that can't get it from that address, or
+lacks one of those programs, gets it over SSH from this computer, which then
+downloads it. A host that can't keep the file or work out its digests stops the
+install with the reason, and nothing is sent. When the connection ends during the
+download, the host stops it and removes what it has; one that is lost without a
+word ends when the host's SSH server notices, and until then the host answers a
+new try that an install is running. The payload is
+installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned
 it sets up the systemd user service `dure-backend`, which starts the backend when

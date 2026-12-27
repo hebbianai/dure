@@ -38,7 +38,7 @@ pub(crate) async fn receipt(
     receipt_on(&mut connection, key).await
 }
 
-async fn receipt_on(
+pub(crate) async fn receipt_on(
     connection: &mut SqliteConnection,
     key: &str,
 ) -> Result<Option<AgentRuntimeRequestReceiptV1>, DomainStoreErrorV1> {
@@ -64,7 +64,7 @@ async fn receipt_on(
     .transpose()
 }
 
-async fn insert(
+pub(crate) async fn insert(
     connection: &mut SqliteConnection,
     key: &str,
     agent_id: &AgentIdV1,
@@ -99,6 +99,7 @@ pub(crate) async fn unchanged(
     fingerprint: &str,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
+    retain: Option<&AgentRuntimeTransitionAdvanceRequestV1>,
 ) -> Result<AgentRuntimeRequestReceiptV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -121,13 +122,12 @@ pub(crate) async fn unchanged(
             return Err(conflict());
         }
         authority.validate_for_selection(selection)?;
+        let pending = active_transition_on(&mut connection, &selection.agent_id).await?;
         if selection_on(&mut connection, &selection.agent_id)
             .await?
             .as_ref()
             != Some(selection)
-            || active_transition_on(&mut connection, &selection.agent_id)
-                .await?
-                .is_some()
+            || pending.is_some() != retain.is_some()
             || effective_close_for_agent_on(&mut connection, &selection.agent_id)
                 .await?
                 .is_some()
@@ -140,6 +140,28 @@ pub(crate) async fn unchanged(
         }
         require_current_runtime_authority_on(&mut connection, &selection.agent_id, authority)
             .await?;
+        if let (Some(current), Some(request)) = (pending, retain) {
+            if !matches!(
+                request.advance,
+                AgentRuntimeTransitionAdvanceV1::SourceRetained {
+                    reason: None,
+                    login: None,
+                }
+            ) || current.intent.operation_id != request.operation_id
+                || current.journal_revision != request.expected_journal_revision
+                || current.intent.source != *selection
+                || current.intent.source_authority != *authority
+                || !current.is_pending_login_switch()
+            {
+                return Err(identity_conflict(
+                    "agent runtime transition",
+                    request.operation_id.as_str(),
+                    "the pending account switch changed before keeping the current login",
+                ));
+            }
+            advance_on(&mut connection, request).await?;
+            crate::agent_runtime_at_rest::forget_declined_on(&mut connection, &current).await?;
+        }
         let receipt = AgentRuntimeRequestReceiptV1 {
             fingerprint: fingerprint.into(),
             outcome: AgentRuntimeRequestOutcomeV1::Unchanged {
@@ -243,7 +265,10 @@ pub(super) async fn by_key(
         Some(AgentRuntimeRequestOutcomeV1::Transition { operation_id }) => {
             transition_on(connection, &operation_id).await
         }
-        Some(AgentRuntimeRequestOutcomeV1::Unchanged { .. }) => Err(conflict()),
+        Some(
+            AgentRuntimeRequestOutcomeV1::Unchanged { .. }
+            | AgentRuntimeRequestOutcomeV1::AtRest { .. },
+        ) => Err(conflict()),
         None => Ok(None),
     }
 }

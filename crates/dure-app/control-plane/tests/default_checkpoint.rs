@@ -4,7 +4,8 @@ use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
 use recovery_output::{
-    is_recovering_output, output_with_recovery, until, waits_for_an_older_backend,
+    is_recovering_output, output_past_slow_start, output_with_recovery, output_with_recovery_from,
+    until, waits_for_a_silent_owner, waits_for_an_older_backend,
 };
 
 #[path = "default_checkpoint/build_upgrade.rs"]
@@ -29,6 +30,8 @@ mod killed_backend;
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
+#[path = "default_checkpoint/lock_holders.rs"]
+mod lock_holders;
 #[path = "default_checkpoint/previous_backend.rs"]
 mod previous_backend;
 #[path = "default_checkpoint/provider_sign_in.rs"]
@@ -41,11 +44,19 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/server_conversations_ssh.rs"]
+mod server_conversations_ssh;
 #[path = "default_checkpoint/slow_service_start.rs"]
 mod slow_service_start;
 #[cfg(target_os = "linux")]
 #[path = "../../backend-client/tests/support/sshd.rs"]
 mod sshd;
+#[path = "default_checkpoint/start_failure.rs"]
+mod start_failure;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/two_hosts_ssh.rs"]
+mod two_hosts_ssh;
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
@@ -175,6 +186,11 @@ fn start_backend_fixture_with_shutdown_fault(
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
+            // A new backend proves who serves here before it asks anything
+            // (#2843): it dials, reads the other end, and hangs up.
+            if line.is_empty() {
+                continue;
+            }
             let request: Value = serde_json::from_str(&line).unwrap();
             let operation = request["operation"].as_str().unwrap();
             if operation == "backend.shutdown" && drop_first_shutdown_response && !dropped_shutdown
@@ -224,8 +240,8 @@ fn start_old_backend(root: &Path, generation: &str, hmux: &Path) -> thread::Join
         None,
         vec![
             "agent_checkpoint.binding.ensure",
-            "agent_checkpoint.read",
-            "agent_checkpoint.write",
+            "agent_runtime.inspect",
+            "agent_runtime.stop",
         ],
         Some(hmux),
     )
@@ -258,6 +274,11 @@ fn start_schema_four_backend(
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
+            // A new backend proves who serves here before it asks anything
+            // (#2843): it dials, reads the other end, and hangs up.
+            if line.is_empty() {
+                continue;
+            }
             let request: Value = serde_json::from_str(&line).unwrap();
             let operation = request["operation"].as_str().unwrap();
             let result = match operation {
@@ -514,6 +535,34 @@ fn installed_cli(root: &Path) -> PathBuf {
     let control_plane = install_root.join("dure-control-plane");
     copy_fixture_executable(env!("CARGO_BIN_EXE_dure-control-plane"), &control_plane);
     cli
+}
+
+/// Only this home's installed copy uses the shorter wait. Check the original
+/// declaration so a change to the CLI's deadlines can't silently skip it.
+fn shorten_cli_wait(root: &Path, module: &str, declaration: &str, ms: u64) {
+    let path = installed_cli(root)
+        .parent()
+        .unwrap()
+        .join("lib")
+        .join(module);
+    let source = fs::read_to_string(&path).unwrap();
+    assert_eq!(source.matches(declaration).count(), 1, "{declaration}");
+    let (name, _) = declaration.split_once(" = ").unwrap();
+    fs::write(
+        path,
+        source.replace(declaration, &format!("{name} = {ms};")),
+    )
+    .unwrap();
+}
+
+fn shorten_takeover_wait(root: &Path) {
+    // Leave time for a full service answer while the successor starts waiting.
+    shorten_cli_wait(
+        root,
+        "local-backend-take-over.mjs",
+        "const TAKE_OVER_TIMEOUT_MS = 15_000;",
+        3000,
+    );
 }
 
 fn rewrite_cli_build_identity(
@@ -981,9 +1030,54 @@ fn assert_service_locks_stably_released(root: &Path) {
         }
         assert!(
             Instant::now() < deadline,
-            "service locks remained held: {locked:?}"
+            "service locks remained held: {locked:?}\n{}",
+            locked
+                .iter()
+                .map(|generation| {
+                    let lock = root.join(format!("backend/service.{generation}.lock"));
+                    lock_holders::describe_holders(&lock)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_service_lock_that_stays_held_names_the_process_that_holds_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    fs::create_dir(root.join("backend")).unwrap();
+    let lock = fs::File::create(root.join("backend/service.held.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    // It inherits the lock as its input, and keeps it once this test's own
+    // copy is closed.
+    let mut holder = Command::new("sleep")
+        .arg("61")
+        .stdin(Stdio::from(lock))
+        .spawn()
+        .unwrap();
+
+    let failure = std::panic::catch_unwind(|| assert_service_locks_stably_released(root));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+
+    let failure = failure.unwrap_err();
+    let failure = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        failure.starts_with("service locks remained held: [\"held\"]"),
+        "{failure}"
+    );
+    let named = failure
+        .lines()
+        .find(|line| line.ends_with("sleep 61"))
+        .unwrap_or_else(|| panic!("{failure}"));
+    for id in [holder.id(), std::process::id()] {
+        assert!(
+            named.split_whitespace().any(|word| word == id.to_string()),
+            "{failure}"
+        );
     }
 }
 
@@ -1020,7 +1114,10 @@ fn owned_service_command(
     staged: bool,
 ) -> Command {
     let mut command = Command::new(executable);
+    // The backend checks the Claude login in its `HOME` (#3202): a test's is
+    // its own root, never the person's running it.
     command
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .args(["--launch-executable", executable.to_str().unwrap()])
@@ -1113,6 +1210,7 @@ fn prepared_descriptor_source_fixture_process() {
                 expected_generation: Some(generation),
                 activation_source_generation: None,
                 staged: false,
+                person_home: None,
             },
             Arc::new(AgentConversationRuntimeRegistry::default()),
         )
@@ -2552,6 +2650,7 @@ fn duplicate_bootstrap_converges_on_one_owner_only_service() {
     stop_owned_service(root, &descriptor);
     let pointer = fs::read(root.join("backend/control-plane.json")).unwrap();
     let mut stale_bootstrap = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")
@@ -2647,8 +2746,11 @@ fn interrupted_activation_receipt_fixture(prefix: &str) -> InterruptedActivation
         )
         .as_bytes(),
     );
-    let interrupted =
-        command_with_control_plane(root, &hmux, &wrapper, &["backend", "activate", "--json"]);
+    let interrupted = output_past_slow_start(
+        cli_command(root, &hmux, &["backend", "activate", "--json"])
+            .env("DURE_CONTROL_PLANE_BIN", &wrapper),
+        || attempts.exists(),
+    );
     assert!(
         is_recovering_output(&interrupted),
         "stdout={} stderr={}",
@@ -3543,6 +3645,7 @@ fn bootstrap_rejects_symlinked_descriptor_and_lock() {
     write_fixture_executable(&lock_hmux, b"#!/bin/sh\nexit 1\n");
     fs::create_dir(lock_root.join("hmux-discovery")).unwrap();
     let service = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .env("HOME", lock_root)
         .args(["serve", "--home"])
         .arg(lock_root)
         .arg("--hmux-bin")
@@ -3590,6 +3693,7 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
     write_fixture_executable(&replacement_hmux, b"#!/bin/sh\nexit 2\n");
 
     let rejected = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .env("HOME", root)
         .args(["serve", "--home"])
         .arg(root)
         .arg("--hmux-bin")
@@ -3718,8 +3822,8 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
             Some("dure-control-plane/v2-observe"),
             vec![
                 "agent_checkpoint.binding.ensure",
-                "agent_checkpoint.read",
-                "agent_checkpoint.write",
+                "agent_runtime.inspect",
+                "agent_runtime.stop",
             ],
         ),
         (
@@ -3727,9 +3831,9 @@ fn bootstrap_requires_current_capabilities_and_build_protocol_identity() {
             None,
             vec![
                 "agent_checkpoint.binding.ensure",
-                "agent_checkpoint.observe",
-                "agent_checkpoint.read",
-                "agent_checkpoint.write",
+                "agent_runtime.hibernate",
+                "agent_runtime.inspect",
+                "agent_runtime.stop",
             ],
         ),
     ];
@@ -3848,7 +3952,7 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
                 "minimum": { "major": 1, "minor": 0 },
                 "maximum": { "major": 1, "minor": 0 }
             },
-            "capabilities": ["agent_checkpoint.read", "agent_checkpoint.write"]
+            "capabilities": ["agent_runtime.inspect", "agent_runtime.stop"]
         },
         "deadlineMs": 10_000
     });
@@ -3880,8 +3984,8 @@ fn old_daemon_and_profile_upgrade_once_without_touching_remote_profiles() {
                         },
                         "capabilities": [
                             "agent_checkpoint.binding.ensure",
-                            "agent_checkpoint.read",
-                            "agent_checkpoint.write"
+                            "agent_runtime.inspect",
+                            "agent_runtime.stop"
                         ]
                     },
                     "deadlineMs": 10_000
@@ -3953,8 +4057,8 @@ fn mismatched_control_plane_build_fails_before_replacement_is_journaled() {
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let source = start_backend_fixture(
         root,
@@ -4029,12 +4133,13 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .unwrap();
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let root = temporary.path();
+    write_provider_runtime_integration_fixture(root);
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = vec![
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.observe",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.hibernate",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
         "sessions.list",
         "sessions.show",
     ];
@@ -4117,11 +4222,22 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
     );
     let delayed_control_plane = root.join("delayed-control-plane");
     let serve_started = root.join("delayed-serve-started");
+    let resume = root.join("resume-serve");
     write_fixture_executable(
         &delayed_control_plane,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = serve ]; then : > '{}'; sleep 5; fi\nexec '{}' \"$@\"\n",
+            r#"#!/bin/sh
+if [ "$1" = serve ]; then
+    : > '{}'
+    while [ ! -f '{}' ]; do
+        [ -d "$DURE_HOME" ] || exit 1
+        sleep 0.02
+    done
+fi
+exec '{}' "$@"
+"#,
             serve_started.display(),
+            resume.display(),
             env!("CARGO_BIN_EXE_dure-control-plane")
         )
         .as_bytes(),
@@ -4149,6 +4265,7 @@ fn interrupted_upgrade_resumes_exact_generation_for_checkpoint_and_sessions() {
         .join(format!("{source_generation}.json"));
     assert!(intent_path.exists());
 
+    fs::write(resume, []).unwrap();
     let sessions = command_with_control_plane(
         root,
         &hmux,
@@ -4205,8 +4322,8 @@ fn normal_upgrade_never_exposes_an_absent_backend_interval() {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -4302,8 +4419,8 @@ fn incompatible_database_is_rejected_before_replacement_state_or_process_mutatio
     let generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -4370,8 +4487,8 @@ fn a_request_to_stop_that_got_no_answer_is_sent_again_by_the_new_backend() {
     let source_generation = "local-v1-11111111111111111111111111111111";
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let hmux = root.join("hmux");
     write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");

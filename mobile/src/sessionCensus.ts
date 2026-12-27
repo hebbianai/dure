@@ -1,6 +1,7 @@
 import type { HubSessions } from "./allSessions";
 import { type RememberedListing, type ServerReport, rememberListings } from "./census";
 import { describeError, errorCode } from "./commandError";
+import { withHubOfflineSince } from "./hubQuiet";
 import { hubListing, lastHubFailure } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
@@ -58,6 +59,8 @@ function createFlight(options: {
 
 /** A Hub asked once: in which order, when, and what it answered. */
 interface HubAsk {
+  /** Only a request begun during this stretch of reading can restart a clock. */
+  reading?: number;
   /** Its place among this epoch's asks: a later ask's answer is the newer one. */
   order: number;
   /** When it began, for joining it. */
@@ -113,6 +116,8 @@ export function createSessionCensus(options: {
   refresh: () => Promise<void>;
   /** The Hubs only; `fresh` after this phone changed something there. */
   hubs: (read?: { fresh?: boolean }) => Promise<void>;
+  /** Redraw the list at its next quiet deadline without reading a Hub. */
+  finishAt: (deadline: number | undefined) => void;
   sync: () => void;
   dispose: () => void;
 } {
@@ -127,6 +132,10 @@ export function createSessionCensus(options: {
   let hubReads = 0;
   /** Since when Home has not been seen, while it is not. */
   let unseenSince: number | undefined;
+  let readingPeriod = 0;
+  function pauseTurns() {
+    for (const hub of Object.values(options.current().hubSessions)) hub.turnClock?.pause();
+  }
   /** This epoch's asks: each Hub's ask still out, and the order of the one shown. */
   let asks = { epoch: 0, next: 0, out: new Map<string, HubAsk>(), shown: new Map<string, number>() };
 
@@ -139,10 +148,29 @@ export function createSessionCensus(options: {
   };
   const serverFlight = createFlight({ epoch: options.epoch, live, run: readServers });
 
+  let deadline: number | undefined;
+  let finishTimer: ReturnType<typeof setTimeout> | undefined;
+  function finishAt(next: number | undefined): void {
+    if (next !== deadline || !active()) {
+      clearTimeout(finishTimer);
+      finishTimer = undefined;
+      deadline = next;
+    }
+    if (deadline === undefined || finishTimer !== undefined || !active()) return;
+    finishTimer = setTimeout(() => {
+      finishTimer = undefined;
+      deadline = undefined;
+      if (active()) options.publish({}, true, true);
+    }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
+  }
+
   function sync(): void {
+    finishAt(deadline);
     if (!active()) {
       clearTimer();
+      if (unseenSince === undefined) readingPeriod++;
       unseenSince ??= Date.now();
+      pauseTurns();
       return;
     }
     const unseen = unseenSince === undefined ? 0 : Date.now() - unseenSince;
@@ -198,6 +226,7 @@ export function createSessionCensus(options: {
     const age = begun ? Date.now() - begun.at : Number.POSITIVE_INFINITY;
     if (!fresh && begun && age >= 0 && age < JOIN_MS) return begun;
     const next: HubAsk = {
+      reading: active() ? readingPeriod : undefined,
       order: epochAsks.next++,
       at: Date.now(),
       answer: ipc.hubOpen(hubId).then(
@@ -277,18 +306,38 @@ export function createSessionCensus(options: {
       const current = options.current();
       let sessions = current.hubSessions;
       let layouts = current.hubLayouts;
+      const remembered = sessions[hub.id];
+      const readingNow = active() && asking.reading === readingPeriod;
       if (!probe) {
-        const remembered = sessions[hub.id];
+        remembered?.turnClock?.pause();
         if (remembered) sessions = { ...sessions, [hub.id]: { ...remembered, reachable: false } };
       } else {
-        sessions = { ...sessions, [hub.id]: hubListing(hub, probe) };
+        const listed = hubListing(hub, probe);
+        // Keep the same clock on unrelated changes, including a different
+        // agent's report. A late answer cannot restart a paused clock.
+        if (listed.turnClock && remembered?.turnClock) {
+          sessions = { ...sessions, [hub.id]: { ...listed, turnClock: remembered.turnClock } };
+        } else {
+          if (!readingNow) listed.turnClock?.pause();
+          sessions = { ...sessions, [hub.id]: listed };
+        }
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
-      const patch = { hubSessions: sessions, hubLayouts: layouts, hubErrors };
-      if (explicit || JSON.stringify(patch) !== JSON.stringify({
+      const hubs = withHubOfflineSince(current.hubs, hub.id, probe ? undefined : failure, Date.now());
+      const patch = {
+        ...(hubs ? { hubs } : {}),
+        hubSessions: sessions,
+        hubLayouts: layouts,
+        hubErrors,
+      };
+      if (explicit || hubs || JSON.stringify(patch) !== JSON.stringify({
         hubSessions: current.hubSessions, hubLayouts: current.hubLayouts, hubErrors: current.hubErrors,
       })) publish(patch);
+      // The same list can be the first fresh reply since Search or a return.
+      // Restart only this computer's clock, without publishing a new list.
+      if (probe && readingNow && sessions[hub.id].turnClock === remembered?.turnClock)
+        remembered?.turnClock?.answer(probe.now_unix_ms);
       // Boxes a computer stopped listing go back to the phone's own census now,
       // not at the next pull, in a census that starts after this: one already
       // running left them to the computer.
@@ -337,6 +386,8 @@ export function createSessionCensus(options: {
 
   const hide = () => { suspended = true; sync(); };
   const visible = () => {
+    // The foreground redraw projects all elapsed deadlines in one pass.
+    finishAt(undefined);
     if (active()) options.publish({}, true, true);
     sync();
   };
@@ -350,11 +401,13 @@ export function createSessionCensus(options: {
   if (options.root.parentNode) observer.observe(options.root.parentNode, { childList: true });
   function dispose(): void {
     disposed = true;
+    pauseTurns();
+    finishAt(undefined);
     clearTimer();
     observer.disconnect();
     page.removeEventListener("visibilitychange", visible);
     viewport.removeEventListener("pagehide", hide);
     viewport.removeEventListener("pageshow", show);
   }
-  return { refresh: () => read(true), hubs: (hubs) => read(false, hubs?.fresh), sync, dispose };
+  return { refresh: () => read(true), hubs: (hubs) => read(false, hubs?.fresh), finishAt, sync, dispose };
 }

@@ -20,12 +20,27 @@ const ACTION = {
 
 export interface MessageControls {
 	react: boolean;
+	/** Reply to this one message, in the conversation's box. */
+	answer: boolean;
 	reply: boolean;
+	/** Copy its words: whoever reads a message may, whatever the host grants. */
+	copy: boolean;
 	edit: boolean;
 	remove: boolean;
 	/** Take someone else's message down: an owner's, in a channel. */
 	takeDown: boolean;
 }
+
+/** For a message nothing is done to, such as one that was removed. */
+export const NO_MESSAGE_CONTROLS: MessageControls = {
+	react: false,
+	answer: false,
+	reply: false,
+	copy: false,
+	edit: false,
+	remove: false,
+	takeDown: false,
+};
 
 /** Where a message is, for what an owner may do there. */
 export interface MessagePlace {
@@ -38,6 +53,9 @@ export interface MessagePlace {
 	/** The reader's edit of the message is kept, not sent yet: it goes before
 	 * any other change to the message. */
 	keptEdit?: boolean;
+	/** A direct conversation whose host keeps which message a message
+	 * answers. */
+	answers?: boolean;
 }
 
 export function messageControls(
@@ -56,12 +74,22 @@ export function messageControls(
 	const own = live && message.author === viewer && granted.includes(ACTION.post);
 	return {
 		react: live && granted.includes(ACTION.react),
+		answer:
+			live &&
+			!inThread &&
+			message.threadRoot === undefined &&
+			place.answers === true &&
+			!place.closed &&
+			granted.includes(ACTION.post),
 		reply:
 			live &&
 			!inThread &&
 			message.threadRoot === undefined &&
 			granted.includes(ACTION.reply),
-		edit: own && !message.question && !place.closed,
+		// A message of files alone has no words to copy.
+		copy: live && message.body.trim() !== "",
+		// The host keeps a question and a chosen answer as they were sent.
+		edit: own && !message.ask && message.answers?.value === undefined && !place.closed,
 		remove: own && !(place.closed && place.keptEdit),
 		// As the host decides it (policy v1): an owner moderates through the
 		// organization's role (conversation.moderate) in a channel they are a

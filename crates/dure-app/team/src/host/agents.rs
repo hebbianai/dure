@@ -5,7 +5,7 @@ use super::{Change, Refusal, Reply};
 use crate::conversation::ConversationKind;
 use crate::id::{AgentRef, HomeId, PrincipalId, PrincipalKind, ResourceId};
 use crate::names::{action, role};
-use crate::policy::{Actor, MAX_MANAGERS};
+use crate::policy::{Actor, DenyReason, MAX_MANAGERS};
 use crate::principal::{PrincipalFacts, Standing};
 use crate::resource::ResourceRef;
 
@@ -26,12 +26,17 @@ impl Draft<'_> {
             action::AGENT_REGISTER,
             &self.host.organization_ref(),
         )?;
-        let known = self
-            .host
-            .facts
-            .agent_principal(&person.principal, home, agent);
-        let principal = match known {
-            Some(principal) => principal,
+        // One agent stands once, standing or not: a removed one is found
+        // again, not made anew. One that is someone else's here, such as
+        // their principal's before they were let in again, is not the
+        // caller's to register.
+        let principal = match self.host.facts.agent_principal(home, agent) {
+            Some(principal)
+                if self.host.owner_of(&principal).as_ref() == Some(&person.principal) =>
+            {
+                principal
+            }
+            Some(_) => return Err(Refusal::Denied(DenyReason::Reserved)),
             None => self.add_agent(&person.principal, home, agent)?,
         };
         self.put_managers(&principal, Some(&person.principal), managers)?;

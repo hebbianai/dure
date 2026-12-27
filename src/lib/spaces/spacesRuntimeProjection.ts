@@ -25,6 +25,9 @@ type AttentionRecords = {
 	recoveryHeld: Record<string, RecoveryHold>;
 	recoveryLimits: Record<string, number>;
 	switchingAccount: Record<string, true>;
+	restingSince: Record<string, number>;
+	restingAfterFailure: Record<string, true>;
+	waitsForLead: Record<string, true>;
 };
 
 /** Each store remains authoritative. Keep one projection of its referenced
@@ -88,5 +91,8 @@ export function createSpacesAttentionSelector(agentIds: readonly string[]) {
 		recoveryHeld: agentIds,
 		recoveryLimits: agentIds,
 		switchingAccount: agentIds,
+		restingSince: agentIds,
+		restingAfterFailure: agentIds,
+		waitsForLead: agentIds,
 	});
 }

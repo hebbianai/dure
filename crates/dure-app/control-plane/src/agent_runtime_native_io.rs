@@ -2,9 +2,12 @@
 use super::*;
 use agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use dure_app::{AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1};
+use dure_hub_protocol::conversation::ConversationRefusal;
+use dure_phone_hub::conversation::{second_look_at_refusal, takes_a_second_look};
 use dure_provider_profile::transcript;
 use hmux_client::{
-    LocalSessionCatalog, ProviderConversationIdentitySeed, SessionFence, TerminalSurfaceAttachment,
+    LocalSessionCatalog, ProviderConversationIdentitySeed, SessionFence, SessionSelector,
+    TerminalAgentPromptError, TerminalSurfaceAttachment,
 };
 
 #[derive(Deserialize)]
@@ -18,6 +21,7 @@ struct Request {
     after: Option<Value>,
     #[serde(default)]
     text: Option<String>,
+    retry_schedule_notice_revision: Option<i64>,
     /// An answer: the Host attention identity of the approval or question
     /// being answered.
     #[serde(default)]
@@ -66,6 +70,18 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
     let fenced = body.schema_version == 1
         && body.expected_selection_revision >= 1
         && valid_token(&body.expected_terminal_epoch);
+    if let Some(revision) = body.retry_schedule_notice_revision {
+        return fenced
+            && revision > 0
+            && matches!(operation, Operation::Input)
+            && body.text.is_none()
+            && body.after.is_none()
+            && body.attention_id.is_none()
+            && body.choice.is_none()
+            && body.always_rule.is_none()
+            && body.question.is_none()
+            && body.option.is_none();
+    }
     let picks_a_choice = body.choice.is_some() || body.always_rule.is_some();
     let picks_an_option = body.question.is_some() || body.option.is_some();
     let answers = |picks: bool| {
@@ -164,7 +180,15 @@ pub(super) async fn dispatch(
     }
     match operation {
         Operation::Read => read(state, &selection, &authority, body.after.as_ref()).await,
-        Operation::Input => send(state, &selection, &authority, &body.text.unwrap()).await,
+        Operation::Input => match body.retry_schedule_notice_revision {
+            Some(revision) => {
+                agent_runtime_transition_apply::schedule_notice::retry(
+                    state, &selection, &authority, revision,
+                )
+                .await
+            }
+            None => send(state, &selection, &authority, &body.text.unwrap()).await,
+        },
         Operation::AnswerApproval => {
             answer_approval(
                 state,
@@ -281,6 +305,8 @@ async fn answer_question(
                 &option,
                 keys,
                 ANSWER_TIMEOUT,
+                // The desktop's own card.
+                || true,
             )
             .map(drop)
         },
@@ -371,38 +397,91 @@ async fn send(
             .map_err(|error| BackendDispatchError::from(error.code()))?;
         // Host admission and the single body+submit write share one transaction.
         // Raw PTY writes can be lost while a provider initializes its terminal.
-        let delivery = surface.send_existing_agent_prompt_confirmed(
-            text,
-            &expected,
-            accepts_input_while_working,
-            std::time::Duration::from_secs(30),
-        );
-        // A write whose outcome is unknown may have reached the terminal:
-        // the composer then holds it like a sent prompt instead of offering
-        // to send it again.
-        let result = delivery
-            .map_err(|error| {
-                BackendDispatchError::from(if error.delivery_state() == "unknown" {
-                    "agent_runtime_native_input_unconfirmed"
-                } else {
-                    error.code()
-                })
-            })
-            .map(|receipt| {
-                json!({ "schemaVersion": 1, "receipt": {
-                "terminalEpoch": receipt.terminal_epoch(),
-                "state": "written_to_pty",
-                "recordId": receipt.input().in_reply_to_record_id.to_string(),
-                "admittedRevision": receipt
-                    .admitted_agent_runtime_revision()
-                    .map(|revision| revision.to_string()),
-            } })
+        let timeout = std::time::Duration::from_secs(30);
+        let delivery = surface
+            .send_existing_agent_prompt_confirmed(
+                text.clone(),
+                &expected,
+                accepts_input_while_working,
+                timeout,
+            )
+            .or_else(|refused| {
+                TerminalSurfaceAttachment::send_local_agent_prompt_before_first_report(
+                    &catalog, &fence, &expected, &text, refused, timeout,
+                )
             });
+        let result = delivery.map(|receipt| {
+            json!({ "schemaVersion": 1, "receipt": {
+            "terminalEpoch": receipt.terminal_epoch(),
+            "state": "written_to_pty",
+            "recordId": receipt.input().in_reply_to_record_id.to_string(),
+            "admittedRevision": receipt
+                .admitted_agent_runtime_revision()
+                .map(|revision| revision.to_string()),
+        } })
+        });
         let _ = surface.detach();
-        result
+        result.map_err(|error| input_refusal(&catalog, &fence, &expected, &error))
     })
     .await
     .map_err(|_| "agent_runtime_native_input_unconfirmed")?
+}
+
+/// Why a send did not go through, as Chat says it. A write whose outcome is
+/// unknown may have reached the terminal: the composer then holds it like a
+/// sent prompt instead of offering to send it again. A refusal whose reason
+/// the Host does not name is read from the session as it is after the
+/// refusal, as the phone's prompts are (`second_look_at_refusal`).
+fn input_refusal(
+    catalog: &LocalSessionCatalog,
+    fence: &SessionFence,
+    expected: &ProviderConversationIdentitySeed,
+    error: &TerminalAgentPromptError,
+) -> BackendDispatchError {
+    if error.delivery_state() == "unknown" {
+        return "agent_runtime_native_input_unconfirmed".into();
+    }
+    if !takes_a_second_look(error) {
+        return error.code().into();
+    }
+    let found = catalog
+        .find(&SessionSelector::new(
+            fence.session_id.as_str(),
+            Some(fence.workspace_id.clone()),
+        ))
+        .ok()
+        .and_then(|descriptor| {
+            second_look_at_refusal(
+                catalog,
+                descriptor,
+                error.code(),
+                &fence.terminal_epoch,
+                expected,
+            )
+            .code
+        });
+    refusal_found(error.code(), found)
+}
+
+/// The refusal `code` as Chat names it once its second look found `found`:
+/// the agent's terminal or conversation changed, a question or an approval of
+/// the agent's waits for the person, or neither. Anything else the look found
+/// leaves the Host's own code. The sentence goes along for a window that
+/// predates these codes.
+fn refusal_found(code: &str, found: Option<ConversationRefusal>) -> BackendDispatchError {
+    match found {
+        Some(ConversationRefusal::IdentityChanged) => "agent_runtime_native_changed".into(),
+        Some(ConversationRefusal::AttentionPending) => {
+            BackendDispatchError::from("agent_runtime_native_attention_pending").with_message(
+                "The agent is waiting for your answer to its request. Answer it, then send again.",
+            )
+        }
+        Some(ConversationRefusal::NotIdle) => BackendDispatchError::from(
+            "agent_runtime_native_not_idle",
+        )
+        .with_message("The agent isn't taking messages right now. Send it again in a moment."),
+        _ => code.into(),
+    }
 }
 
 async fn read(
@@ -449,25 +528,100 @@ pub(super) async fn native_final_response(
     selection: &AgentRuntimeSelectionV1,
     conversation_id: &str,
 ) -> Result<Option<String>, BackendDispatchError> {
+    let roots = native_transcript_roots(state, selection).await?;
+    let provider = selection.provider_id.as_str().to_owned();
+    let conversation = conversation_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        transcript::read_roots(&roots, &provider, &conversation)
+            .map(|transcript| transcript.final_response)
+    })
+    .await
+    .map_err(|_| "agent_runtime_native_history_unavailable")?
+    .map_err(|_| "agent_runtime_native_history_unavailable".into())
+}
+
+pub(super) async fn native_transcript_roots(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+) -> Result<transcript::TranscriptRoots, BackendDispatchError> {
+    // The Agent's own account, also after the person forgot it.
     let resolved = state
         .credential_profiles
-        .resolve(&selection.provider_id, &selection.execution_profile)
+        .resolve_bound(&selection.provider_id, &selection.execution_profile)
         .await
         .map_err(|error| error.code())?;
-    let provider = selection.provider_id.as_str().to_owned();
     let home = provider_credential_profile::provider_state_directory(
         &selection.provider_id,
         resolved.as_ref(),
     )
     .ok_or("agent_runtime_native_history_unavailable")?;
+    Ok(transcript::TranscriptRoots::in_state_directory(&home))
+}
+
+/// Read the beginning, never a tail that could mistake a later prompt for
+/// the first. Return its record offset so the turn reader can start at the
+/// same prompt, past any commands that didn't start a turn.
+pub(super) async fn native_initial_prompt(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<(dure_app::AgentSpawnPromptDigestV1, u64)> {
+    let roots = native_transcript_roots(state, selection).await.ok()?;
+    let provider = selection.provider_id.clone();
+    let conversation = conversation.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let parse = transcript::turn_parser(provider.as_str())?;
+        let path =
+            transcript::newest_conversation_file(&roots, &[], provider.as_str(), &conversation)
+                .ok()?;
+        let prefix = transcript::bounded_prefix(&path, 512 * 1024)?;
+        let mut asks_nothing = false;
+        let mut offset = 0;
+        for line in prefix.split_inclusive('\n') {
+            let at = offset;
+            offset += line.len() as u64;
+            if line.trim().is_empty() {
+                continue;
+            }
+            // An unreadable earlier record may itself have been the prompt.
+            let record = serde_json::from_str(line).ok()?;
+            asks_nothing |= transcript::claude_command_caveat(&record);
+            if let Some((transcript::ConversationTurnRole::User, text)) = parse(&record) {
+                // Such as `/model`: it starts no turn, so it isn't the first prompt.
+                if std::mem::take(&mut asks_nothing) && text.starts_with('/') {
+                    continue;
+                }
+                return Some((dure_app::AgentSpawnPromptDigestV1::sha256(text), at));
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(super) async fn native_final_turns(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    conversation_id: &str,
+    initial_prompt_at: Option<u64>,
+    since: i64,
+) -> Result<transcript::final_turn::ReplyHistory, BackendDispatchError> {
+    let roots = native_transcript_roots(state, selection).await?;
+    let provider = selection.provider_id.as_str().to_owned();
     let conversation = conversation_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        transcript::read_roots(
-            &transcript::TranscriptRoots::in_state_directory(&home),
+        transcript::final_turn::read_since(
+            &roots,
             &provider,
             &conversation,
+            initial_prompt_at,
+            |at| {
+                chrono::DateTime::parse_from_rfc3339(at)
+                    .is_ok_and(|time| time.timestamp_millis() < since)
+            },
         )
-        .map(|transcript| transcript.final_response)
     })
     .await
     .map_err(|_| "agent_runtime_native_history_unavailable")?
@@ -560,5 +714,54 @@ mod tests {
             Operation::Input,
             serde_json::json!({ "text": "hi", "option": "SQLite" })
         ));
+    }
+
+    /// After a refusal the Host names no reason for, Chat names what its
+    /// second look found: a changed terminal or conversation as before, a
+    /// question or an approval waiting for the person, or neither. A window
+    /// that predates the two new codes shows their sentence.
+    #[test]
+    fn a_refusal_is_named_by_what_the_second_look_found() {
+        let named = |code: &str, found| {
+            let error = refusal_found(code, found);
+            (error.code, error.message)
+        };
+        let changed = "hmux_agent_prompt_runtime_changed";
+        assert_eq!(
+            named(changed, Some(ConversationRefusal::IdentityChanged)).0,
+            "agent_runtime_native_changed"
+        );
+        assert_eq!(
+            named(
+                "hmux_agent_prompt_refused",
+                Some(ConversationRefusal::IdentityChanged)
+            )
+            .0,
+            "agent_runtime_native_changed"
+        );
+        assert_eq!(
+            named(changed, Some(ConversationRefusal::AttentionPending)),
+            (
+                "agent_runtime_native_attention_pending".to_string(),
+                "The agent is waiting for your answer to its request. Answer it, then send again."
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            named(changed, Some(ConversationRefusal::NotIdle)),
+            (
+                "agent_runtime_native_not_idle".to_string(),
+                "The agent isn't taking messages right now. Send it again in a moment.".to_string()
+            )
+        );
+        // A Host the look could not observe, or one that exited, leaves the
+        // Host's own code.
+        for found in [
+            None,
+            Some(ConversationRefusal::ProbeTimeout),
+            Some(ConversationRefusal::Unavailable),
+        ] {
+            assert_eq!(named(changed, found).0, changed, "{found:?}");
+        }
     }
 }

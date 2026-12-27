@@ -11,6 +11,7 @@ import type {
 	BrowserPaneAction,
 	createDureBrowserClient,
 } from "@/lib/ipc/dureBrowser";
+import { FramePace } from "./framePace";
 
 type Client = ReturnType<typeof createDureBrowserClient>;
 export interface BrowserPaneView {
@@ -117,6 +118,7 @@ export class BrowserPaneSession {
 	private readonly listeners = new Set<() => void>();
 	private readonly queue: Job[] = [];
 	private refreshing?: Promise<void>;
+	private readonly pace = new FramePace();
 	private draining?: Promise<void>;
 	private releasing?: Promise<void>;
 	private disposed = false;
@@ -293,6 +295,7 @@ export class BrowserPaneSession {
 		}
 	}
 	selectPage(pageId: string | undefined) {
+		this.pace.wake();
 		++this.selectionVersion;
 		this.selectedPage = pageId ? { id: pageId } : undefined;
 		if (this.view.observation) this.observe(this.view.observation);
@@ -315,6 +318,7 @@ export class BrowserPaneSession {
 			const src = await this.decode(capture);
 			if (this.view.page && sameBrowserPage(this.view.page, capture.page)) {
 				this.readError = undefined;
+				this.pace.shown(capture.base64);
 				this.publish({ ...this.view, frame: { capture, src } });
 			}
 		} catch (caught) {
@@ -323,12 +327,32 @@ export class BrowserPaneSession {
 		}
 	}
 
+	/** Resolves when the visible pane's next read may go: at once, or about a
+	 * second later while its page stands still (`FramePace`). Never while
+	 * the person's input is under way: a navigation answers once it loads. */
+	nextRead(): Promise<void> {
+		return this.draining ? Promise.resolve() : this.pace.next();
+	}
+
+	/** Ends a pause of `nextRead` now, as when the pane is shown again. */
+	resumeReads() {
+		this.pace.resume();
+	}
+
+	/** The person's input, from queueing until it settles, keeps full rate. */
+	private paced<T>(input: Promise<T>): Promise<T> {
+		this.pace.wake();
+		const settled = () => this.pace.wake();
+		void input.then(settled, settled);
+		return input;
+	}
+
 	handoff(
 		controllerId: string,
 		expected?: BrowserControllerLease | null,
 	): Promise<void> {
 		if (this.disposed) return Promise.reject(failure("browser_view_closed"));
-		return new Promise((resolve, reject) => {
+		return this.paced(new Promise((resolve, reject) => {
 			this.queue.push({
 				kind: "handoff",
 				controllerId,
@@ -338,7 +362,7 @@ export class BrowserPaneSession {
 				reject: [reject],
 			});
 			this.startDrain();
-		});
+		}));
 	}
 
 	input(action: BrowserPaneAction, page = this.view.page): Promise<unknown> {
@@ -353,7 +377,7 @@ export class BrowserPaneSession {
 			control.requested_controller
 		)
 			return Promise.reject(failure("browser_controller_changed"));
-		return new Promise((resolve, reject) => {
+		return this.paced(new Promise((resolve, reject) => {
 			const previous = this.queue[this.queue.length - 1];
 			const positioned = this.queue[this.queue.length - 2];
 			// Wheel events include a pointer position. Repeating that same queued
@@ -409,7 +433,7 @@ export class BrowserPaneSession {
 				});
 			}
 			this.startDrain();
-		});
+		}));
 	}
 	private startDrain() {
 		if (this.draining || this.disposed || !this.queue.length) return;
@@ -632,6 +656,7 @@ export class BrowserPaneSession {
 		const known = this.view.control?.controller;
 		const inputWasPending = !!this.draining;
 		this.disposed = true;
+		this.pace.resume();
 		for (const item of this.queue.splice(0))
 			for (const reject of item.reject) reject(failure("browser_view_closed"));
 		this.listeners.clear();

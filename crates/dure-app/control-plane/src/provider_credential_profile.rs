@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dure_app::{
-    AgentExecutionProfileV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
     PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
     ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
     ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
@@ -16,6 +16,12 @@ use dure_app::{
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
 
+#[path = "provider_account_conversations.rs"]
+mod account_conversations;
+pub(crate) use account_conversations::SharingRefusalV1;
+#[path = "provider_credential_profile_forget.rs"]
+mod forget;
+pub(crate) use forget::{AccountLookup, FORGET_OPERATION, ForgetProviderCredentialProfileBodyV1};
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 #[path = "provider_credential_profile_servers.rs"]
@@ -24,6 +30,8 @@ pub(crate) mod servers;
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
+use crate::owner_write_access::AccountDirectory;
+use crate::project_catalog::only_the_user_writes;
 use crate::provider_login_observation::{
     CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
     file_written_at_ms, keychain_item_written_at_ms,
@@ -35,6 +43,20 @@ use marker::{
     read_profile_generation, read_published_profile_generation, renew_profile_generation,
     reobserve_same_profile_directory,
 };
+
+/// Coarse-tick file systems can stamp a file's change time up to one scheduler
+/// tick (~10 ms) behind the wall clock. A marker stamped within this margin
+/// before `host_created_unix_ms` may have been renewed just after the Host
+/// started, so it is treated as ambiguous rather than claimed as the Agent's
+/// own generation (#2044).
+const FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS: u64 = 10;
+
+fn generation_predates_host(since_unix_ms: i64, host_created_unix_ms: u64) -> bool {
+    u64::try_from(since_unix_ms)
+        .ok()
+        .and_then(|since| since.checked_add(FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS))
+        .is_some_and(|earliest| earliest < host_created_unix_ms)
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -66,6 +88,16 @@ pub(crate) struct RemovedProviderCredentialProfileV1 {
     pub signed_out: Option<bool>,
 }
 
+/// A checked registration before launch can publish a missing legacy marker.
+struct ObservedRegistration {
+    registration: ProviderCredentialProfileRegistrationV1,
+    directory: marker::ProfileDirectoryObservation,
+    marker_generation: Option<String>,
+    /// Whether the account is a forgotten one an Agent is bound to, found by
+    /// its folder's marker ([`AccountLookup::Bound`]) with no registration.
+    forgotten: bool,
+}
+
 #[derive(Clone)]
 pub struct ResolvedProviderCredentialProfileV1 {
     profile: ProviderCredentialProfileV1,
@@ -90,6 +122,15 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
+    /// How many process sessions run the provider on the account `folder`.
+    fn sessions_on(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _folder: &Path,
+    ) -> Result<usize, ProviderCredentialLaunchFailureV1> {
+        Ok(0)
+    }
+
     /// Read the provider's recorded trust decision for `workspace` from the
     /// selected profile directory, or the platform home without one. It
     /// observes the decision and never answers the prompt.
@@ -98,6 +139,35 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         _provider_id: &ProviderIdV1,
         _directory: Option<&Path>,
         _workspace: &Path,
+    ) -> Result<bool, &'static str> {
+        Err("workspace_trust_unavailable")
+    }
+
+    /// Whether an answer to trust a folder can be written to the record
+    /// `workspace_trusted` reads.
+    fn takes_folder_trust(&self, _provider_id: &ProviderIdV1, _directory: Option<&Path>) -> bool {
+        false
+    }
+
+    /// Carry the trust the provider recorded for `repository` to its linked
+    /// `worktree`, in the same record `workspace_trusted` reads.
+    fn carry_repository_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: Option<&Path>,
+        _repository: &Path,
+        _worktree: &Path,
+    ) -> Result<bool, &'static str> {
+        Err("workspace_trust_unavailable")
+    }
+
+    /// Carry the person's trust in `folder` from their other homes to the
+    /// record `workspace_trusted` reads.
+    fn carry_account_trust(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: Option<&Path>,
+        _folder: &Path,
     ) -> Result<bool, &'static str> {
         Err("workspace_trust_unavailable")
     }
@@ -112,6 +182,15 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
             Ok(false) => Err("schedule_claude_project_trust_required"),
             Err(_) => Err("schedule_claude_trust_unavailable"),
         }
+    }
+
+    /// Check the shared links without preparing the account or starting the provider.
+    fn check_links(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        Ok(())
     }
 
     /// Where the providers' own folders are.
@@ -218,6 +297,8 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
 pub(crate) struct RecoveryPoolObservationV1 {
     /// The app's latest reading for each account, for the usage owner.
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
+    /// Per-model readings for a new launch only, never written to the store.
+    pub(crate) launch_usage: Vec<ProviderRecoveryUsageV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -243,6 +324,14 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         self.platform_home.as_deref()
     }
 
+    fn sessions_on(
+        &self,
+        provider_id: &ProviderIdV1,
+        folder: &Path,
+    ) -> Result<usize, ProviderCredentialLaunchFailureV1> {
+        account_conversations::provider_sessions_on(provider_id, folder)
+    }
+
     fn workspace_trusted(
         &self,
         provider_id: &ProviderIdV1,
@@ -255,6 +344,70 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         dure_provider_profile::workspace_trusted(provider_id.as_str(), root, workspace)
             .ok_or("workspace_trust_unavailable")?
             .map_err(|_| "workspace_trust_unavailable")
+    }
+
+    fn takes_folder_trust(&self, provider_id: &ProviderIdV1, directory: Option<&Path>) -> bool {
+        directory
+            .or(self.platform_home.as_deref())
+            .is_some_and(|root| {
+                dure_provider_profile::takes_folder_trust(provider_id.as_str(), root)
+            })
+    }
+
+    fn carry_repository_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        repository: &Path,
+        worktree: &Path,
+    ) -> Result<bool, &'static str> {
+        let home = self
+            .platform_home
+            .as_deref()
+            .ok_or("workspace_trust_unavailable")?;
+        dure_provider_profile::carry_repository_trust(
+            provider_id.as_str(),
+            directory.unwrap_or(home),
+            &self.dure_home,
+            home,
+            repository,
+            worktree,
+        )
+        .map_err(|_| trust_not_carried(provider_id))
+    }
+
+    fn carry_account_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: Option<&Path>,
+        folder: &Path,
+    ) -> Result<bool, &'static str> {
+        let home = self
+            .platform_home
+            .as_deref()
+            .ok_or("workspace_trust_unavailable")?;
+        dure_provider_profile::carry_account_trust(
+            provider_id.as_str(),
+            directory.unwrap_or(home),
+            &self.dure_home,
+            home,
+            folder,
+        )
+        .map_err(|_| trust_not_carried(provider_id))
+    }
+
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        let home = self
+            .platform_home()
+            .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
+        dure_provider_profile::check_provider_profile_links(provider_id.as_str(), home, directory)
+            .map_err(|error| {
+                ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
+            })
     }
 
     fn prepare(
@@ -278,15 +431,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             None,
         )
         .map_err(|error| {
-            let check = public_preparation_check(&error);
-            eprintln!(
-                "dure-control-plane: provider profile preparation failed: {}",
-                check
-                    .split(':')
-                    .next()
-                    .unwrap_or("provider_profile_prepare_failed")
-            );
-            ProviderCredentialLaunchFailureV1::unavailable(check)
+            ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
         })
         .inspect(|launch| {
             if let Some(unrefreshed) = launch.unrefreshed() {
@@ -613,11 +758,21 @@ impl ResolvedProviderCredentialProfileV1 {
 }
 
 /// The provider's own state directory for a resolved launch: the selected
-/// account's profile, or the provider default under `HOME`.
+/// account's profile, or the provider default under `HOME`. Antigravity keeps
+/// its CLI state under `.gemini` in both cases.
 pub(crate) fn provider_state_directory(
     provider_id: &ProviderIdV1,
     resolved: Option<&ResolvedProviderCredentialProfileV1>,
 ) -> Option<PathBuf> {
+    if provider_id.as_str() == "antigravity" {
+        return resolved
+            .map(|profile| profile.directory().join(".gemini"))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join(".gemini"))
+            });
+    }
     resolved
         .map(|profile| profile.directory().to_path_buf())
         .or_else(|| {
@@ -657,12 +812,22 @@ pub(crate) fn native_provider_state_environment(
         return ProviderStateEnvironment::from_mutations(BTreeMap::new(), removals)
             .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable);
     };
-    let policy = policy.ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     if resolved.profile().provider_id != *provider_id {
         return Err(ProviderCredentialProfileErrorV1::Unavailable);
     }
-    let directory = resolved
-        .directory()
+    account_folder_environment(provider_id, resolved.directory())
+}
+
+/// The environment in which the provider uses the account kept in `folder`.
+/// It proves nothing about the login there: a launch takes it from a resolved
+/// profile.
+pub(crate) fn account_folder_environment(
+    provider_id: &ProviderIdV1,
+    folder: &Path,
+) -> Result<ProviderStateEnvironment, ProviderCredentialProfileErrorV1> {
+    let policy = provider_credential_environment_policy_v1(provider_id.as_str())
+        .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
+    let directory = folder
         .to_str()
         .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     let values = if provider_id.as_str() == "codex" {
@@ -704,6 +869,13 @@ pub enum ProviderCredentialProfileErrorV1 {
     StoreFailed,
 }
 
+/// What one look at a launch's account found.
+enum Seen {
+    Resolved(Option<ResolvedProviderCredentialProfileV1>),
+    /// The account was registered at the first look and gone at the last.
+    ForgottenMeanwhile,
+}
+
 /// A refused launch preparation and what the backend looked for. The detail
 /// names the public account reference and the failed check so the account can
 /// be fixed; the profile directory locator stays private to this backend.
@@ -719,6 +891,31 @@ impl ProviderCredentialLaunchFailureV1 {
             error: ProviderCredentialProfileErrorV1::Unavailable,
             detail: Some(detail),
         }
+    }
+
+    /// The failed check's own code, or the failure's when it names none.
+    pub(crate) fn check_code(&self) -> &str {
+        self.detail
+            .as_deref()
+            .and_then(|check| check.split(':').next())
+            .unwrap_or_else(|| self.error.code())
+    }
+
+    /// What the failed check says to a person, when it says it.
+    pub(crate) fn check_message(&self) -> Option<&str> {
+        self.detail
+            .as_deref()?
+            .split_once(": ")
+            .map(|(_, message)| message)
+    }
+
+    /// The failed check as `code: sentence`, when it is one a person can do
+    /// something about: shared links the account folder blocks, a login kept
+    /// in that folder, settings files that can't be read or written. A start,
+    /// a switch and a move name it alike (#1319, #2733); the account the
+    /// detail may name first is left out.
+    pub(crate) fn public_check(&self) -> Option<&str> {
+        public_check_in(self.detail.as_deref()?)
     }
 
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
@@ -741,12 +938,48 @@ impl From<ProviderCredentialProfileErrorV1> for ProviderCredentialLaunchFailureV
     }
 }
 
+/// Why an account's folder that is there can't be used, in the words the
+/// launch's own folder checks use (`credential_directory_untrusted`).
+pub(crate) const PRIVATE_FOLDER_REFUSAL: &str = "credential_directory_untrusted: account folder must \
+     be a real directory that only the current user can open";
+
+/// Whether something is at the account's folder, a link included, and at the
+/// folder of accounts: what a refusal of one that isn't private says.
+fn profile_directory_present(
+    home: &Path,
+    profile_directory_name: &ProviderCredentialProfileDirectoryNameV1,
+) -> bool {
+    let accounts = home.join("accounts");
+    std::fs::symlink_metadata(&accounts).is_ok()
+        && std::fs::symlink_metadata(accounts.join(profile_directory_name.as_str())).is_ok()
+}
+
 const MAX_PREPARATION_CHECK_BYTES: usize = 240;
 
 /// The provider-profile layer reports `code: message`, with messages naming
 /// the checked item ("profile directory must be owned by the current user").
 /// Keep that message only while it is one short line without a path, so a
 /// future message cannot carry a private locator into a client receipt.
+/// The failed check a launch preparation's `detail` names, from its code on,
+/// when it is one a person can do something about, as
+/// [`ProviderCredentialLaunchFailureV1::public_check`] says.
+pub(crate) fn public_check_in(detail: &str) -> Option<&str> {
+    const CHECKS: &[&str] = &[
+        "credential_overlay_wrong_type: ",
+        "credential_overlay_wrong_target: ",
+        "credential_overlay_source_untrusted: ",
+        "credential_overlay_io: inspect ",
+        "provider_account_login_",
+        "credential_overlay_unwritable: ",
+        "credential_overlay_home_unreadable: ",
+        // An Agent on a forgotten account whose folder isn't known.
+        forget::FORGOTTEN,
+    ];
+    CHECKS
+        .iter()
+        .find_map(|check| detail.find(check).map(|at| &detail[at..]))
+}
+
 fn public_preparation_check(error: &str) -> String {
     let (code, message) = error.split_once(':').unwrap_or((error, ""));
     let code = code.trim();
@@ -828,11 +1061,11 @@ where
         launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     ) -> Self {
         Self {
+            sign_ins: ProviderSignIns::at_startup(&home),
             home,
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
-            sign_ins: ProviderSignIns::default(),
         }
     }
 
@@ -991,6 +1224,8 @@ where
                 detail: Some("provider_account_not_found".into()),
             });
         }
+        // Trust answered in that account goes from the others too.
+        self.prune_worktree_trust().await;
         Ok(RemovedProviderCredentialProfileV1 {
             provider_id: provider_id.as_str().to_owned(),
             account_id: body.account_id,
@@ -1179,6 +1414,23 @@ where
         Ok(final_registration.profile)
     }
 
+    /// A Run can check for conflicts before it acquires a workspace. This
+    /// does not grant launch authority: preparation resolves the account again.
+    pub(crate) async fn check_launch_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        if let Some(profile) = self
+            .inspect_registration(provider_id, execution_profile, AccountLookup::Registered)
+            .await?
+        {
+            self.launch_preparer
+                .check_links(provider_id, &profile.directory.canonical_path)?;
+        }
+        Ok(())
+    }
+
     /// Resolve a public execution profile into a private, generation-fenced
     /// launch handle. Provider-default execution requires no registry entry.
     pub async fn resolve(
@@ -1186,18 +1438,29 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
-        self.resolve_with_detail(provider_id, execution_profile)
+        self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Registered)
             .await
             .map_err(|failure| failure.error)
     }
 
-    /// `resolve`, keeping what an unavailable credential lacked.
-    async fn resolve_with_detail(
+    /// `resolve` for an Agent already bound to `execution_profile`, which
+    /// keeps its account after the person forgot it ([`AccountLookup::Bound`]).
+    pub(crate) async fn resolve_bound(
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
-    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
-    {
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
+        self.resolve_with_detail(provider_id, execution_profile, AccountLookup::Bound)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    async fn inspect_registration(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<Option<ObservedRegistration>, ProviderCredentialLaunchFailureV1> {
         let AgentExecutionProfileV1::CredentialReference {
             reference_id,
             credential_generation: Some(expected_generation),
@@ -1210,18 +1473,27 @@ where
                 }
             };
         };
-        let registration = self
+        let registration = match self
             .store
             .provider_credential_profile(provider_id, reference_id)
             .await
             .map_err(map_store_error)?
-            .ok_or_else(|| {
-                ProviderCredentialLaunchFailureV1::unavailable(format!(
+        {
+            Some(registration) => registration,
+            None if lookup == AccountLookup::Bound => {
+                return self
+                    .inspect_forgotten(provider_id, reference_id, expected_generation)
+                    .await
+                    .map(Some);
+            }
+            None => {
+                return Err(ProviderCredentialLaunchFailureV1::unavailable(format!(
                     "{provider} account {reference_id} is not registered on this backend; \
                      dure recovery get {provider} lists the registered account IDs",
                     provider = provider_id.as_str()
-                ))
-            })?;
+                )));
+            }
+        };
         if registration.profile.credential_generation != *expected_generation {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
@@ -1231,6 +1503,16 @@ where
             ProviderCredentialProfileErrorV1::Unavailable,
         )
         .map_err(|_| {
+            // A folder that is there, but a link, someone else's or open to
+            // other users, is refused as the launch refuses one, so that the
+            // clients name that check and its fix, not a missing folder
+            // (#2662).
+            if profile_directory_present(&self.home, &registration.profile_directory_name) {
+                return ProviderCredentialLaunchFailureV1::unavailable(
+                    PRIVATE_FOLDER_REFUSAL.to_owned(),
+                )
+                .for_account(provider_id, reference_id);
+            }
             ProviderCredentialLaunchFailureV1::unavailable(format!(
                 "the profile directory registered for {provider} account {reference_id} is \
                  missing from accounts/ in this backend's Dure home, or is not a real directory \
@@ -1245,20 +1527,80 @@ where
             reference_id,
             ProviderCredentialProfileErrorV1::StaleGeneration,
         )?;
-        match marker_generation.as_deref() {
-            Some(generation)
-                if generation == registration.profile.credential_generation.as_str() => {}
-            Some(_) => return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into()),
-            None if observation.inode == registration.profile_inode => {
-                publish_profile_generation(
-                    &observation,
-                    provider_id,
-                    reference_id,
-                    &registration.profile.credential_generation,
-                    ProviderCredentialProfileErrorV1::StaleGeneration,
-                )?;
+        let same_generation = match marker_generation.as_deref() {
+            Some(generation) => generation == registration.profile.credential_generation,
+            None => observation.inode == registration.profile_inode,
+        };
+        if !same_generation {
+            return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
+        }
+        Ok(Some(ObservedRegistration {
+            registration,
+            directory: observation,
+            marker_generation,
+            forgotten: false,
+        }))
+    }
+
+    /// `resolve`, keeping what an unavailable credential lacked.
+    async fn resolve_with_detail(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
+    {
+        match self
+            .resolve_seen(provider_id, execution_profile, lookup)
+            .await?
+        {
+            Seen::Resolved(resolved) => Ok(resolved),
+            // Forgotten while this looked: an Agent bound to the account
+            // finds its folder as a forgotten account's, once.
+            Seen::ForgottenMeanwhile if lookup == AccountLookup::Bound => {
+                match self
+                    .resolve_seen(provider_id, execution_profile, lookup)
+                    .await?
+                {
+                    Seen::Resolved(resolved) => Ok(resolved),
+                    Seen::ForgottenMeanwhile => {
+                        Err(ProviderCredentialProfileErrorV1::StaleGeneration.into())
+                    }
+                }
             }
-            None => return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into()),
+            Seen::ForgottenMeanwhile => {
+                Err(ProviderCredentialProfileErrorV1::StaleGeneration.into())
+            }
+        }
+    }
+
+    /// One look of `resolve_with_detail`.
+    async fn resolve_seen(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<Seen, ProviderCredentialLaunchFailureV1> {
+        let Some(ObservedRegistration {
+            registration,
+            directory: observation,
+            marker_generation,
+            forgotten,
+        }) = self
+            .inspect_registration(provider_id, execution_profile, lookup)
+            .await?
+        else {
+            return Ok(Seen::Resolved(None));
+        };
+        let reference_id = &registration.profile.reference_id;
+        if marker_generation.is_none() {
+            publish_profile_generation(
+                &observation,
+                provider_id,
+                reference_id,
+                &registration.profile.credential_generation,
+                ProviderCredentialProfileErrorV1::StaleGeneration,
+            )?;
         }
         let final_observation = reobserve_same_profile_directory(
             &self.home,
@@ -1277,32 +1619,40 @@ where
         {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
-        let final_registration = self
+        // A forgotten account stays forgotten, or comes back as it was.
+        let unchanged = match self
             .store
             .provider_credential_profile(provider_id, reference_id)
             .await
             .map_err(map_store_error)?
-            .ok_or(ProviderCredentialProfileErrorV1::StaleGeneration)?;
-        if final_registration.profile_directory_name != registration.profile_directory_name
-            || final_registration.profile.credential_generation
-                != registration.profile.credential_generation
         {
+            Some(final_registration) => {
+                final_registration.profile_directory_name == registration.profile_directory_name
+                    && final_registration.profile.credential_generation
+                        == registration.profile.credential_generation
+            }
+            None if !forgotten => return Ok(Seen::ForgottenMeanwhile),
+            None => true,
+        };
+        if !unchanged {
             return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
         }
-        Ok(Some(ResolvedProviderCredentialProfileV1 {
-            profile: final_registration.profile,
+        Ok(Seen::Resolved(Some(ResolvedProviderCredentialProfileV1 {
+            profile: registration.profile,
             directory: final_observation.canonical_path,
             directory_device: final_observation.device,
             directory_inode: final_observation.inode,
-        }))
+        })))
     }
 
     /// The generation of the login an Agent's process was started on, when its
     /// `stored` profile names the account ID alone: the one registered for the
-    /// ID now, if it was in the account's folder before the process's Host was
-    /// created, at `host_created_unix_ms`. The provider starts no earlier than
-    /// its Host. A generation that came later, or a time that is not known,
-    /// proves nothing: the ID may have had another login then.
+    /// ID now, if it was in the account's folder clearly before the process's
+    /// Host was created, at `host_created_unix_ms`. The provider starts no
+    /// earlier than its Host. A generation stamped within one coarse kernel
+    /// tick before `host_created_unix_ms`, or later, or when the Host's time
+    /// is not known, proves nothing: file stamps can trail the wall clock by
+    /// up to one tick, and the ID may have had another login then.
     pub(crate) async fn generation_at_start(
         &self,
         provider_id: &ProviderIdV1,
@@ -1322,8 +1672,8 @@ where
         let published =
             read_published_profile_generation(&folder, provider_id, reference_id, error).ok()??;
         (published.generation == registered.profile.credential_generation
-            && u64::try_from(published.since_unix_ms).ok()? < host_created_unix_ms)
-            .then_some(published.generation)
+            && generation_predates_host(published.since_unix_ms, host_created_unix_ms))
+        .then_some(published.generation)
     }
 
     /// `stored` with the generation `generation_at_start` proves, as a
@@ -1369,11 +1719,239 @@ where
         if !dure_provider_profile::keeps_workspace_trust(provider_id.as_str()) {
             return Err("workspace_trust_unavailable".to_string());
         }
+        // An entry that should have gone and couldn't is no trust.
+        if !self.settle_made_trust(workspace).await {
+            return Ok(false);
+        }
         self.read_prepared_profile(provider_id, execution_profile, |directory| {
             self.launch_preparer
                 .workspace_trusted(provider_id, directory, workspace)
         })
         .await
+    }
+
+    /// Whether the person's answer to trust a folder can be written for this
+    /// launch. Without a record yet, the provider asks in its own dialog.
+    pub(crate) async fn takes_folder_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> bool {
+        self.resolve(provider_id, execution_profile)
+            .await
+            .is_ok_and(|profile| {
+                let directory = profile.as_ref().map(|profile| profile.directory());
+                self.launch_preparer
+                    .takes_folder_trust(provider_id, directory)
+            })
+    }
+
+    /// The main folder of the repository `worktree` was made in for `project`,
+    /// when the person's trust there lets the provider start in `worktree` and,
+    /// by `accounts`, nobody else can write to it.
+    pub(crate) fn repository_to_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        project: &Path,
+        worktree: &Path,
+        accounts: &impl AccountDirectory,
+    ) -> Option<PathBuf> {
+        dure_provider_profile::repository_to_trust(
+            provider_id.as_str(),
+            self.launch_preparer.platform_home()?,
+            project,
+            worktree,
+        )
+        .filter(|repository| only_the_user_writes(repository, accounts))
+    }
+
+    /// Records `worktree`, which Dure just made, as trusted in the profile this
+    /// launch uses, when the provider asks in each worktree and already trusts
+    /// the repository's main folder there. Says whether it wrote.
+    pub(crate) async fn carry_repository_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        worktree: &Path,
+    ) -> Result<bool, String> {
+        if !dure_provider_profile::asks_in_each_worktree(provider_id.as_str()) {
+            return Ok(false);
+        }
+        // Git's own link, not the path a caller named as the project: trust in
+        // a subfolder or in another worktree is not trust in the repository.
+        let Some(repository) = dure_git_checkout::linked_worktree_repository(worktree) else {
+            return Ok(false);
+        };
+        let prepared = self
+            .prepare_for_launch(provider_id, execution_profile)
+            .await
+            .map_err(|error| error.code().to_string())?;
+        let directory = prepared
+            .resolved()
+            .map(|profile| profile.directory().to_path_buf());
+        let preparer = Arc::clone(&self.launch_preparer);
+        let (provider_id, worktree) = (provider_id.clone(), worktree.to_path_buf());
+        // It may wait for another agent's write to the same record.
+        tokio::task::spawn_blocking(move || {
+            // The person may have trusted the repository on another account.
+            let _ = preparer.carry_account_trust(&provider_id, directory.as_deref(), &repository);
+            preparer.carry_repository_trust(
+                &provider_id,
+                directory.as_deref(),
+                &repository,
+                &worktree,
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(str::to_string)
+    }
+
+    /// Records `folder` as trusted in the profile this launch uses when the
+    /// person trusted it on another of their accounts, for a provider whose
+    /// accounts each keep their own record. Says whether it wrote.
+    pub(crate) async fn carry_account_trust(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        folder: &Path,
+    ) -> Result<bool, String> {
+        if !dure_provider_profile::asks_in_each_worktree(provider_id.as_str()) {
+            self.settle_made_trust(folder).await;
+            return Ok(false);
+        }
+        let prepared = self
+            .prepare_for_launch(provider_id, execution_profile)
+            .await
+            .map_err(|error| error.code().to_string())?;
+        self.carry_account_trust_to(provider_id, &prepared, folder)
+            .await
+    }
+
+    /// `carry_account_trust` for a launch whose profile is prepared.
+    pub(crate) async fn carry_account_trust_to(
+        &self,
+        provider_id: &ProviderIdV1,
+        prepared: &PreparedProviderCredentialLaunchV1,
+        folder: &Path,
+    ) -> Result<bool, String> {
+        self.settle_made_trust(folder).await;
+        let directory = prepared
+            .resolved()
+            .map(|profile| profile.directory().to_path_buf());
+        let preparer = Arc::clone(&self.launch_preparer);
+        let (provider_id, folder) = (provider_id.clone(), folder.to_path_buf());
+        // It may wait for another agent's write to the same record.
+        tokio::task::spawn_blocking(move || {
+            preparer.carry_account_trust(&provider_id, directory.as_deref(), &folder)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(str::to_string)
+    }
+
+    /// Records `folder`, which this start created just now for `agent_id`, as
+    /// trusted in the account it launches with. Where it can't, the person is
+    /// asked as for any other folder.
+    pub(crate) async fn trust_made_folder(
+        &self,
+        agent_id: &AgentIdV1,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        folder: &Path,
+    ) {
+        let Ok(profile) = self.resolve(provider_id, execution_profile).await else {
+            return;
+        };
+        let account = profile
+            .as_ref()
+            .and_then(|profile| profile.directory().file_name()?.to_str())
+            .map(str::to_string);
+        let (agent, provider) = (agent_id.to_string(), provider_id.as_str().to_string());
+        let folder = folder.to_path_buf();
+        let trusted = self.with_trust_homes(move |dure_home, platform_home| {
+            let account = account.as_deref();
+            dure_provider_profile::trust_made_folder(
+                dure_home,
+                platform_home,
+                &agent,
+                &provider,
+                account,
+                &folder,
+            )
+            .map(drop)
+        });
+        if !trusted.await {
+            trust_not_carried(provider_id);
+        }
+    }
+
+    /// Takes back the trust for the folder Dure made for an agent that was
+    /// removed. Whoever removes it asks again on an error; an entry that had to
+    /// stay otherwise goes at a later prune.
+    pub(crate) async fn take_back_made_trust(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<(), &'static str> {
+        let (dure_home, agent) = (self.home.clone(), agent_id.to_string());
+        let ended = tokio::task::spawn_blocking(move || {
+            dure_provider_profile::end_made_trust(&dure_home, &agent)
+        });
+        match ended.await {
+            Ok(Ok(true)) => self.prune_worktree_trust().await,
+            Ok(Ok(false)) => {}
+            _ => return Err("workspace_trust_unavailable"),
+        }
+        Ok(())
+    }
+
+    /// Before a launch in `folder`: trust for a folder Dure made there isn't
+    /// trust in one that took its place. Says whether that is settled.
+    async fn settle_made_trust(&self, folder: &Path) -> bool {
+        let folder = folder.to_path_buf();
+        let settled = self.with_trust_homes(move |dure_home, platform_home| {
+            dure_provider_profile::settle_made_trust(dure_home, platform_home, &folder)
+        });
+        let settled = settled.await;
+        if !settled {
+            backend_log::record(event::worktree_trust_not_removed());
+        }
+        settled
+    }
+
+    /// Runs `change` with Dure's home and the person's, away from the runtime:
+    /// it may wait for another agent's write to the same record. Says whether
+    /// it worked; without a home there is nothing to change.
+    async fn with_trust_homes(
+        &self,
+        change: impl FnOnce(&Path, &Path) -> Result<(), String> + Send + 'static,
+    ) -> bool {
+        self.launch_preparer.platform_home().is_none() || self.in_trust_homes(change).await.is_ok()
+    }
+
+    /// The same, saying what came of it. Only the person's own answer changes
+    /// what they trust (`signed_folder_trust`).
+    pub(crate) async fn in_trust_homes<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Path, &Path) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let platform_home = self.launch_preparer.platform_home();
+        let platform_home = platform_home.ok_or("home directory is unavailable")?;
+        let (dure_home, platform_home) = (self.home.clone(), platform_home.to_path_buf());
+        tokio::task::spawn_blocking(move || change(&dure_home, &platform_home))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Takes back the trust carried to worktrees that are gone or replaced, and
+    /// from where the person has taken it back since. The backend log says when an entry had to stay; the next call tries again.
+    pub(crate) async fn prune_worktree_trust(&self) {
+        if !self
+            .with_trust_homes(dure_provider_profile::prune_worktree_trust)
+            .await
+        {
+            backend_log::record(event::worktree_trust_not_removed());
+        }
     }
 
     /// Prepares the profile a launch uses, as the launch itself would, and
@@ -1401,17 +1979,16 @@ where
     /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
-        provider_id: &ProviderIdV1,
         source: &AgentExecutionProfileV1,
         model: Option<&str>,
+        matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
     ) -> RecoveryPoolObservationV1 {
-        let registered = self
-            .store
-            .provider_credential_profiles(provider_id)
-            .await
-            .unwrap_or_default();
+        let provider_id = &policy.provider_id;
+        let registered = self.store.provider_credential_profiles(provider_id).await;
+        let read_registered = registered.is_ok();
+        let registered = registered.unwrap_or_default();
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -1422,7 +1999,20 @@ where
                 .unwrap_or_default(),
         };
         let mut pool = RecoveryPoolObservationV1::default();
+        if matching.is_some() && !source_login.allows_alternative(source) {
+            return pool;
+        }
         for account in &policy.accounts {
+            // A forgotten account takes no Agent, though the policy may still
+            // list it: only one already on it keeps it.
+            if read_registered
+                && !registered
+                    .iter()
+                    .any(|profile| profile.reference_id == account.profile.reference_id)
+            {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let target = account.execution_profile();
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
@@ -1451,6 +2041,17 @@ where
                     observed_at_ms,
                 });
             }
+            let room = match matching {
+                Some((limit, models)) => login.move_window(limit, models),
+                None => login.launch_window(model),
+            };
+            if let Some(window) = room {
+                pool.launch_usage.push(ProviderRecoveryUsageV1 {
+                    profile: account.profile.clone(),
+                    used_percent: Some(window.used_percent),
+                    observed_at_ms: window.captured_at_ms,
+                });
+            }
             if login.signed_in == Some(false)
                 || login.exhausted_for_model(model)
                 || (login.account.is_some() && login.account == source_login.account)
@@ -1475,17 +2076,20 @@ where
             .limit_resets_at_ms()
     }
 
-    /// When the login's used-up limit window resets, as this host's latest
-    /// usage reading records it; see `ProviderLoginObservationV1::used_up_until`.
-    pub(crate) async fn observe_used_up_limit_reset(
+    /// When the usage window resets that keeps one login from running
+    /// `model`, if this host's latest reading found that window used up.
+    /// `None` when the reading found room, or says nothing of the login.
+    pub(crate) async fn observe_launch_limit_reset(
         &self,
         provider_id: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
+        model: Option<&str>,
         observed_at_ms: i64,
     ) -> Option<i64> {
         self.observe_profile_login(provider_id, profile, observed_at_ms)
             .await?
-            .used_up_until(observed_at_ms)
+            .launch_limit(model, observed_at_ms)
+            .map(|window| window.resets_at_ms)
     }
 
     /// The organization one execution profile's login signs in to, as its
@@ -1548,17 +2152,26 @@ where
                         .map(|account| account.credential_generation.clone())
                 });
                 Some(
-                    self.resolve(provider_id, &registered_now)
-                        .await
-                        .ok()
-                        .flatten()?,
+                    self.inspect_registration(
+                        provider_id,
+                        &registered_now,
+                        AccountLookup::Registered,
+                    )
+                    .await
+                    .ok()
+                    .flatten()?,
                 )
             }
         };
         Some(self.observe_resolved_login(
             provider_id,
             registered,
-            resolved.as_ref(),
+            resolved.as_ref().map(|seen| {
+                (
+                    &seen.registration.profile,
+                    seen.directory.canonical_path.as_path(),
+                )
+            }),
             observed_at_ms,
         ))
     }
@@ -1567,21 +2180,21 @@ where
         &self,
         provider_id: &ProviderIdV1,
         registered: &[ProviderCredentialProfileV1],
-        resolved: Option<&ResolvedProviderCredentialProfileV1>,
+        resolved: Option<(&ProviderCredentialProfileV1, &Path)>,
         observed_at_ms: i64,
     ) -> ProviderLoginObservationV1 {
-        let reference_ids = resolved.map_or_else(Vec::new, |resolved| {
+        let reference_ids = resolved.map_or_else(Vec::new, |(profile, _)| {
             registered
                 .iter()
                 .filter(|registered| {
-                    registered.credential_generation == resolved.profile().credential_generation
+                    registered.credential_generation == profile.credential_generation
                 })
                 .map(|registered| registered.reference_id.clone())
                 .collect()
         });
         self.launch_preparer.observe_login(
             provider_id,
-            resolved.map(ResolvedProviderCredentialProfileV1::directory),
+            resolved.map(|(_, directory)| directory),
             &reference_ids,
             observed_at_ms,
         )
@@ -1644,12 +2257,17 @@ where
             .await
             .ok()
             .flatten()?;
-        let login =
-            self.observe_resolved_login(provider_id, registered, Some(&resolved), observed_at_ms);
+        let login = self.observe_resolved_login(
+            provider_id,
+            registered,
+            Some((resolved.profile(), resolved.directory())),
+            observed_at_ms,
+        );
         let generation = &profile.credential_generation;
         let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
             credential_generation: generation.clone(),
             signed_in: sign_in.signed_in,
+            confirmed: sign_in.confirmed,
             renewed_at_ms: sign_in.written_at_ms.max(login.usage.captured_at_ms),
             usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
             organization: login.organization.clone(),
@@ -1745,8 +2363,20 @@ where
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
     ) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialLaunchFailureV1> {
+        self.prepare_for_launch_found(provider_id, execution_profile, AccountLookup::Registered)
+            .await
+    }
+
+    /// `prepare_for_launch_with_detail` with the account `lookup` finds: an
+    /// Agent's launch on its own binding takes a forgotten account too.
+    pub(crate) async fn prepare_for_launch_found(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
+    ) -> Result<PreparedProviderCredentialLaunchV1, ProviderCredentialLaunchFailureV1> {
         let resolved = self
-            .resolve_with_detail(provider_id, execution_profile)
+            .resolve_with_detail(provider_id, execution_profile, lookup)
             .await?;
         let prepared_launch = match resolved.as_ref() {
             Some(profile) => Some(
@@ -1759,7 +2389,7 @@ where
             None => None,
         };
         let prepared = self
-            .resolve_with_detail(provider_id, execution_profile)
+            .resolve_with_detail(provider_id, execution_profile, lookup)
             .await?;
         if resolved.as_ref().map(|profile| profile.profile())
             != prepared.as_ref().map(|profile| profile.profile())
@@ -1941,6 +2571,100 @@ where
         }
     }
 
+    /// The folder of the account an Agent bound to `execution_profile` runs
+    /// on, while it is in place under accounts/: the one registered for it,
+    /// whatever its sign-in or generation, or the one of a forgotten account
+    /// that carries the generation the binding names. Its provider keeps
+    /// that account's conversations there. `None` for the provider's own
+    /// login, an account not known here or a folder that is gone. It only
+    /// looks: nothing is prepared.
+    pub(crate) async fn bound_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Option<PathBuf> {
+        let AgentExecutionProfileV1::CredentialReference { reference_id, .. } = execution_profile
+        else {
+            return None;
+        };
+        let Ok(registered) = self.registered_reference(provider_id, reference_id).await else {
+            return self
+                .forgotten_folder(provider_id, execution_profile)
+                .await
+                .ok()
+                .flatten();
+        };
+        self.folder_of(&registered)
+    }
+
+    /// Each account registered for `provider_id`, with its folder as
+    /// [`Self::bound_folder`] finds a registered account's: `None` for one
+    /// that is gone. It only looks: nothing is prepared.
+    pub(crate) async fn registered_folders(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Vec<(String, Option<PathBuf>)>, ProviderCredentialProfileErrorV1> {
+        let profiles = self
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .map_err(map_store_error)?;
+        let mut folders = Vec::with_capacity(profiles.len());
+        for profile in profiles {
+            let folder = self
+                .reference_folder(provider_id, &profile.reference_id)
+                .await;
+            folders.push((profile.reference_id, folder));
+        }
+        Ok(folders)
+    }
+
+    async fn reference_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        reference_id: &str,
+    ) -> Option<PathBuf> {
+        let registered = self
+            .registered_reference(provider_id, reference_id)
+            .await
+            .ok()?;
+        self.folder_of(&registered)
+    }
+
+    /// The folder `registered` names, while it is in place under accounts/.
+    fn folder_of(&self, registered: &RegisteredProviderCredentialProfileV1) -> Option<PathBuf> {
+        observe_profile_directory(
+            &self.home,
+            &registered.profile_directory_name,
+            ProviderCredentialProfileErrorV1::Unavailable,
+        )
+        .ok()
+        .map(|folder| folder.canonical_path)
+    }
+
+    /// `profile` with the generation its account is registered with now, where
+    /// it names none: an adopted session knows only its account, not the
+    /// generation its process started on. For what starts next, never as the
+    /// running process's own.
+    pub(crate) async fn with_generation(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
+        let AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: None,
+        } = profile
+        else {
+            return Ok(profile.clone());
+        };
+        let registered = self.registered_reference(provider_id, reference_id).await?;
+        Ok(AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.clone(),
+            credential_generation: Some(registered.profile().credential_generation.clone()),
+        })
+    }
+
     /// Read one public execution-profile reference without accepting private
     /// legacy directory aliases from an external request.
     pub(crate) async fn registered_reference(
@@ -1978,6 +2702,24 @@ pub(crate) fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialPr
         }
         DomainStoreErrorV1::IdentityConflict { .. } => ProviderCredentialProfileErrorV1::Conflict,
         _ => ProviderCredentialProfileErrorV1::StoreFailed,
+    }
+}
+
+fn trust_not_carried(provider_id: &ProviderIdV1) -> &'static str {
+    backend_log::record(event::worktree_trust_not_carried(event::LeftOut::named(
+        provider_id.as_str(),
+    )));
+    "workspace_trust_unavailable"
+}
+
+/// Takes back the trust of worktrees removed outside Dure, and what the person
+/// took back in agy, at the backend's start and hourly.
+pub(crate) async fn prune_worktree_trust_hourly(state: Arc<crate::ServiceState>) {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        hourly.tick().await;
+        state.credential_profiles.prune_worktree_trust().await;
     }
 }
 
@@ -2140,13 +2882,12 @@ mod tests {
             preparer.workspace_trusted(&antigravity, None, &workspace),
             Ok(true)
         );
-        for provider in ["codex", "gemini"] {
-            assert_eq!(
-                preparer.workspace_trusted(&ProviderIdV1::new(provider).unwrap(), None, &workspace),
-                Err("workspace_trust_unavailable"),
-                "{provider} keeps no trust record Dure reads"
-            );
-        }
+        let gemini = ProviderIdV1::new("gemini").unwrap();
+        assert_eq!(
+            preparer.workspace_trusted(&gemini, None, &workspace),
+            Err("workspace_trust_unavailable"),
+            "it keeps no trust record Dure reads"
+        );
     }
 
     /// An ACL closes the folder for real: a launch opens the folder's mode
@@ -2276,6 +3017,104 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
+    }
+
+    /// agy's own record decides, by the repository Git names: trust in a
+    /// folder of the repository, or in another of its worktrees, is not trust
+    /// in the repository.
+    #[tokio::test]
+    async fn a_new_worktree_takes_on_the_trust_agy_has_in_its_repository() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let repository = home.join("project");
+        std::fs::create_dir_all(repository.join("packages/app")).unwrap();
+        let git = |arguments: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(arguments)
+                .current_dir(&repository)
+                .status();
+            assert!(status.unwrap().success(), "git {arguments:?}");
+        };
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "start"]);
+        for (branch, path) in [("inner", ".worktrees/inner"), ("beside", "../beside")] {
+            git(&["worktree", "add", "--quiet", "-b", branch, path]);
+        }
+        let [inner, beside] = [repository.join(".worktrees/inner"), home.join("beside")];
+        let store = SqliteDomainStore::open(home.join("application-state.sqlite3"));
+        let registry = ProviderCredentialProfileRegistry::with_platform_home(
+            home.join("dure"),
+            Some(home.clone()),
+            Arc::new(store.await.unwrap()),
+        );
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let trust = |folder: &Path| {
+            let document = serde_json::json!({ "trustedWorkspaces": [folder] });
+            std::fs::write(&settings, document.to_string()).unwrap();
+        };
+        let default = AgentExecutionProfileV1::ProviderDefault;
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
+        let carry = |worktree| registry.carry_repository_trust(&antigravity, &default, worktree);
+
+        for other in [&home, &repository.join("packages/app"), &beside] {
+            trust(other);
+            assert_eq!(carry(&inner).await, Ok(false), "{}", other.display());
+        }
+        trust(&repository);
+        let read = |worktree| registry.workspace_trusted(&antigravity, &default, worktree);
+        for worktree in [&inner, &beside] {
+            assert_eq!(read(worktree).await, Ok(false));
+            assert_eq!(carry(worktree).await, Ok(true));
+            assert_eq!(read(worktree).await, Ok(true));
+        }
+        // Removed by something other than Dure.
+        git(&["worktree", "remove", "../beside"]);
+        registry.prune_worktree_trust().await;
+        let listed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            listed["trustedWorkspaces"],
+            serde_json::json!([repository, inner])
+        );
+        // Claude and Codex look a worktree's repository up themselves.
+        for provider in ["claude", "codex"] {
+            let provider = ProviderIdV1::new(provider).unwrap();
+            let carried = registry.carry_repository_trust(&provider, &default, &inner);
+            assert_eq!(carried.await, Ok(false));
+        }
+
+        // Another account of the person's has its own record.
+        let folder = home.join("dure/accounts/antigravity-work");
+        owner_directory_at(&home.join("dure/accounts"));
+        owner_directory_at(&folder);
+        let work = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "antigravity".into(),
+                reference_id: "acc-agy".into(),
+                profile_directory_name: "antigravity-work".into(),
+            })
+            .await
+            .unwrap();
+        let work = AgentExecutionProfileV1::CredentialReference {
+            reference_id: work.reference_id,
+            credential_generation: Some(work.credential_generation),
+        };
+        let settings = folder.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{}").unwrap();
+        let read = |folder| registry.workspace_trusted(&antigravity, &work, folder);
+        assert_eq!(read(&inner).await, Ok(false));
+        let carried = registry.carry_repository_trust(&antigravity, &work, &inner);
+        assert_eq!(carried.await, Ok(true), "with the repository's trust");
+        assert_eq!(read(&inner).await, Ok(true));
+        assert_eq!(read(&repository).await, Ok(true));
+        let carried = registry.carry_account_trust(&antigravity, &work, &home);
+        assert_eq!(carried.await, Ok(false));
     }
 
     #[tokio::test]
@@ -2507,7 +3346,7 @@ mod tests {
         // The provider ran with the folder as its home: the refusal names
         // what to move, and even the longest list passes the public check.
         fs::remove_file(&credential).unwrap();
-        fs::create_dir(profile_path.join("projects")).unwrap();
+        fs::create_dir_all(profile_path.join("projects/own")).unwrap();
         let move_out = "where Dure links the shared ones from the provider's home; move them out \
                         of the folder and try again";
         assert_eq!(
@@ -2533,7 +3372,7 @@ mod tests {
             "skills",
             "tasks",
         ] {
-            fs::create_dir(profile_path.join(name)).unwrap();
+            fs::create_dir_all(profile_path.join(name).join("own")).unwrap();
         }
         fs::write(profile_path.join("history.jsonl"), b"own history").unwrap();
         assert_eq!(
@@ -2555,6 +3394,54 @@ mod tests {
         assert!(
             missing.contains("dure accounts register claude"),
             "{missing}"
+        );
+
+        // The folder is back, as a link to a real folder elsewhere, as when
+        // someone keeps it in a synced folder. The refusal names the folder
+        // check, without where either folder is, and the clients word it
+        // (#2662).
+        let elsewhere = platform_home.join("synced-folder");
+        owner_directory_at(&elsewhere);
+        std::os::unix::fs::symlink(&elsewhere, &profile_path).unwrap();
+        let linked = failure("acc-profile-a", profile.credential_generation.clone()).await;
+        let untrusted_folder = format!(
+            "claude account acc-profile-a could not be prepared for launch: {PRIVATE_FOLDER_REFUSAL}"
+        );
+        assert_eq!(linked, untrusted_folder);
+        assert!(!linked.contains("synced-folder"), "{linked}");
+        assert_eq!(
+            crate::runtime_login_failures::preparation_check(Some(&linked)),
+            Some("credential_directory_untrusted"),
+            "{linked}"
+        );
+        // As a switch, a move or a Resume sends it: the registry's code, and
+        // the check beside it.
+        let Err(refused) = registry
+            .prepare_for_launch_with_detail(
+                &ProviderIdV1::new("claude").unwrap(),
+                &AgentExecutionProfileV1::CredentialReference {
+                    reference_id: "acc-profile-a".into(),
+                    credential_generation: Some(profile.credential_generation.clone()),
+                },
+            )
+            .await
+        else {
+            panic!("a linked folder is refused");
+        };
+        let refused = crate::BackendDispatchError::from(refused);
+        assert_eq!(refused.code, "provider_credential_profile_unavailable");
+        assert_eq!(
+            refused.details,
+            Some(serde_json::json!({ "reasonCheck": "credential_directory_untrusted" }))
+        );
+
+        // A real folder that other users can open is refused alike.
+        fs::remove_file(&profile_path).unwrap();
+        fs::create_dir(&profile_path).unwrap();
+        fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            failure("acc-profile-a", profile.credential_generation.clone()).await,
+            untrusted_folder
         );
     }
 
@@ -2773,14 +3660,25 @@ mod tests {
 
         let reopened = Arc::new(SqliteDomainStore::open(&database).await.unwrap());
         let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), reopened);
+        let selected = AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id.clone(),
+            credential_generation: Some(profile.credential_generation.clone()),
+        };
+        let provider = ProviderIdV1::new("claude").unwrap();
+        registry
+            .check_launch_links(&provider, &selected)
+            .await
+            .unwrap();
+        assert!(!profile_generation_path(&profile_path).exists());
+        assert!(
+            registry
+                .observe_profile_login(&provider, &selected, 1)
+                .await
+                .is_some()
+        );
+        assert!(!profile_generation_path(&profile_path).exists());
         let resolved = registry
-            .resolve(
-                &ProviderIdV1::new("claude").unwrap(),
-                &AgentExecutionProfileV1::CredentialReference {
-                    reference_id: profile.reference_id.clone(),
-                    credential_generation: Some(profile.credential_generation.clone()),
-                },
-            )
+            .resolve(&provider, &selected)
             .await
             .unwrap()
             .unwrap();
@@ -2953,7 +3851,8 @@ mod tests {
         };
 
         let first = register().await;
-        let started = changed_at_ms() + 1;
+        let first_changed = changed_at_ms();
+        let started = first_changed + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS + 1;
         let at_start = async |stored: &AgentExecutionProfileV1, host: Option<u64>| {
             registry.login_at_start(&claude, stored, host).await
         };
@@ -2963,8 +3862,16 @@ mod tests {
         );
         for (host, why) in [
             (
-                Some(started - 1),
+                Some(first_changed),
                 "registered in the Host's own millisecond",
+            ),
+            (
+                Some(first_changed + 1),
+                "registered within one clock tick of the Host start",
+            ),
+            (
+                Some(first_changed + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS),
+                "registered exactly one clock tick before the Host start",
             ),
             (Some(started - 60_000), "registered after the Host started"),
             (None, "a Host that does not say when it started"),
@@ -2992,7 +3899,7 @@ mod tests {
             id_alone,
             "the folder was replaced while the Agent ran"
         );
-        let restarted = changed_at_ms() + 1;
+        let restarted = changed_at_ms() + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS + 1;
         assert_eq!(
             at_start(&id_alone, Some(restarted)).await,
             login("acc-profile-a", Some(&second)),
@@ -3011,12 +3918,41 @@ mod tests {
             "the old login came back after the Agent started"
         );
         // Registering an ID again that keeps its generation changes nothing.
-        let again = changed_at_ms() + 1;
+        let again = changed_at_ms() + FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS + 1;
         assert_eq!(register().await, first);
         assert_eq!(
             at_start(&id_alone, Some(again)).await,
             login("acc-profile-a", Some(&first))
         );
+    }
+
+    /// On a coarse-tick file system (up to 10 ms tick), a login renewed right
+    /// after a Host starts can receive a ctime rounded down to the start of the
+    /// Host's own tick, earlier than `host_created_unix_ms`. That rounded stamp
+    /// must be treated as ambiguous rather than claimed as the Agent's own
+    /// (#2044).
+    #[test]
+    fn login_renewed_within_one_coarse_clock_tick_after_host_start_is_not_claimed() {
+        let round_down_to_tick = |wall_ms: u64, tick_ms: u64| (wall_ms / tick_ms) * tick_ms;
+
+        for tick_ms in [1_u64, 4, 10] {
+            let tick_start = 1_700_000_000_000_u64;
+            for offset in 0..tick_ms {
+                let host_created_unix_ms = tick_start + offset;
+                let renewed_wall_ms = host_created_unix_ms + 1;
+                let rounded_ctime_ms = round_down_to_tick(renewed_wall_ms, tick_ms) as i64;
+                assert!(
+                    !generation_predates_host(rounded_ctime_ms, host_created_unix_ms),
+                    "tick={tick_ms} offset={offset} ctime={rounded_ctime_ms} host={host_created_unix_ms} must stay ambiguous"
+                );
+            }
+            // A login stamped before the full clock-tick margin still claims.
+            let old_ctime_ms = (tick_start - FILE_TIMESTAMP_CLOCK_TICK_MARGIN_MS - 1) as i64;
+            assert!(generation_predates_host(old_ctime_ms, tick_start));
+        }
+        // Negative or same-timestamp stamps never claim.
+        assert!(!generation_predates_host(-1, 100));
+        assert!(!generation_predates_host(i64::MAX, i64::MAX as u64));
     }
 
     #[tokio::test]
@@ -3232,6 +4168,11 @@ mod tests {
                 .await;
             assert_eq!(logins.len(), 1, "{case}");
             assert_eq!(logins[0].signed_in, listed, "listing, {case}");
+            assert_eq!(
+                logins[0].confirmed,
+                stored != Some(false) && status == Some(true),
+                "launch, {case}"
+            );
             // The listing needs no question for a confirmed-missing
             // credential; recovery always asks.
             assert_eq!(
@@ -3379,7 +4320,7 @@ mod tests {
         );
         assert_eq!(
             logins[0].usage.as_ref().and_then(|usage| usage.weekly),
-            Some(crate::provider_login_observation::UsageWindowV1 {
+            Some(dure_provider_profile::login_usage::UsageWindowV1 {
                 used_percent: 40.0,
                 resets_at_ms: Some((NOW_S + 600) * 1000),
                 captured_at_ms: (NOW_S - 60) * 1000,
@@ -3560,6 +4501,75 @@ mod tests {
         }
     }
 
+    /// Each registered account with its folder, as the usage check reads
+    /// them: two IDs of one folder each, and `None` for a folder that is gone.
+    /// Nothing in the accounts' folders changes.
+    #[tokio::test]
+    async fn registered_folders_list_every_account_and_only_look() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join("accounts"));
+        for name in ["claude-work", "claude-home"] {
+            owner_directory_at(&home.join("accounts").join(name));
+        }
+        let store = Arc::new(
+            SqliteDomainStore::open(&home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store);
+        for (reference, folder) in [
+            ("acc-work-a", "claude-work"),
+            ("acc-work-b", "claude-work"),
+            ("acc-home", "claude-home"),
+        ] {
+            registry
+                .register(RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: "claude".into(),
+                    reference_id: reference.into(),
+                    profile_directory_name: folder.into(),
+                })
+                .await
+                .unwrap();
+        }
+        std::fs::remove_dir_all(home.join("accounts/claude-home")).unwrap();
+        let contents = || {
+            let mut contents = Vec::new();
+            let mut folders = vec![home.join("accounts")];
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(&folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        folders.push(path.clone());
+                        contents.push((path, None));
+                    } else {
+                        let bytes = std::fs::read(&path).unwrap();
+                        contents.push((path, Some(bytes)));
+                    }
+                }
+            }
+            contents.sort();
+            contents
+        };
+        let before = contents();
+        let mut folders = registry
+            .registered_folders(&ProviderIdV1::new("claude").unwrap())
+            .await
+            .unwrap();
+        folders.sort();
+        let work = home.join("accounts/claude-work").canonicalize().unwrap();
+        assert_eq!(
+            folders,
+            [
+                ("acc-home".to_owned(), None),
+                ("acc-work-a".to_owned(), Some(work.clone())),
+                ("acc-work-b".to_owned(), Some(work)),
+            ]
+        );
+        assert_eq!(contents(), before);
+    }
+
     #[tokio::test]
     async fn client_account_ids_share_one_profile_and_retain_generation_fences() {
         let temporary = tempfile::tempdir().unwrap();
@@ -3649,7 +4659,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn directory_named_account_id_is_stable_and_never_takes_over_a_client_account() {
+    async fn directory_named_account_id_is_stable_and_shares_a_folder_a_client_registered() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path();
         owner_directory_at(&home.join("accounts"));
@@ -3688,14 +4698,34 @@ mod tests {
             .unwrap();
         assert_eq!(adopted.credential_generation, first.credential_generation);
 
-        // A directory a client already registered keeps that client's ID.
-        registry
+        // The folder-named ID of a folder a client registered first becomes
+        // the folder's own ID, as after a forget: the store keeps no record of
+        // which ID held the folder before. The client's ID stays an alias of
+        // the same folder and generation.
+        let client = registry
             .register(request("codex-app", "acc-app-client"))
             .await
             .unwrap();
+        let folder_named = registry
+            .register(request("codex-app", "codex-app"))
+            .await
+            .unwrap();
+        assert_eq!(folder_named.reference_id, "codex-app");
+        assert_eq!(
+            folder_named.credential_generation,
+            client.credential_generation
+        );
         assert_eq!(
             registry
-                .register(request("codex-app", "codex-app"))
+                .register(request("codex-app", "acc-app-client"))
+                .await
+                .unwrap(),
+            client
+        );
+        // A folder-named ID never takes over another folder.
+        assert_eq!(
+            registry
+                .register(request("codex-work", "codex-app"))
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Conflict
@@ -3965,5 +4995,27 @@ mod tests {
                 .unwrap(),
             AgentExecutionProfileV1::ProviderDefault
         );
+    }
+
+    #[test]
+    fn antigravity_state_directory_points_to_gemini_under_profile_or_home() {
+        let profile_dir = tempfile::tempdir().unwrap();
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
+        let resolved = ResolvedProviderCredentialProfileV1::for_test(
+            "antigravity",
+            "acc-agy",
+            "gen-1",
+            profile_dir.path().to_path_buf(),
+        );
+        assert_eq!(
+            provider_state_directory(&antigravity, Some(&resolved)),
+            Some(profile_dir.path().join(".gemini"))
+        );
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            assert_eq!(
+                provider_state_directory(&antigravity, None),
+                Some(home.join(".gemini"))
+            );
+        }
     }
 }

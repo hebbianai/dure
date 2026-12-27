@@ -11,6 +11,7 @@ import {
   placeNext,
   POLL_MS,
   removalReason,
+  CONFLICTING_READS,
 } from "./enqueue-pull-request.mjs";
 
 const HEAD = "a".repeat(40);
@@ -27,11 +28,13 @@ const open = ({ entry = null, removed = null, ...overrides } = {}) => ({
   ...overrides,
 });
 const queued = (position, removed = null) => open({ entry: { state: "AWAITING_CHECKS", position }, removed });
+// Unmergeable in the queue; `mergeable` says whether with main (CONFLICTING) or only with an entry ahead.
+const unmergeable = (position, mergeable = "CONFLICTING") => open({ entry: { state: "UNMERGEABLE", position }, mergeable });
 const merged = open({ state: "MERGED", mergeCommit: { oid: MERGED } });
 
 // Each read takes the next reading; an Error is thrown, and the last one repeats.
-async function land(readings, { refuse = null } = {}) {
-  const calls = { enqueued: [], sleeps: [], logs: [], reads: 0 };
+async function land(readings, { refuse = null, takeOutFails = false } = {}) {
+  const calls = { enqueued: [], takenOut: [], sleeps: [], logs: [], reads: 0 };
   const result = await mergeThroughQueue({
     read: () => {
       const reading = readings[Math.min(calls.reads, readings.length - 1)];
@@ -42,6 +45,10 @@ async function land(readings, { refuse = null } = {}) {
     enqueue: (pull) => {
       if (refuse) throw new Error(refuse);
       calls.enqueued.push(pull.headRefOid);
+    },
+    takeOut: (pull) => {
+      if (takeOutFails) throw new Error("HTTP 502");
+      calls.takenOut.push(pull.id);
     },
     describeRemoval: ({ reason }) => reason,
     sleep: async (milliseconds) => calls.sleeps.push(milliseconds),
@@ -158,6 +165,43 @@ describe("merging through the merge queue", () => {
       detail: "the pull request is open, but neither queued nor removed from the queue",
     });
     expect(sleeps).toHaveLength(MAX_UNSEEN_READS);
+  });
+
+  it("takes out an entry that keeps conflicting with main, instead of leaving it until the queue reaches it", async () => {
+    expect(CONFLICTING_READS).toBe(2);
+    const out = await land([open(), queued(6), unmergeable(5), unmergeable(5)]);
+    expect(out.result).toEqual({
+      outcome: "not merged",
+      detail: "it conflicts with main, so it was taken out of the merge queue; merge main into it, then run this again",
+    });
+    expect(out.takenOut).toEqual(["PR_1"]);
+    expect(out.logs).toEqual(["In the merge queue at position 6: awaiting checks", "In the merge queue at position 5: unmergeable"]);
+    // One read can catch GitHub between two states.
+    const passing = await land([open(), unmergeable(5), queued(4), unmergeable(3), queued(2), merged]);
+    expect(passing.result.outcome).toBe("merged");
+    expect(passing.takenOut).toEqual([]);
+  });
+
+  it("leaves an entry that conflicts only with an entry ahead, for that one may fail", async () => {
+    const ahead = await land([open(), unmergeable(4, "MERGEABLE"), unmergeable(4, "MERGEABLE"), unmergeable(3, "UNKNOWN"), queued(2), merged]);
+    expect(ahead.result.outcome).toBe("merged");
+    expect(ahead.takenOut).toEqual([]);
+  });
+
+  it("counts the reads of one entry: out of the queue and back, it starts again", async () => {
+    const back = await land([open(), unmergeable(5), open({ removed: removal("R1", "manual") }), unmergeable(9), queued(8), merged]);
+    expect(back.result.outcome).toBe("merged");
+    expect(back.takenOut).toEqual([]);
+  });
+
+  it("keeps waiting when the entry could not be taken out, for the queue gives it back by itself", async () => {
+    const { result, takenOut, logs } = await land(
+      [open(), unmergeable(2), unmergeable(1), open({ removed: removal("R1", "merge_conflict") })],
+      { takeOutFails: true },
+    );
+    expect(result).toEqual({ outcome: "not merged", detail: "the merge queue removed it: merge_conflict" });
+    expect(takenOut).toEqual([]);
+    expect(logs).toContain("It could not be taken out of the merge queue: HTTP 502");
   });
 
   it("links the failed runs of the commit the queue checked", () => {

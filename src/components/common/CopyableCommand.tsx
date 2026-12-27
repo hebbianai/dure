@@ -41,7 +41,12 @@ export function CopyableCommand({
 					wrap ? "break-words" : "truncate",
 				)}
 			>
-				{wrap ? <WholeWords text={command} /> : command}
+				{wrap
+					? command.split(/(?<=\/)/).map((part, index) => (
+							// A path breaks after its slashes, never inside a name.
+							<WholeWords key={index} text={part} />
+						))
+					: command}
 			</span>
 			<span className={cn("shrink-0", wrap && "mt-1")}>
 				{status === "copied" ? (

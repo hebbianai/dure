@@ -40,13 +40,13 @@ describe("filterSettingsNavigation — 설정 항목까지 검색", () => {
     {
       group: "인터페이스",
       items: [
-        { id: "appearance", icon: null, label: "외관", keywords: ["글꼴군", "테마"] },
+        { id: "appearance", icon: null, label: "외관", sections: { appearance: ["글꼴군", "테마"] } },
         { id: "shortcuts", icon: null, label: "단축키" },
       ],
     },
     {
       group: "앱",
-      items: [{ id: "general", icon: null, label: "일반", keywords: ["미니맵", "자동 저장"] }],
+      items: [{ id: "general", icon: null, label: "일반", sections: { general: ["미니맵", "자동 저장"] } }],
     },
   ];
 
@@ -69,7 +69,7 @@ describe("filterSettingsNavigation — 설정 항목까지 검색", () => {
 
   it("대소문자를 가리지 않는다", () => {
     const withEnglish = [
-      { group: "App", items: [{ id: "a", icon: null, label: "General", keywords: ["Minimap"] }] },
+      { group: "App", items: [{ id: "a", icon: null, label: "General", sections: { a: ["Minimap"] } }] },
     ];
     expect(filterSettingsNavigation(withEnglish, "minimap")).toHaveLength(1);
   });

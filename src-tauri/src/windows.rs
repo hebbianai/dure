@@ -179,8 +179,10 @@ fn ssh_write_file(
     content: String,
 ) -> Result<u64, String> {
     let opts = opts.ok_or_else(|| "SSH connection options are required".to_string())?;
-    crate::files::write_remote(
-        |command| crate::ssh::exec_once(&opts, command).map(|result| result.stdout),
+    crate::remote_save::write_remote(
+        |command, input| {
+            crate::ssh::exec_with_input(&opts, command, input).map(|result| result.stdout)
+        },
         &path,
         &content,
     )
@@ -226,7 +228,7 @@ fn ssh_exec_once(
     budget: Option<crate::ssh::ExecBudgetName>,
 ) -> Result<crate::ssh::ExecResult, String> {
     let budget = budget.map_or(
-        crate::ssh::ExecBudget::DEFAULT,
+        crate::ssh::DEFAULT_BUDGET,
         crate::ssh::ExecBudgetName::budget,
     );
     crate::ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
@@ -315,7 +317,13 @@ pub fn run() {
         eprintln!("[app-startup] app_channel_ownership_unavailable: {error}");
         return;
     }
-    let app = tauri::Builder::default()
+    crate::dropped_files::tidy_attachment_folders();
+    // As on the other desktops: main is a full window, and the quick message
+    // box is the app's own.
+    let builder = crate::full_window::configure(tauri::Builder::default());
+    // And a window whose web process ended loads its page again.
+    let builder = crate::webview_recovery::configure(builder);
+    let app = crate::quick_message::configure(builder)
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),
         ))
@@ -325,9 +333,21 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            // Tauri has built the configured windows by now.
+            crate::full_window::main_opened(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_caps,
+            crate::app_update::app_update_check,
+            crate::app_update::app_update_download,
+            crate::app_update::app_update_cancel,
+            crate::app_update::app_update_install,
+            crate::file_drafts::file_draft_read,
+            crate::file_drafts::file_draft_write,
+            crate::file_drafts::file_draft_remove,
+            crate::file_drafts::file_drafts_remove_under,
             home_dir,
             crate::durable_writes::durable_write_take,
             crate::durable_writes::durable_write_newest,
@@ -338,7 +358,7 @@ pub fn run() {
             crate::spawn::spawn_receipt_find,
             crate::spawn::spawn_receipts_list_running,
             crate::session_checkout::session_checkout_reconcile_managed_close_v1,
-            crate::codex_trust::codex_trust_workspace,
+            crate::codex_trust::trust_project_folder,
             crate::windows_hmux::provider_preflight,
             crate::windows_hmux::hmux_list_sessions,
             crate::windows_hmux::hmux_inspect_sessions_exact,
@@ -422,8 +442,23 @@ pub fn run() {
             crate::shell_corner::set_shell_glass,
             crate::shell_corner::native_window_corner_radius,
             crate::traffic_lights::set_traffic_light_drop,
+            crate::menu_bar::menu_bar_show,
+            crate::quick_message::quick_message_shortcut_set,
+            crate::quick_message::quick_message_shortcut_state,
+            crate::quick_message::quick_message_show,
+            crate::quick_message::quick_message_hide,
+            crate::quick_message::quick_message_in_box,
+            crate::quick_message::quick_message_resize,
+            crate::quick_message::capture::quick_message_capture,
+            crate::quick_message::capture::quick_message_capture_ask,
+            crate::quick_message::capture::quick_message_capture_settings,
+            crate::quick_message::capture::quick_message_capture_target,
             crate::dropped_files::save_temp_file,
+            crate::dropped_files::save_file_as,
+            crate::dropped_files::copy_file_as,
+            crate::dropped_files::save_received_copy,
             crate::dropped_files::save_temp_files,
+            crate::dropped_files::save_received_file,
             crate::dropped_files::save_files_to_directory,
             crate::dropped_files::ssh_upload_files_to_directory,
             crate::dropped_files::ssh_upload_files_to_temp_directory,

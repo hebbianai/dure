@@ -4,7 +4,8 @@
 // Host's prompt admission (`runtime_agent_prompt_admission` in hmux-host), so
 // a composer neither stays closed over a wait the Host admits through nor
 // offers Send over one it refuses; the Host still admits or refuses each
-// prompt. Whether the prompt takes input during a turn is decided apart
+// prompt. Whether the turn runs is the state model's (`hostTurnRuns`), and
+// whether the prompt takes input during a turn is decided apart
 // (`agentInputWhileWorking`). The module imports no store, i18n or React, so
 // the phone's build can share it.
 import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
@@ -36,22 +37,17 @@ export function hostPromptTakesMessage(
 	return ATTENTION_LEAVES_PROMPT[attention] && programState !== "blocked";
 }
 
-/** What the Host reports about the provider's turn. */
-export interface HostTurnInput {
-	readonly activity: HmuxStateInput["activity"];
-	/** The provider's turn ended, but background work it started (child
-	 * agents, shells, monitors, scheduled wakeups) keeps it working. Older
-	 * Hosts omit it. */
-	readonly backgroundWork?: boolean;
-}
-
-/** Whether the provider's own turn runs. Background work it left running
- * after its turn ended keeps the agent working, often for hours, but its
- * turn is over: the Host grants that state only from the report that ended
- * the turn, drops it when a turn starts, and admits a prompt over it as at
- * an idle prompt, whatever the program last reported. During a turn the
- * prompt takes a message only by its provider's rule for input while it
- * works. */
-export function hostTurnRuns(runtime: HostTurnInput): boolean {
-	return runtime.activity === "working" && runtime.backgroundWork !== true;
+/** Whether the running program itself reports being at rest at its prompt
+ * (neither working nor blocked on a dialog): OSC 7501 `idle`, `done` or
+ * `error`. After a person interrupts a turn with Escape, Claude Code runs no
+ * hook so the Host keeps `activity` at `working`, while the program reports
+ * `idle` and the Host widens its own prompt admission. */
+export function hostProgramAtRest(
+	programState: string | undefined,
+): boolean {
+	return (
+		programState === "idle" ||
+		programState === "done" ||
+		programState === "error"
+	);
 }

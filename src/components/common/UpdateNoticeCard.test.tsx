@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
-import type { Update } from "@tauri-apps/plugin-updater";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpdateNoticeCard } from "@/components/common/UpdateNoticeCard";
 import { setLang, t } from "@/lib/i18n";
+import type { AppUpdate } from "@/lib/ipc/appUpdateFeed";
 import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { projectAgentToolingUpdateNotice } from "@/lib/updates/agentToolingUpdateSource";
 import { projectProviderCliUpdateNotice } from "@/lib/updates/providerCliUpdateSource";
 import {
+	performUpdateNoticeAction,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
+	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
 
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
@@ -71,7 +73,7 @@ function projectAppUpdate() {
 		currentVersion: "0.2.118",
 		version: "0.2.119",
 		close: vi.fn(),
-	} as unknown as Update;
+	} as unknown as AppUpdate;
 	new AppUpdateSession("dure.app", update, vi.fn()).publish();
 }
 
@@ -112,8 +114,8 @@ const SOURCES: {
 		copy: () => ({
 			title: t("platform.updater.updateAvailable"),
 			description: t("platform.updater.versionReady", { version: "0.2.119" }),
-			impact: t("platform.updater.downloadImpact"),
-			action: t("platform.updater.download"),
+			impact: t("platform.updater.installImpact"),
+			action: t("platform.updater.installRestart"),
 		}),
 	},
 ];
@@ -145,4 +147,74 @@ describe("UpdateNoticeCard", () => {
 			expect(screen.getByRole("button", { name: korean.action })).toBeTruthy();
 		},
 	);
+
+	it("re-resolves a failed app update action's error line when the window switches language", async () => {
+		setLang("en");
+		const update = {
+			currentVersion: "0.2.118",
+			version: "0.2.119",
+			download: vi.fn().mockRejectedValueOnce(new Error("network down")),
+			close: vi.fn(),
+		} as unknown as AppUpdate;
+		const session: AppUpdateSession = new AppUpdateSession(
+			"dure.app",
+			update,
+			() => session.advance(),
+		);
+		session.publish();
+
+		await performUpdateNoticeAction("dure.app");
+		const englishError = t("platform.updater.downloadFailed", {
+			error: "network down",
+		});
+
+		setLang("ko");
+		const koreanError = t("platform.updater.downloadFailed", {
+			error: "network down",
+		});
+		expect(koreanError).not.toBe(englishError);
+
+		render(<UpdateNoticeCard notice={updateNoticeSnapshot().notices[0]} />);
+		expect(screen.getByRole("alert").textContent).toBe(koreanError);
+	});
+
+	it("can be put away or cancelled while the update runs, but neither button takes the other's double-click (#4105)", () => {
+		setLang("en");
+		const cancel = vi.fn();
+		const close = vi.fn();
+		const run = vi.fn();
+		const updateNotice = {
+			sourceRef: "dure.app",
+			revision: "1",
+			title: "Update available",
+			description: "Dure 2 is ready.",
+			impact: "Restarts Dure",
+			progress: { label: "1MB of 2MB downloaded", percent: 50 },
+			cancel,
+			primaryAction: {
+				label: "Install and restart",
+				progressLabel: "Downloading…",
+				completion: "retain" as const,
+				run,
+			},
+		};
+		upsertUpdateNotice(updateNotice);
+		const card = (phase: "ready" | "running") => (
+			<UpdateNoticeCard notice={{ ...updateNotice, phase }} onDismiss={close} />
+		);
+		const { rerender } = render(card("running"));
+		const button = screen.getByRole("button", { name: "Cancel" });
+		fireEvent.click(button, { detail: 2 });
+		expect(cancel).not.toHaveBeenCalled();
+		fireEvent.click(button, { detail: 1 });
+		expect(cancel).toHaveBeenCalledOnce();
+		rerender(card("ready"));
+		const start = screen.getByRole("button", { name: "Install and restart" });
+		fireEvent.click(start, { detail: 2 });
+		expect(run).not.toHaveBeenCalled();
+		fireEvent.click(start, { detail: 1 });
+		expect(run).toHaveBeenCalledOnce();
+		fireEvent.click(screen.getByRole("button", { name: "Close" }));
+		expect(close).toHaveBeenCalledOnce();
+	});
 });

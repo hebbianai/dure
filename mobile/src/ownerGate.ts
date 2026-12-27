@@ -13,6 +13,12 @@ export interface OwnerGatePort {
 	bridge(): Promise<BiometricBridge>;
 	/** Says why an answer did not leave. */
 	say(banner: string): void;
+	/**
+	 * Whether an answer leaves a phone with no passcode, which has nothing to
+	 * check its owner with. The approval setting is on by default, so it must
+	 * not hold such a phone out of its approvals (#3572). Left out, it refuses.
+	 */
+	readonly passWithoutPasscode?: boolean;
 	/** The sheet's reason, as a locale key. */
 	readonly reason?: string;
 	/** What to say where the phone can't check its owner, as a locale key. */
@@ -31,13 +37,18 @@ export interface OwnerGatePort {
 export function ownerGate(port: OwnerGatePort): ApprovalGate {
 	return createApprovalGate({
 		enabled: () => port.enabled(),
-		confirm: async () =>
-			confirmOwner(await port.bridge(), t(port.reason ?? "approval.biometricRequired")),
+		confirm: async () => {
+			const check = await confirmOwner(
+				await port.bridge(),
+				t(port.reason ?? "approval.biometricRequired"),
+			);
+			return check === "no_passcode" && port.passWithoutPasscode ? "passed" : check;
+		},
 		refused: (check) =>
 			port.say(
 				check === "cancelled"
 					? t(port.cancelled ?? "approval.biometricCancelled")
-					: check === "unavailable"
+					: check === "unavailable" || check === "no_passcode"
 						? t(port.unavailable ?? "approval.biometricUnavailable")
 						: t(port.failed ?? "approval.biometricFailedToSend"),
 			),

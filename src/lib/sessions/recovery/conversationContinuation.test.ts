@@ -306,12 +306,12 @@ describe("withConversationNameMoved", () => {
 	});
 
 	it("keeps a long name's number, which tells the two apart", () => {
-		const long = { ...lead, displayName: "q".repeat(120) };
+		const long = { ...lead, displayName: "q".repeat(60) };
 		const [ended, continuing] = titles(
 			move([long, resumed], ["lead"], "claude-1"),
 		);
-		expect(continuing).toBe("q".repeat(120));
-		expect(ended).toBe(`${"q".repeat(116)} (1)`);
+		expect(continuing).toBe("q".repeat(60));
+		expect(ended).toBe(`${"q".repeat(56)} (1)`);
 	});
 
 	it("has nothing to move when nobody named the ended Agent", () => {

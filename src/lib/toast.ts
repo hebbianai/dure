@@ -12,8 +12,8 @@
 // terminal is answered in that terminal, not in the middle of the workspace
 // (owner call 2026-09-13). A pane column claims its id while its pane is on
 // screen; a pane-scoped toast whose pane has no column (a hidden tab, a pane
-// on another desktop, a window without pane columns) falls back to the
-// workspace column.
+// on another desktop, a pane too narrow to show it whole, a window without
+// pane columns) falls back to the workspace column.
 
 import { createBroadcast } from "@/lib/state/broadcast";
 
@@ -33,12 +33,11 @@ export interface ToastItem {
   /** The pane the report belongs to; absent for a workspace-level report. */
   paneId?: string;
   action?: ToastAction;
+  /** A file path `text` contains, which breaks only after a folder. */
+  path?: string;
 }
 
-export interface ToastOptions {
-  paneId?: string;
-  action?: ToastAction;
-}
+export type ToastOptions = Pick<ToastItem, "paneId" | "action" | "path">;
 
 type Listener = (toasts: readonly ToastItem[]) => void;
 
@@ -66,14 +65,21 @@ function push(
   text: string,
   severity: ToastSeverity,
   ms: number | null,
-  { paneId, action }: ToastOptions = {},
+  { paneId, action, path }: ToastOptions = {},
 ): number {
   const id = nextId++;
   // Oldest first out — the evicted toast's timer is harmless because dismiss is
   // a no-op once the row is gone.
   toasts = [
     ...toasts,
-    { id, text, severity, ...(paneId ? { paneId } : {}), ...(action ? { action } : {}) },
+    {
+      id,
+      text,
+      severity,
+      ...(paneId ? { paneId } : {}),
+      ...(action ? { action } : {}),
+      ...(path ? { path } : {}),
+    },
   ].slice(-MAX_STACK);
   publish();
   if (ms !== null) {
@@ -135,6 +141,16 @@ export function claimPaneToasts(paneId: string): () => void {
 function republish() {
   toasts = [...toasts];
   publish();
+}
+
+/** The narrowest pane, in pixels, that shows a toast whole. Beside the glyph
+ *  and the close control a narrower one has room for a letter or two a line. */
+const PANE_TOAST_MIN_WIDTH_PX = 180;
+
+/** Whether a pane this wide mounts a column of its own. One that is not laid
+ *  out yet has no width to go by, and mounts it. */
+export function paneShowsOwnToasts(width: number): boolean {
+  return !(width > 0) || width >= PANE_TOAST_MIN_WIDTH_PX;
 }
 
 /** The toasts a column shows: a pane column, its own pane's; the workspace

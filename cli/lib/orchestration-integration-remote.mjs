@@ -3,6 +3,7 @@ import { gzipSync } from "node:zlib";
 import {
   loadBackendProfiles,
   selectBackendProfile,
+  sshProfileReferences,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
@@ -15,7 +16,11 @@ import {
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 import { createOrchestrationIntegrationDeliveryPackage } from "./orchestration-integration-bundle.mjs";
-import { isOrchestrationIntegrationReceipt } from "./orchestration-integration.mjs";
+import {
+  integrationStatusExpectation,
+  isOrchestrationIntegrationReceipt,
+  receiptMatchesInstall,
+} from "./orchestration-integration.mjs";
 
 const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
 // What one delivery may spend of each part of its script. The decoded archive
@@ -206,18 +211,32 @@ async function negotiateWorkerProfile(
   return response.backend;
 }
 
+/** The install a receipt the worker calls current must be. An install or
+ * update answers with exactly what it delivered. A status reads the server's
+ * integration by content, as the worker did: the server's own Dure CLI may
+ * have installed it, as another build (#3093). */
+function currentInstall(action, identity, { channel, transportRef }) {
+  return action === "status"
+    ? integrationStatusExpectation({
+        identity,
+        digest: identity.payloadDigest,
+        channel,
+        transportRef,
+        global: true,
+        byContent: true,
+      })
+    : {
+        scope: "global",
+        globalConfigurationApproved: true,
+        version: identity.version,
+        cliDigest: identity.cliDigest,
+        digest: identity.payloadDigest,
+        transportRef,
+      };
+}
+
 function matchesCurrentReceipt(receipt, expected) {
-  return (
-    receipt.status === "current" &&
-    receipt.scope === "global" &&
-    receipt.version === expected.version &&
-    receipt.cliDigest === expected.cliDigest &&
-    receipt.digest === expected.payloadDigest &&
-    receipt.transportRef === expected.transportRef &&
-    JSON.stringify(receipt.capabilities) ===
-      JSON.stringify(expected.capabilities) &&
-    receipt.globalConfigurationApproved === true
-  );
+  return receipt.status === "current" && receiptMatchesInstall(receipt, expected.current);
 }
 
 function parseDelivery(source, expected) {
@@ -353,11 +372,7 @@ export async function runRemoteOrchestrationIntegration(
     fail("orchestration_integration_remote_capability_missing");
   }
   const references = resolveSshReferences(
-    {
-      auth: { ...profile.auth },
-      profileId: profile.id,
-      trust: { ...profile.trust },
-    },
+    sshProfileReferences(profile),
     environment,
   );
   const backendIdentity = await negotiateWorkerProfile(profile, references, {
@@ -394,12 +409,10 @@ export async function runRemoteOrchestrationIntegration(
   return parseDelivery(result.stdout, {
     action,
     apiVersion: deliveryPackage.identity.apiVersion,
-    capabilities: deliveryPackage.identity.capabilities,
-    cliDigest: deliveryPackage.identity.cliDigest,
+    current: currentInstall(action, deliveryPackage.identity, { channel, transportRef }),
     deliveryDigest: deliveryPackage.digest,
     payloadDigest: deliveryPackage.identity.payloadDigest,
     providers: provider === undefined ? ["claude", "codex"] : [provider],
     transportRef,
-    version: deliveryPackage.identity.version,
   });
 }

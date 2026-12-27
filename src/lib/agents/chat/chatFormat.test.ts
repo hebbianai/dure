@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
 	formatWorkedDuration,
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 
 describe("opaqueJsonText", () => {
 	it("pretty-prints serializable payloads", () => {
@@ -18,9 +18,23 @@ describe("opaqueJsonText", () => {
 });
 
 describe("formatWorkedDuration", () => {
+	const shown = currentLang();
+	afterEach(() => setLang(shown));
+
 	it("formats seconds, minutes, and hours", () => {
-		expect(formatWorkedDuration(45_000)).toBe("45s");
-		expect(formatWorkedDuration(125_000)).toBe("2m 05s");
-		expect(formatWorkedDuration(3_720_000)).toBe("1h 02m");
+		setLang("en");
+		expect(formatWorkedDuration(45_000)).toBe("45 sec");
+		expect(formatWorkedDuration(125_000)).toBe("2 min 5 sec");
+		expect(formatWorkedDuration(3_720_000)).toBe("1 hr 2 min");
+		// A part that is zero is left out.
+		expect(formatWorkedDuration(120_000)).toBe("2 min");
+		expect(formatWorkedDuration(3_600_000)).toBe("1 hr");
+	});
+
+	it("says them in the reader's language", () => {
+		setLang("ko");
+		expect(formatWorkedDuration(45_000)).toBe("45초");
+		expect(formatWorkedDuration(125_000)).toBe("2분 5초");
+		expect(formatWorkedDuration(3_720_000)).toBe("1시간 2분");
 	});
 });

@@ -24,6 +24,9 @@ const ONE_SENDER_END: &str = r#","includeInteractions":true}"#;
 const SELECTED_READS: &str = "Selected reads don't acknowledge; acknowledge with an ordinary in-order read once you've handled the backlog.";
 /// More than any reference Dure has written: `delivery-` and a SHA-256.
 const MAX_REFERENCE_BYTES: usize = 160;
+const PERSON: &str = "\n\nThe person is waiting for an answer:\n";
+const PERSON_END: &str =
+    "Read the full messages and acknowledge them with the installed dure-orchestration tools.";
 
 /// How a digest tells the worker to read its backlog.
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +49,17 @@ pub struct InboxWake {
 }
 
 impl InboxWake {
+    /// Adds the person's bounded words, quoted as data, to a single wake or
+    /// digest. Paths of files they sent are included by the caller.
+    #[must_use]
+    pub fn with_person_messages(wake: &str, preview: &str) -> String {
+        let quoted = preview
+            .lines()
+            .map(|line| format!("> {line}\n"))
+            .collect::<String>();
+        format!("{wake}{PERSON}{quoted}{PERSON_END}")
+    }
+
     /// The wake for one message.
     #[must_use]
     pub fn for_message(reference: &str) -> String {
@@ -83,6 +97,15 @@ impl InboxWake {
     /// that quotes a wake included, is none.
     #[must_use]
     pub fn read(text: &str) -> Option<Self> {
+        let text = if let Some((wake, preview)) = text.split_once(PERSON) {
+            let quoted = preview.strip_suffix(PERSON_END)?;
+            if quoted.is_empty() || !quoted.lines().all(|line| line.starts_with("> ")) {
+                return None;
+            }
+            wake
+        } else {
+            text
+        };
         let (first, rest) = text.split_once('\n')?;
         let reference = first.strip_prefix(PREFIX).filter(|value| named(value))?;
         let messages = if rest == ONE_MESSAGE {
@@ -142,6 +165,27 @@ fn digest_messages(rest: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_preview_keeps_the_wakes_origin_and_quotes_every_line() {
+        for wake in [
+            InboxWake::for_message("abcdef012345"),
+            InboxWake::digest(
+                "abcdef012345",
+                8,
+                "today",
+                "a channel mention",
+                DigestReads::OldestFirst,
+            ),
+        ] {
+            let preview =
+                InboxWake::with_person_messages(&wake, "Which one?\n\nFile: /tmp/plan.png\n");
+            assert!(preview.contains("The person is waiting for an answer:"));
+            assert!(preview.contains("> Which one?\n> \n> File: /tmp/plan.png\n"));
+            assert_eq!(InboxWake::read(&preview), InboxWake::read(&wake));
+            assert_eq!(InboxWake::read(&format!("{preview}\nWhy?")), None);
+        }
+    }
 
     #[test]
     fn a_wake_reads_back_as_it_was_written() {

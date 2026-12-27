@@ -345,4 +345,79 @@ describe("ChatToolBurst file changes", () => {
 		fireEvent.click(view.container.querySelector("details details summary")!);
 		expect(await screen.findByText(/"path"/)).toBeTruthy();
 	});
+
+	it("synchronously mounts the next row on Tab before native focus leaves a long tool group", async () => {
+		const originalRect = HTMLElement.prototype.getBoundingClientRect;
+		const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+			HTMLElement.prototype,
+			"offsetHeight",
+		);
+		HTMLElement.prototype.getBoundingClientRect = function () {
+			if (this.getAttribute("role") === "region") {
+				return {
+					width: 600,
+					height: 384,
+					top: 0,
+					left: 0,
+					bottom: 384,
+					right: 600,
+					x: 0,
+					y: 0,
+					toJSON: () => {},
+				} as DOMRect;
+			}
+			return originalRect.call(this);
+		};
+		Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+			configurable: true,
+			get() {
+				return this.getAttribute?.("role") === "region" ? 384 : 28;
+			},
+		});
+		try {
+			const rows = Array.from({ length: 60 }, (_, index) =>
+				toolRow(
+					{
+						type: "tool",
+						toolCallId: `call-${index}`,
+						name: "Bash",
+						state: "completed",
+						input: { command: `cmd-${index}` },
+						output: `out-${index}`,
+					},
+					index,
+				),
+			).flat();
+			const view = render(<ChatToolBurst rows={rows} shimmerToolKey={null} />);
+			fireEvent.click(view.container.querySelector("summary")!);
+			const region = await screen.findByRole("region");
+			await waitFor(() =>
+				expect(region.querySelectorAll("[data-index]").length).toBeGreaterThan(
+					0,
+				),
+			);
+			const mounted = [...region.querySelectorAll<HTMLElement>("[data-index]")];
+			const lastRow = mounted[mounted.length - 1]!;
+			const lastIndex = Number(lastRow.dataset.index);
+			expect(lastIndex).toBeLessThan(rows.length - 1);
+			expect(
+				region.querySelector(`[data-index="${lastIndex + 1}"]`),
+			).toBeNull();
+
+			const summary = lastRow.querySelector("summary")!;
+			fireEvent.keyDown(summary, { key: "Tab" });
+			expect(
+				region.querySelector(`[data-index="${lastIndex + 1}"]`),
+			).not.toBeNull();
+		} finally {
+			HTMLElement.prototype.getBoundingClientRect = originalRect;
+			if (originalOffsetHeight) {
+				Object.defineProperty(
+					HTMLElement.prototype,
+					"offsetHeight",
+					originalOffsetHeight,
+				);
+			}
+		}
+	});
 });

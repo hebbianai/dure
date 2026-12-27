@@ -4,6 +4,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::ask::{Answers, Ask};
 use crate::file::Attachment;
 use crate::id::{
     AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, PrincipalKind,
@@ -77,6 +78,35 @@ pub struct Conversation {
     pub purged_through: u64,
 }
 
+/// The beginning of a text, as an alert or a list shows one that may be
+/// longer: the whole text when it has at most `most` characters, otherwise
+/// what fits of it cut at a word, with "…" in place of the rest. A text with
+/// no space in the second half of what fits, such as one in a script
+/// written without spaces, is cut where the room ends.
+#[must_use]
+pub fn beginning(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let mut characters = text.chars();
+    let fits: String = characters.by_ref().take(most.saturating_sub(1)).collect();
+    // What fits ends where a word does.
+    if characters.next().is_some_and(char::is_whitespace) {
+        return format!("{}…", fits.trim_end());
+    }
+    // Counted in characters, as the command's copy of this counts them.
+    let half = fits.chars().count() / 2;
+    let word_ends = fits
+        .char_indices()
+        .enumerate()
+        .filter(|(_, (_, character))| character.is_whitespace())
+        .last()
+        .filter(|(position, _)| *position >= half)
+        .map(|(_, (at, _))| at);
+    let kept = word_ends.map_or(fits.as_str(), |at| &fits[..at]);
+    format!("{}…", kept.trim_end())
+}
+
 /// One message. Its place is `(conversation, seq)` and never changes: an
 /// edit or a delete keeps the sequence number.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -120,6 +150,14 @@ pub struct Message {
     /// The files it carries. None once deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// What an agent's message asks its person, and where that stands
+    /// ([`crate::ask`]). None once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+    /// Which message of the same conversation this one answers or refers to.
+    /// None once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
     /// The device its author posted it with. Beside the author and the
     /// client id it is what names the message in what people sign
     /// ([`MessageName`]), so it stays once the message is deleted. `None`
@@ -156,6 +194,8 @@ impl Message {
         self.mentions.clear();
         self.reactions.clear();
         self.attachments.clear();
+        self.ask = None;
+        self.answers = None;
         self.sent_at_ms = None;
         self.deleted_at_ms = Some(at_ms);
         self.signed = signed;
@@ -177,10 +217,10 @@ impl Message {
     /// its own ([`MessageName::of`]), and `thread_root` that of the message
     /// its thread began with ([`RootName::of`]).
     ///
-    /// `None` when no signature covers it whole: without one, with files,
-    /// written for someone else, as a reply when that message is not given,
-    /// in another conversation than `place`, and once it was deleted if it
-    /// still says something.
+    /// `None` when no signature covers it whole: without one, with files, a
+    /// question or an answer, written for someone else, as a reply when that
+    /// message is not given, in another conversation than `place`, and once
+    /// it was deleted if it still says something.
     pub fn written<'a>(
         &'a self,
         name: &'a MessageName,
@@ -189,6 +229,8 @@ impl Message {
     ) -> Option<(Written<'a>, &'a MessageSignature)> {
         let SignedAs { log, signature } = self.signed.as_ref()?;
         let whole = self.attachments.is_empty()
+            && self.ask.is_none()
+            && self.answers.is_none()
             && self.on_behalf_of.is_empty()
             && self.thread_root.is_some() == thread_root.is_some()
             && place.conversation() == &self.conversation;
@@ -408,7 +450,8 @@ pub enum DeliveryState {
     /// The host withdrew it: the sender or the agent lost their place.
     Cancelled,
     /// The home keeps it until the agent's current turn ends: that turn is
-    /// someone else's request.
+    /// someone else's request. What the agent's owner sends it in a
+    /// workspace their own backend hosts is never held.
     Held,
     /// The home let it go unread: the agent was gone, or its owner had
     /// closed it to the sender by the time its turn ended.
@@ -433,10 +476,11 @@ pub struct Delivery {
     pub thread: u64,
     pub sender: Sender,
     /// The text as it was when the delivery was made. An edit of the
-    /// message changes neither this nor what the agent was given. A delete
-    /// takes this copy away with the message's own text, as a purge does:
-    /// the delivery stays as a record, and if it was not sent yet it is
-    /// not sent.
+    /// message changes neither this nor what the agent was given. Settled,
+    /// the delivery is sent no more and keeps no copy. A delete takes this
+    /// copy away with the message's own text, as a purge does: the
+    /// delivery stays as a record, and if it was not sent yet it is not
+    /// sent.
     pub body: String,
     pub state: DeliveryState,
     pub created_at_ms: i64,
@@ -512,9 +556,40 @@ pub fn check_called(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Whether `character` is one that formats text without being shown
+/// (Unicode's general category Cf): the marks and overrides that reorder
+/// what follows them, the joiners and spaces of no width, the tags. With
+/// one in it `gpj.exe` can read as `exe.jpg`.
+pub fn is_format(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
 /// What Unicode says may be left undrawn, the line and paragraph separators,
 /// and the blank braille pattern. Not what [`joins_letters`].
-fn is_unseen(character: char) -> bool {
+pub(crate) fn is_unseen(character: char) -> bool {
     matches!(
         character,
         '\u{ad}'
@@ -561,6 +636,24 @@ pub fn looks_like(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_beginning_is_cut_at_a_word_and_never_longer_than_its_room() {
+        assert_eq!(beginning("short", 280), "short");
+        let words = "word ".repeat(100);
+        let cut = beginning(&words, 20);
+        assert_eq!(cut, "word word word word…");
+        assert!(cut.chars().count() <= 20);
+        assert_eq!(beginning(&words, 22), "word word word word…");
+        assert_eq!(beginning("one two three", 11), "one two…");
+        let unspaced = "가".repeat(30);
+        let cut = beginning(&unspaced, 10);
+        assert_eq!(cut, format!("{}…", "가".repeat(9)));
+        // Its second half is counted in characters, not bytes, as the
+        // command's copy in `cli/lib/notify-command.mjs` counts it.
+        assert_eq!(beginning("가나다라 bcdefgh", 11), "가나다라 bcdef…");
+        assert_eq!(beginning("가나다라마 bcdefgh", 11), "가나다라마…");
+    }
 
     /// A mark says that a message was there, and what its replies name it by.
     #[test]

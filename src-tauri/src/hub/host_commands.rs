@@ -3,11 +3,13 @@
 //! request or flow of [`HostHub`] over the Host's backend profile.
 
 use super::backend_hub::BackendHubError;
-use super::commands::{shown_server_name, HubState};
+use super::commands::{hub_root, shown_server_name, HubState};
 use super::host;
 use super::host_account::HostAccount;
 use super::host_hub::{AlertChoices, HostHub, HostHubFailure, HostPairingRequest, HostPhones};
+use super::phone_answers::{DrawnPhones, ListedPhone};
 use super::phones::{self, PairingOffer, DEFAULT_RELAY_ENDPOINT};
+use super::server_ids;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use tauri::Manager as _;
 
@@ -17,8 +19,19 @@ use tauri::Manager as _;
 pub async fn hub_host_phones(
     app: tauri::AppHandle,
     profile_id: String,
-) -> Result<HostPhones, HostHubFailure> {
-    Ok(HostHub::on(&app, &profile_id).phones().await?)
+) -> Result<HostPhones<ListedPhone>, HostHubFailure> {
+    let phones = HostHub::on(&app, &profile_id).phones().await?;
+    let drawn = drawn_phones(&app)?;
+    Ok(phones.listed_by(|devices| drawn.listed(devices)))
+}
+
+fn drawn_phones(app: &tauri::AppHandle) -> Result<DrawnPhones, HostHubFailure> {
+    let app_data = hub_root(app).map_err(computer_not_ready)?;
+    Ok(DrawnPhones::new(&app_data))
+}
+
+fn computer_not_ready(why: String) -> HostHubFailure {
+    HostHubFailure::new("host_hub_computer_not_ready", why)
 }
 
 /// Draw a code a phone pairs with that Host by, turning its hub on first
@@ -45,9 +58,7 @@ pub async fn hub_host_pairing_offer(
             "" => DEFAULT_RELAY_ENDPOINT.to_owned(),
             endpoint => endpoint.to_owned(),
         },
-        drawn_by: own_certificate(&app)
-            .await
-            .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?,
+        drawn_by: own_certificate(&app).await.map_err(computer_not_ready)?,
         profile_id,
     };
     let machine = app
@@ -55,9 +66,29 @@ pub async fn hub_host_pairing_offer(
         .one_machine(&pairing.profile_id)
         .await
         .map_err(|error| HostHubFailure::from(BackendHubError::from_transport(&error)))?;
-    HostHub::through(&machine)
+    let hub = HostHub::through(&machine);
+    let profile_id = pairing.profile_id.clone();
+    let offer = hub
         .pairing_offer(HostAccount::reached_by(&machine)?, pairing, turns)
-        .await
+        .await?;
+    // Its hub goes by an ID from its first code on. Not pinned, no answer is
+    // signed for it until the person confirms it.
+    let pinned = async {
+        let ids = hub.server_id().await?.map(|id| (server_ids::PHONES, id));
+        let app_data = hub_root(&app).map_err(computer_not_ready)?;
+        server_ids::pin_at_set_up(&app_data, (&profile_id, &machine), ids.as_slice())
+    };
+    if let Err(failure) = pinned.await {
+        eprintln!("[hub] a server's ID was not pinned: {}", failure.message);
+    }
+    // Not written down, the phone is only warned about.
+    if let Err(error) = drawn_phones(&app)
+        .map_err(|failure| failure.message)
+        .and_then(|drawn| drawn.add(&offer.device_id))
+    {
+        eprintln!("[hub] {error}");
+    }
+    Ok(offer)
 }
 
 /// This computer's own hub, by its certificate; none while it has no
@@ -66,9 +97,9 @@ pub async fn hub_host_pairing_offer(
 pub(super) async fn own_certificate(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     let asked = app.clone();
     host::task(app)?
-        .inside(move |route| async move {
-            phones::certificate(&phones::AppHubs(&asked), route).await
-        })
+        .inside(
+            move |route| async move { phones::certificate(&phones::AppHubs(&asked), route).await },
+        )
         .await
 }
 

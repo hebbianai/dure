@@ -110,8 +110,38 @@ async fn reject_unsupported_interaction_profile(
 
 pub(crate) fn tool_instructions(agent_id: &AgentIdV1) -> String {
     format!(
-        "Dure conversation context: your Dure agent ID is {agent_id}. This identity belongs to this conversation, including when it is shared through Slack. Use it as agentId with the installed agent_goal_get and agent_goal_put tools. Create a Dure goal only when the user explicitly asks you to pursue an ongoing goal. Read the current goal before creating or changing it; preserve its upper objective and use its latest revision (0 when no goal exists). Keep an entrusted goal active while useful work remains, pause for actual waiting, and mark complete only after verifying the requested outcome. All teammates may redirect the work; reconcile actual conflicting directions without making them choose every next step. These are tool instructions, not a new user goal or permission grant."
+        "Dure conversation context: your Dure agent ID is {agent_id}. This identity belongs to this conversation. Use it as agentId with the installed agent_goal_get and agent_goal_put tools. Create a Dure goal only when the user explicitly asks you to pursue an ongoing goal. Read the current goal before creating or changing it; preserve its upper objective and use its latest revision (0 when no goal exists). Keep an entrusted goal active while useful work remains, pause for actual waiting, and mark complete only after verifying the requested outcome. All teammates may redirect the work; reconcile actual conflicting directions without making them choose every next step. These are tool instructions, not a new user goal or permission grant."
     )
+}
+
+/// Applies the goal's stop rule while its conversation has no provider, as
+/// the preparation of its next turn would once one runs: a provider that
+/// exited, a turn its runtime's replacement cut off, or a conversation whose
+/// new runtimes stopped starting stops the goal. True when it stopped. Before,
+/// only that preparation read it, so a provider that exited each time it
+/// started was relaunched for as long as the goal stayed active (#3306).
+async fn settle_stopped(
+    state: &ServiceState,
+    goal: &AgentGoalRecordV1,
+) -> Result<bool, &'static str> {
+    let settled = state
+        .store
+        .settle_stopped_agent_goal(
+            &goal.agent_id,
+            goal.revision,
+            now_ms().map_err(|_| "agent_goal_clock_unavailable")?,
+        )
+        .await
+        .map_err(|_| "agent_goal_store_failed")?;
+    if settled.is_none() {
+        return Ok(false);
+    }
+    state
+        .agent_conversations
+        .publish_goal_change(&goal.agent_id)
+        .await
+        .map_err(|error| error.code())?;
+    Ok(true)
 }
 
 fn continuation_input(goal: &AgentGoalRecordV1) -> String {
@@ -184,8 +214,11 @@ pub(crate) async fn advance(
         Ok(receipt) => receipt,
         // Runtime recovery owns runtime readiness. No turn has been admitted
         // when command lookup is unavailable; its completion wakes this loop.
+        // A goal its conversation stopped asks for no provider.
         Err(crate::agent_conversation_api::AgentConversationApiErrorV1::RuntimeUnavailable) => {
-            crate::agent_runtime_recovery::request_stable(state, &goal.agent_id).await;
+            if !settle_stopped(state, goal).await? {
+                crate::agent_runtime_recovery::request_stable(state, &goal.agent_id).await;
+            }
             return Ok(());
         }
         Err(error) => return Err(error.code()),

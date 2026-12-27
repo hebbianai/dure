@@ -20,6 +20,8 @@ fn a_command_keeps_its_shape() {
         mentions: vec![principal("prn-theo")],
         attachments: Vec::new(),
         client_id: ClientId::new("c-1").expect("valid"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let document = json!({
@@ -69,7 +71,7 @@ fn a_command_keeps_its_shape() {
         serde_json::from_value::<Command>(open).expect("decodes"),
         Command::OpenDm {
             with: principal("prn-theo"),
-            via: conversation("general"),
+            via: Some(conversation("general")),
         }
     );
     let register = Command::RegisterAgent {
@@ -125,6 +127,8 @@ fn a_field_a_newer_peer_adds_is_ignored_and_one_it_omits_takes_its_default() {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: ClientId::new("c-1").expect("valid"),
+            ask: None,
+            answers: None,
             signed: None,
         }
     );
@@ -644,6 +648,8 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: ClientId::new("c-1").expect("valid"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let document = json!({
@@ -1290,11 +1296,44 @@ fn a_refusal_and_an_answer_say_what_they_are() {
     // A timeline's page does not say whether a thread is followed.
     let timeline = MessagePage {
         messages: Vec::new(),
+        receipts: Vec::new(),
+        progress: None,
         more: false,
         following: None,
     };
     assert_eq!(
         serde_json::to_value(Answer::Messages(timeline)).expect("encodes"),
         json!({"answer": "messages", "with": {"messages": [], "more": false}})
+    );
+    let with_progress = MessagePage {
+        messages: Vec::new(),
+        receipts: Vec::new(),
+        progress: Some(dure_team::host::ConversationProgress {
+            summary: Some("Found the root cause in retry loop.".into()),
+            updated_at_ms: Some(1_700_000_120_000),
+            activity_at_ms: Some(1_700_000_180_000),
+        }),
+        more: false,
+        following: None,
+    };
+    let encoded = serde_json::to_value(Answer::Messages(with_progress.clone())).expect("encodes");
+    assert_eq!(
+        encoded,
+        json!({
+            "answer": "messages",
+            "with": {
+                "messages": [],
+                "progress": {
+                    "summary": "Found the root cause in retry loop.",
+                    "updatedAtMs": 1_700_000_120_000_i64,
+                    "activityAtMs": 1_700_000_180_000_i64,
+                },
+                "more": false,
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<Answer>(encoded).expect("decodes"),
+        Answer::Messages(with_progress)
     );
 }

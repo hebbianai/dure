@@ -6,6 +6,7 @@ import {
 import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
 import { type DockviewApi, DockviewReact } from "dockview-react";
 import { createRoot } from "react-dom/client";
+import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel } from "@/components/panels/StructuredAgentPanel";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -33,6 +34,7 @@ import {
 } from "@/lib/workspace/window/windowRole";
 import { startWindowSync } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import { qaLaunchSelection } from "@/qa/chatSessionViewFixture";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -166,9 +168,10 @@ function fixtureConversation(
 		readProviderHistory: refuse,
 		enqueueTurn: refuse,
 		continueTurn: refuse,
-		startTurn: async (request) => {
+		startTurn: refuse,
+		deliverInput: async (request) => {
 			onStart(request.input);
-			return "accepted";
+			return "started";
 		},
 		steerTurn: refuse,
 		answerPending: refuse,
@@ -279,7 +282,7 @@ export function prepareChatLargeWindowQa(sourceWindowLabel: string): void {
 				textarea.form?.querySelector<HTMLButtonElement>(
 					'button[type="submit"]',
 				);
-			await waitFor("the send button is enabled", () => !submit()?.disabled);
+			await waitFor("the send button is enabled", () => buttonDisabled(submit()) === false);
 			submit()!.click();
 			await waitFor("the message reaches the conversation", () =>
 				sent.includes(TYPED),
@@ -344,7 +347,7 @@ const launchSelection = qaLaunchSelection("chat-large-window-qa", {
 });
 const historyActionLease = {
 	busy: false,
-	async run(action: () => Promise<void>) {
+	async run(_target: AgentConversationTarget, action: () => Promise<void>) {
 		await action();
 		return true;
 	},

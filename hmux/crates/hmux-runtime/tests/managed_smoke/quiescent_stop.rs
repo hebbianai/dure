@@ -26,8 +26,12 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
             .unwrap(),
         )
         .unwrap();
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let report_waiting = || AgentStateReport {
         approval_request: None,
         question_request: None,
@@ -258,7 +262,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
     // One turn, in the order its hook reports it.
     let mut report = |activity, background_work, scheduled_only| {
         sequence += 1;
-        let outcome = ManagedAgentStateReporter::new(runtime, &cwd)
+        let outcome = ManagedAgentStateReporter::new(runtime, &cwd, ReportWait::Patient)
             .with_discovery_root(&discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(session, workspace).unwrap(),
@@ -294,7 +298,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
     // The fence for what the Host shows, once it published `scheduled_only`:
     // it does so when the turn's end settled.
     let observe = |scheduled_only: bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + STATE_WAIT;
         loop {
             let observer = LocalSessionObserver::connect(
                 &LocalSessionCatalog::new(&discovery_root),

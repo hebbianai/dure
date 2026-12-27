@@ -22,9 +22,11 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 
 import type { HubSessions } from "./allSessions";
 import { startApp } from "./app";
+import { type ApprovalGate, createApprovalGate } from "./approvalGate";
 import { keyAskCards, keyAskKey, type KeyAskCard, readableName } from "./homeKeyAsk";
-import { answerHomeKeyAsk, type HomeKeyAskAnswers } from "./homeKeyAskAnswer";
-import { renderNeedsYou } from "./homeNeedsYou";
+import { answerHomeAsk, type HomeAskAnswers, type HomeAskPort } from "./homeAsk";
+import { homeKeyAsk } from "./homeKeyAskAnswer";
+import { renderComputerAsks } from "./workWaits";
 import { t } from "./i18n";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
@@ -51,6 +53,9 @@ function ask(patch: Partial<HubKeyAsk> = {}): HubKeyAsk {
 function hub(id: string, asks: HubKeyAsk[], reachable = true): HubSessions {
 	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], keyAsks: asks };
 }
+
+const answerHomeKeyAsk = (card: KeyAskCard, accept: boolean, port: HomeAskPort) =>
+	answerHomeAsk(homeKeyAsk, card, accept, port);
 
 const buttonsOf = (root: ParentNode) =>
 	[...root.querySelectorAll(".key-ask button")].map((button) => button.textContent);
@@ -84,20 +89,24 @@ describe("keyAskCards", () => {
 });
 
 describe("the key card", () => {
-	const draw = (asks: HubKeyAsk[], answers: HomeKeyAskAnswers = {}, answerKey = vi.fn()) => {
-		const section = renderNeedsYou([], {}, { open: vi.fn(), answerKey }, {
-			cards: keyAskCards([hub("a", asks)]),
-			answers,
-		});
-		document.body.replaceChildren(...(section ? [section] : []));
-		return section;
+	/** The keys as home draws them above its rows, or nothing when none
+	 * waits. */
+	const draw = (asks: HubKeyAsk[], answers: HomeAskAnswers = {}, answerKey = vi.fn()) => {
+		const keys = { cards: keyAskCards([hub("a", asks)]), answers };
+		const cards = renderComputerAsks({ keys, folders: { cards: [], answers: {} } }, { answerKey });
+		const list = document.createElement("ul");
+		list.className = "work-rows";
+		list.dataset.list = "keys";
+		list.append(...cards);
+		document.body.replaceChildren(...(cards.length ? [list] : []));
+		return cards.length ? list : undefined;
 	};
 
 	it("shows the server, its key in full and who asked, and offers Decline and Accept", () => {
 		const section = draw([ask()]);
 		const card = section?.querySelector(".key-ask");
-		expect(card?.querySelector(".home-card__agent")?.textContent).toBe("Build box");
-		expect(card?.querySelector(".home-card__project")?.textContent).toBe("Mac a");
+		expect(card?.querySelector(".work-approval__agent")?.textContent).toBe("Build box");
+		expect(card?.querySelector(".work-approval__where")?.textContent).toBe("Mac a");
 		expect(card?.querySelector(".key-ask__name")?.textContent).toBe("[db.example]:2222");
 		expect(card?.querySelector(".key-ask__fingerprint")?.textContent).toBe(FINGERPRINT);
 		expect(card?.textContent).toContain(t("home.keyAsk.keyType", { type: "ssh-ed25519" }));
@@ -108,7 +117,7 @@ describe("the key card", () => {
 
 	it("names a server with no label as people read its address, and keeps the known_hosts name in the block", () => {
 		const section = draw([ask({ host_label: null, asked_by: null })]);
-		expect(section?.querySelector(".home-card__agent")?.textContent).toBe("db.example:2222");
+		expect(section?.querySelector(".work-approval__agent")?.textContent).toBe("db.example:2222");
 		expect(section?.querySelector(".key-ask__name")?.textContent).toBe("[db.example]:2222");
 		expect(section?.querySelector(".key-ask__asker")).toBeNull();
 	});
@@ -147,6 +156,12 @@ describe("the key card", () => {
 		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
 	});
 
+	it("still offers Accept to a phone the person can allow meanwhile", () => {
+		const card = keyAskCards([hub("a", [ask()])])[0]!;
+		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "answer.phoneNotAllowed" } });
+		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
+	});
+
 	it("says why an answer did not land, and leaves once one did", () => {
 		const card = keyAskCards([hub("a", [ask()])])[0]!;
 		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "home.keyAsk.notTrusted" } });
@@ -158,18 +173,18 @@ describe("the key card", () => {
 describe("answerHomeKeyAsk", () => {
 	const card: KeyAskCard = { hubId: "a", hubLabel: "A", ask: ask() };
 	function port(send: (...args: unknown[]) => Promise<unknown>) {
-		let answers: HomeKeyAskAnswers = {};
+		let answers: HomeAskAnswers = {};
 		const admitted: boolean[] = [];
 		return {
 			answers: () => answers,
-			update: (next: HomeKeyAskAnswers) => {
+			update: (next: HomeAskAnswers) => {
 				answers = next;
 			},
-			admit: async <T>(_key: string, accept: boolean, run: () => Promise<T>) => {
+			gate: (accept: boolean): ApprovalGate => {
 				admitted.push(accept);
-				return run();
+				native.hubSshKeyAnswer.mockImplementation(send);
+				return createApprovalGate({ enabled: () => false, confirm: vi.fn(), refused: vi.fn() });
 			},
-			send: send as never,
 			admitted,
 			now: () => answers,
 		};
@@ -203,6 +218,13 @@ describe("answerHomeKeyAsk", () => {
 		const answering = port(vi.fn(result(outcome)));
 		expect(await answerHomeKeyAsk(card, accept, answering)).toBe(readAgain);
 		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem });
+	});
+
+	it("sends the person to the app from a phone they have not allowed yet", async () => {
+		const refused = { ...(await result("check_on_computer")()), phone_not_allowed: true };
+		const answering = port(vi.fn(async () => refused));
+		await answerHomeKeyAsk(card, true, answering);
+		expect(answering.now()[keyAskKey(card)]).toEqual({ state: "failed", problem: "answer.phoneNotAllowed" });
 	});
 
 	it("takes the card away once the answer landed, and reads the computer again", async () => {

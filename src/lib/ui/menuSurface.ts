@@ -43,13 +43,28 @@ export const MENU_GLASS_FILL_CLASS =
   "bg-glass-menu/(--glass-menu-alpha) backdrop-blur-[15px]"
 
 /** The pane's own opaque surface, over a menu's or dialog's glass: for the
- *  team space's decision surfaces and the menus beside its unread and
- *  waiting counts, where what sits behind must not read through
+ *  team space's decision surfaces, the menus beside its unread and waiting
+ *  counts, and menus opening over another floating surface (such as the usage
+ *  popover's account list) where what sits behind must not read through
  *  (design/SOUL.md section 4). The glass above stays every other menu's. */
 export const OPAQUE_SURFACE_CLASS = "bg-glass-pane backdrop-blur-none"
 
+/** The edge of a surface floating on its own over another app, such as the
+ *  quick message box and its recipient list (#3098): over a dark app its
+ *  shadow is lost, so in dark its border is --glass-edge, the lightest edge
+ *  of the glass tokens, which the settings dialog draws over anything. Light
+ *  keeps the hairline. */
+export const FLOATING_DARK_EDGE_CLASS = "dark:border-glass-edge"
+
 export const MENU_SURFACE_CLASS =
   `rounded-lg border border-glass-menu-hairline ${MENU_GLASS_FILL_CLASS} p-1 text-popover-foreground shadow-menu`
+
+/** The width of a menu whose items have no fixed length (translated labels,
+ *  a shortcut's keycaps, a folder): as wide as its widest item, never
+ *  narrower than 14rem and never wider than the window. At a fixed width,
+ *  what did not fit was cut at the menu's edge. */
+export const MENU_WIDTH_FITS_ITEMS_CLASS =
+  "w-max min-w-56 max-w-[calc(100vw-1rem)]"
 
 /**
  * 메뉴 항목 공통 치수: 13px 글자 · 4px 세로 여백 · 8px 간격 · 6px 라운드.

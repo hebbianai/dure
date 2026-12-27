@@ -41,8 +41,10 @@ vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 }));
 
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
+import { buildLaunchOffer } from "@/lib/hub/launchOffer";
 import { answerBy } from "@/lib/hub/roundTripDispatch";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useStore } from "@/store";
 
 const press = {
@@ -117,6 +119,28 @@ describe("useHubStartAgent", () => {
 			);
 		},
 	);
+
+	/** #2823: a server's rows carry the ID of their repository's first copy,
+	 * which is on this computer. The target says where a start goes. */
+	it("starts on the server's copy that was pressed, not on the one its rows are listed under", async () => {
+		const repositoryKey = "git.example/acme/atlas";
+		const server = { id: "build", name: "build-server", host: "build.test", port: 22, user: "qa", auth: "auto" } as SshHostConfig;
+		const projects = [
+			{ id: "here", name: "atlas", path: "/work/atlas", kind: "local", isRepo: true, repositoryKey },
+			{ id: "there", name: "atlas", path: "/srv/atlas", kind: "ssh", sshHostId: "build", isRepo: true, repositoryKey },
+		] as Project[];
+		useStore.setState({ projects, sshHosts: [server] });
+		expect(projectIndexFor(projects).repositoryId("there")).toBe("here");
+		const { targets } = buildLaunchOffer({
+			spaces: useStore.getState().desktops, projects, kinds: ["claude"], installedKinds: ["claude"],
+			sshHosts: [server], boxLabel: (project) => project.sshHostId ?? "this computer",
+		});
+		const pressed = targets.find((target) => target.box_label === "build");
+		renderHook(() => useHubStartAgent());
+		mocks.handlers[0]?.({ payload: { ...press, target_id: pressed?.id, use_worktree: false } });
+		await waitFor(() => expect(mocks.report).toHaveBeenCalled());
+		expect(mocks.createSaga.mock.calls.map(([request]) => request.project)).toEqual(["there"]);
+	});
 
 	it("does not start with a guessed permission when defaults cannot be loaded", async () => {
 		mocks.defaults.mockRejectedValueOnce(

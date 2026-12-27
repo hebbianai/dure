@@ -1,3 +1,4 @@
+import { activeBackendSubscription } from "./dureBackendSubscription";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
 	type AgentContinueTurnRequestV1,
@@ -58,7 +59,31 @@ const READ_PROVIDER_HISTORY_OPERATION =
 const READ_PROVIDER_HISTORY_AFTER_CAPABILITY =
 	"agent_conversation.read_provider_history.after.v1";
 
+/** The backend decides where one input goes (`deliver_input`). */
+export const DELIVER_INPUT_CAPABILITY = "agent_conversation.deliver_input.v1";
+/** Where it went: words other than `refused`, which the client throws. */
+const DELIVERIES = [
+	"started",
+	"steered",
+	"queued",
+	"relaunching",
+	"withdrawn",
+	"unconfirmed",
+] as const;
+export type AgentInputDeliveryV1 = (typeof DELIVERIES)[number];
+
 type AgentConversationReadRequestV1 = AgentTimelineReadRequestV1;
+
+function readEnvelope(
+	result: Record<string, unknown>,
+	request: AgentTimelineReadRequestV1,
+) {
+	const read = parseAgentTimelineReadV1(result.read, request);
+	if (read?.type === "page" && record(result.place)?.kind === "cloud") {
+		read.page.place = { kind: "cloud" };
+	}
+	return read;
+}
 
 export type AgentConversationStartTurnV1 = AgentStartTurnIntentV1;
 type TurnEffectState = "prepared" | "accepted" | "failed" | "uncertain";
@@ -201,8 +226,17 @@ export interface DureAgentConversationClient {
 		request: AgentContinueTurnRequestV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<TurnEffectState | null>;
+	/** One input, which the backend takes into the running turn, a new
+	 * turn or the conversation's queue. Asked again with its IDs, it is
+	 * looked up, not delivered twice. A turn its provider refused throws. */
+	deliverInput(
+		request: AgentConversationStartTurnV1,
+		routeAuthority: DureBackendRouteAuthorityV1,
+		inputOrigin?: DureBackendInputOriginV1,
+	): Promise<AgentInputDeliveryV1>;
 	/** Resolves only after confirmed delivery into the running turn.
-	 * A rejected request may already have reached the provider. */
+	 * A rejected request may already have reached the provider. Only for a
+	 * backend without `deliver_input`. It goes in 0.4.0. */
 	steerTurn(
 		request: AgentConversationStartTurnV1,
 		routeAuthority: DureBackendRouteAuthorityV1,
@@ -217,6 +251,11 @@ export interface DureAgentConversationClient {
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<void>;
 }
+
+/** The ID under which `deliver_input` queues input whose turn did not take
+ * it, such as a refused steer. */
+export const requeuedInputId = (clientMessageId: string) =>
+	`${clientMessageId}-queued`;
 
 interface ConversationChannel {
 	onmessage: (message: unknown) => void;
@@ -417,7 +456,7 @@ function parseSubscriptionEvent(
 			| "history_gap"
 			| "runtime"
 			| "goal"
-				| "recovery"
+			| "recovery"
 		>,
 	};
 }
@@ -472,16 +511,16 @@ function failedCommandReceipt(receipt: Record<string, unknown>) {
 		typeof diagnostic?.errorDetail === "string" && diagnostic.errorDetail
 			? diagnostic.errorDetail
 			: undefined;
-	const message = detail
-		? providerCode
-			? `${providerCode}: ${detail}`
-			: detail
-		: (providerCode ?? t("agents.chat.error.providerFailed"));
+	const prefix = providerCode?.startsWith("cloud_") ? undefined : providerCode;
+	const message = prefix && detail
+		? `${prefix}: ${detail}`
+		: (detail ?? prefix ?? t("agents.chat.error.providerFailed"));
+	const clientMessageId = record(receipt.intent)?.clientMessageId;
 	return new DureBackendRequestError(
 		"agent_conversation_provider_failed",
 		message,
 		{ kind: "operation", disposition: "terminal" },
-		{ state: "failed", ...(providerCode ? { providerCode } : {}) },
+		{ state: "failed", ...(providerCode ? { providerCode, clientMessageId } : {}) },
 	);
 }
 
@@ -748,7 +787,7 @@ export function createDureAgentConversationClient(options?: {
 					? { kind: "exact", authority: options.routeAuthority }
 					: { kind: "complete_selected_snapshot" },
 			);
-			const read = parseAgentTimelineReadV1(response.result.read, readRequest);
+			const read = readEnvelope(response.result, readRequest);
 			if (
 				!read ||
 				(read.type === "page"
@@ -802,7 +841,7 @@ export function createDureAgentConversationClient(options?: {
 			}
 			const response = parseDureBackendEnvelope(raw);
 			const initial = response
-				? parseAgentTimelineReadV1(response.result.read, readRequest)
+				? readEnvelope(response.result, readRequest)
 				: undefined;
 			const initialInteractionId =
 				initial?.type === "page"
@@ -818,14 +857,9 @@ export function createDureAgentConversationClient(options?: {
 				}).catch(() => {});
 				throw contractError();
 			}
-			let closed = false;
-			const close = async () => {
-				if (closed) return;
-				closed = true;
-				await invokeCommand("dure_backend_unsubscribe", { subscriptionId });
-			};
+			const subscription = activeBackendSubscription(invokeCommand, subscriptionId);
 			dispatch = (message) => {
-				if (closed) return;
+				if (subscription.closed) return;
 				const event = parseSubscriptionEvent(message, {
 					subscriptionId,
 					backend: response.backend,
@@ -849,7 +883,7 @@ export function createDureAgentConversationClient(options?: {
 				backend: response.backend,
 				routeAuthority: response.routeAuthority,
 				initial,
-				close,
+				close: subscription.close,
 			};
 		},
 
@@ -872,6 +906,31 @@ export function createDureAgentConversationClient(options?: {
 			);
 			if (response.result.receipt === null) return null;
 			return assertTurnReceipt(response.result.receipt, request.intent).state;
+		},
+
+		async deliverInput({ runtime: _, ...input }, routeAuthority, inputOrigin) {
+			const response = await requestEffect(
+				"agent_conversation.deliver_input",
+				input,
+				routeAuthority,
+				inputOrigin,
+			);
+			const { delivery } = response.result;
+			const receipt = record(record(response.result.input)?.receipt);
+			const kept = record(receipt?.intent);
+			// Kept under its own ID, or under a second one after a refused steer.
+			const ids = [input.clientMessageId, requeuedInputId(input.clientMessageId)];
+			if (
+				!receipt ||
+				kept?.interactionSessionId !== input.interactionSessionId ||
+				!ids.includes(String(kept.clientMessageId)) ||
+				kept.input !== input.input
+			)
+				throw contractError("agent_conversation_receipt_invalid");
+			if (delivery === "refused") throw failedCommandReceipt(receipt);
+			const known = DELIVERIES.find((word) => word === delivery);
+			if (!known) throw contractError("agent_conversation_receipt_invalid");
+			return known;
 		},
 
 		async steerTurn(turn, routeAuthority, inputOrigin) {

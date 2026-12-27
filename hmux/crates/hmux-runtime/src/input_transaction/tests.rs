@@ -99,6 +99,7 @@ fn existing_prompt(prompt: &[u8], conversation_id: &str) -> InputIntent {
                     accepts_input_while_working: false,
                     limit_hold_until_unix_ms: 0,
                     held_messages: None,
+                    own_enter_wait_ms: 0,
                 },
             )),
         })),
@@ -1301,7 +1302,7 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
         );
         assert_eq!(writes, vec![b"and a shorter cycle (".to_vec()]);
-        assert!(session.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(session.unsent_text_holds_prompts(&fence()).unwrap());
 
         assert_eq!(
             apply_recorded(
@@ -1313,7 +1314,7 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             ),
             InputTransactionOutcome::Written
         );
-        assert!(!session.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(!session.unsent_text_holds_prompts(&fence()).unwrap());
         if of_an_agent {
             assert_eq!(
                 apply_recorded(
@@ -1346,7 +1347,7 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             "body and submit are one PTY write"
         );
         assert!(
-            !session.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            !session.unsent_text_holds_prompts(&fence()).unwrap(),
             "the guarded submit leaves no draft behind"
         );
     }
@@ -1389,7 +1390,7 @@ fn draft_guarded_input_never_answers_an_open_question_or_approval() {
         let mut writes = Vec::new();
         host.apply_agent_state_report(&fence(), waiting_report(attention, false))
             .unwrap();
-        assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
+        assert!(!host.unsent_text_holds_prompts(&fence()).unwrap());
         assert!(
             host.input_reserved_within(
                 &fence(),
@@ -1537,7 +1538,7 @@ fn draft_guarded_keys_never_answer_a_dialog_the_program_reports_open() {
         );
         assert_eq!(writes, vec![b"\x1b[B\r".to_vec()]);
         assert!(
-            !session.has_unsubmitted_controller_draft(&fence()).unwrap(),
+            !session.unsent_text_holds_prompts(&fence()).unwrap(),
             "the batch's own Enter leaves no draft behind"
         );
     }
@@ -1591,6 +1592,7 @@ fn agent_message(prompt: &[u8], limit_hold_until_unix_ms: u64) -> InputIntent {
                     accepts_input_while_working: false,
                     limit_hold_until_unix_ms,
                     held_messages: None,
+                    own_enter_wait_ms: 0,
                 },
             )),
         })),
@@ -1744,6 +1746,8 @@ fn the_unix_wait_names_a_held_agent_message() {
 #[test]
 fn draft_guarded_text_without_submit_becomes_the_draft_that_guards_the_next_send() {
     let mut host = ready_host(true);
+    // At its prompt: behind a message typed before that, other senders wait.
+    host.ingest_output(&fence(), PROGRAM_IDLE).unwrap();
     let mut scanner = SubmitScanner::default();
     let mut writes = Vec::new();
     let draft = draft_guarded(b"review me", false);

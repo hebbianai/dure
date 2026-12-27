@@ -16,6 +16,7 @@ use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, TransactionBeh
 
 use crate::agent;
 use crate::error::StoreError;
+use crate::home;
 use crate::member;
 use crate::row;
 use crate::statement as sql;
@@ -23,12 +24,12 @@ use crate::statement as sql;
 const FILE: &str = "team.sqlite3";
 
 /// What marks a SQLite file as one of these: `DrTm`.
-const APPLICATION_ID: i64 = 0x4472_546d;
+pub(crate) const APPLICATION_ID: i64 = 0x4472_546d;
 
 /// What takes the file from each version to the next. A new file runs all
 /// of them. One that has shipped is never changed: the next change to the
 /// tables is another entry.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("member/schema.sql"),
     include_str!("message.sql"),
@@ -39,6 +40,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("audit_about.sql"),
     include_str!("freeze_number.sql"),
     include_str!("agent/schema.sql"),
+    include_str!("agent/one_per_agent.sql"),
+    include_str!("home/schema.sql"),
+    include_str!("kept.sql"),
+    include_str!("files.sql"),
+    include_str!("decisions.sql"),
+    include_str!("secret.sql"),
+    include_str!("offer.sql"),
+    include_str!("deadline.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
@@ -158,7 +167,7 @@ fn keep_private(_path: &Path) -> Result<(), StoreError> {
 /// tries is told at once. Until the file is known to be one of ours
 /// ([`take`]), closing it does not write into it what a host that crashed
 /// had left beside it.
-fn connect(path: &Path) -> Result<Connection, StoreError> {
+pub(crate) fn connect(path: &Path) -> Result<Connection, StoreError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)?;
     // SQLite opens a file it may not write to for reading, and fails later
@@ -181,7 +190,10 @@ fn connect(path: &Path) -> Result<Connection, StoreError> {
         })
     })?;
     // Each statement is prepared once, for as long as the file is open.
-    let statements = sql::ALL.len() + member::statement::ALL.len() + agent::statement::ALL.len();
+    let statements = sql::ALL.len()
+        + member::statement::ALL.len()
+        + agent::statement::ALL.len()
+        + home::statement::ALL.len();
     connection.set_prepared_statement_cache_capacity(statements);
     Ok(connection)
 }

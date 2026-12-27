@@ -168,6 +168,7 @@ try {
           return null;
         }
         if (command === "find_file_candidates") return [];
+        if (command.startsWith("file_draft")) return null;
         if (command === "read_file" || command === "read_presented_file") {
           window.__FILE_READS__.push({ command, path: args.path });
           const document = window.__FILE_DOCUMENTS__[args.path];

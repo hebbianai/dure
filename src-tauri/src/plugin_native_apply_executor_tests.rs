@@ -1,4 +1,5 @@
 use super::*;
+use crate::fixture_executable::write_fixture_executable;
 use dure_app::{
     AgentAdapterIdV2, AgentInstallScopeV2, AgentIntegrationIdV2, AgentNativeMarketplaceNameV2,
     AgentNativePluginCliOutputV2, AgentNativePluginExecutableV2, AgentNativePluginNameV2,
@@ -11,7 +12,6 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,7 +120,7 @@ impl Fixture {
         fs::create_dir_all(package.join("agents/codex")).unwrap();
         fs::create_dir(&neutral).unwrap();
         fs::create_dir(&profile).unwrap();
-        fs::write(
+        write_fixture_executable(
             &executable,
             br#"#!/bin/sh
 set -eu
@@ -173,9 +173,7 @@ else
   exit 64
 fi
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let profile_key = PhysicalTargetKeyV2::new("codex.profile.test").unwrap();
         let targets = BTreeMap::from([(profile_key.clone(), profile.clone())]);
         Self {

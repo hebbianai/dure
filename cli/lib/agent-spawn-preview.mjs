@@ -1,0 +1,46 @@
+import { BackendTransportError } from "./backend-transport-error.mjs";
+
+export const DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS = 15_000;
+export const MAX_AGENT_SPAWN_DEADLINE_MS = 60_000;
+
+// This fact survives copies of the error but stays out of the JSON contract.
+// A policy write after planning can also fail under the action "preview".
+const previewTimeout = Symbol("preview timeout");
+
+export function previewTimeoutText(error) {
+  const timeout = error?.[previewTimeout];
+  if (!timeout) return undefined;
+  return "The backend did not answer in time. " + (timeout.generatedKey
+    ? "Nothing was started."
+    : "This command started nothing. Retry with the same --idempotency-key.");
+}
+
+/** One command can wait for a project name, a plan and a chat fallback.
+ * Count only time spent waiting for those reads, never the launch. */
+export function createPreviewWait({ deadlineMs, generatedKey = false, json, warn = (text) => process.stderr.write(text) } = {}) {
+  let remaining = 3_000;
+  let announced = json === true;
+  async function waitFor(read, { retry = false } = {}) {
+    const startedAt = Date.now();
+    const timer = announced ? undefined : setTimeout(() => {
+      announced = true;
+      warn("Waiting for the backend to preview the Run...\n");
+    }, remaining);
+    timer?.unref();
+    try {
+      return await read();
+    } catch (error) {
+      if (!retry || !(error instanceof BackendTransportError) || error.code !== "backend_transport_timeout") throw error;
+      return await read();
+    } finally {
+      clearTimeout(timer);
+      remaining = Math.max(0, remaining - (Date.now() - startedAt));
+    }
+  }
+
+  function timeout(error) {
+    if (error?.code === "backend_transport_timeout") return { ...error, [previewTimeout]: { generatedKey } };
+  }
+
+  return { deadlineMs: deadlineMs ?? DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, waitFor, timeout };
+}

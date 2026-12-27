@@ -1,10 +1,14 @@
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hebbian_bounded_process::{CommandSpec, run};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -73,12 +77,10 @@ impl Fixture {
         let hooks = root.join("hooks");
         fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("post-checkout");
-        fs::write(
+        write_fixture_executable(
             &hook,
             b"#!/bin/sh\nexec \"$DURE_GIT_LIFETIME_FIXTURE_EXE\" git-post-checkout\n",
-        )
-        .unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         git(
             &repository,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],

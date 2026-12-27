@@ -7,25 +7,9 @@
 //! `ssh` is.
 
 use super::client_link_ssh::{Lab, kill_backend};
+use super::lock_holders::holders;
 use super::provider_sign_in::{Adding, write_codex_sign_in};
 use super::*;
-
-/// The processes that have `file` open.
-fn holders(file: &Path) -> Vec<i32> {
-    let file = fs::canonicalize(file).unwrap();
-    let mut holders: Vec<i32> = fs::read_dir("/proc")
-        .unwrap()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|process_id| {
-            fs::read_dir(format!("/proc/{process_id}/fd")).is_ok_and(|open| {
-                open.flatten()
-                    .any(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == file))
-            })
-        })
-        .collect();
-    holders.sort_unstable();
-    holders
-}
 
 /// The program `process_id` runs and the process that started it.
 fn program_and_parent(process_id: i32) -> Option<(String, i32)> {

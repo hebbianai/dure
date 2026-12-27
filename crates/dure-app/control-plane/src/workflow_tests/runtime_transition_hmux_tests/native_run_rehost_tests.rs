@@ -1,7 +1,8 @@
 use super::*;
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, ManagedAgentStateReporter,
-    ManagedRehostReceipt, ManagedRehostResolution, ProviderConversationIdentity, SessionFence,
+    ManagedRehostReceipt, ManagedRehostResolution, ProviderConversationIdentity, ReportWait,
+    SessionFence,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -26,6 +27,7 @@ async fn run_then_rehost(conversation: Option<&str>) {
     );
     let repository = crate::workspace_git::tests::repository().await;
     let project_root = repository.path().canonicalize().unwrap();
+    trust_in_codex(root.path(), &project_root);
     let setup_marker = root.path().join("setup-runs");
     let (worktree, setup) = if conversation.is_some() {
         let output = tokio::process::Command::new("git")
@@ -111,38 +113,42 @@ async fn run_then_rehost(conversation: Option<&str>) {
         terminal_epoch: source.terminal_epoch.clone(),
     };
     if conversation.is_none() {
-        ManagedAgentStateReporter::new(&state.hmux_identity.runtime_executable_path, &hmux.root)
-            .with_discovery_root(&hmux.discovery)
-            .report_agent_state_for_fence(
-                hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id)
-                    .unwrap(),
-                AgentStateReport {
-                    approval_request: None,
-                    question_request: None,
-                    progress: None,
-                    identity_only: true,
-                    activity: AgentRuntimeActivity::Waiting,
-                    attention: AgentRuntimeAttention::None,
-                    turn_completed: false,
-                    turn_completion_id: None,
-                    causality: None,
-                    working_ttl_ms: None,
-                    conversation_identity: Some(ProviderConversationIdentity {
-                        provider_id: "codex".into(),
-                        conversation_id: CONVERSATION.into(),
-                        previous_conversation_id: None,
-                        expected_fence: Some(source_fence.clone()),
-                    }),
-                    expected_observation: None,
-                    background_work: false,
-                    scheduled_only: false,
-                    startup_gate: None,
-                    turn_failure: None,
-                    resolved_startup_gate: None,
-                },
-                source_fence,
-            )
-            .unwrap();
+        ManagedAgentStateReporter::new(
+            &state.hmux_identity.runtime_executable_path,
+            &hmux.root,
+            ReportWait::Patient,
+        )
+        .with_discovery_root(&hmux.discovery)
+        .report_agent_state_for_fence(
+            hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id)
+                .unwrap(),
+            AgentStateReport {
+                approval_request: None,
+                question_request: None,
+                progress: None,
+                identity_only: true,
+                activity: AgentRuntimeActivity::Waiting,
+                attention: AgentRuntimeAttention::None,
+                turn_completed: false,
+                turn_completion_id: None,
+                causality: None,
+                working_ttl_ms: None,
+                conversation_identity: Some(ProviderConversationIdentity {
+                    provider_id: "codex".into(),
+                    conversation_id: CONVERSATION.into(),
+                    previous_conversation_id: None,
+                    expected_fence: Some(source_fence.clone()),
+                }),
+                expected_observation: None,
+                background_work: false,
+                scheduled_only: false,
+                startup_gate: None,
+                turn_failure: None,
+                resolved_startup_gate: None,
+            },
+            source_fence,
+        )
+        .unwrap();
     }
     let before = wait_for_starts(&starts, 1).await;
     if setup.is_some() {

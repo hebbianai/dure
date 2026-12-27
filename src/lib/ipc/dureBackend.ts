@@ -1,3 +1,4 @@
+import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
@@ -67,8 +68,9 @@ interface DureBackendAuthorityObservation {
 	readonly observationRevision: number;
 }
 
-/** One client-owned ordering fence for selected-route responses. Exact effects
- * are fenced directly by their route authority. */
+/** One client-owned ordering fence for selected-route responses: which route
+ * the client observes, moved only by the newest answer. Exact effects are
+ * fenced directly by their route authority. */
 export class DureBackendAuthorityFence {
 	private observedRoute: DureBackendRouteAuthorityV1 | undefined;
 	private observationRevision = 0;
@@ -89,14 +91,18 @@ export class DureBackendAuthorityFence {
 		routeAuthority: DureBackendRouteAuthorityV1,
 		observation: "strict_effect" | "complete_snapshot" = "strict_effect",
 	): boolean {
+		const sameRoute =
+			this.observedRoute !== undefined &&
+			sameDureBackendRouteAuthority(this.observedRoute, routeAuthority);
+		// An answer that a later request overtook observes nothing. It stands
+		// while it names the route already observed: requests that share a
+		// fence, such as the reads of two conversations, are answered in any
+		// order, and only one from another route is out of date (#3632).
 		if (request.observationRevision < this.acceptedObservationRevision) {
-			return false;
+			return sameRoute;
 		}
-		if (
-			this.observedRoute &&
-			!sameDureBackendRouteAuthority(this.observedRoute, routeAuthority)
-		) {
-			if (observation === "strict_effect") return false;
+		if (this.observedRoute && !sameRoute && observation === "strict_effect") {
+			return false;
 		}
 		this.observedRoute = routeAuthority;
 		this.acceptedObservationRevision = request.observationRevision;
@@ -210,7 +216,6 @@ export function dureBackendCapabilityMissing(
 const UNREACHABLE_CODES: readonly string[] = [
 	"backend_transport_unavailable",
 	"backend_transport_eof",
-	"backend_transport_timeout",
 	"backend_transport_ssh_failed",
 	"backend_transport_ssh_route_unresolved",
 	"backend_transport_ssh_route_refused",
@@ -221,13 +226,41 @@ const UNREACHABLE_CODES: readonly string[] = [
 	"backend_transport_reference_unavailable",
 ];
 
+/** One Work read deadline allows a six-second personal watch and the
+ * first retry pause to finish before showing a wait. */
+export const BACKEND_WAIT_MS = 10_000;
+export type BackendWait = "waiting" | "busy" | "unreachable";
+
+/** A deadline on an operation tells us nothing about the connection.
+ * Only silence on the status check itself establishes that it is away. */
+export function backendRequestWait(code: unknown, status = false) {
+	if (code === "backend_request_deadline_exceeded" || code === "backend_transport_queue_timeout") return "waiting";
+	if (code === "backend_transport_timeout") return status ? "unreachable" : "waiting";
+	if (typeof code === "string" && UNREACHABLE_CODES.includes(code)) return "unreachable";
+	return undefined;
+}
+
 /** The transport got no answer from the backend. An answer it could not
  * read, a refusal on this computer and a capability the profile lacks are
  * not: the backend may well be there. */
-export function dureBackendUnreachable(error: unknown): boolean {
+export function dureBackendUnreachable(error: unknown, status = false): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
-		UNREACHABLE_CODES.includes(error.code)
+		backendRequestWait(error.code, status) === "unreachable"
+	);
+}
+
+/** The backend refused for good: its answer is not the operation's, or the
+ * operation refused it as terminal. A failure it may get past (no answer, a
+ * busy queue, a restart, a backend still to be updated) is not. An error
+ * that is not the transport's comes from this computer and won't pass
+ * either. */
+export function dureBackendRefusedForGood(error: unknown): boolean {
+	if (!(error instanceof DureBackendRequestError)) return true;
+	const { failure } = error;
+	return (
+		failure.kind === "contract" ||
+		(failure.kind === "operation" && failure.disposition === "terminal")
 	);
 }
 
@@ -286,7 +319,7 @@ export function dureBackendReachFailure(
 	if (typeof code !== "string") return undefined;
 	// A profile that pins no host key reaches nothing either; Settings →
 	// Backends says why.
-	if (UNREACHABLE_CODES.includes(code) || code === NOT_PINNED_CODE)
+	if (backendRequestWait(code, true) === "unreachable" || code === NOT_PINNED_CODE)
 		return "unreachable";
 	if (code === REPLACED_CODE) return "replaced";
 	if (code === HOST_BACKEND_MOVED_CODE) return "moved";
@@ -315,6 +348,20 @@ function operationDisposition(
 		: undefined;
 }
 
+const PROJECT_ROOT_REFUSAL_KEYS: Readonly<Record<string, string>> = {
+	backend_project_root_writable_by_others:
+		"ipc.dureBackend.projectRootWritableByOthers",
+	backend_project_root_unsafe: "ipc.dureBackend.projectRootUnsafe",
+};
+
+/** Localized advice when the backend refuses a project folder as unsafe
+ * (mirroring `cli/lib/project-root-refusal.mjs`), or undefined for any other
+ * code. */
+export function projectRootRefusalMessage(code: string): string | undefined {
+	const key = PROJECT_ROOT_REFUSAL_KEYS[code];
+	return key ? t(key) : undefined;
+}
+
 export function dureBackendInvokeFailure(
 	error: unknown,
 	fallbackCode: string,
@@ -327,21 +374,26 @@ export function dureBackendInvokeFailure(
 	const candidateCode = candidate?.code;
 	const backendCode = token(candidateCode) ? candidateCode : undefined;
 	const code = backendCode ?? fallbackCode;
+	const rootRefusal = projectRootRefusalMessage(code);
 	const message =
 		code === OPERATION_NOT_LISTED
 			? t("ipc.dureBackend.operationNotListed")
-			: typeof candidate?.message === "string" && candidate.message
-				? candidate.message
-				: t(fallbackMessage);
-	const failure: DureRequestFailureV1 = disposition
-		? { kind: "operation", disposition }
-		: REFUSED_HERE.has(code)
-			? { kind: "operation", disposition: "terminal" }
-			: backendCode === "backend_transport_authority_changed"
-				? { kind: "authority_changed" }
-				: backendCode && !backendCode.startsWith("backend_transport_")
-					? { kind: "operation", disposition: "retry_same" }
-					: { kind: "transport" };
+			: rootRefusal
+				? rootRefusal
+				: typeof candidate?.message === "string" && candidate.message
+					? candidate.message
+					: t(fallbackMessage);
+	const failure: DureRequestFailureV1 = rootRefusal
+		? { kind: "operation", disposition: "terminal" }
+		: disposition
+			? { kind: "operation", disposition }
+			: REFUSED_HERE.has(code)
+				? { kind: "operation", disposition: "terminal" }
+				: backendCode === "backend_transport_authority_changed"
+					? { kind: "authority_changed" }
+					: backendCode && !backendCode.startsWith("backend_transport_")
+						? { kind: "operation", disposition: "retry_same" }
+						: { kind: "transport" };
 	return new DureBackendRequestError(code, message, failure, details);
 }
 
@@ -399,6 +451,7 @@ export function createDureBackendRequester<
 			request?.kind === "exact" ? undefined : backendAuthority.begin();
 		let raw: unknown;
 		try {
+			notePageRead(operation);
 			raw = await invokeCommand("dure_backend_request", {
 				route: request
 					? request.kind === "exact"

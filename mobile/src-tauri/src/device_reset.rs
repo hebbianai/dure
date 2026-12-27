@@ -79,8 +79,8 @@ pub(crate) fn mutation_guard(
 }
 
 /// Removes all device-local connection state: each of `roots` (the
-/// configuration directory first, then the push key folder) as one visible
-/// snapshot change.
+/// configuration directory first, then the push key folder and the copies of
+/// received files) as one visible snapshot change.
 ///
 /// A failed cleanup leaves only the quarantined snapshot. The ordinary store
 /// paths already read as empty, and the next call finishes removing that

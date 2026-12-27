@@ -1,7 +1,26 @@
 #![cfg(unix)]
 
+#[path = "support/exit_evidence.rs"]
+mod exit_evidence;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "managed_smoke/private_input.rs"]
+mod private_input;
+
 #[path = "managed_smoke/rehost_cli.rs"]
 mod rehost_cli;
+
+#[path = "support/published_process.rs"]
+mod published_process;
+#[path = "support/smoke_waits.rs"]
+mod smoke_waits;
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
+use smoke_waits::STATE_WAIT;
+use smoke_waits::is_session_projection;
 
 #[path = "managed_smoke/progress_cli.rs"]
 mod progress_cli;
@@ -21,15 +40,12 @@ mod provider_exit_diagnostic;
 #[path = "managed_smoke/resumed_review.rs"]
 mod resumed_review;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/choice_card.rs"]
 mod choice_card;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/interrupt_request.rs"]
 mod interrupt_request;
 
@@ -41,27 +57,31 @@ mod socket_owner;
 #[path = "managed_smoke/fresh_host.rs"]
 mod fresh_host;
 
-#[cfg(all(feature = "terminal-state-stream", debug_assertions))]
+#[cfg(debug_assertions)]
+#[path = "managed_smoke/start_report.rs"]
+mod start_report;
+
+#[cfg(debug_assertions)]
 #[path = "managed_smoke/program_dialog.rs"]
 mod program_dialog;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/brief_submit.rs"]
 mod brief_submit;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/held_fresh_prompt.rs"]
 mod held_fresh_prompt;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/person_enter.rs"]
 mod person_enter;
 
-#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/before_first_report.rs"]
+mod before_first_report;
+#[path = "managed_smoke/own_enter_wait.rs"]
+mod own_enter_wait;
+
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 
-#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/first_run_prompt.rs"]
 mod first_run_prompt;
 
@@ -81,12 +101,11 @@ use hmux_client::{
     ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
     ProcessDescriptor, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    ProviderConversationIdentitySource, SessionClass, SessionFence, SessionLifecycle,
-    SessionSelector, TerminalEnvironment, exact_local_process_generation,
+    ProviderConversationIdentitySource, ReportWait, SessionClass, SessionFence, SessionLifecycle,
+    SessionSelector, TerminalEnvironment, exact_local_process_generation, inspect_local_session,
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::{
     CreatedManagedSession, TerminalIntentReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment,
     TerminalSurfaceEvent,
@@ -100,7 +119,6 @@ use hmux_host::local_protocol::{
     MANAGED_PROVIDER_STOP_CAPABILITY, ManagedProviderStop, ManagedProviderStopConversationFence,
     ManagedProviderStopReceiptState,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::TERMINAL_STATE_BASE_PROTOCOL_MINOR;
 use hmux_runtime_contract::{
     MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_BROKER_SUBCOMMAND,
@@ -121,7 +139,6 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
-#[cfg(feature = "terminal-state-stream")]
 use terminal_state_protocol::{
     FocusInputIntent, InputIntent, TerminalStateRecord, encode_record_for_minor, input_intent,
     input_receipt, terminal_state_record,
@@ -430,14 +447,12 @@ fn managed_rehost_moves_an_exact_compatibility_source_into_the_canonical_root() 
     let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
     let quoted_runtime = runtime.replace('\'', "'\\''");
     let crashing_runtime = state.path().join("crashing-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &crashing_runtime,
         format!(
             "#!/bin/sh\nHMUX_TEST_MANAGED_REHOST_FAULT=after_payload_journaled exec '{quoted_runtime}' \"$@\"\n"
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&crashing_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let error = ManagedSessionRehoster::new(&crashing_runtime, &cwd)
         .with_discovery_root(&canonical_root)
@@ -746,7 +761,6 @@ fn managed_rehost_is_confirmed_exact_and_replays_one_replacement() {
     ));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn managed_rehost_launches_the_successor_at_the_current_checkpoint_geometry() {
     let state = tempfile::tempdir().unwrap();
@@ -838,7 +852,6 @@ fn managed_rehost_launches_the_successor_at_the_current_checkpoint_geometry() {
         .unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     let state = tempfile::tempdir().unwrap();
@@ -882,7 +895,7 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     wait_for_presentation_dimensions(&discovery_root, &source, 19, 57);
     fs::write(&source_release, b"release").unwrap();
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&SessionSelector::new(
@@ -897,7 +910,8 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
         }
         assert!(
             Instant::now() < deadline,
-            "managed source did not publish an exited tombstone"
+            "managed source did not publish an exited tombstone\n{}",
+            exit_evidence::report(&catalog, &source)
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -941,7 +955,7 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     wait_for_file_content(&replacement_geometry, b"19 57\n");
     fs::write(&replacement_release, b"release").unwrap();
     let replacement = replacement.session().descriptor().clone();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while catalog
         .find(&SessionSelector::new(
             &replacement.session_id,
@@ -953,7 +967,8 @@ fn managed_create_predecessor_launches_at_the_checkpoint_geometry() {
     {
         assert!(
             Instant::now() < deadline,
-            "managed replacement did not publish an exited tombstone"
+            "managed replacement did not publish an exited tombstone\n{}",
+            exit_evidence::report(&catalog, &replacement)
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -1078,7 +1093,6 @@ fn managed_rehost_fresh_ready_source_replays_one_conversationless_replacement() 
 }
 
 #[test]
-#[cfg(feature = "terminal-state-stream")]
 fn managed_rehost_keeps_the_source_tail_scrollable_after_redraw_and_retry() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -1242,6 +1256,442 @@ fn managed_rehost_replaces_an_exact_source_that_exited_before_admission() {
         Some("conversation-exited-before-admission")
     );
     wait_for_file_content(&replacement_marker, b"conversation-exited-before-admission");
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+#[test]
+fn managed_rehost_refuses_an_older_record_whose_conversation_went_on_before_stopping_it() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    // Each session writes the conversation until a crash or reboot ends its
+    // Host and provider, leaving its manifest Ready.
+    let crashed_session = |suffix: &str| {
+        let marker = state.path().join(format!("{suffix}-replacement"));
+        let created = creator
+            .create(rehostable_create_request_for_conversation(
+                &cwd,
+                &marker,
+                suffix,
+                "went-on",
+                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            ))
+            .unwrap();
+        let source = created.session().descriptor().clone();
+        let paused = pause_exact_managed_test_host(&source.host_process);
+        terminate_owned_test_process(&source.provider_process);
+        terminate_owned_test_process(&source.host_process);
+        wait_for_process_absent(&source.provider_process);
+        wait_for_process_absent(&source.host_process);
+        drop(paused);
+        (source, marker)
+    };
+    // The older record wrote the conversation first and crashed; it went on
+    // in a newer record, which a reboot ended too.
+    let (older, older_marker) = crashed_session("went-on-older");
+    let (newer, newer_marker) = crashed_session("went-on-newer");
+    let rehoster = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    let rehost = |operation: &str, source: &hmux_client::SessionDescriptor| {
+        rehoster.rehost(
+            exact_managed_rehost_request(operation, source, true)
+                .with_expected_conversation_id("conversation-went-on")
+                .unwrap(),
+        )
+    };
+
+    let error = rehost("went-on-older-operation", &older)
+        .expect_err("an older record must not take back a conversation that went on");
+
+    assert_eq!(
+        error.code(),
+        "hmux_managed_rehost_target_conflict",
+        "{error}"
+    );
+    assert!(
+        hmux_client::refused_for_conversation_writer(&error),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{}/{}", newer.workspace_id, newer.session_id)),
+        "the refusal names the session that wrote it last: {error}"
+    );
+    let pending =
+        hmux_client::recovery_journal::pending_managed_rehost_operations(&discovery_root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source_session_id, older.session_id);
+    assert!(
+        !pending[0].progress_checkpointed,
+        "no stop of the older record's source is recorded"
+    );
+    assert!(
+        matches!(
+            read_manifest(&discovery_root, &older.workspace_id, &older.session_id),
+            DiscoveryManifest::Ready(_)
+        ),
+        "the older record's source is not retired"
+    );
+    assert!(!older_marker.exists(), "no replacement started");
+
+    // The record that holds the conversation comes back.
+    let receipt = rehost("went-on-newer-operation", &newer)
+        .expect("the record that wrote the conversation last is rehosted");
+    assert_eq!(receipt.conversation_id(), Some("conversation-went-on"));
+    wait_for_file_content(&newer_marker, b"conversation-went-on");
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+#[test]
+fn managed_rehost_admits_a_fresh_record_whose_conversation_another_create_claimed_first() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    // An earlier session claimed the conversation at its create, then ended.
+    let earlier_exit = state.path().join("claimed-earlier-exit");
+    let earlier = creator
+        .create(rehostable_create_request_for_conversation(
+            &cwd,
+            &state.path().join("claimed-earlier-replacement"),
+            "claimed-earlier",
+            "resumed-in-fresh",
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "while [ ! -e \"$1\" ]; do sleep 0.05; done".into(),
+                "--".into(),
+                earlier_exit.to_string_lossy().into_owned(),
+            ],
+        ))
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+    fs::write(&earlier_exit, b"exit").unwrap();
+    wait_for_exited(&discovery_root, &earlier.session_id, &earlier.workspace_id);
+    // A fresh session names no conversation at its create, so it claims none;
+    // the person resumed the earlier one inside it.
+    let fresh_marker = state.path().join("resumed-in-fresh-replacement");
+    let fresh = creator
+        .create(
+            ManagedCreateRequest::new(
+                "resumed-in-fresh-source-create",
+                "resumed-in-fresh-source",
+                "resumed-in-fresh-workspace",
+                "codex",
+                PermissionMode::BypassApprovals,
+                &cwd,
+                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                24,
+                80,
+            )
+            .unwrap()
+            .with_required_managed_stop_request_version(
+                hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+            )
+            .unwrap()
+            .with_managed_rehost_recipe(
+                ManagedRehostRecipe::new(
+                    vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                        "--".into(),
+                        MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                        fresh_marker.to_string_lossy().into_owned(),
+                    ],
+                    Some("credential-resumed-in-fresh".into()),
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+
+    let result = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root)
+        .rehost(
+            exact_managed_rehost_request("resumed-in-fresh-operation", &fresh, true)
+                .with_expected_provider_id("codex")
+                .unwrap()
+                .with_expected_conversation_id("conversation-resumed-in-fresh")
+                .unwrap(),
+        );
+    let receipt = match result {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            stop_ready_managed_test_sessions(&discovery_root, &cwd);
+            panic!("the claim can't order a create that named no conversation: {error}");
+        }
+    };
+
+    assert_eq!(
+        receipt.conversation_id(),
+        Some("conversation-resumed-in-fresh")
+    );
+    wait_for_file_content(&fresh_marker, b"conversation-resumed-in-fresh");
+    wait_for_process_absent(&fresh.provider_process);
+    terminate_owned_test_process_if_live(&fresh.host_process);
+    wait_for_process_absent(&fresh.host_process);
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+/// A rehostable create that names no conversation, as a new Agent's first
+/// session is created.
+fn fresh_rehostable_create_request(
+    cwd: &std::path::Path,
+    replacement_marker: &std::path::Path,
+    suffix: &str,
+) -> ManagedCreateRequest {
+    ManagedCreateRequest::new(
+        format!("rehost-source-create-{suffix}"),
+        format!("rehost-source-{suffix}"),
+        format!("rehost-workspace-{suffix}"),
+        "codex",
+        PermissionMode::BypassApprovals,
+        cwd,
+        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_required_managed_stop_request_version(
+        hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+    )
+    .unwrap()
+    .with_managed_rehost_recipe(
+        ManagedRehostRecipe::new(
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "--".into(),
+                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                replacement_marker.to_string_lossy().into_owned(),
+            ],
+            Some(format!("credential-{suffix}")),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+/// The provider names its first conversation, as Codex's thread start or
+/// Claude's SessionStart hook does; its Host accepts it.
+fn report_first_conversation(
+    discovery_root: &std::path::Path,
+    cwd: &std::path::Path,
+    source: &hmux_client::SessionDescriptor,
+    conversation_id: &str,
+) {
+    let fence = source.fence().unwrap();
+    let outcome = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(discovery_root)
+    .report_agent_state_for_fence(
+        ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+        AgentStateReport::identity_only(ProviderConversationIdentity {
+            provider_id: source.provider_id.clone(),
+            conversation_id: conversation_id.into(),
+            previous_conversation_id: None,
+            expected_fence: Some(fence.clone()),
+        }),
+        fence,
+    )
+    .unwrap();
+    assert_eq!(outcome, AgentStateReportOutcome::Applied);
+    let holder = managed_create_ledger::conversation_writer_holder(
+        discovery_root,
+        &ProviderConversationIdentitySeed::new(&source.provider_id, conversation_id).unwrap(),
+        &[],
+    )
+    .unwrap()
+    .expect("the session claimed the conversation its Host observed");
+    assert_eq!(holder.session_id(), source.session_id);
+}
+
+/// End a session's Host and provider as a crash or reboot does, leaving its
+/// manifest Ready.
+fn crash_managed_test_session(source: &hmux_client::SessionDescriptor) {
+    let paused = pause_exact_managed_test_host(&source.host_process);
+    terminate_owned_test_process(&source.provider_process);
+    terminate_owned_test_process(&source.host_process);
+    wait_for_process_absent(&source.provider_process);
+    wait_for_process_absent(&source.host_process);
+    drop(paused);
+}
+
+#[test]
+fn managed_rehost_refuses_an_older_fresh_record_whose_observed_conversation_went_on() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    // The older record was created fresh, as an Agent's first session is, and
+    // its provider named the conversation; then it crashed.
+    let older_marker = state.path().join("observed-older-replacement");
+    let older = creator
+        .create(fresh_rehostable_create_request(
+            &cwd,
+            &older_marker,
+            "observed-older",
+        ))
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+    report_first_conversation(
+        &discovery_root,
+        &cwd,
+        &older,
+        "conversation-observed-went-on",
+    );
+    crash_managed_test_session(&older);
+    // The conversation went on in a newer record, which a reboot ended too.
+    let newer_marker = state.path().join("observed-newer-replacement");
+    let newer = creator
+        .create(rehostable_create_request_for_conversation(
+            &cwd,
+            &newer_marker,
+            "observed-newer",
+            "observed-went-on",
+            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        ))
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+    crash_managed_test_session(&newer);
+    let rehoster = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    let rehost = |operation: &str, source: &hmux_client::SessionDescriptor| {
+        rehoster.rehost(
+            exact_managed_rehost_request(operation, source, true)
+                .with_expected_provider_id("codex")
+                .unwrap()
+                .with_expected_conversation_id("conversation-observed-went-on")
+                .unwrap(),
+        )
+    };
+
+    let error = rehost("observed-older-operation", &older)
+        .expect_err("an older fresh record must not take back a conversation that went on");
+
+    assert_eq!(
+        error.code(),
+        "hmux_managed_rehost_target_conflict",
+        "{error}"
+    );
+    assert!(
+        hmux_client::refused_for_conversation_writer(&error),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{}/{}", newer.workspace_id, newer.session_id)),
+        "the refusal names the session that wrote it last: {error}"
+    );
+    let pending =
+        hmux_client::recovery_journal::pending_managed_rehost_operations(&discovery_root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source_session_id, older.session_id);
+    assert!(
+        !pending[0].progress_checkpointed,
+        "no stop of the older record's source is recorded"
+    );
+    assert!(
+        matches!(
+            read_manifest(&discovery_root, &older.workspace_id, &older.session_id),
+            DiscoveryManifest::Ready(_)
+        ),
+        "the older record's source is not retired"
+    );
+    assert!(!older_marker.exists(), "no replacement started");
+
+    let receipt = rehost("observed-newer-operation", &newer)
+        .expect("the record that wrote the conversation last is rehosted");
+    assert_eq!(
+        receipt.conversation_id(),
+        Some("conversation-observed-went-on")
+    );
+    wait_for_file_content(&newer_marker, b"conversation-observed-went-on");
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+#[test]
+fn managed_rehost_moves_a_fresh_session_onto_the_conversation_it_observed() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    let rehoster = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    // A move of a running Agent (`dure runs resume --confirm-restart`), and
+    // the reboot recovery of one whose session was killed.
+    for killed in [false, true] {
+        let suffix = if killed {
+            "observed-move-killed"
+        } else {
+            "observed-move-running"
+        };
+        let conversation = format!("conversation-{suffix}");
+        let marker = state.path().join(format!("{suffix}-replacement"));
+        let source = creator
+            .create(fresh_rehostable_create_request(&cwd, &marker, suffix))
+            .unwrap()
+            .session()
+            .descriptor()
+            .clone();
+        report_first_conversation(&discovery_root, &cwd, &source, &conversation);
+        if killed {
+            crash_managed_test_session(&source);
+        }
+
+        let result = rehoster.rehost(
+            exact_managed_rehost_request(format!("{suffix}-operation"), &source, true)
+                .with_expected_provider_id("codex")
+                .unwrap()
+                .with_expected_conversation_id(&conversation)
+                .unwrap(),
+        );
+        let receipt = match result {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                stop_ready_managed_test_sessions(&discovery_root, &cwd);
+                panic!("a fresh session moves with the conversation it observed: {error}");
+            }
+        };
+
+        assert_eq!(receipt.conversation_id(), Some(conversation.as_str()));
+        wait_for_file_content(&marker, conversation.as_bytes());
+        let holder = managed_create_ledger::conversation_writer_holder(
+            &discovery_root,
+            &ProviderConversationIdentitySeed::new("codex", &conversation).unwrap(),
+            &[],
+        )
+        .unwrap()
+        .expect("the moved session holds the conversation");
+        assert_ne!(holder.session_id(), source.session_id);
+        if !killed {
+            wait_for_process_absent(&source.provider_process);
+            terminate_owned_test_process_if_live(&source.host_process);
+            wait_for_process_absent(&source.host_process);
+        }
+    }
     stop_ready_managed_test_sessions(&discovery_root, &cwd);
 }
 
@@ -2694,7 +3144,6 @@ fn managed_rehost_ignores_missing_optional_presentation_after_intent_is_journale
         .unwrap();
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn managed_rehost_ignores_an_unrestorable_optional_presentation() {
     let state = tempfile::tempdir().unwrap();
@@ -2888,7 +3337,7 @@ fn managed_create_is_idempotent_and_reattaches_to_one_provider_pty() {
         .mutation_handle()
         .send_input(b"two\n".to_vec())
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut wrote = false;
     let mut output = Vec::new();
     let exit = loop {
@@ -3086,7 +3535,7 @@ fn exited_exact_conversation_writer_durably_yields_to_a_new_session() {
         "conversation-writer-exited",
         vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
     );
-    let release_deadline = Instant::now() + Duration::from_secs(3);
+    let release_deadline = Instant::now() + STATE_WAIT;
     let replacement = loop {
         match creator.create_with_disposition(replacement_request.clone()) {
             Ok(replacement) => break replacement,
@@ -3499,7 +3948,7 @@ fn released_create_stays_fail_closed_after_stop_and_manifest_gc() {
     );
     wait_for_file_content(&provider_spawns, b"x");
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     let descriptor = loop {
         if let Ok(descriptor) = catalog.find(&SessionSelector::new(
             "released-session",
@@ -3627,7 +4076,7 @@ fn chain_stop_recovers_a_ready_generation_after_create_response_loss() {
     );
     wait_for_file_content(&provider_spawns, b"x");
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     let descriptor = loop {
         if let Ok(descriptor) = catalog.find(&SessionSelector::new(
             request.session_id(),
@@ -3713,7 +4162,7 @@ fn assert_tree_omits(root: &std::path::Path, needle: &str) {
 }
 
 fn wait_for_file_content(path: &std::path::Path, expected: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match fs::read(path) {
             Ok(content) if content == expected => return,
@@ -3860,7 +4309,7 @@ fn explicit_resume_replacement_preserves_the_source_tombstone() {
     wait_for_screen_text(source.session(), &["managed-before-recovery"]);
     fs::write(&source_release, b"release").unwrap();
     let catalog = LocalSessionCatalog::new(&discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let descriptor = catalog
             .find(&SessionSelector::new(
@@ -3951,7 +4400,7 @@ fn explicit_resume_replacement_preserves_the_source_tombstone() {
         recovered.source_fence.terminal_epoch,
         source_descriptor.terminal_epoch
     );
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + STATE_WAIT;
     while !resume_marker.is_file() {
         assert!(
             Instant::now() < deadline,
@@ -3989,7 +4438,7 @@ fn explicit_resume_replacement_preserves_the_source_tombstone() {
         "managed-replacement"
     );
     fs::write(&replacement_release, b"release").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let descriptor = catalog
             .find(&SessionSelector::new(
@@ -4089,6 +4538,16 @@ fn managed_stop_reconciles_an_exact_abandoned_ready_generation() {
         DiscoveryManifest::Exited(_)
     );
 
+    // What a reader learns of its end: that its Host never told it.
+    let catalog = LocalSessionCatalog::new(&discovery_root);
+    let ended = catalog
+        .find(&SessionSelector::new(
+            &target_descriptor.session_id,
+            Some(target_descriptor.workspace_id.clone()),
+        ))
+        .unwrap();
+    let ended = serde_json::to_value(inspect_local_session(&catalog, ended)).unwrap();
+    assert_eq!(ended["exitReason"], "abandoned_ready_generation", "{ended}");
     let sibling_lifecycle = LocalSessionCatalog::new(&discovery_root)
         .find(&SessionSelector::new(
             &sibling_descriptor.session_id,
@@ -4329,6 +4788,15 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
             .iter()
             .any(|capability| capability == "managed_provider_stop_v1")
     );
+    assert!(
+        !target
+            .session()
+            .descriptor()
+            .capabilities
+            .iter()
+            .any(|name| { name == hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY }),
+        "stop acceptance belongs to the broker's build information"
+    );
 
     let stopper = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root);
@@ -4427,7 +4895,7 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
     );
 
     fs::write(&sibling_release, b"release").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&SessionSelector::new(
@@ -4489,8 +4957,12 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
             .iter()
             .any(|capability| capability == "managed_provider_quiescent_stop_v1")
     );
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -4520,7 +4992,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
     ));
     let catalog = LocalSessionCatalog::new(&discovery_root);
     std::fs::write(&redraw_trigger, b"ready").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let quiescence = loop {
         let observer = LocalSessionObserver::connect(
             &catalog,
@@ -4556,7 +5028,18 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }
 
-#[cfg(feature = "terminal-state-stream")]
+#[test]
+#[ignore = "launched as the deterministic provider by the structured runtime crossing smoke"]
+fn runtime_crossing_fixture_provider() {
+    use std::io::Write as _;
+
+    print!("RUNTIME_CROSSING_READY");
+    std::io::stdout().flush().unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
 #[test]
 fn structured_input_receipt_crosses_a_live_runtime_projection() {
     fn read_runtime_projection(
@@ -4565,7 +5048,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         expected_activity: hmux_host::local_protocol::AgentRuntimeActivity,
         expected_source: hmux_host::local_protocol::AgentRuntimeStateSource,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + STATE_WAIT;
         loop {
             let event = surface
                 .read_event_before(deadline)
@@ -4593,6 +5076,8 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
     }
 
     let state = tempfile::tempdir().unwrap();
+    let fake_agent = state.path().join("codex-runtime-crossing");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &fake_agent).unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let created = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
@@ -4606,9 +5091,11 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 PermissionMode::Default,
                 &cwd,
                 vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "printf RUNTIME_CROSSING_READY; sleep 30".into(),
+                    fake_agent.to_string_lossy().into_owned(),
+                    "--ignored".into(),
+                    "--exact".into(),
+                    "runtime_crossing_fixture_provider".into(),
+                    "--nocapture".into(),
                 ],
                 24,
                 80,
@@ -4622,34 +5109,45 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         .unwrap();
     wait_for_screen_text(created.session(), &["RUNTIME_CROSSING_READY"]);
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
-    let report = reporter
-        .report_agent_state(
-            ManagedAttachRequest::new("runtime-crossing-target", "workspace-runtime-crossing")
-                .unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                resolved_startup_gate: None,
-                turn_failure: None,
-            },
-        )
-        .unwrap();
-    assert_eq!(report, AgentStateReportOutcome::Applied);
+    // A provider that has not reported turns yet establishes ProcessLifecycle
+    // Waiting; controller submit then emits a live ControllerInput Working
+    // projection on the wire ahead of its InputReceipt.
+    let catalog = LocalSessionCatalog::new(&discovery_root);
+    let selector = SessionSelector::new(
+        "runtime-crossing-target",
+        Some("workspace-runtime-crossing".into()),
+    );
+    let lifecycle_deadline = Instant::now() + STATE_WAIT;
+    loop {
+        let observer =
+            LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
+                .unwrap();
+        let observed = observer
+            .attachment()
+            .initial_snapshot
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|runtime| {
+                runtime.source == hmux_client::AgentRuntimeStateSource::ProcessLifecycle
+                    && runtime.activity == hmux_client::AgentRuntimeActivity::Waiting
+            });
+        observer.detach().unwrap();
+        if observed {
+            break;
+        }
+        assert!(
+            Instant::now() < lifecycle_deadline,
+            "provider process lifecycle did not establish initial runtime state"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
 
     let connection = created
         .session()
@@ -4662,7 +5160,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
     let initial_runtime = surface.initial_agent_runtime_state().unwrap();
     assert_eq!(
         initial_runtime.source,
-        hmux_client::AgentRuntimeStateSource::ProviderEvent
+        hmux_client::AgentRuntimeStateSource::ProcessLifecycle
     );
     assert_eq!(
         initial_runtime.activity,
@@ -4725,7 +5223,6 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 struct UnixAgentPromptFixture {
     _state: tempfile::TempDir,
     created: CreatedManagedSession,
@@ -4736,7 +5233,6 @@ struct UnixAgentPromptFixture {
     runtime: std::path::PathBuf,
 }
 
-#[cfg(feature = "terminal-state-stream")]
 impl UnixAgentPromptFixture {
     fn new(label: &str) -> Self {
         Self::with_provider_script(
@@ -4931,7 +5427,7 @@ impl UnixAgentPromptFixture {
 
     fn report(&self, report: AgentStateReport) -> AgentStateReportOutcome {
         let descriptor = self.created.session().descriptor();
-        ManagedAgentStateReporter::new(&self.runtime, &self.cwd)
+        ManagedAgentStateReporter::new(&self.runtime, &self.cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
@@ -4942,6 +5438,16 @@ impl UnixAgentPromptFixture {
     }
 
     fn stop(&self, label: &str) {
+        // The provider must still be running when the test ends. A stop the
+        // Host carried out comes back as `AlreadyExited` when its receipt is
+        // lost or the session's exit reaches the stopper first, as on a busy
+        // runner, so the outcome alone cannot say who ended the session.
+        assert_eq!(
+            probe_local_process_generation(&self.created.session().descriptor().provider_process)
+                .unwrap(),
+            LocalProcessGenerationStatus::Live,
+            "the provider exited before the test stopped it"
+        );
         let stopped = ManagedSessionStopper::new(&self.runtime, &self.cwd)
             .with_discovery_root(&self.discovery_root)
             .stop(exact_managed_stop_request(
@@ -4949,11 +5455,17 @@ impl UnixAgentPromptFixture {
                 self.created.session().descriptor(),
             ))
             .unwrap();
-        assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+        assert!(
+            matches!(
+                stopped.outcome(),
+                ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
+            ),
+            "{:?}",
+            stopped.outcome()
+        );
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
     let fixture = UnixAgentPromptFixture::new("stale-generation");
@@ -4978,7 +5490,6 @@ fn stale_generation_cannot_open_an_agent_prompt_mutation_surface() {
 /// A provider whose program asks for `ls` once `$1.open` appears and keeps its
 /// dialog, writes the first key it gets to `$1`, and draws a menu over it once
 /// `$1.menu` appears, or asks for `make` instead once `$1.next` does.
-#[cfg(feature = "terminal-state-stream")]
 const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
      rule() { printf "$1%.0s" $(seq 80); }
      await() { while [ ! -e "$1" ]; do sleep 0.02; done; }
@@ -4992,7 +5503,6 @@ const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
      printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
 
 /// A managed agent that waits at the dialog of its `ls` approval.
-#[cfg(feature = "terminal-state-stream")]
 fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
     let fixture = UnixAgentPromptFixture::with_provider_script(name, APPROVAL_DIALOG_PROVIDER);
     let conversation_id = "conversation-approval";
@@ -5038,6 +5548,7 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
             }),
             dialog_name: None,
             always: None,
+            reason: None,
         }),
         causality: event(2),
         ..fixture.waiting_report(Some(conversation_id))
@@ -5045,7 +5556,6 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
     (fixture, attention_id)
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn answer_approval(
     fixture: &UnixAgentPromptFixture,
     attention_id: &str,
@@ -5070,7 +5580,6 @@ fn answer_approval(
 /// through the person's input authority: the provider receives the offered
 /// choice's keys once, and the Host's attention fence refuses a second answer
 /// because key input has reached the PTY since the approval was raised.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
     let (fixture, attention_id) = awaiting_approval("approval-answer");
@@ -5117,7 +5626,6 @@ fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
 
 /// An answer is for the dialog its approval names. While anything else is on
 /// the terminal, every answer is refused and the provider receives no key.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn an_answer_is_only_for_the_dialog_it_names() {
     for (over_it, shown) in [("next", "NEXT_DIALOG"), ("menu", "SELECT_MODEL")] {
@@ -5146,7 +5654,6 @@ fn an_answer_is_only_for_the_dialog_it_names() {
 /// A provider whose program asks which database once `$1.open` appears, in
 /// the question dialog Claude Code draws, named `QUESTION_DIALOG_NAME`, and
 /// writes the first key it gets to `$1`.
-#[cfg(feature = "terminal-state-stream")]
 const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
      rule() { printf "$1%.0s" $(seq 80); }
      while [ ! -e "$1.open" ]; do sleep 0.02; done
@@ -5159,11 +5666,9 @@ const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
      printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
 
 /// The name of that dialog.
-#[cfg(feature = "terminal-state-stream")]
 const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";
 
 /// A managed agent that waits at the dialog of its question.
-#[cfg(feature = "terminal-state-stream")]
 fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
     let fixture = UnixAgentPromptFixture::with_provider_script(name, QUESTION_DIALOG_PROVIDER);
     let conversation_id = "conversation-question";
@@ -5220,11 +5725,10 @@ fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
 /// An option the question does not offer is refused with nothing written,
 /// and a second answer is refused because key input has reached the PTY since
 /// the question was raised (#1730).
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn a_pending_question_is_answered_once_from_outside_the_terminal() {
     let (fixture, attention_id) = awaiting_question("question-answer");
-    let pick = |option: &str| {
+    let pick_if = |option: &str, admitted: bool| {
         TerminalSurfaceAttachment::answer_local_question(
             &LocalSessionCatalog::new(&fixture.discovery_root),
             &fixture.expected_fence,
@@ -5233,11 +5737,18 @@ fn a_pending_question_is_answered_once_from_outside_the_terminal() {
             option,
             &[("1", "Digit1"), ("2", "Digit2")],
             Duration::from_secs(3),
+            || admitted,
         )
         .map(drop)
         .map_err(|error| error.code().to_owned())
     };
+    let pick = |option: &str| pick_if(option, true);
 
+    assert_eq!(
+        pick_if("SQLite", false),
+        Err("hmux_attention_response_not_admitted".into()),
+        "the caller's last look turns it down"
+    );
     assert_eq!(pick("MySQL"), Err("hmux_attention_response_changed".into()));
     pick("SQLite").expect("the card's answer must reach the pending question");
     wait_for_screen_text(fixture.created.session(), &["QUESTION_ANSWER:2"]);
@@ -5250,19 +5761,16 @@ fn a_pending_question_is_answered_once_from_outside_the_terminal() {
     fixture.stop("question-answer");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn concurrent_managed_fresh_agent_prompts_produce_one_compound_pty_write() {
     concurrent_fresh_agent_prompts(Some("conversation-atomic-fresh"));
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn identityless_managed_fresh_agent_prompts_produce_one_compound_pty_write() {
     concurrent_fresh_agent_prompts(None);
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn concurrent_fresh_agent_prompts(conversation_id: Option<&str>) {
     let fixture = UnixAgentPromptFixture::new("atomic-fresh");
     let first = fixture.surface();
@@ -5344,19 +5852,21 @@ fn concurrent_fresh_agent_prompts(conversation_id: Option<&str>) {
     fixture.stop("atomic-fresh");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
+    // The Host wakes a waiting prompt on its transition and otherwise looks
+    // again every half second, all within `HOST_ADMISSION_WAIT`, which this
+    // timeout leaves it. A prompt neither admitted waits that out and cannot
+    // end before half of it, on any runner; one the completion admitted ends
+    // long before.
+    let timeout = timeout_for_the_longest_admission_wait();
     let fixture = UnixAgentPromptFixture::new("settled-completion-wake");
     let mut surface = fixture.surface();
     let started = Instant::now();
     let sender = thread::spawn(move || {
-        let outcome = surface.send_fresh_agent_prompt_confirmed(
-            "after settled completion".into(),
-            Duration::from_secs(5),
-        );
-        surface.detach().unwrap();
-        outcome
+        let outcome =
+            surface.send_fresh_agent_prompt_confirmed("after settled completion".into(), timeout);
+        (outcome, surface.detach())
     });
 
     thread::sleep(Duration::from_millis(100));
@@ -5364,14 +5874,13 @@ fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
         "conversation-settled-completion-wake",
         "0199dddd-eeee-7b80-b357-ffdc5afdf273",
     );
-    sender
-        .join()
-        .unwrap()
-        .expect("the settled completion must wake and admit the pending prompt");
+    let (outcome, detached) = sender.join().unwrap();
+    outcome.expect("the settled completion must wake and admit the pending prompt");
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < HOST_ADMISSION_WAIT / 2,
         "the prompt waited for its client deadline instead of the Host transition"
     );
+    detached.unwrap();
     wait_for_screen_text(
         fixture.created.session(),
         &["AGENT_PROMPT_CONSUMED:after settled completion"],
@@ -5379,28 +5888,39 @@ fn settled_identified_completion_wakes_a_pending_fresh_prompt() {
     fixture.stop("settled-completion-wake");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn provider_exit_classifies_a_pending_prompt_as_host_exiting() {
-    let fixture = UnixAgentPromptFixture::with_provider_script("provider-exit", "sleep 2");
+    // The provider exits when the test writes a marker, a second after the
+    // send starts, not on a timer of its own that a slow start could outlast
+    // before the test attaches. Nothing shows that the prompt has reached the
+    // Host by then; a second is ample for one frame. Nothing reports the
+    // program ready, so the prompt waits for its admission, and the Host
+    // keeps it waiting for `HOST_ADMISSION_WAIT` at most, long after the
+    // provider has gone.
+    let fixture = UnixAgentPromptFixture::with_provider_script(
+        "provider-exit",
+        "while [ ! -e \"$1.exit\" ]; do sleep 0.02; done",
+    );
+    let exit = fixture.marker("exit");
     let mut surface = fixture.surface();
+    let timeout = timeout_for_the_longest_admission_wait();
     let sender = thread::spawn(move || {
-        let outcome = surface
-            .send_fresh_agent_prompt_confirmed("must not write".into(), Duration::from_secs(5));
+        let outcome = surface.send_fresh_agent_prompt_confirmed("must not write".into(), timeout);
         let _ = surface.detach();
         outcome
     });
+    thread::sleep(Duration::from_secs(1));
+    fs::write(&exit, b"").unwrap();
 
     let error = sender
         .join()
         .unwrap()
         .expect_err("provider exit must refuse the pending prompt before PTY mutation");
-    assert_eq!(error.code(), "hmux_agent_prompt_refused");
+    assert_eq!(error.code(), "hmux_agent_prompt_refused", "{error:?}");
     assert_eq!(error.delivery_state(), "not_written");
     assert!(!fixture.received_prompt.exists());
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_requires_exact_idle_identity_and_rearms() {
     let fixture = UnixAgentPromptFixture::new("existing-conversation");
@@ -5517,7 +6037,6 @@ fn existing_conversation_agent_prompt_requires_exact_idle_identity_and_rearms() 
 /// An idle agent's wake prompt must never merge into a person's half-typed
 /// line. The refusal names that draft, so the sender knows the agent reads
 /// its inbox once the person submits, not that the provider runtime changed.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
     let fixture = UnixAgentPromptFixture::new("existing-draft");
@@ -5576,38 +6095,39 @@ fn existing_conversation_agent_prompt_names_an_unsubmitted_person_draft() {
 /// A question or approval prompt the provider reports is the person's to
 /// answer. Draft-guarded automation waits for it like it waits for a typed
 /// draft, so an agent's report is never submitted as the prompt's answer.
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     let fixture = UnixAgentPromptFixture::new("open-prompt");
     let conversation_id = "conversation-open-prompt";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let opened = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
-        .with_discovery_root(&fixture.discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            AgentStateReport {
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                resolved_startup_gate: None,
-                approval_request: None,
-                question_request: None,
-                turn_failure: None,
-            },
-        )
-        .unwrap();
+    let opened =
+        ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd, ReportWait::Patient)
+            .with_discovery_root(&fixture.discovery_root)
+            .report_agent_state(
+                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
+                    .unwrap(),
+                AgentStateReport {
+                    progress: None,
+                    identity_only: false,
+                    activity: hmux_client::AgentRuntimeActivity::Waiting,
+                    attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
+                    turn_completed: false,
+                    turn_completion_id: None,
+                    causality: None,
+                    working_ttl_ms: None,
+                    conversation_identity: None,
+                    expected_observation: None,
+                    background_work: false,
+                    scheduled_only: false,
+                    startup_gate: None,
+                    resolved_startup_gate: None,
+                    approval_request: None,
+                    question_request: None,
+                    turn_failure: None,
+                },
+            )
+            .unwrap();
     assert_eq!(opened, AgentStateReportOutcome::Applied);
 
     let mut agent = fixture.writer();
@@ -5644,7 +6164,7 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     });
     assert!(delivered.atomic());
     assert!(delivered.draft_guarded());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if std::fs::read_to_string(&fixture.received_prompt)
             .ok()
@@ -5664,7 +6184,6 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     fixture.stop("open-prompt");
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn quiescent_managed_stop_ignores_structured_focus_control_input() {
     let state = tempfile::tempdir().unwrap();
@@ -5680,10 +6199,13 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
+                // No echo, as a real agent program has it: an echoed focus
+                // report is output, and output after the state was read makes
+                // the Host rightly refuse the fenced stop.
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 30".into(),
+                    "stty -echo; printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 30".into(),
                 ],
                 24,
                 80,
@@ -5697,8 +6219,12 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
         .unwrap();
     wait_for_screen_text(created.session(), &["FOCUS_REPORTING_READY"]);
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -5785,6 +6311,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
             TerminalSurfaceEvent::Receipt(receipt) => {
                 panic!("unexpected receipt after the focus input: {receipt:?}")
             }
+            TerminalSurfaceEvent::Control(body) if is_session_projection(&body) => {}
             TerminalSurfaceEvent::Control(body) => {
                 panic!("terminal surface ended after the focus input: {body:?}")
             }
@@ -5832,7 +6359,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                     created.session().descriptor(),
                 ))
                 .unwrap();
-            panic!("focus control input retained false user-draft authority: {error}")
+            panic!("the stop after a focus report was refused: {error}")
         }
     };
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
@@ -6206,7 +6733,6 @@ fn run_faulted_managed_create(
     response
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn run_managed_create_with_omitted_capabilities(
     discovery_root: &std::path::Path,
     cwd: &std::path::Path,
@@ -6584,7 +7110,7 @@ fn advisory_lock_is_available(path: &std::path::Path) -> bool {
 }
 
 fn wait_for_advisory_lock_available(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     while !advisory_lock_is_available(path) {
         assert!(
             Instant::now() < deadline,
@@ -6616,7 +7142,7 @@ fn terminate_owned_test_process_if_live(process: &ProcessDescriptor) {
 }
 
 fn wait_for_process_absent(process: &ProcessDescriptor) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if matches!(
             probe_local_process_generation(process).unwrap(),
@@ -6648,7 +7174,7 @@ fn wait_for_lifetime_lock_available(
         .unwrap()
         .open_session(key)
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match discovery.acquire_lifetime_lock() {
             Ok(lock) => {
@@ -6667,8 +7193,20 @@ fn wait_for_lifetime_lock_available(
     }
 }
 
+/// The longest a Host waits for a fresh prompt's admission.
+const HOST_ADMISSION_WAIT: Duration =
+    Duration::from_millis(terminal_state_protocol::MAX_AGENT_PROMPT_ADMISSION_WAIT_MS as u64);
+
+/// A client timeout that leaves the Host all of `HOST_ADMISSION_WAIT` once
+/// the client has kept its margin for the receipt.
+fn timeout_for_the_longest_admission_wait() -> Duration {
+    let timeout = HOST_ADMISSION_WAIT + Duration::from_secs(1);
+    assert!(timeout - hmux_client::agent_prompt_receipt_margin(timeout) >= HOST_ADMISSION_WAIT);
+    timeout
+}
+
 fn wait_for_path(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     while !path.exists() {
         assert!(Instant::now() < deadline, "timed out waiting for {path:?}");
         thread::sleep(Duration::from_millis(20));
@@ -6676,7 +7214,7 @@ fn wait_for_path(path: &std::path::Path) {
 }
 
 fn wait_for_child_marker(child: &mut std::process::Child, path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + STATE_WAIT;
     while !path.exists() {
         assert_eq!(
             child.try_wait().unwrap(),
@@ -6970,8 +7508,12 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
             .unwrap_or_else(|_| panic!("wait returned no JSON: {output:?}"));
         (output.status.code(), report)
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let report_activity = |activity| {
         reporter
             .report_agent_state(
@@ -7137,7 +7679,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
     fs::create_dir(&provider_bin).unwrap();
     let codex = provider_bin.join("codex");
     let goal_query = state.path().join("codex-goal-query.json");
-    fs::write(
+    write_fixture_executable(
         &codex,
         r#"#!/bin/sh
 test "$1" = "app-server" || exit 64
@@ -7154,9 +7696,7 @@ while IFS= read -r request; do
   esac
 done
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let mut provider_path = vec![provider_bin];
     if let Some(inherited_path) = std::env::var_os("PATH") {
         provider_path.extend(std::env::split_paths(&inherited_path));
@@ -7166,8 +7706,7 @@ done
     let runtime = serde_json::to_string(env!("CARGO_BIN_EXE_hmux-runtime")).unwrap();
     let hook_source = hook_source.replacen("\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"", &runtime, 1);
     assert!(!hook_source.contains("__DURE_HMUX_RUNTIME_EXECUTABLE__"));
-    fs::write(&hook, hook_source).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    write_fixture_executable(&hook, hook_source);
     let completion_id = "0199cccc-dddd-7b80-b357-ffdc5afdf272";
     let complete_turn = |completion_id: &str| {
         Command::new(&hook)
@@ -7205,7 +7744,7 @@ done
         "completion hook did not consult the exact Codex goal authority"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let settled = loop {
         let observer = LocalSessionObserver::connect(
             &catalog,
@@ -7276,7 +7815,7 @@ done
         let wrapper = state.path().join("drop-input-receipt");
         let sent = state.path().join("send-attempts");
         let dropped = state.path().join("dropped-receipt.json");
-        fs::write(
+        write_fixture_executable(
             &wrapper,
             r#"#!/bin/sh
 if [ "$2" != command-input ]; then exec "$DURE_QA_HMUX_BIN" "$@"; fi
@@ -7284,9 +7823,7 @@ printf 'command-input\n' >> "$DURE_QA_SEND_ATTEMPTS"
 "$DURE_QA_HMUX_BIN" "$@" > "$DURE_QA_DROPPED_RECEIPT"
 exit "$?"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let prompt = state.path().join("prompt.txt");
         fs::write(&prompt, "uncertain turn").unwrap();
         let output = cli(&[
@@ -7499,8 +8036,12 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
     // Product adapters use the broker-backed reporter, which mints a fresh
     // grant internally so it never crosses the product boundary. Reporting
     // the existing launch identity is idempotent within one provider epoch.
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let descriptor = session.descriptor();
     let expected_fence = SessionFence {
         workspace_id: descriptor.workspace_id.clone(),
@@ -7654,7 +8195,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         AgentStateReportOutcome::NoOp,
         "the Host must own completion idempotency across adapter reconnects"
     );
-    let completion_deadline = Instant::now() + Duration::from_secs(3);
+    let completion_deadline = Instant::now() + STATE_WAIT;
     let baseline_observer = loop {
         let observer = LocalSessionObserver::connect(
             &catalog,
@@ -7851,7 +8392,6 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
 }
 
 #[test]
-#[cfg(feature = "terminal-state-stream")]
 fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -7906,7 +8446,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
     assert_eq!(surface.current_frame().through_output_seq(), 0);
 
     fs::write(&output_trigger, b"emit").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut previous_output_seq = 0;
     let observed_output_seq = loop {
         let snapshot = session.read_screen(None).unwrap();
@@ -7921,8 +8461,12 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
         thread::sleep(Duration::from_millis(20));
     };
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert_eq!(
         reporter
             .report_agent_state(
@@ -8074,9 +8618,12 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         turn_failure: None,
         resolved_startup_gate: None,
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
-    #[cfg(feature = "terminal-state-stream")]
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let mut live_surface = {
         let mut connection = session
             .connect_with_options(TerminalSurfaceAttachment::connection_options(
@@ -8105,21 +8652,18 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
             .unwrap(),
         AgentStateReportOutcome::Applied
     );
-    #[cfg(feature = "terminal-state-stream")]
-    {
-        let live_identity = loop {
-            match live_surface.read_delivery_record().unwrap() {
-                hmux_client::ConnectionRecord::Control(body) => match *body {
-                    FrameBody::ProviderConversationIdentity(identity) => break identity,
-                    other => {
-                        panic!("structured attach received an unexpected control record: {other:?}")
-                    }
-                },
-                hmux_client::ConnectionRecord::TerminalState(_) => continue,
-            }
-        };
-        assert_eq!(live_identity.conversation_id, "conversation-inspected");
-    }
+    let live_identity = loop {
+        match live_surface.read_delivery_record().unwrap() {
+            hmux_client::ConnectionRecord::Control(body) => match *body {
+                FrameBody::ProviderConversationIdentity(identity) => break identity,
+                other => {
+                    panic!("structured attach received an unexpected control record: {other:?}")
+                }
+            },
+            hmux_client::ConnectionRecord::TerminalState(_) => continue,
+        }
+    };
+    assert_eq!(live_identity.conversation_id, "conversation-inspected");
     assert_eq!(
         reporter
             .report_agent_state(
@@ -8159,34 +8703,31 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         "identity-only report must not fabricate runtime activity"
     );
 
-    #[cfg(feature = "terminal-state-stream")]
-    {
-        let connection = session
-            .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                TerminalSurfaceAccess::ReadOnly,
-                None,
-            ))
-            .unwrap();
-        let surface = TerminalSurfaceAttachment::from_connection(connection).unwrap();
-        let structured_identity = surface
-            .initial_provider_conversation_identity()
-            .expect("structured attach must seed the current Host-owned identity");
-        assert_eq!(structured_identity.session_id, "managed-identity-only");
-        assert_eq!(
-            structured_identity.workspace_id,
-            "workspace-managed-identity-only"
-        );
-        assert_eq!(
-            structured_identity.conversation_id,
-            "conversation-inspected"
-        );
-        assert_eq!(
-            structured_identity.source,
-            ProviderConversationIdentitySource::ProviderEvent
-        );
-        surface.detach().unwrap();
-        live_surface.detach().unwrap();
-    }
+    let connection = session
+        .connect_with_options(TerminalSurfaceAttachment::connection_options(
+            TerminalSurfaceAccess::ReadOnly,
+            None,
+        ))
+        .unwrap();
+    let surface = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+    let structured_identity = surface
+        .initial_provider_conversation_identity()
+        .expect("structured attach must seed the current Host-owned identity");
+    assert_eq!(structured_identity.session_id, "managed-identity-only");
+    assert_eq!(
+        structured_identity.workspace_id,
+        "workspace-managed-identity-only"
+    );
+    assert_eq!(
+        structured_identity.conversation_id,
+        "conversation-inspected"
+    );
+    assert_eq!(
+        structured_identity.source,
+        ProviderConversationIdentitySource::ProviderEvent
+    );
+    surface.detach().unwrap();
+    live_surface.detach().unwrap();
 
     let stopped = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root)
@@ -8196,6 +8737,76 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         ))
         .unwrap();
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn attached_provider_exits_during_stalled_history_sync() {
+    exit_during_stalled_history_sync(false);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn conversation_fenced_stop_during_stalled_history_sync() {
+    exit_during_stalled_history_sync(true);
+}
+
+#[cfg(debug_assertions)]
+fn exit_during_stalled_history_sync(stop: bool) {
+    let state = tempfile::tempdir().unwrap();
+    let cwd = state.path().canonicalize().unwrap();
+    let root = cwd.join("discovery");
+    let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+    let conversation = "conversation-history";
+    let created = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&root)
+        .create(conversation_writer_request(
+            &cwd,
+            "history",
+            "workspace-history",
+            conversation,
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "while [ ! -f start ]; do sleep 0.01; done; seq 5000; \
+                 while [ ! -f finish ]; do sleep 0.01; done; echo trailing"
+                    .into(),
+            ],
+        ))
+        .unwrap();
+    let session = created.session();
+    let descriptor = session.descriptor();
+    let _view = (!stop).then(|| {
+        let connection = session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::ReadOnly,
+                None,
+            ))
+            .unwrap();
+        TerminalSurfaceAttachment::from_connection(connection).unwrap()
+    });
+
+    fs::write(root.join(".test-hold-history-sync"), []).unwrap();
+    fs::write(cwd.join("start"), []).unwrap();
+    wait_for_file_content(&root.join(".test-history-sync-blocked"), b"");
+    if stop {
+        let request = exact_managed_stop_request("history-stop", descriptor)
+            .with_expected_conversation(
+                ManagedStopConversationFence::new("codex", Some(conversation.into())).unwrap(),
+            )
+            .unwrap();
+        let stopped = ManagedSessionStopper::new(runtime, &cwd)
+            .with_discovery_root(&root)
+            .stop(request)
+            .unwrap();
+        assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+    } else {
+        // Force another projection after the commit has entered storage.
+        fs::write(cwd.join("finish"), []).unwrap();
+    }
+    wait_for_process_absent(&descriptor.provider_process);
+    wait_for_exited(&root, &descriptor.session_id, &descriptor.workspace_id);
+    wait_for_process_absent(&descriptor.host_process);
 }
 
 #[test]
@@ -8393,41 +9004,45 @@ fn publish_provider_conversation_identity_with_predecessor(
         host_instance_id: descriptor.host_instance_id.clone(),
         terminal_epoch: descriptor.terminal_epoch.clone(),
     };
-    let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), cwd)
-        .with_discovery_root(discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: previous_conversation_id.is_none(),
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: previous_conversation_id.as_ref().map(|_| {
-                    hmux_host::local_protocol::AgentStateReportCausality {
-                        sequence: 1,
-                        work_id: Some("continued-work".into()),
-                    }
-                }),
-                working_ttl_ms: None,
-                conversation_identity: Some(ProviderConversationIdentity {
-                    provider_id: provider_id.into(),
-                    conversation_id: conversation_id.into(),
-                    previous_conversation_id,
-                    expected_fence: Some(expected_fence),
-                }),
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-        )
-        .unwrap();
+    let outcome = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(discovery_root)
+    .report_agent_state(
+        ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
+        AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: previous_conversation_id.is_none(),
+            activity: hmux_client::AgentRuntimeActivity::Waiting,
+            attention: hmux_client::AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: previous_conversation_id.as_ref().map(|_| {
+                hmux_host::local_protocol::AgentStateReportCausality {
+                    sequence: 1,
+                    work_id: Some("continued-work".into()),
+                }
+            }),
+            working_ttl_ms: None,
+            conversation_identity: Some(ProviderConversationIdentity {
+                provider_id: provider_id.into(),
+                conversation_id: conversation_id.into(),
+                previous_conversation_id,
+                expected_fence: Some(expected_fence),
+            }),
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        },
+    )
+    .unwrap();
     assert_eq!(outcome, AgentStateReportOutcome::Applied);
 }
 
@@ -8450,7 +9065,19 @@ fn rehostable_create_request_with_command(
     suffix: &str,
     command: Vec<String>,
 ) -> ManagedCreateRequest {
-    let conversation_id = format!("conversation-{suffix}");
+    rehostable_create_request_for_conversation(cwd, replacement_marker, suffix, suffix, command)
+}
+
+/// A rehostable session on `conversation-{conversation_suffix}`, which several
+/// sessions may write one after another.
+fn rehostable_create_request_for_conversation(
+    cwd: &std::path::Path,
+    replacement_marker: &std::path::Path,
+    suffix: &str,
+    conversation_suffix: &str,
+    command: Vec<String>,
+) -> ManagedCreateRequest {
+    let conversation_id = format!("conversation-{conversation_suffix}");
     ManagedCreateRequest::new(
         format!("rehost-source-create-{suffix}"),
         format!("rehost-source-{suffix}"),
@@ -8824,7 +9451,7 @@ fn wait_for_receipts(
     input_id: &str,
     resize_id: &str,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     let mut input = false;
     let mut resize = false;
     while !input || !resize {
@@ -8847,9 +9474,8 @@ fn wait_for_receipts(
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_resize_receipt(controller: &mut hmux_client::LocalSessionController, resize_id: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match controller.read_event().unwrap() {
             Some(ControllerEvent::ResizeReceipt(receipt)) if receipt.request_id == resize_id => {
@@ -8866,7 +9492,6 @@ fn wait_for_resize_receipt(controller: &mut hmux_client::LocalSessionController,
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 fn wait_for_presentation_dimensions(
     discovery_root: &std::path::Path,
     descriptor: &hmux_client::SessionDescriptor,
@@ -8885,7 +9510,7 @@ fn wait_for_presentation_dimensions(
     .unwrap();
     let root = DiscoveryRoot::open(discovery_root).unwrap();
     let discovery = root.open_session(source.discovery_key().unwrap()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         match discovery.read_presentation_checkpoint(&source) {
             Ok(Some(checkpoint))
@@ -8906,7 +9531,7 @@ fn wait_for_presentation_dimensions(
 
 fn wait_for_exited(discovery_root: &std::path::Path, session_id: &str, workspace_id: &str) {
     let catalog = LocalSessionCatalog::new(discovery_root);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if catalog
             .find(&SessionSelector::new(
@@ -8931,7 +9556,7 @@ fn wait_for_screen_text(
     session: &hmux_client::LocalSession,
     expected: &[&str],
 ) -> hmux_host::local_protocol::ScreenSnapshot {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         let snapshot = session.read_screen(None).unwrap();
         let repaint = String::from_utf8_lossy(&snapshot.repaint_bytes);

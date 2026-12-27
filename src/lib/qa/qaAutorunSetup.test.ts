@@ -46,9 +46,22 @@ describe("QA autorun setup", () => {
 		mocks.runOnboarding.mockResolvedValue(true);
 
 		await expect(
-			prepareQaAutorun("localproject=/tmp/example", vi.fn()),
+			prepareQaAutorun("onboardingimport\nlocalproject=/tmp/example", vi.fn()),
 		).resolves.toBe("reloading");
 		expect(mocks.runLocalProject).not.toHaveBeenCalled();
+	});
+
+	it("ignores paths or JSON fixtures containing probe names as substrings", async () => {
+		await prepareQaAutorun(
+			JSON.stringify({
+				home: "/tmp/onboardingimport/localproject=bad/sshproject=bad/agentremoval=bad",
+			}),
+			vi.fn(),
+		);
+		expect(mocks.runOnboarding).not.toHaveBeenCalled();
+		expect(mocks.runLocalProject).not.toHaveBeenCalled();
+		expect(mocks.runSshProject).not.toHaveBeenCalled();
+		expect(mocks.runRemoval).not.toHaveBeenCalled();
 	});
 
 	it("composes local-project and conversion fixtures through one setup path", async () => {

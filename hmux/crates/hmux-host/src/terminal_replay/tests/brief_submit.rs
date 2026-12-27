@@ -42,6 +42,14 @@ fn types_the_brief(replay: &mut TerminalReplay) {
         .unwrap();
 }
 
+/// A sender's message and its Enter cross the PTY in one admitted write.
+fn types_a_message(replay: &mut TerminalReplay) {
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+}
+
 /// Claude's prompt comes up with the brief's text on its line, at rest.
 fn shows_the_brief_at_rest(replay: &mut TerminalReplay) {
     draws(replay, &input_box(30, 100, &[BRIEF]));
@@ -91,6 +99,45 @@ fn an_enter_that_came_before_the_prompt_is_written_again_once() {
         .unwrap();
     assert!(!replay.has_pending_controller_input());
     assert!(!claims_after(&mut replay, start, LONG));
+}
+
+/// An agent started for a message takes it as soon as its provider reports
+/// ready, which can be before its prompt reads keys, as a brief can (#3928).
+#[test]
+fn a_senders_enter_that_came_before_the_prompt_is_written_again_once() {
+    let mut replay = reported_ready();
+    types_a_message(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE / 2));
+    assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
+    assert!(replay.brief_resubmit_admitted());
+    assert!(!replay.claim_brief_resubmit(start + LONG), "claimed once");
+}
+
+/// Text another sender typed before the prompt would join the message's line.
+#[test]
+fn another_sender_waits_behind_a_message_typed_before_the_prompt() {
+    let mut replay = reported_ready();
+    types_a_message(&mut replay);
+    let start = Instant::now();
+    assert!(replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD / 2));
+    assert!(!replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD));
+}
+
+/// Past its start, a sender's Enter is read: nothing is written again.
+#[test]
+fn a_senders_enter_after_the_start_is_never_written_again() {
+    let mut rested = resting_at_its_prompt();
+    types_a_message(&mut rested);
+    draws(&mut rested, &input_box(30, 100, &[BRIEF]));
+    assert!(!claims_after(&mut rested, Instant::now(), LONG), "at rest");
+
+    let mut worked = reported_ready();
+    draws(&mut worked, WORKING);
+    types_a_message(&mut worked);
+    shows_the_brief_at_rest(&mut worked);
+    assert!(!claims_after(&mut worked, Instant::now(), LONG), "at work");
 }
 
 /// The wait is for a rest without a break: a program that stops reporting

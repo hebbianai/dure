@@ -27,7 +27,36 @@ const PATH_SUPPLEMENT_REUSE: Duration = Duration::from_secs(30);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_ENVIRONMENT_OUTPUT: usize = 256 * 1024;
 const MAX_VERSION_OUTPUT: usize = 8 * 1024;
+const MAX_MESSAGE_BYTES: usize = 512;
 const MAX_SYMLINK_DEPTH: usize = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InteractiveEnvironmentStatus {
+    Timeout,
+    Failed,
+}
+
+fn serialize_redacted_message<S: serde::Serializer>(
+    text: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let redacted = dure_team::redact::redact(text).text;
+    serializer.serialize_str(&bound_message(&redacted, MAX_MESSAGE_BYTES))
+}
+
+fn bound_message(text: &str, max_bytes: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= max_bytes {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    const ELLIPSIS: &str = "…";
+    let limit = max_bytes.saturating_sub(ELLIPSIS.len());
+    let mut end = limit.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    std::borrow::Cow::Owned(format!("{}{ELLIPSIS}", &text[..end]))
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,8 +66,10 @@ pub struct ProviderPreflight {
     ready: bool,
     status: &'static str,
     /// Can quote a shell's or a CLI's own output, and the app shows it.
-    #[serde(serialize_with = "dure_team::redact::serialize_redacted")]
+    #[serde(serialize_with = "serialize_redacted_message")]
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interactive_environment: Option<InteractiveEnvironmentStatus>,
     shell: String,
     cwd: String,
     environment_source: &'static str,
@@ -55,10 +86,22 @@ pub struct ProviderPreflight {
     suggested_recovery: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+/// The login shell's environment holds the person's secrets, so it is shown
+/// by name alone.
+#[derive(Clone)]
 pub(crate) struct ResolvedLoginCommandEnvironment {
     pub executable: PathBuf,
     pub environment: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ResolvedLoginCommandEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedLoginCommandEnvironment")
+            .field("executable", &self.executable)
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -162,6 +205,7 @@ impl ProviderPreflight {
             ready: false,
             status: "environment_failed",
             message: "provider environment preflight did not complete".to_string(),
+            interactive_environment: None,
             shell: shell.to_string_lossy().into_owned(),
             cwd: cwd.to_string_lossy().into_owned(),
             environment_source: "login_shell",
@@ -231,7 +275,8 @@ pub fn run(
     result.environment_source = spawn.environment_source;
 
     let mut result = inspect_command(result, &cwd, &spawn.environment, include_version);
-    if let Some(failure) = spawn.interactive_failure.filter(|_| !result.executable) {
+    if let Some((kind, failure)) = spawn.interactive_failure.filter(|_| !result.executable) {
+        result.interactive_environment = Some(kind);
         result.message = format!("{}; {failure}", result.message);
     }
     Ok(result)
@@ -428,13 +473,24 @@ fn capture_login_environment(
 /// nvm-style installs commonly extend PATH, although Terminal and Dure shell
 /// panes read them. Only when the login PATH cannot run the command is a
 /// supplement appended after it, so a command the login shell already finds
-/// resolves exactly as before.
-#[derive(Debug)]
+/// resolves exactly as before. The environment is shown by name alone.
 struct SpawnEnvironment {
     environment: BTreeMap<String, String>,
     path_supplement: Option<String>,
     environment_source: &'static str,
-    interactive_failure: Option<String>,
+    interactive_failure: Option<(InteractiveEnvironmentStatus, String)>,
+}
+
+impl std::fmt::Debug for SpawnEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SpawnEnvironment")
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .field("path_supplement", &self.path_supplement)
+            .field("environment_source", &self.environment_source)
+            .field("interactive_failure", &self.interactive_failure)
+            .finish()
+    }
 }
 
 /// What a provider launch appends after the login PATH to run one command.
@@ -510,15 +566,19 @@ fn capture_spawn_environment(
                 ),
                 Err(CommandFailure::Timeout) => (
                     None,
-                    Some(format!(
-                        "the interactive shell environment did not resolve within {} ms",
-                        interactive_timeout.as_millis()
+                    Some((
+                        InteractiveEnvironmentStatus::Timeout,
+                        format!(
+                            "the interactive shell environment did not resolve within {} ms",
+                            interactive_timeout.as_millis()
+                        ),
                     )),
                 ),
                 Err(CommandFailure::Failed(message)) => (
                     None,
-                    Some(format!(
-                        "the interactive shell environment was unavailable: {message}"
+                    Some((
+                        InteractiveEnvironmentStatus::Failed,
+                        format!("the interactive shell environment was unavailable: {message}"),
                     )),
                 ),
             };
@@ -1064,7 +1124,34 @@ fn first_nonempty_line(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     #[cfg(unix)]
+    use crate::fixture_executable::write_fixture_executable;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_resolved_environment_shows_its_names_alone() {
+        let environment =
+            BTreeMap::from([("GITHUB_TOKEN".to_owned(), "fixture-secret-token".to_owned())]);
+        let resolved = ResolvedLoginCommandEnvironment {
+            executable: PathBuf::from("/opt/claude/bin/claude"),
+            environment: environment.clone(),
+        };
+        let spawn = SpawnEnvironment {
+            environment,
+            path_supplement: None,
+            environment_source: "login_shell",
+            interactive_failure: None,
+        };
+        for shown in [
+            format!("{resolved:?}"),
+            format!("{resolved:#?}"),
+            format!("{spawn:?}"),
+            format!("{spawn:#?}"),
+        ] {
+            assert!(shown.contains("GITHUB_TOKEN"), "{shown}");
+            assert!(!shown.contains("fixture-secret-token"), "{shown}");
+        }
+    }
 
     #[test]
     fn a_credential_in_the_message_never_reaches_the_app() {
@@ -1087,6 +1174,106 @@ mod tests {
             message.starts_with("login shell environment exited with exit status: 1"),
             "{message}"
         );
+        assert!(json.get("interactiveEnvironment").is_none());
+    }
+
+    #[test]
+    fn a_long_message_is_redacted_and_bounded_on_a_char_boundary() {
+        let mut result = ProviderPreflight::base(
+            "qwen-code",
+            "qwen",
+            Path::new("/bin/zsh"),
+            Path::new("/"),
+            None,
+        );
+        let tail = "가".repeat(300);
+        result.message = format!(
+            "http://alice:hunter2@proxy.test:3128 refused: {tail}"
+        );
+        let json = serde_json::to_value(&result).unwrap();
+        let message = json["message"].as_str().unwrap();
+        assert!(!message.contains("hunter2"), "{message}");
+        assert!(message.len() <= MAX_MESSAGE_BYTES, "len={}", message.len());
+        assert!(message.ends_with('…'), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_or_failing_interactive_shell_reports_typed_status() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(fixture.path()).unwrap();
+        let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
+
+        let slow_shell = root.join("slow-shell");
+        write_fixture_executable(
+            &slow_shell,
+            format!(
+                "#!/bin/sh\n\
+                 HOME={home}\n\
+                 PATH=/usr/bin:/bin\n\
+                 export HOME PATH\n\
+                 if [ \"$1\" = -i ]; then exec /bin/sleep 2; fi\n\
+                 for script; do :; done\n\
+                 exec /bin/sh -c \"$script\"\n",
+                home = quote(&root.join("home")),
+            ),
+        );
+
+        let spawn = capture_spawn_environment(
+            "missing-provider-cli",
+            &slow_shell,
+            &root,
+            &TerminalEnvironment::default(),
+            (ENVIRONMENT_TIMEOUT, Duration::from_millis(80)),
+            PathSupplementReuse::Fresh,
+        )
+        .unwrap();
+        assert!(matches!(
+            spawn.interactive_failure,
+            Some((InteractiveEnvironmentStatus::Timeout, _))
+        ));
+
+        let failing_shell = root.join("failing-shell");
+        write_fixture_executable(
+            &failing_shell,
+            format!(
+                "#!/bin/sh\n\
+                 HOME={home}\n\
+                 PATH=/usr/bin:/bin\n\
+                 export HOME PATH\n\
+                 if [ \"$1\" = -i ]; then printf 'bad rc\\n' >&2; exit 1; fi\n\
+                 for script; do :; done\n\
+                 exec /bin/sh -c \"$script\"\n",
+                home = quote(&root.join("home")),
+            ),
+        );
+
+        let spawn = capture_spawn_environment(
+            "missing-provider-cli",
+            &failing_shell,
+            &root,
+            &TerminalEnvironment::default(),
+            (ENVIRONMENT_TIMEOUT, INTERACTIVE_ENVIRONMENT_TIMEOUT),
+            PathSupplementReuse::Fresh,
+        )
+        .unwrap();
+        assert!(matches!(
+            spawn.interactive_failure,
+            Some((InteractiveEnvironmentStatus::Failed, _))
+        ));
+        let mut preflight = ProviderPreflight::base(
+            "codex",
+            "missing-provider-cli",
+            &failing_shell,
+            &root,
+            None,
+        );
+        if let Some((kind, failure)) = spawn.interactive_failure {
+            preflight.interactive_environment = Some(kind);
+            preflight.message = failure;
+        }
+        let json = serde_json::to_value(&preflight).unwrap();
+        assert_eq!(json["interactiveEnvironment"].as_str(), Some("failed"));
     }
 
     #[cfg(unix)]
@@ -1094,12 +1281,10 @@ mod tests {
     fn executable_only_preflight_never_invokes_the_provider() {
         let directory = tempfile::tempdir().unwrap();
         let command = directory.path().join("codex");
-        fs::write(
+        write_fixture_executable(
             &command,
             "#!/bin/sh\nprintf invoked > version-invoked\nexit 7\n",
-        )
-        .unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let environment = BTreeMap::from([(
             "PATH".to_string(),
             directory.path().to_string_lossy().into_owned(),
@@ -1132,8 +1317,7 @@ mod tests {
     fn requested_version_diagnostics_keep_the_provider_version() {
         let directory = tempfile::tempdir().unwrap();
         let command = directory.path().join("claude");
-        fs::write(&command, "#!/bin/sh\nprintf '2.1.212 (Claude Code)\\n'\n").unwrap();
-        fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(&command, "#!/bin/sh\nprintf '2.1.212 (Claude Code)\\n'\n");
         let result = inspect_command(
             ProviderPreflight::base("claude", "claude", Path::new("/bin/sh"), directory.path(), None),
             directory.path(),
@@ -1199,10 +1383,7 @@ mod tests {
     fn path_resolution_follows_a_relative_symlink_to_an_executable() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("provider-real");
-        fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&target).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&target, permissions).unwrap();
+        write_fixture_executable(&target, "#!/bin/sh\nexit 0\n");
         let command = directory.path().join("codex");
         symlink("provider-real", &command).unwrap();
 
@@ -1231,10 +1412,7 @@ mod tests {
     fn empty_path_entry_resolves_from_the_spawn_cwd() {
         let directory = tempfile::tempdir().unwrap();
         let command = directory.path().join("kimi");
-        fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&command).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&command, permissions).unwrap();
+        write_fixture_executable(&command, "#!/bin/sh\nexit 0\n");
 
         let resolution = resolve_from_path("kimi", "", directory.path());
 
@@ -1251,10 +1429,7 @@ mod tests {
         let tools = directory.path().join("tools");
         fs::create_dir(&tools).unwrap();
         let command = tools.join("codex");
-        fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&command).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&command, permissions).unwrap();
+        write_fixture_executable(&command, "#!/bin/sh\nexit 0\n");
 
         let resolution = resolve_from_path("codex", "tools", directory.path());
 
@@ -1296,10 +1471,7 @@ mod tests {
         fs::create_dir(&workspace).unwrap();
         fs::create_dir(&tools).unwrap();
         let executable = tools.join("bd");
-        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
-        let mut permissions = fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&executable, permissions).unwrap();
+        write_fixture_executable(&executable, "#!/bin/sh\nexit 0\n");
         let resolved = resolve_login_command_from_environment(
             "bd",
             &workspace,
@@ -1358,7 +1530,7 @@ mod tests {
     fn fake_login_shell(root: &Path, interactive_tools: &Path) -> PathBuf {
         let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
         let shell = root.join("fake-shell");
-        fs::write(
+        write_fixture_executable(
             &shell,
             format!(
                 "#!/bin/sh\n\
@@ -1378,9 +1550,7 @@ mod tests {
                 tools = quote(interactive_tools),
                 home = quote(&root.join("home")),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         shell
     }
 
@@ -1392,8 +1562,7 @@ mod tests {
     #[cfg(unix)]
     fn write_executable(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        write_fixture_executable(path, "#!/bin/sh\nexit 0\n");
     }
 
     #[cfg(unix)]
@@ -1657,14 +1826,10 @@ mod tests {
     fn version_probe_allows_a_loaded_provider_to_finish_within_the_policy_budget() {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("codex");
-        fs::write(
+        write_fixture_executable(
             &executable,
             "#!/bin/sh\n/bin/sleep 4\nprintf 'codex-cli 0.146.0\\n'\n",
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&executable).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&executable, permissions).unwrap();
+        );
 
         let result = run_version(
             &executable,

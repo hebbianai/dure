@@ -10,6 +10,7 @@
 
 import type { HubSessions } from "./allSessions";
 import { element } from "./dom";
+import type { HomeAskAnswer } from "./homeAsk";
 import { t } from "./i18n";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { createRequestPresses } from "./requestPress";
@@ -20,13 +21,6 @@ export interface KeyAskCard {
 	readonly hubId: string;
 	readonly hubLabel: string;
 	readonly ask: HubKeyAsk;
-}
-
-/** What became of the person's answer, under its card (`keyAskKey`). */
-export interface KeyAskAnswer {
-	readonly state: "sending" | "sent" | "failed";
-	/** Why it did not land, as a locale key. */
-	readonly problem?: string;
 }
 
 /** The keys that wait, of the computers that answer now and take an answer,
@@ -80,7 +74,7 @@ export function readableName(name: string): string {
  * may give. */
 export function renderKeyAskCard(
 	card: KeyAskCard,
-	answer: KeyAskAnswer | undefined,
+	answer: HomeAskAnswer | undefined,
 	answerKey: ((card: KeyAskCard, accept: boolean) => void) | undefined,
 	presses: KeyAskPresses,
 ): HTMLElement {
@@ -89,17 +83,17 @@ export function renderKeyAskCard(
 	// A key the computer refused, or wants a closer look at, is accepted
 	// there: Accept here would only be refused again.
 	const acceptable = ask.plain && !(answer?.problem && REFUSED.has(answer.problem));
-	const item = element("li", "needs-you__card key-ask");
+	// Framed and headed as an approval's row on the Work list: it waits on
+	// the person as one does.
+	const item = element("li", "needs-you__card work-approval key-ask");
 	item.dataset.keyAsk = ask.host_id;
 	item.dataset.request = key;
 
-	const head = element("div", "home-card__head");
-	const who = element("span", "home-card__who");
-	const names = element("span", "home-card__names");
-	names.append(element("span", "home-card__agent", ask.host_label ?? readableName(ask.name)));
-	names.append(element("span", "home-card__project", card.hubLabel));
-	who.append(names);
-	head.append(who);
+	const head = element("div", "work-approval__head");
+	head.append(
+		element("span", "work-approval__agent", ask.host_label ?? readableName(ask.name)),
+		element("span", "work-approval__where", card.hubLabel),
+	);
 	item.append(head);
 
 	item.append(element("p", "needs-you__ask", t("home.keyAsk.ask")));

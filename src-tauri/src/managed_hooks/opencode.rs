@@ -43,6 +43,7 @@ fn publish(
 mod tests {
     use super::super::integrations::inject_command_wrapper;
     use super::*;
+    use crate::fixture_executable::{rewrite_fixture_executable, write_fixture_executable};
     use dure_app::{ProviderIdV1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1};
     use serde_json::Value;
     use std::os::unix::fs::PermissionsExt;
@@ -76,13 +77,11 @@ mod tests {
         configure: impl FnOnce(&mut Command),
     ) -> Launched {
         let provider = control.join("provider probe");
-        write_owner_only_file(
-            control,
+        write_fixture_executable(
             &provider,
             b"#!/bin/sh\nprintf '%s\\n' \"${OPENCODE_CONFIG_CONTENT:-}\" \"${KILO_CONFIG_CONTENT:-}\" \"${DURE_OPENCODE_REPORTER_PID:-}\"\nprintf '%s\\n' \"$@\"\n",
-            0o700,
-        )
-        .unwrap();
+        );
+        rewrite_fixture_executable(control.join(launch.launcher));
         let mut command = Command::new(control.join(launch.launcher));
         command
             .arg(&provider)
@@ -183,14 +182,12 @@ mod tests {
             app_root: temporary.path().into(),
             control_dir: control.clone(),
         };
+        rewrite_fixture_executable(control.join(KILO.launcher));
         let probe = control.join("provider probe");
-        write_owner_only_file(
-            &control,
+        write_fixture_executable(
             &probe,
             b"#!/bin/sh\nprintf '%s\\0' \"${KILO_CONFIG_CONTENT:-}\" \"$@\"\n",
-            0o700,
-        )
-        .unwrap();
+        );
         let original = ["--session", "ses_fixture", "--model", "fixture/model b"];
         let command = format!(
             "{} {}",

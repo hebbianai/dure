@@ -7,14 +7,32 @@ export const REGISTER_OPERATION = "provider_credential_profile.register";
 
 const catalogEntry = (providerId) => (Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined);
 
+/** The provider's own sign-in, as run on a backend's host, which may have no
+ * browser. */
+export function hostSignInCommand(providerId) {
+  const provider = catalogEntry(providerId);
+  if (provider?.localLoginCmd) {
+    return `${provider.localLoginCmd} --device-auth (or ${provider.remoteLoginCmd} on an older host without that command)`;
+  }
+  return provider?.remoteLoginCmd ?? provider?.loginCmd;
+}
+
 /** The commands that sign `providerId` in to the folder `directory`, run on
  * the backend's host. */
 export function hostSignInLines(providerId, directory) {
   const path = `~/.dure/accounts/${directory}`;
   const provider = catalogEntry(providerId);
-  const login = provider?.remoteLoginCmd ?? provider?.loginCmd;
-  return [`  mkdir -p ${path}`, `  chmod 700 ~/.dure/accounts ${path}`,
-    ...(provider?.configEnv && login ? [`  ${provider.configEnv}=${path} ${login}`] : [])];
+  const lines = [`  mkdir -p ${path}`, `  chmod 700 ~/.dure/accounts ${path}`];
+  if (provider?.localLoginCmd) {
+    // The backend's capabilities say nothing about the CLI on the host.
+    lines.push(`  if dure accounts help 2>/dev/null | grep -Fq "${provider.localLoginCmd}"; then`,
+      `    ${provider.configEnv}=${path} ${provider.localLoginCmd} --device-auth`,
+      "  else", `    ${provider.configEnv}=${path} ${provider.remoteLoginCmd}`, "  fi");
+  } else {
+    const login = hostSignInCommand(providerId);
+    if (provider?.configEnv && login) lines.push(`  ${provider.configEnv}=${path} ${login}`);
+  }
+  return lines;
 }
 
 /** Every command that adds the login by hand, or undefined where that can't

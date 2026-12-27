@@ -2,7 +2,7 @@
 //! stop is not a byte measurement or proof that every auxiliary process exited.
 
 use dure_app::{
-    AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeDeferredTargetV1,
+    AgentIdV1, AgentRestOutcomeV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeDeferredTargetV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, OperationIdV1, ProviderIdV1,
 };
 use serde::Serialize;
@@ -72,6 +72,32 @@ impl ReclamationEntry {
     }
 }
 
+/// How often Agents rested and were woken in the last seven days, to tell
+/// whether the idle rule's day is right. A rest somebody asked for counts too.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WeekOfRests {
+    rests: usize,
+    wakes: usize,
+    failed_wakes: usize,
+}
+
+/// `None` when the journal can't be read.
+pub(super) async fn last_week(state: &ServiceState) -> Option<WeekOfRests> {
+    const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+    let since = crate::now_ms().ok()?.saturating_sub(WEEK_MS);
+    let outcomes = state.store.agent_rest_outcomes(since).await.ok()?;
+    Some(outcomes.into_iter().fold(
+        WeekOfRests::default(),
+        |mut week, (outcome, began_at_ms)| {
+            week.rests += usize::from(began_at_ms >= since);
+            week.wakes += usize::from(outcome == AgentRestOutcomeV1::Woken);
+            week.failed_wakes += usize::from(outcome == AgentRestOutcomeV1::WakeFailed);
+            week
+        },
+    ))
+}
+
 fn outcomes(
     stage: AgentRuntimeTransitionStateV1,
     activation: &AgentRuntimeDeferredTargetV1,
@@ -85,7 +111,9 @@ fn outcomes(
         }
         Stage::Superseded => match activation {
             AgentRuntimeDeferredTargetV1::Requested { .. } => "completed",
-            AgentRuntimeDeferredTargetV1::Waiting => "unconfirmed",
+            AgentRuntimeDeferredTargetV1::Waiting | AgentRuntimeDeferredTargetV1::WakeAfterStop => {
+                "unconfirmed"
+            }
         },
     };
     let wake_state = match (stage, activation) {
@@ -136,12 +164,15 @@ mod tests {
     fn reclamation_outcomes_do_not_confuse_source_stop_with_wake() {
         use AgentRuntimeTransitionStateV1 as Stage;
         let waiting = AgentRuntimeDeferredTargetV1::Waiting;
+        // Asked for with the stop, and granted once it is recorded.
+        let after_stop = AgentRuntimeDeferredTargetV1::WakeAfterStop;
         let requested = AgentRuntimeDeferredTargetV1::Requested {
             operation_id: OperationIdV1::new("wake-1").unwrap(),
             requested_at_ms: 100,
         };
         for (stage, activation, expected) in [
             (Stage::Admitted, &waiting, ("unconfirmed", "not_requested")),
+            (Stage::Admitted, &after_stop, ("unconfirmed", "requested")),
             (
                 Stage::SourceRetained,
                 &waiting,

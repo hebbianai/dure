@@ -5,6 +5,10 @@
 use super::alerts::AlertOwner;
 use super::chats::BackendChats;
 use crate::HmuxToolchainIdentity;
+use crate::backend_log::{
+    self,
+    event::{AskId, PhoneAnswerKind, PhoneAnswerOutcome, PhoneId, SessionId, phone_answered},
+};
 use crate::host_pass::Nudges;
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::conversation::{
@@ -13,10 +17,11 @@ use dure_hub_protocol::conversation::{
 };
 use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::conversation::{
-    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
-    TranscriptRequest,
+    AnsweredKind, ApprovalAnswerRequest, ConversationSink, ImageRequest, PhoneAnswered,
+    PromptRequest, QuestionAnswerRequest, Refusal, SessionRequest, TranscriptRequest,
 };
 use dure_phone_hub::host::{LocalBox, RecordedConversations};
+use dure_phone_hub::permission::PhonePermission;
 use hmux_client::{
     CatalogCensusWorker, ClientError, LocalSessionCatalog, SessionDescriptor,
     list_local_sessions_isolated,
@@ -52,13 +57,17 @@ impl LocalBox for BackendBox {
             .and_then(hebbian_process_sampler::process_start_unix_ms)
     }
 
+    fn session_processes_gone(&self, session: &SessionDescriptor) -> bool {
+        hmux_client::local_session_processes_gone(session)
+    }
+
     fn recorded_conversations(&self) -> Option<&dyn RecordedConversations> {
         Some(self.records.as_ref())
     }
 }
 
 /// This box's conversations as the hub serves them to phones. While the
-/// watch runs, a prompt or an approval answer a phone may have written
+/// watch runs, a prompt or an answer a phone may have written
 /// nudges the Host pass to read that agent, so one the phone set working
 /// moves to the quick pace (#1246 S3 design 6.3).
 pub(super) struct NudgedConversations<S> {
@@ -81,9 +90,9 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         self.sink.transcript(request)
     }
 
-    fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
+    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
         let session_id = request.session_id.clone();
-        let result = self.sink.prompt(request);
+        let result = self.sink.prompt(request, permission);
         self.wrote(&session_id, result)
     }
 
@@ -91,10 +100,41 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         self.sink.background_work(request)
     }
 
-    fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
+    fn approval_answer(
+        &self,
+        request: ApprovalAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
         let session_id = request.session_id.clone();
-        let result = self.sink.approval_answer(request);
+        let result = self.sink.approval_answer(request, permission);
         self.wrote(&session_id, result)
+    }
+
+    fn question_answer(
+        &self,
+        request: QuestionAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
+        let session_id = request.session_id.clone();
+        let result = self.sink.question_answer(request, permission);
+        self.wrote(&session_id, result)
+    }
+
+    fn answered(&self, answer: PhoneAnswered<'_>) {
+        backend_log::record(phone_answered(
+            PhoneId::of(answer.device_id),
+            SessionId::of(answer.session_id),
+            AskId::of(answer.attention_id),
+            match answer.kind {
+                AnsweredKind::Approval => PhoneAnswerKind::Approval,
+                AnsweredKind::Question => PhoneAnswerKind::Question,
+            },
+            match answer.state {
+                AgentPromptState::WrittenToPty => PhoneAnswerOutcome::Written,
+                AgentPromptState::Refused => PhoneAnswerOutcome::Refused,
+                AgentPromptState::Unknown => PhoneAnswerOutcome::Unknown,
+            },
+        ));
     }
 
     fn image(&self, request: ImageRequest) -> HubConversationImageResult {

@@ -6,16 +6,15 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
+import { buttonDisabled } from "@/qa/buttonDisabled";
 import {
 	type AttachmentsFixture,
 	runAttachments,
 } from "@/qa/workComposerAttachments";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
-import { paneActionPending } from "@/lib/workspace/pane/paneActionRegistry";
 import { durableAppStorage, useStore } from "@/store";
 
 /** What work-composer-queue-home-setup.mjs wrote. */
@@ -106,10 +105,10 @@ async function holdTheme(theme: "light" | "dark") {
 	});
 }
 
-/** The Work detail's conversation of one agent and its composer. */
+/** The Work conversation of one agent and its composer. */
 function column(agentId: string) {
 	const conversation = document
-		.querySelector<HTMLElement>(`[data-work-column="${CSS.escape(agentId)}"]`)
+		.querySelector<HTMLElement>(`[data-work-agent="${CSS.escape(agentId)}"]`)
 		?.querySelector<HTMLElement>('[data-slot="work-conversation"]');
 	const composer = conversation?.querySelector<HTMLFormElement>('form[data-slot="chat-composer"]');
 	const transcript = conversation?.textContent?.replace(
@@ -144,20 +143,14 @@ function paneConversation() {
 	return undefined;
 }
 
-/** The composer's rehost offer while it waits on a Host from before the
- * update: the strip's text and its one button. */
+/** The composer's strip while it waits on a Host from before the update:
+ * its text, and the button the strip offers, whatever it says. */
 function composerParts(root: HTMLElement) {
 	const composer = root.querySelector<HTMLFormElement>('form[data-slot="chat-composer"]');
-	const actions = new Set([
-		t("workspace.rehost.action"),
-		t("workspace.rehost.progress"),
-	]);
 	return {
 		text: composer?.textContent ?? "",
 		send: composer?.querySelector<HTMLButtonElement>('button[type="submit"]'),
-		rehost: [...(composer?.querySelectorAll("button") ?? [])].find((button) =>
-			actions.has(button.textContent ?? ""),
-		),
+		stripAction: composer?.querySelector('[data-slot="alert"] button') ?? null,
 		alert: composer?.querySelector('[role="alert"]')?.textContent ?? null,
 	};
 }
@@ -316,7 +309,7 @@ async function runTurnFailure(agentId: string, step: Step, fixture: Fixture) {
 		attention: runtimeOf(agentId)?.attention ?? null,
 		display: useAgentAttention.getState().displayStates[agentId] ?? null,
 		status: column(agentId).status ?? null,
-		sendDisabled: column(agentId).send?.disabled ?? null,
+		sendDisabled: buttonDisabled(column(agentId).send),
 		answered: column(agentId).transcript.includes(fixture.failure.answer),
 	});
 	await waitFor(
@@ -331,7 +324,7 @@ async function runTurnFailure(agentId: string, step: Step, fixture: Fixture) {
 	const submit = type(agentId, fixture.failure.retry, "click");
 	await waitFor(
 		"The composer did not offer Send after the failed turn",
-		() => column(agentId).send?.disabled === false && !column(agentId).status,
+		() => buttonDisabled(column(agentId).send) === false && !column(agentId).status,
 		30_000,
 		() => describe(agentId),
 	);
@@ -372,7 +365,7 @@ async function runBackgroundWork(
 			program: runtime?.programStatus?.state ?? null,
 			display: useAgentAttention.getState().displayStates[agentId] ?? null,
 			status: column(agentId).status ?? null,
-			sendDisabled: column(agentId).send?.disabled ?? null,
+			sendDisabled: buttonDisabled(column(agentId).send),
 			queuedAfterSend,
 			answered:
 				column(agentId).transcript.includes(background.followUpAnswer) &&
@@ -410,7 +403,7 @@ async function runBackgroundWork(
 		queuedAfterSend = false;
 		await captureBoth(step, phase.name, facts);
 		check(
-			column(agentId).send?.disabled === false && !column(agentId).status,
+			buttonDisabled(column(agentId).send) === false && !column(agentId).status,
 			`The composer stayed closed during background work (${phase.name}): ${JSON.stringify(facts())}`,
 		);
 		submit();
@@ -486,7 +479,7 @@ function describe(agentId: string) {
 		activity: state.agentActivity[agentId] ?? null,
 		draftMove: state.chatDraftMoves[agentId] ?? null,
 		drafts: state.chatDrafts[agentId] ?? null,
-		send: send ? { disabled: send.disabled, html: send.outerHTML } : null,
+		send: send ? { disabled: buttonDisabled(send), html: send.outerHTML } : null,
 		transcript: transcript.slice(-600),
 		composer: composer?.textContent?.slice(-300) ?? null,
 		status: status ?? null,
@@ -573,7 +566,7 @@ async function captureBoth(step: Step, phase: string, facts: () => object) {
 /** Inside the real App in WKWebView: a real Claude Code agent, started the
  * way the Add Agent dialog starts one, first stands for one whose Host
  * started before the update, so its pane and the Work detail say why Send
- * waits and offer the pane's rehost; it then takes three messages from the
+ * waits and name Refresh; it then takes three messages from the
  * Work detail during one turn and shows where it took them up; its next turn asks
  * to run a command, which the Work detail offers on its approval card while
  * typed text waits in the composer. */
@@ -628,8 +621,7 @@ async function run(report: Report) {
 	await waitFor("The agent did not appear", () =>
 		useStore.getState().agents.some((candidate) => candidate.id === id),
 	);
-	useWindowSidebarStore.getState().setTab("work");
-	useWorkViewStore.getState().select(id);
+	openWorkForQa(id);
 	const binding = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;
@@ -662,8 +654,9 @@ async function run(report: Report) {
 	const submitFirst = type(id, fixture.working.queued[0], "click");
 
 	// The same turn on a Host started before the update: Send waits, and the
-	// composer says why and offers the pane's rehost, in the Work detail and
-	// in the pane's Conversation view.
+	// composer says why and names Refresh, in the Work detail and in the
+	// pane's Conversation view. The Host runs the installed build, so the
+	// strip offers no update, and a local agent has no other button there.
 	const metadataKey = hmuxSessionMetadataKey(
 		binding.workspaceId,
 		binding.sessionId,
@@ -684,9 +677,9 @@ async function run(report: Report) {
 	const offered = (parts: ReturnType<typeof composerParts> | undefined) =>
 		Boolean(
 			parts?.text.includes(hostOutdated) &&
-				parts.text.includes(t("agents.nativeChat.rehost.interrupts")) &&
-				parts.rehost &&
-				parts.send?.disabled === true,
+				parts.text.includes(t("agents.update.refreshNow")) &&
+				!parts.stripAction &&
+				buttonDisabled(parts.send) === true,
 		);
 	const workParts = () =>
 		column(id).conversation
@@ -697,7 +690,7 @@ async function run(report: Report) {
 	setNativeAgentView(id, "conversation");
 	useWindowSidebarStore.getState().setTab("spaces");
 	await waitFor(
-		"The pane's Conversation view did not offer the rehost",
+		"The pane's Conversation view did not name Refresh",
 		() => offered(paneConversation()),
 		60_000,
 		() => ({ ...describe(id), pane: paneConversation()?.text ?? null }),
@@ -705,64 +698,29 @@ async function run(report: Report) {
 	await captureBoth(step, "host-outdated-pane", () => ({
 		working: working(id),
 	}));
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkForQa();
 	await waitFor(
-		"The Work detail did not offer the rehost",
+		"The Work detail did not name Refresh",
 		() => offered(workParts()),
 		30_000,
 		() => describe(id),
 	);
 	await captureBoth(step, "host-outdated", () => ({
 		working: working(id),
-		sendEnabled: column(id).send?.disabled === false,
+		sendEnabled: buttonDisabled(column(id).send) === false,
 		draft: column(id).input?.value,
 	}));
-	// The real rehost, through the agent's pane: this Host already runs the
-	// current build, so the transaction replaces nothing and the turn runs on.
-	const paneId = getDockview(useStore.getState().activeSpaceId)?.panels.find(
-		(panel) => agentIdFromPaneParameters(panel.params) === id,
-	)?.id;
-	check(paneId, "The agent has no pane in the active Space");
-	workParts()?.rehost?.click();
-	const rehostStarted = paneActionPending(paneId, "rehost");
-	const rehostAt = performance.now();
-	await waitFor(
-		"The rehost did not settle",
-		() => !paneActionPending(paneId, "rehost"),
-		60_000,
-		() => describe(id),
-	);
-	const rehostMs = Math.round(performance.now() - rehostAt);
-	// The strip renders a failure after the promise settles.
-	await new Promise((done) => setTimeout(done, 500));
-	check(!workParts()?.alert, `The rehost failed: ${workParts()?.alert}`);
-	const afterRehost = useStore
-		.getState()
-		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;
-	check(
-		afterRehost?.runtime === "hmux_managed_v1" &&
-			afterRehost.sessionId === binding.sessionId &&
-			working(id),
-		`A same-build rehost replaced the agent: ${JSON.stringify(describe(id))}`,
-	);
-	check(rehostStarted, "The rehost button did not start the pane's rehost");
-	const rehost = {
-		started: rehostStarted,
-		ms: rehostMs,
-		turnRanOn: working(id),
-	};
 	// Once the Host takes a message while the agent works, Send opens.
 	hostRestored();
 	await waitFor(
 		"Send did not open while the agent works",
-		() => column(id).send?.disabled === false,
+		() => buttonDisabled(column(id).send) === false,
 		10_000,
 		() => describe(id),
 	);
 	await captureBoth(step, "working", () => ({
-		sendEnabled: column(id).send?.disabled === false,
+		sendEnabled: buttonDisabled(column(id).send) === false,
 		working: working(id),
-		rehost,
 	}));
 
 	// Each queues at the end of the conversation, below the ones before it;
@@ -775,7 +733,7 @@ async function run(report: Report) {
 			const submit = type(id, text, "click");
 			await waitFor(
 				`Send did not open for queued message ${index + 1}`,
-				() => column(id).send?.disabled === false,
+				() => buttonDisabled(column(id).send) === false,
 				10_000,
 				() => describe(id),
 			);
@@ -840,7 +798,7 @@ async function run(report: Report) {
 	type(id, fixture.approval.typed, "enter")();
 	await new Promise((done) => setTimeout(done, 500));
 	check(
-		column(id).send?.disabled === true &&
+		buttonDisabled(column(id).send) === true &&
 			column(id).status === t("agents.nativeChat.reason.request"),
 		`The composer stayed open during the approval: ${JSON.stringify(describe(id))}`,
 	);

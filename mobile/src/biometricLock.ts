@@ -10,34 +10,47 @@
 
 /** The plugin surface, injectable so tests and the desktop shell can stand in for it. */
 export interface BiometricBridge {
-  checkStatus(): Promise<{ isAvailable: boolean; biometryType: number }>;
+  checkStatus(): Promise<{ isAvailable: boolean; biometryType: number; errorCode?: string }>;
   authenticate(
     reason: string,
     options?: { allowDeviceCredential?: boolean; cancelTitle?: string; title?: string },
   ): Promise<void>;
 }
 
-/** Which sensor the device offers. `unavailable` is also what the desktop shell and jsdom answer. */
-export type BiometryKind = "face" | "touch" | "unavailable";
+/**
+ * What the device can check its owner with. `passcode` is a phone with no
+ * usable sensor, where the sheet asks for the passcode instead. `unavailable`
+ * has nothing to ask with; the desktop shell and jsdom answer it too.
+ */
+export type BiometryKind = "face" | "touch" | "passcode" | "unavailable";
 
-/** What one prompt came back with. */
-export type BiometricCheck = "passed" | "cancelled" | "unavailable" | "failed";
+/**
+ * What one prompt came back with. `no_passcode` is a phone that has nothing
+ * to check its owner with: iOS and Android enrol a face or a finger only
+ * behind a passcode. `unavailable` is a sheet that could not be asked at all.
+ */
+export type BiometricCheck = "passed" | "cancelled" | "no_passcode" | "unavailable" | "failed";
+
+/** The plugin's error code, on both platforms, for a phone with no passcode. */
+const NO_PASSCODE = "passcodeNotSet";
 
 /** The plugin's `BiometryType`: 0 none, 1 Touch ID, 2 Face ID, 3 iris. */
 const FACE_ID = 2;
 const TOUCH_LIKE = new Set([1, 3]);
 
 /**
- * Asks the device which sensor it has. A throw is `unavailable`: the plugin
- * exists only on Android and iOS, and a missing command is the ordinary
- * answer everywhere else.
+ * Asks the device what it can check its owner with. A phone without a usable
+ * sensor still has its passcode, unless it says it has none; Android can say
+ * so only when the sheet is asked (`confirmOwner`). A throw is
+ * `unavailable`: the plugin exists only on Android and iOS, and a missing
+ * command is the ordinary answer everywhere else.
  */
 export async function probeBiometry(bridge: BiometricBridge): Promise<BiometryKind> {
   try {
     const status = await bridge.checkStatus();
-    if (!status.isAvailable) return "unavailable";
-    if (status.biometryType === FACE_ID) return "face";
-    return TOUCH_LIKE.has(status.biometryType) ? "touch" : "unavailable";
+    if (status.errorCode === NO_PASSCODE) return "unavailable";
+    if (status.isAvailable && status.biometryType === FACE_ID) return "face";
+    return status.isAvailable && TOUCH_LIKE.has(status.biometryType) ? "touch" : "passcode";
   } catch {
     return "unavailable";
   }
@@ -59,9 +72,9 @@ export async function confirmOwner(
     return "passed";
   } catch (error) {
     const text = describe(error);
+    if (text.includes(NO_PASSCODE)) return "no_passcode";
     if (/cancel/i.test(text)) return "cancelled";
-    // A phone with no passcode can't show the sheet at all (`passcodeNotSet`).
-    if (/not found|unavailable|not available|passcodenotset/i.test(text)) return "unavailable";
+    if (/not found|unavailable|not available/i.test(text)) return "unavailable";
     return "failed";
   }
 }

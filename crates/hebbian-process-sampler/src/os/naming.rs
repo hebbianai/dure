@@ -99,19 +99,23 @@ mod imp {
     /// Whatever it does not show of a live process of this user leaves the
     /// answer unknown, for whatever reason it gives.
     pub(super) fn read(pid: u32) -> io::Result<Read> {
-        until_shown(|| read_once(pid)).map_err(|error| {
+        until_shown(PAUSE, || read_once(pid)).map_err(|error| {
             io::Error::new(error.kind(), format!("cannot read process {pid}: {error}"))
         })
     }
 
-    /// `read`, again while it fails. Its last failure is the answer.
-    pub(super) fn until_shown<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    /// `read`, again after each `pause` while it fails. Its last failure is
+    /// the answer.
+    pub(super) fn until_shown<T>(
+        pause: Duration,
+        mut read: impl FnMut() -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut answer = read();
         for _ in 1..READS {
             if answer.is_ok() {
                 break;
             }
-            std::thread::sleep(PAUSE);
+            std::thread::sleep(pause);
             answer = read();
         }
         answer
@@ -126,12 +130,12 @@ mod imp {
             None => {}
             // The kernel hides another user's arguments and folder for as long
             // as it runs. Its program it shows.
-            Some(Whose::AnotherUsers) => shown.extend(program(pid)?),
+            Some(Whose::AnotherUsers) => shown.extend(crate::os::program_path(pid)?),
             Some(Whose::Own) => {
                 // First, as it is what a process that is starting a program
                 // refuses: until then the rest is of the program before.
                 shown.push(arguments(pid)?);
-                shown.extend(program(pid)?);
+                shown.extend(crate::os::program_path(pid)?);
                 shown.extend(
                     crate::os::read_process_cwd(pid)?.map(|path| path.into_os_string().into_vec()),
                 );
@@ -154,29 +158,6 @@ mod imp {
             None if crate::os::listing::table_state(pid)?.is_none() => Ok(None),
             None => Err(io::Error::other("it runs, and its state is not shown")),
         }
-    }
-
-    /// The file a process runs, where it is now; `None` when it was deleted.
-    /// The arguments still hold the path it was started by.
-    fn program(pid: u32) -> io::Result<Option<Vec<u8>>> {
-        let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: the call writes at most `path.len()` bytes into `path`.
-        let length = unsafe {
-            libc::proc_pidpath(
-                pid as libc::c_int,
-                path.as_mut_ptr().cast::<c_void>(),
-                path.len() as u32,
-            )
-        };
-        if length <= 0 {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::ENOENT) => Ok(None),
-                _ => Err(error),
-            };
-        }
-        path.truncate(length as usize);
-        Ok(Some(path))
     }
 
     /// The `KERN_PROCARGS2` block, which is never larger than `KERN_ARGMAX`.
@@ -291,6 +272,7 @@ mod imp {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use crate::fixture_executable::copy_fixture_executable;
     use std::io::{BufRead as _, BufReader};
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
@@ -328,33 +310,22 @@ mod tests {
     }
 
     fn copy_to(program: &Path) {
-        std::fs::copy(std::env::current_exe().unwrap(), program).unwrap();
+        copy_fixture_executable(std::env::current_exe().unwrap(), program);
     }
 
     fn name(label: &str) -> String {
         format!("0.2.1+{label}-{}", std::process::id())
     }
 
-    /// Starts `command`. A program just copied is busy while a process another
-    /// test is starting still holds the descriptor that wrote it.
     fn started(command: &mut Command) -> Running {
-        loop {
-            match command.spawn() {
-                Ok(mut child) => {
-                    // Its first line: only a program that has loaded whole
-                    // outlives its folder.
-                    let stdout = child.stdout.as_mut().unwrap();
-                    BufReader::new(stdout)
-                        .read_line(&mut String::new())
-                        .unwrap();
-                    return Running(child);
-                }
-                Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::yield_now();
-                }
-                Err(error) => panic!("{error}"),
-            }
-        }
+        let mut child = command.spawn().unwrap();
+        // Its first line: only a program that has loaded whole outlives its
+        // folder.
+        let stdout = child.stdout.as_mut().unwrap();
+        BufReader::new(stdout)
+            .read_line(&mut String::new())
+            .unwrap();
+        Running(child)
     }
 
     fn naming(names: &[&String]) -> BTreeMap<String, Vec<u32>> {
@@ -550,9 +521,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_that_never_shows_itself_leaves_the_answer_unknown() {
+        // Without the pauses: a hosted Mac makes each about six times as long.
+        let pause = std::time::Duration::ZERO;
         for errno in [libc::EINVAL, libc::EIO, libc::EPERM, libc::ESRCH] {
             let refused = || Err::<Read, _>(io::Error::from_raw_os_error(errno));
-            assert!(imp::until_shown(refused).is_err(), "{errno}");
+            assert!(imp::until_shown(pause, refused).is_err(), "{errno}");
         }
         let mut reads = 0;
         let shown_late = || {
@@ -562,7 +535,7 @@ mod tests {
             }
             Ok(reads)
         };
-        assert_eq!(imp::until_shown(shown_late).unwrap(), 3);
+        assert_eq!(imp::until_shown(pause, shown_late).unwrap(), 3);
         let answer = naming_among(
             &[name("any")],
             || Ok(vec![7]),

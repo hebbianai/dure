@@ -1,6 +1,6 @@
 //! What an authenticated phone asked for, and who answers it.
 //!
-//! The listener (`server.rs`) owns the connection up to the acknowledgement:
+//! `server.rs` owns the connection up to the acknowledgement:
 //! TLS, the device token, the deadline. From there each request kind is
 //! handed to the module of its family through one exhaustive `match`, so a
 //! kind this build adds is a compile error here until it has an answer. It
@@ -12,20 +12,26 @@
 //! attach becomes the terminal stream.
 
 use super::devices::DeviceRegistry;
+use super::folder_questions::AnsweringPhone;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
 use super::identity::DeviceToken;
 use super::listener::TlsConnection;
+use super::may_answer;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
+use super::trouble::{HubTrouble, report};
 use super::{
-    agent_chat, agent_mute, agent_read, agent_setting, attach, catalog, conversation,
-    conversation_watch, file_diff, folder_browser, git_status, prompt_images, push,
+    agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
+    conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
     session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::personal::{
+    self as personal_wire, HubPersonal, HubPersonalAnswer, PersonalFailure,
+};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
@@ -38,6 +44,11 @@ pub(super) fn serve(
     request: HubRequest,
     hub: &ServedHub<'_>,
 ) {
+    let may_answer = device.answers_allowed_at_ms.is_some();
+    if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
+        write_frame(&mut tls, framed, name);
+        return;
+    }
     match request {
         // 이 빌드가 모르는 질문. 답할 말은 하나뿐이고, 그 하나를 **말하는** 것이
         // 요점이다: 아래로 흘려보내면 폰은 자기가 물은 것과 다른 문서(목록)를
@@ -70,8 +81,14 @@ pub(super) fn serve(
                         &device.device_id,
                         std::time::Instant::now(),
                     )),
-                    "the notice",
+                    "notice",
                 );
+            }
+        }
+
+        HubRequest::SecretV1 => {
+            if let Some(connection) = hub.connection {
+                crate::secret::serve(&mut tls, registry, device, connection, hub.secrets);
             }
         }
 
@@ -79,6 +96,9 @@ pub(super) fn serve(
             let mut catalog = hub.source.catalog();
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
+            }
+            if let Some(questions) = hub.folder_questions {
+                questions.serve(&mut catalog);
             }
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
@@ -88,7 +108,24 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
-            write_frame(&mut tls, catalog::encode(&catalog), "the session list");
+            agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
+            // The control plane always installs the screen link alongside the
+            // personal backend, even with no linked servers. Only the backend
+            // is needed to offer personal messages.
+            catalog.personal = hub.personal.map(|_| HubPersonal {
+                secret_v1: hub.secrets.is_some(),
+                secret_until_v1: hub.secrets.is_some(),
+                ..HubPersonal::SERVED
+            });
+            catalog.agent_spawn = hub
+                .agent_spawn
+                .filter(|backend| backend.offered())
+                .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            // Date only this reply, after all reads, outside the source and kept layout.
+            catalog.now_unix_ms = Some(super::devices::now_ms());
+            write_frame(&mut tls, catalog::encode(&catalog), "session_list");
         }
 
         // A server key that waits on the person. A hub where no desktop app
@@ -97,8 +134,30 @@ pub(super) fn serve(
             if let Some(key_asks) = hub.key_asks {
                 write_frame(
                     &mut tls,
-                    dure_hub_protocol::ssh_key_ask::encode(&key_asks.answer(&answer)),
-                    "the key answer",
+                    dure_hub_protocol::ssh_key_ask::encode(
+                        &key_asks.answer(&answer, &hub.permission),
+                    ),
+                    "key_answer",
+                );
+            }
+        }
+
+        // Whether a provider may trust the folder a start waits on. As for a
+        // server key; the app is told which of its phones answered.
+        HubRequest::FolderAnswerV1 { answer } => {
+            if let Some(questions) = hub.folder_questions {
+                let phone = AnsweringPhone {
+                    device_id: device.device_id.clone(),
+                    label: device.label.clone(),
+                };
+                write_frame(
+                    &mut tls,
+                    dure_hub_protocol::folder_question::encode(&questions.answer(
+                        &answer,
+                        &phone,
+                        &hub.permission,
+                    )),
+                    "folder_answer",
                 );
             }
         }
@@ -111,7 +170,7 @@ pub(super) fn serve(
                 &push::answer_subscription(registry, hub.push, device, subscription),
                 dure_hub_protocol::push::MAX_RESULT_BYTES,
             ),
-            "the push subscription result",
+            "push_subscription_result",
         ),
         // The catalog advertises it (`push_registration`, #660 S3).
         HubRequest::UpdatePushSubscriptionV2 { registration } => write_frame(
@@ -122,7 +181,7 @@ pub(super) fn serve(
                 device,
                 registration,
             )),
-            "the push registration result",
+            "push_registration_result",
         ),
 
         // The catalog offers it (`held_hosts`, #2247).
@@ -131,7 +190,7 @@ pub(super) fn serve(
             write_frame(
                 &mut tls,
                 held_hosts::encode(&HubHeldHostsResult::of(saved)),
-                "the held Hosts answer",
+                "held_hosts_answer",
             );
         }
 
@@ -171,27 +230,50 @@ pub(super) fn serve(
                 hub.home,
                 path.as_deref(),
             )),
-            "the folder list",
+            "folder_list",
         ),
         HubRequest::CreateFolder { parent, name } => write_frame(
             &mut tls,
             dure_hub_protocol::folder_browser::encode(&folder_browser::create(
-                hub.home, &parent, &name,
+                hub.home,
+                &parent,
+                &name,
+                &hub.permission,
             )),
-            "the folder creation result",
+            "folder_creation_result",
         ),
         // 화면이 내려보낸 그대로. 여기서 폴더를 세지 않는 이유는 `launch_offer.rs`
         // 머리말에 있다 — 스페이스·프로젝트·설치된 제공자는 전부 앱의 개념이고,
         // 같은 표를 Rust 에 한 벌 더 만들면 두 벌이 갈리는 날 폰은 없는 폴더를
-        // 고를 수 있게 된다. 화면이 없는 빌드(시험용 리스너)는 빈 목록이 아니라
+        // 고를 수 있게 된다. 화면이 없는 빌드(시험용 허브)는 빈 목록이 아니라
         // "아직 안 보냄" 이다 — 그 둘은 사람이 할 일이 다르다.
+        HubRequest::AgentSpawnOfferV1
+        | HubRequest::AgentSpawnStartV1
+        | HubRequest::AgentSpawnStatusV1 => {
+            use dure_hub_protocol::agent_spawn::{self as wire, Ask};
+            let ask = match request {
+                HubRequest::AgentSpawnStartV1 => Ask::Start,
+                HubRequest::AgentSpawnStatusV1 => Ask::Status,
+                _ => Ask::Offer,
+            };
+            let body = wire::read_request(&mut tls, ask);
+            let answer = crate::agent_spawn::answer(
+                hub.agent_spawn,
+                ask,
+                body,
+                hub.home,
+                &hub.permission,
+                (ask == Ask::Offer).then(|| hub.source.catalog()),
+            );
+            write_frame(&mut tls, wire::encode_answer(&answer), "agent_start_result");
+        }
         HubRequest::LaunchOffer => write_frame(
             &mut tls,
             dure_hub_protocol::launch_offer::encode(
                 &hub.launch
                     .map_or_else(HubLaunchOffer::unpublished, LaunchOfferState::get),
             ),
-            "the location list",
+            "location_list",
         ),
         HubRequest::StartAgent {
             target_id,
@@ -243,8 +325,9 @@ pub(super) fn serve(
             dure_hub_protocol::session_account::encode(&session_account::answer_read(
                 hub.accounts,
                 session_id,
+                &hub.permission,
             )),
-            "the account answer",
+            "account_answer",
         ),
         HubRequest::SwitchSessionAccountV1 {
             session_id,
@@ -259,8 +342,9 @@ pub(super) fn serve(
                 action_id,
                 account_id,
                 confirm_restart,
+                &hub.permission,
             )),
-            "the account answer",
+            "account_answer",
         ),
         HubRequest::MarkAgentReadV1 {
             agent_id,
@@ -273,8 +357,9 @@ pub(super) fn serve(
                 &agent_id,
                 &terminal_epoch,
                 read_through,
+                &hub.permission,
             )),
-            "the read mark answer",
+            "read_mark_answer",
         ),
         HubRequest::SetAgentSettingV1 { agent_id, setting } => write_frame(
             &mut tls,
@@ -283,8 +368,27 @@ pub(super) fn serve(
                 hub.agent_settings,
                 agent_id,
                 setting,
+                &hub.permission,
             )),
-            "the setting answer",
+            "setting_answer",
+        ),
+        HubRequest::RemoveAgentV1 {
+            agent_id,
+            action_id,
+        } => write_frame(
+            &mut tls,
+            dure_hub_protocol::agent_remove::encode(&agent_remove::answer(
+                hub.agent_removals,
+                hub.agent_remove_sink,
+                agent_remove::AgentRemoval {
+                    agent_id: &agent_id,
+                    action_id: &action_id,
+                    device_id: &device.device_id,
+                    device_label: &device.label,
+                },
+                &hub.permission,
+            )),
+            "agent_removal_answer",
         ),
 
         // A terminal agent's conversation. The desktop reads only its own
@@ -310,7 +414,7 @@ pub(super) fn serve(
                     after,
                 },
             )),
-            "the conversation",
+            "conversation",
         ),
         HubRequest::ConversationImageV1 {
             box_id,
@@ -332,7 +436,7 @@ pub(super) fn serve(
                     index,
                 },
             )),
-            "the image",
+            "image",
         ),
         HubRequest::ConversationAttachmentV1 {
             box_id,
@@ -354,7 +458,7 @@ pub(super) fn serve(
                     index,
                 },
             )),
-            "the attached picture",
+            "attached_picture",
         ),
         HubRequest::AgentBackgroundWorkV1 {
             box_id,
@@ -372,7 +476,7 @@ pub(super) fn serve(
                     },
                 ),
             ),
-            "the background work",
+            "background_work",
         ),
         HubRequest::AgentPromptV1 {
             box_id,
@@ -394,8 +498,9 @@ pub(super) fn serve(
                     expected_conversation_id,
                     attachments: Vec::new(),
                 },
+                &hub.permission,
             )),
-            "the prompt result",
+            "prompt_result",
         ),
         // The pictures follow the greeting: read before the answer.
         HubRequest::AgentPromptV2 {
@@ -411,6 +516,8 @@ pub(super) fn serve(
                 hub.conversations,
                 hub.box_route(&box_id),
                 hub.attachments,
+                hub.prompt_image_budget,
+                &device.device_id,
                 conversation::PromptRequest {
                     workspace_id,
                     session_id,
@@ -421,11 +528,12 @@ pub(super) fn serve(
                 },
                 &images,
                 &mut tls,
+                &hub.permission,
             );
             write_frame(
                 &mut tls,
                 dure_hub_protocol::conversation::encode_prompt(&result),
-                "the prompt result",
+                "prompt_result",
             );
         }
         HubRequest::AgentApprovalAnswerV1 {
@@ -436,22 +544,60 @@ pub(super) fn serve(
             attention_id,
             choice,
             shown,
-        } => write_frame(
-            &mut tls,
-            dure_hub_protocol::conversation::encode_prompt(&conversation::answer_approval(
+        } => {
+            let result = conversation::answer_approval(
                 hub.conversations,
                 hub.box_route(&box_id),
                 conversation::ApprovalAnswerRequest {
                     workspace_id,
-                    session_id,
+                    session_id: session_id.clone(),
                     expected_terminal_epoch,
-                    attention_id,
+                    attention_id: attention_id.clone(),
                     choice,
                     shown,
                 },
-            )),
-            "the answer result",
-        ),
+                &hub.permission,
+            );
+            let answered = conversation::PhoneAnswered {
+                device_id: &device.device_id,
+                session_id: &session_id,
+                attention_id: &attention_id,
+                kind: conversation::AnsweredKind::Approval,
+                state: result.state,
+            };
+            write_answer(&mut tls, hub, answered, &result);
+        }
+        HubRequest::AgentQuestionAnswerV1 {
+            box_id,
+            workspace_id,
+            session_id,
+            expected_terminal_epoch,
+            attention_id,
+            question,
+            option,
+        } => {
+            let result = conversation::answer_question(
+                hub.conversations,
+                hub.box_route(&box_id),
+                conversation::QuestionAnswerRequest {
+                    workspace_id,
+                    session_id: session_id.clone(),
+                    expected_terminal_epoch,
+                    attention_id: attention_id.clone(),
+                    question,
+                    option,
+                },
+                &hub.permission,
+            );
+            let answered = conversation::PhoneAnswered {
+                device_id: &device.device_id,
+                session_id: &session_id,
+                attention_id: &attention_id,
+                kind: conversation::AnsweredKind::Question,
+                state: result.state,
+            };
+            write_answer(&mut tls, hub, answered, &result);
+        }
         // A watch keeps the connection while the phone shows the chat, and
         // ends when what it watches does or a write finds the phone gone.
         HubRequest::ConversationWatchV1 {
@@ -460,6 +606,7 @@ pub(super) fn serve(
             session_id,
         } => conversation_watch::serve_watch(
             &mut tls,
+            hub.connection,
             hub.conversations,
             hub.box_route(&box_id),
             conversation::SessionRequest {
@@ -478,17 +625,59 @@ pub(super) fn serve(
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
-            if let Some(framed) = agent_chat::answer_request(hub.agent_chats, route, &request) {
-                write_frame(&mut tls, framed, "the chat answer");
+            if let Some(framed) =
+                agent_chat::answer_request(hub.agent_chats, route, &request, &hub.permission)
+            {
+                write_frame(&mut tls, framed, "chat_answer");
             }
         }
         HubRequest::AgentChatWatchV1 { box_id, agent_id } => agent_chat::serve_watch(
             &mut tls,
+            hub.connection,
             hub.agent_chats,
             hub.box_route(&box_id),
             &agent_id,
             agent_chat::WATCH_PACE,
         ),
+
+        // What this box's agents say to the person (`personal.rs`). The catalog
+        // says where it is kept, and a hub without it answers each as one
+        // that predates the question. The question follows the greeting.
+        HubRequest::PersonalQueryV1 { box_id } => {
+            if let Some(own) = hub.personal {
+                let query = personal_wire::read_query(&mut tls);
+                let keeper = hub.messages_of(own, &box_id, None);
+                let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
+            }
+        }
+        HubRequest::PersonalCommandV1 { box_id } => {
+            if let Some(own) = hub.personal {
+                let command = personal_wire::read_command(&mut tls);
+                let answer = if !may_answer && command.as_ref().is_ok_and(may_answer::answers) {
+                    HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
+                } else {
+                    let keeper = hub.messages_of(own, &box_id, command.as_ref().ok());
+                    personal::answer_command(
+                        keeper.as_deref().map_err(|why| *why),
+                        command,
+                        &hub.permission,
+                    )
+                };
+                write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
+            }
+        }
+        HubRequest::PersonalWatchV1 { box_id } => {
+            if let Some(own) = hub.personal {
+                let keeper = hub.messages_of(own, &box_id, None);
+                personal::serve_watch(
+                    &mut tls,
+                    hub.connection,
+                    keeper.as_deref().map_err(|why| *why),
+                    personal::WATCH_PACE,
+                );
+            }
+        }
 
         // Source control. 어느 저장소인지 아는 것은 화면이다 — 폰이 보낸 것은
         // hmux 세션 id 이고, 그것을 워크트리로 옮기는 표는 앱의 개념 위에 있다
@@ -515,8 +704,9 @@ pub(super) fn serve(
                     path,
                     commit,
                 },
+                &hub.permission,
             )),
-            "the patch",
+            "patch",
         ),
         HubRequest::CreatePullRequest {
             session_id,
@@ -584,43 +774,68 @@ pub(super) fn serve(
 
 /// Answer with one frame.
 ///
-/// A frame that cannot be encoded is logged: the phone reads the closed
+/// A frame that cannot be encoded is reported, with the code `what` for it: the phone reads the closed
 /// connection as a refusal, and without the line neither side says why.
 /// A failed write needs no line, since the phone that would read it is gone.
-fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &str) {
+fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: &'static str) {
     match framed {
         Ok(framed) => {
             let _ = out.write_all(&framed).and_then(|()| out.flush());
         }
-        Err(error) => eprintln!("[hub] Could not encode {what} in a frame: {error}"),
+        Err(error) => report(HubTrouble::FrameNotSent(what), None, &error),
     }
+}
+
+/// Answers a phone what became of its answer to an approval or a question,
+/// once this computer has it on record.
+fn write_answer(
+    out: &mut impl Write,
+    hub: &ServedHub<'_>,
+    answered: conversation::PhoneAnswered<'_>,
+    result: &dure_hub_protocol::conversation::HubAgentPromptResult,
+) {
+    if let Some(conversations) = hub.conversations {
+        conversations.answered(answered);
+    }
+    write_frame(
+        out,
+        dure_hub_protocol::conversation::encode_prompt(result),
+        "answer_result",
+    );
 }
 
 fn write_staged(out: &mut impl Write, result: &SessionFileResult) {
     write_frame(
         out,
         frame::encode(result, dure_hub_protocol::session_file::MAX_RESULT_BYTES),
-        "the staged file result",
+        "staged_file_result",
     );
 }
 
 fn source_control(out: &mut impl Write, hub: &ServedHub<'_>, request: GitStatusRequest) {
     write_frame(
         out,
-        dure_hub_protocol::git_status::encode(&git_status::answer(hub.statuses, request)),
-        "the source control answer",
+        dure_hub_protocol::git_status::encode(&git_status::answer(
+            hub.statuses,
+            request,
+            &hub.permission,
+        )),
+        "source_control_answer",
     );
 }
 
 fn launch(out: &mut impl Write, hub: &ServedHub<'_>, request: StartAgentRequest) {
-    write_launch(out, &start_agent::answer(hub.launches, request));
+    write_launch(
+        out,
+        &start_agent::answer(hub.launches, request, &hub.permission),
+    );
 }
 
 fn write_launch(out: &mut impl Write, result: &HubStartAgentResult) {
     write_frame(
         out,
         dure_hub_protocol::start_agent::encode(result),
-        "the launch result",
+        "launch_result",
     );
 }
 

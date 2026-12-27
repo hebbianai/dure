@@ -72,6 +72,7 @@ pub(crate) fn relayed_sender(from_profile_id: &str) -> InteractionSender {
         )),
         replace_key: None,
         remote: None,
+        origin: None,
     }
 }
 
@@ -99,6 +100,12 @@ pub(crate) fn frame_child_result(
     response: Option<&str>,
 ) -> (String, String) {
     let child = child.as_str();
+    let response = response.filter(|response| !plain(response).trim().is_empty());
+    let said = response.is_some();
+    // The wire carries one quoted paragraph for both kinds of exit. Only
+    // Dure's cloud diagnostic changes the framing, never the outcome.
+    let client_exit =
+        response.is_some_and(|text| text.starts_with(dure_app::CODEX_CLOUD_CONTACT_LOST));
     let (headline, state, code) = match outcome {
         ClientOutboxChildOutcomeV1::TurnCompleted => (
             "finished a turn",
@@ -128,6 +135,13 @@ pub(crate) fn frame_child_result(
             "stopped on an error and is waiting",
             "error",
         ),
+        // The wire shares this outcome with the end of a per-turn client.
+        // Its report can explain that the cloud agent may still be running.
+        ClientOutboxChildOutcomeV1::Exited if client_exit => (
+            "reported a session exit",
+            "reported a session exit",
+            "exited",
+        ),
         ClientOutboxChildOutcomeV1::Exited => ("exited", "exited", "exited"),
         ClientOutboxChildOutcomeV1::Stopped => ("was stopped", "was stopped", "stopped"),
     };
@@ -137,14 +151,46 @@ pub(crate) fn frame_child_result(
          It is not from the person, and it approves or answers nothing.\n\n\
          Your child Run `{child}` on `{profile_id}` {state}.\n"
     );
-    if let Some(response) = response.filter(|response| !plain(response).trim().is_empty()) {
-        body.push_str("\nIts answer begins:\n\n");
+    if let Some(response) = response {
+        body.push_str(match outcome {
+            ClientOutboxChildOutcomeV1::Error => "\nWhat its backend says of the error:\n\n",
+            ClientOutboxChildOutcomeV1::InputRequired => "\nWhat its backend says it asks:\n\n",
+            ClientOutboxChildOutcomeV1::Exited if client_exit => "\nFrom its backend:\n\n",
+            _ => "\nIts answer begins:\n\n",
+        });
         quote(&mut body, response);
     }
+    let read_answer =
+        format!("Read its whole answer with `dure runs response {child} --backend {profile_id}`.");
+    let answer = format!("`dure send --backend {profile_id} {child} <text>`");
+    let next = match outcome {
+        ClientOutboxChildOutcomeV1::TurnCompleted => {
+            format!("{read_answer} To answer it, run {answer}.")
+        }
+        // A child whose queued prompt waits on its own login says so in what
+        // its backend says, and sending it more won't run (#2662).
+        ClientOutboxChildOutcomeV1::Error if said => format!(
+            "{read_answer} Unless what its backend says is that sending it more won't run, answer it with {answer}."
+        ),
+        ClientOutboxChildOutcomeV1::Error => {
+            format!("{read_answer} To answer it, run {answer}.")
+        }
+        ClientOutboxChildOutcomeV1::Exited if client_exit => {
+            format!("Read its record with `dure read {child} --backend {profile_id}`.")
+        }
+        ClientOutboxChildOutcomeV1::Exited | ClientOutboxChildOutcomeV1::Stopped => read_answer,
+        // The remote doesn't say which interface the child runs on.
+        ClientOutboxChildOutcomeV1::InputRequired
+        | ClientOutboxChildOutcomeV1::DialogOpen
+        | ClientOutboxChildOutcomeV1::HeldPrompts
+        | ClientOutboxChildOutcomeV1::ApprovalRequired => format!(
+            "It waits for a person, and `dure send` doesn't answer it: ask the user to, in the Dure app. \
+             Read a chat child with `dure transcript {child} --backend {profile_id}`; \
+             for a terminal child, `dure runs show {child} --backend {profile_id}` names the Session and workspace for `dure read <session> --workspace <workspace> --backend {profile_id}`."
+        ),
+    };
     body.push_str(&format!(
-        "\nRead its whole answer with `dure runs response {child} --backend {profile_id}`. \
-         To answer it, run `dure send --backend {profile_id} {child} <text>`.\n\n\
-         Agent `{child}` · Run `{operation}` · outcome `{code}`\n",
+        "\n{next}\n\nAgent `{child}` · Run `{operation}` · outcome `{code}`\n",
         operation = operation_id.as_str(),
     ));
     (title, body)
@@ -152,7 +198,7 @@ pub(crate) fn frame_child_result(
 
 /// Appends `text` to `body` quoted line by line, without what could steer
 /// a terminal or hide text.
-fn quote(body: &mut String, text: &str) {
+pub(crate) fn quote(body: &mut String, text: &str) {
     for line in plain(text).split('\n') {
         body.push('>');
         if !line.is_empty() {
@@ -671,6 +717,137 @@ mod tests {
             );
             assert!(!body.contains("Its answer begins"), "{body}");
             assert!(body.contains("`agent-child-1` on `build-box` exited.\n"));
+        }
+    }
+
+    #[test]
+    fn a_normal_exit_with_an_answer_keeps_the_answer_and_its_read_command() {
+        let (title, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Exited,
+            Some("The tests passed."),
+        );
+        assert!(title.ends_with(" exited"));
+        assert!(body.contains("Its answer begins:\n\n> The tests passed."));
+        assert!(body.contains("dure runs response agent-child-1 --backend build-box"));
+        assert!(!body.contains("From its backend"));
+    }
+
+    #[test]
+    fn a_session_exit_can_report_the_loss_of_a_cloud_client() {
+        let (title, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Exited,
+            Some(
+                "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud. Dure restarted while the turn was running. Check the thread in Codex before asking again.",
+            ),
+        );
+        assert!(title.contains("session") && !body.contains("build-box` exited"));
+        assert!(body.contains("> Dure lost contact with this Codex Cloud turn."));
+        assert!(body.contains("From its backend") && body.contains("dure read agent-child-1"));
+        assert!(!body.contains("Its answer begins"));
+    }
+
+    /// What a failed child's backend says of its error is quoted as that, not
+    /// as the child's answer.
+    #[test]
+    fn a_failed_childs_error_is_quoted_as_its_backends_words() {
+        let (title, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Error,
+            Some("It stopped at its provider's limit."),
+        );
+        assert_eq!(
+            title,
+            "Child Run agent-child-1 on build-box stopped on an error"
+        );
+        assert!(
+            body.contains(
+                "`agent-child-1` on `build-box` stopped on an error and is waiting.\n\n\
+                 What its backend says of the error:\n\n\
+                 > It stopped at its provider's limit.\n"
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("Its answer begins"), "{body}");
+
+        // One whose queued prompt waits on its own login says that sending it
+        // more won't run, which the next step leaves to it (#2662).
+        let (_, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::Error,
+            Some("It is waiting for its account to be signed in again. Sending it more won't run."),
+        );
+        assert!(
+            body.contains(
+                "> It is waiting for its account to be signed in again. Sending it more won't run.\n\n\
+                 Read its whole answer with `dure runs response agent-child-1 --backend build-box`. \
+                 Unless what its backend says is that sending it more won't run, answer it with `dure send --backend build-box agent-child-1 <text>`.\n"
+            ),
+            "{body}"
+        );
+    }
+
+    /// What a child's backend says it asks is quoted as that too.
+    #[test]
+    fn a_childs_question_is_quoted_as_its_backends_words() {
+        let (_, body) = frame_child_result(
+            "build-box",
+            &AgentIdV1::new("agent-child-1").unwrap(),
+            &OperationIdV1::new("operation-child-1").unwrap(),
+            ClientOutboxChildOutcomeV1::InputRequired,
+            Some("It is asking once whether to turn on Code Mode."),
+        );
+        assert!(
+            body.contains(
+                "is waiting for input.\n\nWhat its backend says it asks:\n\n\
+                 > It is asking once whether to turn on Code Mode.\n"
+            ),
+            "{body}"
+        );
+    }
+
+    /// Only a child that can take a message is answered with one: a person
+    /// answers what it asks, and one that ended takes nothing (#2722).
+    #[test]
+    fn a_child_result_names_dure_send_only_where_it_answers() {
+        use ClientOutboxChildOutcomeV1 as Outcome;
+        let child = AgentIdV1::new("agent-child-1").unwrap();
+        let operation = OperationIdV1::new("operation-child-1").unwrap();
+        let body = |outcome| frame_child_result("build-box", &child, &operation, outcome, None).1;
+        let response =
+            "Read its whole answer with `dure runs response agent-child-1 --backend build-box`.";
+        let send = "To answer it, run `dure send --backend build-box agent-child-1 <text>`.";
+        for outcome in [Outcome::TurnCompleted, Outcome::Error] {
+            assert!(body(outcome).contains(&format!("\n{response} {send}\n\n")));
+        }
+        for outcome in [Outcome::Exited, Outcome::Stopped] {
+            assert!(body(outcome).contains(&format!("\n{response}\n\n")));
+        }
+        for outcome in [
+            Outcome::InputRequired,
+            Outcome::DialogOpen,
+            Outcome::HeldPrompts,
+            Outcome::ApprovalRequired,
+        ] {
+            let body = body(outcome);
+            assert!(
+                body.contains(
+                    "\nIt waits for a person, and `dure send` doesn't answer it: ask the user to, in the Dure app. \
+                     Read a chat child with `dure transcript agent-child-1 --backend build-box`; \
+                     for a terminal child, `dure runs show agent-child-1 --backend build-box` names the Session and workspace for `dure read <session> --workspace <workspace> --backend build-box`.\n\n"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("dure runs response"), "{body}");
         }
     }
 

@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+mod at_rest;
+
 struct WorkspaceRuntime {
     store: Arc<SqliteDomainStore>,
     opens: Mutex<Vec<WorkspaceRecordV1>>,
@@ -17,6 +19,12 @@ struct WorkspaceRuntime {
     gone_once_started: AtomicBool,
     /// What the fake host reports the live source doing.
     activity: Mutex<Option<AgentActivityEvidence>>,
+    /// How the stop fails, when not for a busy source.
+    stop_error: Mutex<Option<StructuredProviderRuntimeErrorV1>>,
+    /// What the fake provider confirms of the source's driver.
+    driver: Mutex<SourceDriver>,
+    /// Whether the fake provider tells of work it left running after a turn.
+    tells_of_work_left: AtomicBool,
 }
 
 impl WorkspaceRuntime {
@@ -54,6 +62,7 @@ impl WorkspaceRuntime {
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: binding.updated_at_ms + 1,
+                target_provider_id: None,
             })
             .await
             .unwrap();
@@ -126,8 +135,11 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
         _: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()> {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        let stop_error = self.stop_error.lock().unwrap().clone();
         Box::pin(async move {
-            if self.busy {
+            if let Some(error) = stop_error {
+                Err(error)
+            } else if self.busy {
                 Err(StructuredProviderRuntimeErrorV1::new(
                     StructuredProviderRuntimeErrorKindV1::SourceBusy,
                     "fixture_source_busy",
@@ -143,6 +155,16 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
     ) -> StructuredProviderRuntimeFuture<'a, Option<AgentActivityEvidence>> {
         let activity = *self.activity.lock().unwrap();
         Box::pin(async move { Ok(activity) })
+    }
+    fn source_driver<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+    ) -> StructuredProviderRuntimeFuture<'a, SourceDriver> {
+        let driver = *self.driver.lock().unwrap();
+        Box::pin(async move { Ok(driver) })
+    }
+    fn reports_background_work(&self) -> bool {
+        self.tells_of_work_left.load(Ordering::SeqCst)
     }
     fn quiesce_workspace_target<'a>(
         &'a self,
@@ -163,8 +185,8 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
     fn stop_current<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -173,8 +195,25 @@ async fn fixture(
     fail_first: bool,
     busy: bool,
 ) -> (TempDir, TempDir, ServiceState, Arc<WorkspaceRuntime>) {
-    let (root, destination, mut state, _) = setup_provider_mode(
-        Vec::new(),
+    let (root, destination, state, runtime, _) =
+        fixture_launching(Vec::new(), provider, fail_first, busy).await;
+    (root, destination, state, runtime)
+}
+
+async fn fixture_launching(
+    outcomes: Vec<LaunchOutcome>,
+    provider: &'static str,
+    fail_first: bool,
+    busy: bool,
+) -> (
+    TempDir,
+    TempDir,
+    ServiceState,
+    Arc<WorkspaceRuntime>,
+    FakeLauncher,
+) {
+    let (root, destination, mut state, launcher) = setup_provider_mode(
+        outcomes,
         provider,
         AgentInteractionProfileV1::StructuredProtocol,
     )
@@ -188,13 +227,61 @@ async fn fixture(
         stops: AtomicUsize::new(0),
         gone_once_started: AtomicBool::new(false),
         activity: Mutex::new(None),
+        stop_error: Mutex::new(None),
+        driver: Mutex::new(SourceDriver::Unknown),
+        tells_of_work_left: AtomicBool::new(false),
     });
     let mut runtimes = StructuredProviderRuntimeRegistry::default();
     runtimes
         .register(ProviderIdV1::new(provider).unwrap(), runtime.clone())
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
-    (root, destination, state, runtime)
+    (root, destination, state, runtime, launcher)
+}
+
+/// A Chat whose transcript Claude has deleted moves to a Terminal session,
+/// which starts empty and says so (#4047).
+#[tokio::test]
+async fn a_chat_that_goes_to_terminal_without_its_transcript_is_told_so() {
+    let (root, _destination, mut state, _runtime, launcher) =
+        fixture_launching(vec![LaunchOutcome::Succeed], "claude", false, false).await;
+    make_fixture_mutation_authority(&mut state);
+    // The Terminal program it goes to.
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        root.path().join("codex-fixture").to_str().unwrap(),
+        false,
+    ));
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    fs::remove_file(root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    )))
+    .unwrap();
+    let (operation, _) = dure_app::agent_runtime_transition_identity("chat-gone").unwrap();
+    source_busy::write_restart_inspection(&mut state, "claude", json!({}), false, Some(&operation));
+    let mut switch = chat_account_switch();
+    switch.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+    switch.target_execution_profile = None;
+    agent_runtime_transition_apply::apply(&state, "chat-gone", switch)
+        .await
+        .unwrap();
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    let arguments = &launches[0].provider_arguments;
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["--session-id", CONVERSATION]),
+        "{arguments:?}"
+    );
+    let told = deliverer.requests();
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].handoff.contains("the earlier conversation is gone"),
+        "{}",
+        told[0].handoff
+    );
 }
 
 #[tokio::test]
@@ -254,6 +341,160 @@ async fn a_started_move_is_kept_when_its_provider_program_is_gone_a_moment_later
         plan["workspaceMove"]["targetWorkspace"]
     );
     assert!(runtime.cleanups.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_move_refused_for_its_own_login_stops_nothing_and_answers_the_registry_code() {
+    use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
+    for (folder_gone, refusal) in [
+        (true, ProviderCredentialProfileErrorV1::Unavailable),
+        (false, ProviderCredentialProfileErrorV1::StaleGeneration),
+    ] {
+        let (root, _destination, state, runtime) = fixture("codex", false, false).await;
+        let account = root.path().join("accounts/codex-move");
+        if folder_gone {
+            fs::rename(&account, root.path().join("codex-move-moved")).unwrap();
+        } else {
+            // The account was registered again since the agent started.
+            let marker = account.join(".dure-profile-generation-v1");
+            fs::write(&marker, format!("credential-v2-{}\n", "2".repeat(64))).unwrap();
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let error = preview(&state, "structured-own-login").await.unwrap_err();
+
+        // The clients word this code as the agent's own login through
+        // OWN_LOGIN_REFUSALS, which `login_failure_codes_are_the_clients_list`
+        // holds to the same registry codes (#2662).
+        assert_eq!(error.code, refusal.code(), "folder gone: {folder_gone}");
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+        assert!(runtime.opens.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_move_whose_source_changed_since_its_preview_is_stale_and_stops_nothing() {
+    let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+    let plan = preview(&state, "structured-changed-source").await.unwrap()["plan"].clone();
+    // The Chat's account is switched between the move's preview and its
+    // apply, a moment later, as a person would.
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    agent_runtime_transition_apply::apply(&state, "switch-after-preview", chat_account_switch())
+        .await
+        .unwrap();
+    let (stops, opens) = (
+        runtime.stops.load(Ordering::SeqCst),
+        runtime.opens.lock().unwrap().len(),
+    );
+
+    let error = apply(&state, plan.clone()).await.unwrap_err();
+
+    // The clients start over on this code: the plan no longer describes the
+    // source, and no retry of it can apply (#2662).
+    assert_eq!(error.code, "agent_project_move_preview_stale", "{error:?}");
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), stops);
+    assert_eq!(runtime.opens.lock().unwrap().len(), opens);
+    let intent: dure_app::AgentRuntimeTransitionIntentV1 = serde_json::from_value(plan).unwrap();
+    assert!(
+        state
+            .store
+            .agent_runtime_transition(&intent.operation_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing was journaled"
+    );
+}
+
+/// A move whose login its launch would refuse moves nothing until the login
+/// works, and then the same plan applies (#2662). Here the login file was
+/// replaced by a link: the plan's check only resolves the login, and account
+/// preparation refuses a link. A new move is refused before anything is
+/// journaled; prepared only after admission, it stayed admitted, the agent
+/// read as moving, and recovery finished it by itself once the login worked.
+/// A move already admitted, by an older backend or an earlier apply, still
+/// prepares the login when it is driven, and waits for it without a stop.
+#[tokio::test]
+async fn a_move_whose_login_its_launch_refuses_moves_nothing_until_it_works() {
+    for ((provider, login_file), admitted) in [
+        ("codex", "auth.json"),
+        (
+            "claude",
+            dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE,
+        ),
+    ]
+    .into_iter()
+    .flat_map(|login| [(login, false), (login, true)])
+    {
+        let (root, _destination, state, runtime) = fixture(provider, false, false).await;
+        let plan = preview(&state, "structured-unprepared-login")
+            .await
+            .unwrap()["plan"]
+            .clone();
+        let login = root
+            .path()
+            .join(format!("accounts/{provider}-move/{login_file}"));
+        let elsewhere = root.path().join("login-elsewhere.json");
+        fs::write(&elsewhere, "{}").unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &login).unwrap();
+        let intent: dure_app::AgentRuntimeTransitionIntentV1 =
+            serde_json::from_value(plan.clone()).unwrap();
+        if admitted {
+            state
+                .store
+                .admit_agent_runtime_transition(&intent)
+                .await
+                .unwrap();
+        }
+
+        let error = apply(&state, plan.clone()).await.unwrap_err();
+
+        // The clients word this registry code as the agent's own login
+        // (OWN_LOGIN_REFUSALS), and the same plan may be applied again.
+        assert_eq!(
+            error.code, "provider_credential_profile_unavailable",
+            "{provider}: {error:?}"
+        );
+        // Beside it, the check the clients word: the sign-in is a link.
+        if !admitted {
+            assert_eq!(
+                error.details,
+                Some(serde_json::json!({ "reasonCheck": "credential_file_untrusted" })),
+                "{provider}: {error:?}"
+            );
+        }
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 0, "{provider}");
+        assert!(runtime.opens.lock().unwrap().is_empty(), "{provider}");
+        let journaled = state
+            .store
+            .agent_runtime_transition(&intent.operation_id)
+            .await
+            .unwrap()
+            .map(|transition| transition.state);
+        if admitted {
+            assert_eq!(
+                journaled,
+                Some(AgentRuntimeTransitionStateV1::Admitted),
+                "{provider}: the admitted move waits for the login"
+            );
+        } else {
+            assert_eq!(journaled, None, "{provider}: nothing was journaled");
+            preview(&state, "structured-unprepared-login-again")
+                .await
+                .unwrap();
+        }
+
+        // The real file is put back, as a person would.
+        fs::rename(&elsewhere, &login).unwrap();
+        let moved = apply(&state, plan.clone()).await.unwrap();
+        assert_eq!(
+            moved["workspace"], plan["workspaceMove"]["targetWorkspace"],
+            "{provider}"
+        );
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 1, "{provider}");
+        assert_eq!(runtime.opens.lock().unwrap().len(), 1, "{provider}");
+    }
 }
 
 #[tokio::test]
@@ -318,10 +559,13 @@ fn chat_account_switch() -> agent_runtime_transition_apply::AgentRuntimeTransiti
         target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
         expected_source_revision: Some(1),
         expected_operation_id: None,
+        expected_journal_revision: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
+        target_provider_id: None,
     }
 }
 
@@ -355,7 +599,7 @@ async fn chat_account_switch_waits_for_background_work_the_host_reports() {
     let (root, _destination, state, runtime) = fixture("claude", false, false).await;
     record_running_background_shell(root.path());
     *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence {
-        background_work: true,
+        background_work: Some(true),
         ..Default::default()
     });
 
@@ -426,7 +670,7 @@ async fn chat_account_switch_names_a_running_turn_and_a_pending_approval() {
             AgentActivityEvidence {
                 working: true,
                 attention_required: true,
-                background_work: false,
+                background_work: Some(false),
                 input_pending: false,
             },
             "agent_attention_required",
@@ -447,6 +691,118 @@ async fn chat_account_switch_names_a_running_turn_and_a_pending_approval() {
     }
 }
 
+/// A Chat source whose host can't say what it does is admitted, and its
+/// idle-only stop finds it busy: the refusal says why, so a client can wait
+/// for the turn rather than report a switch that may have happened (#2662).
+#[tokio::test]
+async fn a_chat_switch_whose_stop_finds_the_source_busy_says_why() {
+    let (_root, _destination, state, runtime) = fixture("codex", false, true).await;
+
+    let error = agent_runtime_transition_apply::apply(
+        &state,
+        "chat-busy-stop-switch",
+        chat_account_switch(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code, "agent_runtime_source_retained", "{error:?}");
+    // The host can't say what the source does, so neither can the refusal.
+    assert_eq!(
+        error.details.as_ref().unwrap()["reasonCode"],
+        "agent_state_unavailable"
+    );
+    assert_eq!(error.disposition, BackendFailureDispositionV1::Terminal);
+    // A retry after a lost answer reads the journal: the same answer, with
+    // the same reason, and nothing stopped again (#2662).
+    let replayed = agent_runtime_transition_apply::apply(
+        &state,
+        "chat-busy-stop-switch",
+        chat_account_switch(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (
+            replayed.code.as_str(),
+            replayed.message.as_str(),
+            replayed.details.as_ref(),
+            replayed.disposition,
+        ),
+        (
+            error.code.as_str(),
+            error.message.as_str(),
+            error.details.as_ref(),
+            error.disposition,
+        )
+    );
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 1);
+    assert!(runtime.opens.lock().unwrap().is_empty());
+    let selection = state
+        .store
+        .agent_runtime_selection(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.revision, 1, "the account is unchanged");
+}
+
+/// A Chat switch kept because the login it goes to failed its check says
+/// so beside Codex's code, which the Chat's own login fails with too, and a
+/// retry after a lost answer reads the same from the journal (#2662). The
+/// same code for the Chat's own login names no other one.
+#[tokio::test]
+async fn a_chat_switch_kept_for_the_login_it_goes_to_names_that_login() {
+    for (key, target, login) in [
+        ("chat-target-signed-out", true, Some("target")),
+        ("chat-own-signed-out", false, None),
+    ] {
+        let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+        let signed_out = crate::codex_structured_connection::signed_out().retaining_source();
+        *runtime.stop_error.lock().unwrap() = Some(if target {
+            signed_out.of_target_login()
+        } else {
+            signed_out
+        });
+
+        let error = agent_runtime_transition_apply::apply(&state, key, chat_account_switch())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "agent_runtime_source_retained", "{error:?}");
+        let details = error.details.as_ref().unwrap();
+        assert_eq!(
+            details["reasonCode"], "codex_app_server_credential_unavailable",
+            "{key}"
+        );
+        assert_eq!(
+            details.get("reasonLogin").and_then(|login| login.as_str()),
+            login,
+            "{key}"
+        );
+        let replayed = agent_runtime_transition_apply::apply(&state, key, chat_account_switch())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (
+                replayed.code.as_str(),
+                replayed.message.as_str(),
+                replayed.details.as_ref(),
+                replayed.disposition,
+            ),
+            (
+                error.code.as_str(),
+                error.message.as_str(),
+                error.details.as_ref(),
+                error.disposition,
+            ),
+            "{key}"
+        );
+        assert_eq!(runtime.stops.load(Ordering::SeqCst), 1, "{key}");
+        assert!(runtime.opens.lock().unwrap().is_empty(), "{key}");
+    }
+}
+
 #[tokio::test]
 async fn structured_move_busy_source_never_launches_destination() {
     let (_root, _destination, state, runtime) = fixture("codex", false, true).await;
@@ -457,37 +813,16 @@ async fn structured_move_busy_source_never_launches_destination() {
 }
 
 #[tokio::test]
-async fn structured_move_destination_repair_replays_one_target_and_commit_rejection_quiesces_it() {
+async fn a_failed_destination_opens_once_and_a_rejected_commit_quiesces_it() {
+    // What a failed destination leaves is continued by a switch that names
+    // it (structured_move_source_repair_keeps_failed_destination_and_exact_lineage).
+    // The same plan again opens nothing.
     for provider in ["codex", "claude"] {
         let (_root, _destination, state, runtime) = fixture(provider, true, false).await;
         let plan = preview(&state, "structured-retry").await.unwrap()["plan"].clone();
         assert!(apply(&state, plan.clone()).await.is_err());
-        let operation: OperationIdV1 = serde_json::from_value(plan["operationId"].clone()).unwrap();
-        let failed = state
-            .store
-            .agent_runtime_transition(&operation)
-            .await
-            .unwrap()
-            .unwrap();
-        let body = serde_json::from_value(
-            json!({"schemaVersion": 1, "agentId": "coordinator-1", "operationId": operation,
-            "expectedJournalRevision": failed.journal_revision, "action": {"kind": "retry"}}),
-        )
-        .unwrap();
-        let response = agent_runtime_transition_apply::repair(&state, "retry-destination", body)
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(response).unwrap()["authority"]["binding"]["interactionSessionId"],
-            "move-interaction"
-        );
-        assert_eq!(
-            apply(&state, plan.clone()).await.unwrap()["workspace"],
-            plan["workspaceMove"]["targetWorkspace"]
-        );
-        assert_eq!(runtime.opens.lock().unwrap().len(), 2);
-        let opens = runtime.opens.lock().unwrap();
-        assert_eq!(opens[0], opens[1]);
+        assert!(apply(&state, plan).await.is_err());
+        assert_eq!(runtime.opens.lock().unwrap().len(), 1, "{provider}");
     }
 
     let (_root, _destination, state, runtime) = fixture("codex", false, false).await;

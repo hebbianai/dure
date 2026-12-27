@@ -16,6 +16,7 @@ import {
 } from "./public-ci.mjs";
 import { checksTableProblems } from "./lib/checks-table.mjs";
 import { contributorDocProblems } from "./lib/contributor-docs.mjs";
+import { isCheckedDocument, publicDocAssetProblems } from "./lib/public-doc-assets.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { PUSH_GATE_SCRIPTS, scriptForPushGateScope } from "./lib/push-gate-contract.mjs";
 import { classifyChangedPaths } from "./lib/push-gate-scope.mjs";
@@ -31,6 +32,7 @@ const documentPaths = [
     .filter((name) => name.endsWith(".md"))
     .map((name) => `docs/readme/${name}`),
 ];
+const publicDocsRoot = "docs/public";
 const packageManifests = { ".": "package.json", mobile: "mobile/package.json" };
 const workflowDirectory = ".github/workflows";
 
@@ -46,18 +48,33 @@ const workflows = Object.fromEntries(
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name) => [`${workflowDirectory}/${name}`, read(`${workflowDirectory}/${name}`)]),
 );
-const problems = contributorDocProblems({
-  documents: Object.fromEntries(documentPaths.map((path) => [path, read(path)])),
-  mapDocument: "CONTRIBUTING.md",
-  packageScripts,
-  trackedPaths: execFileSync("git", ["ls-files", "-z"], {
+const gitFiles = (args) =>
+  execFileSync("git", ["ls-files", "-z", ...args], {
     cwd: root,
     encoding: "utf8",
     env: withoutLocalGitOverrides(),
     maxBuffer: 64 * 1024 * 1024,
   })
     .split("\0")
-    .filter(Boolean),
+    .filter(Boolean);
+// The files the docs site would deploy: tracked ones, and new ones not yet
+// committed, so the check also runs before a commit.
+const publicDocFiles = gitFiles([
+  "--cached",
+  "--others",
+  "--exclude-standard",
+  "--",
+  publicDocsRoot,
+])
+  .filter((path) => existsSync(join(root, path)))
+  .map((path) => path.slice(publicDocsRoot.length + 1));
+const publicDocuments = publicDocFiles.filter(isCheckedDocument);
+
+const problems = contributorDocProblems({
+  documents: Object.fromEntries(documentPaths.map((path) => [path, read(path)])),
+  mapDocument: "CONTRIBUTING.md",
+  packageScripts,
+  trackedPaths: gitFiles([]),
   classify: classifyChangedPaths,
 }).concat(
   checksTableProblems({
@@ -78,6 +95,14 @@ const problems = contributorDocProblems({
     workflows,
     readFile: (path) => (existsSync(join(root, path)) ? read(path) : null),
   }),
+  publicDocAssetProblems({
+    documents: Object.fromEntries(
+      publicDocuments.map((path) => [path, read(`${publicDocsRoot}/${path}`)]),
+    ),
+    files: publicDocFiles,
+    mintignore: read(`${publicDocsRoot}/.mintignore`),
+    root: publicDocsRoot,
+  }),
 );
 
 if (problems.length > 0) {
@@ -85,6 +110,6 @@ if (problems.length > 0) {
   process.exitCode = 1;
 } else {
   console.log(
-    `The contributor guides match the repository (${documentPaths.length} documents), and the checks table matches the public checks.`,
+    `The contributor guides match the repository (${documentPaths.length} documents), the checks table matches the public checks, and the ${publicDocuments.length} docs pages and snippets show only published files.`,
   );
 }

@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use hmux_client::{
-    ClientError, EndpointKind, LocalProcessGenerationStatus, LocalSessionCatalog,
-    SESSION_PROBE_QUANTUM, SessionClass, SessionDescriptor, SessionHealth, SessionLifecycle,
-    inspect_local_sessions, probe_local_process_generation,
+    ClientError, EndpointKind, LocalSessionCatalog, SESSION_PROBE_QUANTUM, SessionClass,
+    SessionDescriptor, SessionHealth, SessionLifecycle, inspect_local_sessions,
+    local_session_processes_gone,
 };
 use hmux_host::local_discovery::{DiscoveryRegistrationCapacity, ManifestLimits};
 use hmux_host::local_protocol::{PROTOCOL_V1, SCREEN_SNAPSHOT_PROFILE_CAPABILITY};
@@ -369,15 +369,7 @@ pub(crate) fn collect(
 /// less keeps the probe's answer: a Host that can't be reached is no proof that
 /// its processes exited.
 fn census_health(descriptor: &SessionDescriptor, probed: SessionHealth) -> SessionHealth {
-    let ended = probed == SessionHealth::StaleTransport
-        && [&descriptor.host_process, &descriptor.provider_process]
-            .into_iter()
-            .all(|process| {
-                matches!(
-                    probe_local_process_generation(process),
-                    Ok(LocalProcessGenerationStatus::Absent)
-                )
-            });
+    let ended = probed == SessionHealth::StaleTransport && local_session_processes_gone(descriptor);
     if ended { SessionHealth::Exited } else { probed }
 }
 

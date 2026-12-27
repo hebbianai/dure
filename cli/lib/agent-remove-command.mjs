@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentDisplayName, agentNamedBackend, matchingAgents, severalMeanings } from "./client-registry.mjs";
 import {
   canonicalAgentStopApplyRevisionV1,
   parseCanonicalAgentStopResultV1,
@@ -8,18 +10,26 @@ import {
 } from "./contracts/agent-dispatch-stop.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
-import { formatRunCandidates, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
+import { checkedChoice, listRunRecords, listedAgentsAmbiguity, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
+import { shortForm } from "./short-id.mjs";
 
 export const AGENT_REMOVE_HELP = `Usage:
   dure remove <agent-name-or-id> [--target-panel-id ID] [--backend ID] --yes [--json]
+  dure remove <agent-id> <agent-id>... [--backend ID] --yes [--json]
 
-Stop one Agent and remove its registration and panes, for good. Workspaces,
+With several arguments, use whole Agent IDs only. Confirm once for all of them.
+Each ID gets its own result, even after a failure. --json returns an array of
+receipts. Exit 1 means at least one removal failed.
+
+Stop each Agent and remove its registration and panes for good. Workspaces,
 worktrees and conversation history are preserved, but the Agent cannot restart in
 place, and its manager, children, unread Messages and goal don't follow its
 conversation to another Agent. To end only its session, use dure stop --keep. To
 change its account, use dure runs switch-account and don't stop it first.
 dure runs resume AGENT_ID names its conversation to continue in a new Agent.
-Use project/name for ambiguous names.
+Use project/name for ambiguous names. The first 6 or more characters of an
+Agent ID select it; a word that is also another Agent's name selects neither.
 The Dure app selected by DURE_APP_CHANNEL routes each Agent it presents to its
 owning backend. A Run the app has not opened, such as a schedule occurrence or a
 headless Run on a remote backend, or any Run on a host without the Dure app, is
@@ -27,6 +37,7 @@ removed through its Run record on the backend selected by --backend,
 DURE_BACKEND_PROFILE or the local backend; select it by its Agent ID, operation
 ID or Run name. project/name and --target-panel-id need the app.
 Omit --yes only in an interactive terminal to confirm there.
+A Run whose Agent never started is ended as failed and removed the same way.
 Uses dispatch.stop for backend-owned Agents; no /exit or terminal key injection.
 After an uncertain response, retry the same Agent ID to reconcile the recorded
 stop before cleanup. A successful receipt confirms cleanup; a failure does not.
@@ -59,6 +70,13 @@ export function parseAgentEndOptions(args, { command, help, flags = {} }) {
       throw new Error(`Unsupported ${command} option: ${arg}\n${help}`);
     } else options.rest.push(arg);
   }
+  if (command === "remove" && options.rest.length > 2) {
+    const ids = options.rest.slice(1);
+    if (options.name || options.targetPanelId || !ids.every(isDureDomainIdV1) || new Set(ids).size !== ids.length) {
+      throw new Error(help);
+    }
+    return { ...options, ids };
+  }
   if (options.rest.length !== (options.name ? 1 : 2) || !(options.name ?? options.rest[1])?.trim()) {
     throw new Error(help);
   }
@@ -88,20 +106,23 @@ export function appServerMissingReceipt() {
  * launched without the app, such as a schedule occurrence, is owned by its
  * backend Run record until `dure runs open` presents it, so the stop continues
  * there. */
-export function removesRunRecord(receipt, { selector, targetPanelId }) {
+export function removesRunRecord(receipt, { targetPanelId }) {
   return receipt?.ok === false && NO_APP_PRESENTATION.has(receipt.error?.code) &&
-    !targetPanelId && isDureDomainIdV1(selector);
+    !targetPanelId;
 }
 
 /** The app's stop receipt. The app owns an Agent it presents: it stops it and
  * removes its panes. */
-async function requestAppStop(appServer, { selector, targetPanelId }, requestApp) {
+async function requestAppStop(appServer, { selector, targetPanelId, agentId, backendId }, requestApp) {
   let response;
   try {
     response = await requestApp(`http://127.0.0.1:${appServer.port}/hmux/stop`, {
       method: "POST",
       headers: { Authorization: `Bearer ${appServer.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ name: selector, ...(targetPanelId ? { targetPanelId } : {}), confirm: true }),
+      // Older apps require a name and refuse this exact-ID form. Never let
+      // one interpret a missing ID as another Agent's name.
+      body: JSON.stringify(agentId ? { agentId, backendProfileId: backendId, confirm: true }
+        : { name: selector, ...(targetPanelId ? { targetPanelId } : {}), confirm: true }),
     });
   } catch (error) {
     return { httpOk: false, receipt: { ok: false, error: { code: "app_server_request_failed",
@@ -115,14 +136,41 @@ async function requestAppStop(appServer, { selector, targetPanelId }, requestApp
  * through its Run record on the backend `resolveBackend` selects. `dure
  * remove`, a plain `dure stop` and every bulk removal go through here;
  * `command` is the one a refusal tells to repeat for one exact Agent. */
-export async function collectAgentRemoval({ selector, targetPanelId, appServer, resolveBackend,
-  requestApp = loopbackFetch, requestBackend, command = "remove" }) {
-  const request = { selector, targetPanelId };
+export async function collectAgentRemoval(options) {
+  if (options.agentId) return removeSelectedAgent(options);
+  const { selector: typed, targetPanelId, resolveBackend, registry, backendId,
+    requestBackend = performBackendProfileRequest, command = "remove" } = options;
+  // The app selects by name and whole ID, so the beginning of an ID first
+  // becomes the whole ID it selects among the app's list and the records. A
+  // backend that can't be reached leaves it as typed, and the removal below
+  // reports that backend as it does for any selector.
+  const retry = (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"];
+  const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
+    selector: typed, registry, backend, requestBackend, retry }))
+    .catch(() => ({}));
+  if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
+  const backendOf = (agent) => resolveBackend(agentNamedBackend(agent));
+  const named = whole.agentId || targetPanelId ? [] : matchingAgents(registry, typed);
+  const choice = named.length === 1
+    ? await checkedChoice({ selector: typed, agent: named[0], resolveBackend: backendOf, requestBackend, retry, strict: true })
+    : severalMeanings(named, typed, agentDisplayName)
+      ? { error: await listedAgentsAmbiguity({ selector: typed, registry, agents: named, retry, backendOf, requestBackend }) } : null;
+  if (choice?.error) return agentStopReport({ ok: false, error: choice.error }, true);
+  // Another Agent's exact ID, where the app knows only the Agent named that.
+  if (choice && !choice.agent) {
+    return agentStopReport(await collectRunRecordRemoval({ selector: typed, appReceipt: appServerMissingReceipt(),
+      resolveBackend: () => backendOf(named[0]), requestBackend, command }), true);
+  }
+  return removeSelectedAgent({ ...options, selector: whole.agentId ?? typed });
+}
+
+async function removeSelectedAgent(request) {
+  const { appServer, requestApp = loopbackFetch, selector, agentId, resolveBackend, requestBackend, command } = request;
   const { receipt, httpOk } = appServer
     ? await requestAppStop(appServer, request, requestApp)
     : { receipt: appServerMissingReceipt(), httpOk: false };
   if (!removesRunRecord(receipt, request)) return agentStopReport(receipt, httpOk);
-  return agentStopReport(await collectRunRecordRemoval({ selector, appReceipt: receipt, resolveBackend,
+  return agentStopReport(await collectRunRecordRemoval({ selector, agentId, appReceipt: receipt, resolveBackend,
     requestBackend, command }), true);
 }
 
@@ -151,6 +199,46 @@ function refusedAsStalePlan(error) {
     error.details?.code === "agent_dispatch_stop_conflict" && error.details?.disposition === "stale_generation";
 }
 
+const DISCARD = "agent_spawn.discard";
+const DISCARD_CAPABILITY = "agent_spawn.discard.v1";
+/** Launch states whose agent may never have had a runtime to stop. */
+const DISCARDABLE_LAUNCHES = new Set(["applying", "inspect_before_retry", "retry_required", "failed"]);
+
+/** Ends a Run whose agent never got a runtime, or says why its removal is a
+ * stop: `{ discarded }`, `{ outdated: true }` for a backend that can't
+ * discard, or `{ unrecorded }`, the refusal of one that finds a session. */
+async function discardRun(run, backend, requestBackend) {
+  if (!DISCARDABLE_LAUNCHES.has(run.launchState)) return {};
+  let receipt;
+  try {
+    const response = await requestBackend(backend.profile, {
+      requestId: randomUUID(), operation: DISCARD, requiredCapabilities: [DISCARD_CAPABILITY],
+      body: { schemaVersion: 1, operationId: run.operationId },
+    }, backend.transportOptions);
+    receipt = response.result?.receipt;
+  } catch (error) {
+    if (CAPABILITY_MISSING.has(error?.code)) return { outdated: true };
+    if (error?.details?.code === "agent_spawn_discard_runtime_present") return { unrecorded: error };
+    throw error;
+  }
+  if (receipt?.operationId !== run.operationId || receipt.plan?.agentId !== run.agentId || receipt.state !== "failed") {
+    throw invalidStopReceipt();
+  }
+  return { discarded: { operationId: run.operationId, launchState: receipt.state } };
+}
+
+const NOTHING_TO_STOP = new Set(["agent_dispatch_stop_runtime_not_found", "agent_dispatch_stop_ownership_unsupported"]);
+
+/** Why a Run whose agent has no recorded runtime stays, when its stop can only
+ * say that there is nothing to stop. */
+function removalFailure(failure, { outdated, unrecorded }, profile) {
+  if (!NOTHING_TO_STOP.has(failure.remoteCode)) return failure;
+  if (unrecorded) return backendRequestFailure(unrecorded, profile);
+  if (!outdated) return failure;
+  return { ...failure, message: `${failure.message}. This backend can't remove an agent that never started. ` +
+    `${backendUpdateAdvice(profile)}.` };
+}
+
 /** The app's answer, naming the backend that has no Run record for the
  * selector either, so a Run on another backend can be selected. */
 function noRunRecord(appReceipt, backendId, selector) {
@@ -165,11 +253,12 @@ function noRunRecord(appReceipt, backendId, selector) {
  * answer, naming the selected backend, when it has no Run record for the
  * selector. */
 export async function collectRunRecordRemoval({
-  selector, appReceipt, resolveBackend, requestBackend = performBackendProfileRequest, command = "remove",
+  agentId, selector = agentId, appReceipt, resolveBackend, requestBackend = performBackendProfileRequest, command = "remove",
 }) {
   let backend;
   let agent;
   let receipt;
+  let undiscarded = {};
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) {
@@ -177,12 +266,19 @@ export async function collectRunRecordRemoval({
     }
     const listed = await listRunRecords({ backend, requestBackend, selector });
     if (listed.error) return { ok: false, error: listed.error };
+    if (agentId && !listed.page.runs.some((run) => run.agentId === agentId)) {
+      return { ok: false, error: { code: "agent_id_not_found",
+        message: `No Agent has the exact ID ${agentId} on backend ${backend.profile.id}. Use whole Agent IDs for multiple removals.` } };
+    }
     const selection = await selectRunRecord({ page: listed.page, selector, backend, requestBackend,
       retry: (agentId) => [command, agentId, "--backend", backend.profile.id, "--yes"] });
     if (selection.error) return { ok: false, error: selection.error };
     const run = selection.run;
     if (!run) return noRunRecord(appReceipt, backend.profile.id, selector);
     agent = { id: run.agentId, name: run.name };
+    const { discarded, ...left } = await discardRun(run, backend, requestBackend);
+    if (discarded) return { ok: true, discarded, agent };
+    undiscarded = left;
     const request = async (operation, body) => {
       const response = await requestBackend(backend.profile, {
         requestId: randomUUID(), operation, requiredCapabilities: [operation], body,
@@ -236,11 +332,12 @@ export async function collectRunRecordRemoval({
     }
     return { ok: true, dispatchStop: receipt, agent };
   } catch (error) {
+    const failure = error instanceof RunRecordStopError
+      ? { code: error.code, message: error.message }
+      : backendRequestFailure(error, backend?.profile);
     return {
       ok: false,
-      error: error instanceof RunRecordStopError
-        ? { code: error.code, message: error.message }
-        : backendRequestFailure(error, backend?.profile),
+      error: removalFailure(failure, undiscarded, backend?.profile),
       ...(receipt ? { dispatchStop: receipt } : {}),
       ...(agent ? { agent } : {}),
     };
@@ -249,20 +346,22 @@ export async function collectRunRecordRemoval({
 
 function agentStopReport(receipt, httpOk) {
   const valid = receipt && typeof receipt === "object" && typeof receipt.ok === "boolean" &&
-    (!receipt.ok || receipt.dispatchStop || receipt.stop || receipt.cleanup);
+    (!receipt.ok || receipt.dispatchStop || receipt.stop || receipt.cleanup || receipt.discarded);
   return {
     ...(valid ? receipt : { error: { code: "agent_stop_response_invalid", message: "The app did not return a stop receipt. Inspect the Agent before retrying." } }),
     apiVersion: "dure.agent-stop/v1", ok: Boolean(httpOk && valid && receipt.ok),
   };
 }
 
+/** `name` is the selector typed, which no retry by a beginning repeats. */
 export function formatAgentRemovalReport(report, name) {
   if (!report.ok) {
     return [`${report.error?.code ?? "agent_stop_failed"}: ${report.error?.message ?? "Agent cleanup failed"}`,
-      ...formatRunCandidates(report.error?.candidates)].join("\n");
+      ...formatRunCandidates(report.error?.candidates, { short: true, besides: [name] })].join("\n");
   }
   const label = report.agent?.name ?? name;
   if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;
+  if (report.discarded) return `${label} removed; it never started. Its worktree and branch are kept.`;
   if (report.cleanup) return `${label} exited registration cleaned (${report.cleanup.sourceState || report.cleanup.reason}, ${report.cleanup.sessionId}, ${report.cleanup.workspaceId})`;
   return `${label} provider stopped (${report.stop.outcome}, ${report.stop.sessionId}, ${report.stop.workspaceId})`;
 }

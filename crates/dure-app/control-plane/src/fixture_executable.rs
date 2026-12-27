@@ -10,8 +10,8 @@
 //! process instead. It owns the only writable descriptor and closes it when it
 //! exits, so no fork of the test process can inherit one.
 //!
-//! The library's unit tests and the integration tests under `tests/` share
-//! this file, so every test binary of this crate writes fixtures one way.
+//! This crate's unit and integration tests share this file, and other crates'
+//! tests (Hmux's too) include it by path, so fixtures are written one way.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -36,6 +36,17 @@ pub(crate) fn write_fixture_executable(path: impl AsRef<Path>, script: impl AsRe
 /// replacing any existing file. Takes the same arguments as `fs::copy`.
 pub(crate) fn copy_fixture_executable(source: impl AsRef<Path>, path: impl AsRef<Path>) {
     run_writer(path.as_ref(), r#"cat -- "$1""#, source.as_ref().as_os_str());
+}
+
+/// Puts the program the code under test wrote at `path` into a new file there,
+/// with the same contents, as an owner-only executable. The code under test
+/// writes in the test process, so a parallel test's fork can hold its file
+/// open; the new file is one no fork ever held.
+pub(crate) fn rewrite_fixture_executable(path: impl AsRef<Path>) {
+    let path = path.as_ref();
+    let contents = fs::read(path).unwrap();
+    fs::remove_file(path).unwrap();
+    write_fixture_executable(path, contents);
 }
 
 /// Has a writer process redirect `producer`, which reads `input` as `$1`,
@@ -92,6 +103,22 @@ mod tests {
 
         assert!(owner_only_executable(&path));
         assert_eq!(Command::new(&path).status().unwrap().code(), Some(4));
+    }
+
+    #[test]
+    fn a_rewritten_program_is_a_new_file_that_runs_while_the_old_one_is_held_open() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("program");
+        let script = "#!/bin/sh\nexit 6\n";
+        fs::write(&path, script).unwrap();
+        let held = fs::OpenOptions::new().append(true).open(&path).unwrap();
+
+        rewrite_fixture_executable(&path);
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), script);
+        assert!(owner_only_executable(&path));
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(6));
+        drop(held);
     }
 
     #[test]

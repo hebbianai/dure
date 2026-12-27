@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/ipc", () => mocks);
 
-import { loadRepoBranchState } from "./repoBranchLoad";
+import { loadRepoBranchState, readRepoBranchState } from "./repoBranchLoad";
 
 const local: Project = {
   id: "p-local",
@@ -91,5 +91,15 @@ describe("loadRepoBranchState", () => {
       branches: [],
       worktrees: [],
     });
+  });
+});
+
+describe("readRepoBranchState", () => {
+  it("says when the lists can't be read, here or on a server", async () => {
+    mocks.listBranches.mockRejectedValue(new Error("no git"));
+    await expect(readRepoBranchState(local, [])).rejects.toThrow("no git");
+    await expect(readRepoBranchState(remote, [])).rejects.toThrow();
+    mocks.parseWorktreeScan.mockResolvedValue([]);
+    await expect(readRepoBranchState(remote, [host])).rejects.toThrow("repository_unreadable");
   });
 });

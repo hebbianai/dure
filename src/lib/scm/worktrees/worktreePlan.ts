@@ -100,9 +100,8 @@ export function defaultBranchName(agentName: string): string {
   return `agent/${sanitizeWorktreeSegment(agentName.trim())}`;
 }
 
-/** 기본 워크트리 루트 — 바꾸면 기존 레포의 워크트리 목록이 갈린다.
- *  UI가 고르는 선택지는 addAgentForm.WORKTREE_ROOTS에 있고, 그쪽 기본값이
- *  이 값과 같은지는 addAgentForm.test.ts가 지킨다. */
+/** Default worktree root. Changing it separates new worktrees from those
+ * already created in existing repositories. */
 const DEFAULT_WORKTREE_ROOT = ".worktrees/";
 
 function joinPath(repoPath: string, dir: string, root?: string): string {

@@ -1,25 +1,31 @@
-import { AtSign, Paperclip } from "lucide-react";
-import { broughtFiles } from "@/components/team/broughtFiles";
+import { AtSign, FileText, Paperclip, Reply, X } from "lucide-react";
+import { useAreaFileDrops } from "@/components/files/FileDropArea";
+import { useWorkFileMentions } from "@/components/work/useWorkFileMentions";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
-import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
+import { useComposerConversation } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
+import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import {
-	CHAT_COMPOSER_INSET,
+	ChatComposerPlace,
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
-import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
+import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { type ComposerDraft, type DraftPlace, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { sendComposerDraft } from "@/lib/team/composerSend";
 import { composerControls } from "@/lib/team/grantedControls";
 import {
 	draftMentions,
@@ -27,48 +33,78 @@ import {
 	matchMentionCandidates,
 	mentionQueryAt,
 } from "@/lib/team/mentionQuery";
+import { messageQuote, newestToAnswer } from "@/lib/team/messageQuote";
 import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationKey,
 	principalName,
+	type TeamDraftFile,
 	type TeamNotice,
 	type TeamPrincipal,
 	type TeamRefusedChange,
 } from "@/lib/team/teamModel";
 import { draftWarnings, settle } from "@/lib/team/teamNotices";
+import { type WorkFileMentionCandidate, insertFileMention } from "@/lib/work/workFileMention";
 
 /** A post this device keeps until the host answers it. */
 const NOT_SENT = "not_sent";
 
 /** The composer of a conversation or a thread, on the floating glass box
  * every Dure chat shares. `@` lists the conversation's people and agents
- * and records the one picked, by id (design 9.2). Files ride as chips.
+ * and records the one picked, by id (design 9.2). Files picked, pasted or
+ * dropped ride as chips, taken as a Chat agent's box takes them
+ * (usePromptAttachments); so are those dropped on the conversation around
+ * it (FileDropArea).
  * Before sending it says which mentioned agent will not get the message;
  * after, why the host refused or limited it. It offers only what the host
- * grants here. */
-export function TeamComposer({
-	conversation,
-	granted,
-	threadRoot,
-	placeholder,
-}: {
+ * grants here. A message picked to be replied to is quoted above the words,
+ * until it is sent or dropped. */
+export function TeamComposer({ conversation, threadRoot, granted, ...props }: ComposerProps & {
 	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
-	placeholder: string;
 }) {
-	const { snapshot, actions } = useTeamChannels();
-	const controls = composerControls(granted, threadRoot !== undefined);
-	// What is written stays when this field goes, as with another
-	// conversation on screen; and so does that it is on its way.
+	const channel = useComposerConversation(conversation, threadRoot);
 	const here = draftPlace(conversation, threadRoot);
-	const { body: draft, chosen, files, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
+	return <MessageComposer {...props} here={here} channel={channel}
+		controls={composerControls(granted, threadRoot !== undefined)}
+		send={() => sendComposerDraft(here, {
+			conversation, threadRoot, messages: () => channel.snapshot.messages.get(conversation),
+			post: channel.actions.post,
+		})} />;
+}
+
+interface ComposerProps {
+	placeholder: string;
+	to?: ReactNode;
+	extraControl?: ReactNode;
+	/** An explicit action asked for this box; ordinary navigation never does. */
+	focusRequested?: boolean;
+	onFocusRequestHandled?: () => void;
+	/** Explicit checkout context for `@` project-file search in a Work direct
+	 * conversation (#3326). Absent in group channels, where `@` lists people. */
+	fileContext?: NativeSearchFileContext;
+}
+
+/** The same box holds the first draft before it has a conversation to post to. */
+export function MessageComposer({
+	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start",
+}: ComposerProps & {
+	here: DraftPlace;
+	layout?: ChatColumnLayout;
+	channel?: ReturnType<typeof useComposerConversation>;
+	controls: ReturnType<typeof composerControls>;
+	send: () => Promise<unknown>;
+}) {
+	const { snapshot, actions, conversation, threadRoot, organization, place, replies } = channel ?? {};
+	const { body: draft, chosen, files, answers, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
 	const { change, leave } = useComposerDrafts.getState();
 	const changeDraft = (changed: Partial<ComposerDraft>) => change(here, () => changed);
 	const setDraft = (body: string) => changeDraft({ body });
 	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
 	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
+	const [composing, setComposing] = useState(false);
 	// A field that came back starts at its first letter: the person goes on
 	// where the words end. A click says where itself, after this. Each field
 	// once: another one stands here after the composer was closed.
@@ -80,11 +116,14 @@ export function TeamComposer({
 		input.setSelectionRange(end, end);
 		setCaret(end);
 	};
-	const { organization } = useChannelsSelection();
-	const place = usePlaceNotice(conversation);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 	const pendingCaret = useRef<number | null>(null);
+	useLayoutEffect(() => {
+		if (!focusRequested || !inputRef.current) return;
+		inputRef.current.focus();
+		onFocusRequestHandled?.();
+	}, [focusRequested, onFocusRequestHandled, place, controls]);
 
 	useLayoutEffect(() => {
 		const at = pendingCaret.current;
@@ -104,7 +143,7 @@ export function TeamComposer({
 
 	const candidates = useMemo(
 		() =>
-			(snapshot.members.get(conversation) ?? []).flatMap((id) => {
+			!snapshot || !conversation ? [] : (snapshot.members.get(conversation) ?? []).flatMap((id) => {
 				const principal = snapshot.directory.get(id);
 				if (!principal || id === snapshot.viewer) return [];
 				const allowed =
@@ -115,6 +154,17 @@ export function TeamComposer({
 	);
 	const query = mentionQueryAt(draft, caret);
 	const matches = query ? matchMentionCandidates(candidates, query.query) : [];
+	const filePickerEnabled =
+		fileContext !== undefined &&
+		!controls.mentionPeople &&
+		!controls.mentionAgents;
+	const fileMentions = useWorkFileMentions({
+		context: fileContext,
+		text: draft,
+		caret,
+		composing,
+		enabled: filePickerEnabled,
+	});
 	const choose = (principal: TeamPrincipal) => {
 		if (!query) return;
 		const next = insertMention(draft, query, principal.handle);
@@ -122,53 +172,89 @@ export function TeamComposer({
 		pendingCaret.current = next.caret;
 		change(here, ({ chosen }) => (chosen.includes(principal) ? {} : { chosen: [...chosen, principal] }));
 	};
-	const palette = useComposerPalette({
+	const chooseFile = (file: WorkFileMentionCandidate) => {
+		if (!fileMentions.query) return;
+		const next = insertFileMention(draft, fileMentions.query, file.relativePath);
+		setDraft(next.text);
+		pendingCaret.current = next.caret;
+	};
+	const mentionPalette = useComposerPalette({
 		items: matches,
 		draft,
 		onChoose: (principal) => choose(principal),
 	});
+	const filePalette = useComposerPalette({
+		items: fileMentions.items,
+		draft,
+		onChoose: (file) => chooseFile(file),
+	});
+	const activePalette = filePickerEnabled ? filePalette : mentionPalette;
 	const mentions = draftMentions(draft, chosen);
-	const warnings = draftWarnings(snapshot, mentions);
+	const warnings = snapshot ? draftWarnings(snapshot, mentions) : [];
+	// The message replied to, while it is still there to be quoted.
+	const quoted = answers && snapshot && conversation && messageQuote(snapshot.messages.get(conversation), answers.seq);
+	const replyTo = quoted?.is === "words" ? quoted : undefined;
+	// One picked while this conversation's field is on screen: the person
+	// goes on in it. Another conversation coming on screen takes no focus.
+	const answered = useRef({ here, answers });
+	useEffect(() => {
+		const before = answered.current;
+		answered.current = { here, answers };
+		if (answers && before.here === here && before.answers !== answers) inputRef.current?.focus();
+	}, [here, answers]);
 
 	const submit = async () => {
-		if (sending || (!draft.trim() && files.length === 0)) return;
-		changeDraft({ sending: true });
-		const outcome = await settle(() =>
-			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
-		);
-		// One this device keeps is above, with why: nothing more is said here.
-		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
-		// A refused post keeps its draft; one that went out, limited or not,
-		// clears it. So does one that is kept: Enter here would send the same
-		// words as another message.
-		changeDraft({
-			sending: false,
-			notice: kept ? undefined : outcome.notice,
-			...(outcome.taken || kept ? { body: "", chosen: [] } : {}),
-			...(outcome.taken ? { files: [] } : {}),
-		});
+		if (sending) return;
+		// A file still being read goes with it: this comes back once it is in.
+		if (attachments.deferSubmit()) return;
+		await send();
 	};
-	const pick = (picked: readonly File[]) => {
-		if (!controls.upload) {
-			setNotice({ reason: "files" });
-			return;
-		}
-		const drafts = picked.map((file) => ({ fileName: file.name, mediaType: file.type, bytes: file.size }));
-		change(here, ({ files }) => ({ files: [...files, ...drafts] }));
-	};
+	// Why a file was not taken, where it was brought.
+	const [attachError, setAttachError] = useState<{ at: string; text: string }>();
+	const attachments = usePromptAttachments<TeamDraftFile>({
+		attachments: [...files],
+		setAttachments: (next) =>
+			change(here, ({ files }) => ({ files: typeof next === "function" ? next([...files]) : next })),
+		scope: here,
+		unavailable: controls.upload ? undefined : t("team.notice.noFiles"),
+		onError: (text) => setAttachError({ at: here, text }),
+		onAttach: () => setAttachError(undefined),
+		onReadyToSubmit: () => void submit(),
+		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
+	});
+	// The person goes on in the field, as after a drop on it.
+	useAreaFileDrops(
+		controls.write && place !== "closed"
+			? (dropped) => {
+					inputRef.current?.focus();
+					attachments.take(dropped);
+				}
+			: undefined,
+	);
 	const takeBack = (refused: TeamRefusedChange) => {
+		if (!snapshot || !actions || !conversation) return;
 		const words = refused.body ?? "";
 		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
-		change(here, ({ body, chosen }) => ({
+		// Its files were sent already: they go again as they are.
+		const carried = (refused.attachments ?? []).map((sent) => ({
+			fileName: sent.name,
+			mediaType: sent.mediaType,
+			bytes: sent.bytes,
+			sent,
+		}));
+		change(here, ({ body, chosen, files }) => ({
 			// After what the person wrote since, never over it.
 			body: body.trim() ? `${body}\n\n${words}` : words,
 			chosen: [...chosen, ...mentioned.filter((principal) => !chosen.includes(principal))],
+			files: [...files, ...carried],
+			// What it replied to, unless another one was picked since.
+			...(refused.answers && refused.answers.value === undefined ? { answers: answers ?? { seq: refused.answers.seq } } : {}),
 			notice: undefined,
 		}));
 		actions.closeRefused(conversation, refused.id);
 		inputRef.current?.focus();
 	};
-	const unsettled = (editable: boolean) => (
+	const unsettled = (editable: boolean) => conversation && (
 		<TeamUnsettledPosts
 			conversation={conversation}
 			threadRoot={threadRoot}
@@ -180,19 +266,19 @@ export function TeamComposer({
 	);
 	if (!controls.write) {
 		return (
-			<div className={CHAT_COMPOSER_INSET}>
+			<ChatComposerPlace>
 				{unsettled(false)}
 				<p className="m-0 pb-3 text-center text-meta text-muted-foreground">
 					{t("team.composer.readOnly")}
 				</p>
-			</div>
+			</ChatComposerPlace>
 		);
 	}
 
 	// The same component as the composer, so a draft stays behind it.
-	if (place === "closed") {
+	if (place === "closed" && actions && conversation) {
 		return (
-			<div className={CHAT_COMPOSER_INSET}>
+			<ChatComposerPlace>
 				{unsettled(false)}
 				<TeamComposerClosed
 					onWriteAnyway={() => {
@@ -200,18 +286,29 @@ export function TeamComposer({
 						actions.writeAnyway(conversation);
 					}}
 				/>
-			</div>
+			</ChatComposerPlace>
 		);
 	}
 
 	return (
 		<ChatComposerShell
-			layout="start"
+			to={to}
+			layout={layout}
 			onSubmit={() => void submit()}
 			notices={
 				<>
 					{place === "told" && <TeamPlaceLine />}
 					{unsettled(true)}
+					{attachError?.at === here && (
+						<ChatAlert
+							tone="warn"
+							role="status"
+							className="mb-2"
+							dismiss={{ label: t("common.close"), onClick: () => setAttachError(undefined) }}
+						>
+							{attachError.text}
+						</ChatAlert>
+					)}
 					{notice && (
 						<ChatAlert
 							tone="warn"
@@ -220,7 +317,7 @@ export function TeamComposer({
 							dismiss={{ label: t("common.close"), onClick: () => setNotice(undefined) }}
 							// Too many not sent yet: says how many, and sends them all again.
 							action={
-								notice.reason === "too_many_unsent" && organization ? (
+								notice.reason === "too_many_unsent" && organization && actions ? (
 									<Button
 										type="button"
 										size="xs"
@@ -244,7 +341,7 @@ export function TeamComposer({
 							<TeamNoticeText notice={notice} />
 						</ChatAlert>
 					)}
-					{warnings.length > 0 && (
+					{snapshot && warnings.length > 0 && (
 						<ul
 							role="status"
 							className="m-0 mb-1.5 flex list-none flex-col gap-0.5 px-2 text-meta text-muted-foreground"
@@ -259,33 +356,79 @@ export function TeamComposer({
 				</>
 			}
 			popover={
-				palette.open && (
-					<ChatComposerPalette
-						{...palette.list}
-						label={t("team.composer.mentionsLabel")}
-						itemKey={(principal) => principal.id}
-						onChoose={choose}
-						renderItem={(principal) => {
-							const line = teamPrincipalLine(snapshot, principal);
-							return (
-								<span className="flex min-w-0 flex-1 items-center gap-2">
-									<TeamAvatar principal={principal} size={16} />
-									<span className="shrink-0 text-foreground">{principal.name}</span>
-									<span className="shrink-0 text-muted-foreground">
-										@{principal.handle}
+				filePickerEnabled
+					? filePalette.open && (
+							<ChatComposerPalette
+								{...filePalette.list}
+								label={t("team.composer.filesLabel")}
+								itemKey={(file) => file.id}
+								onChoose={chooseFile}
+								renderItem={(file) => (
+									<span className="flex min-w-0 flex-1 items-center gap-2">
+										<FileText aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="shrink-0 text-foreground">{file.basename}</span>
+										<span className="min-w-0 truncate font-mono text-muted-foreground">
+											{file.relativePath}
+										</span>
 									</span>
-									{line && <span className="min-w-0 truncate text-muted-foreground">{line}</span>}
-								</span>
-							);
-						}}
-					/>
-				)
+								)}
+							/>
+						)
+					: snapshot && mentionPalette.open && (
+							<ChatComposerPalette
+								{...mentionPalette.list}
+								label={t("team.composer.mentionsLabel")}
+								itemKey={(principal) => principal.id}
+								onChoose={choose}
+								renderItem={(principal) => {
+									const line = teamPrincipalLine(snapshot, principal, organization);
+									return (
+										<span className="flex min-w-0 flex-1 items-center gap-2">
+											<TeamAvatar principal={principal} size={16} />
+											<span className="shrink-0 text-foreground">{principal.name}</span>
+											<span className="shrink-0 text-muted-foreground">
+												@{principal.handle}
+											</span>
+											{line && <span className="min-w-0 truncate text-muted-foreground">{line}</span>}
+										</span>
+									);
+								}}
+							/>
+						)
 			}
 			header={
-				<ChatComposerAttachments
-					attachments={files}
-					onRemove={(index) => change(here, ({ files }) => ({ files: files.filter((_, at) => at !== index) }))}
-				/>
+				<>
+					{conversation && replyTo && (
+						<div data-slot="team-reply-to" className="mb-1 flex min-w-0 items-center gap-1.5 pl-1">
+							{/* The mark says what the line is for; it stands for the rule. */}
+							<Reply
+								role="img"
+								aria-label={t("team.message.answer")}
+								className="size-3.5 shrink-0 text-muted-foreground"
+							/>
+							<TeamMessageQuote
+								quote={replyTo}
+								// The person is writing: the focus and the caret stay in the box.
+								onGo={() => {
+									useChannelsView.getState().goToMessage(conversation, replyTo.seq, { focusStays: true });
+									inputRef.current?.focus();
+								}}
+								className="flex-1 border-l-0 pl-0"
+							/>
+							<IconButton
+								title={t("team.composer.replyDrop")}
+								className="size-5 shrink-0"
+								onClick={() => {
+									changeDraft({ answers: undefined });
+									inputRef.current?.focus();
+								}}
+							>
+								<X aria-hidden="true" />
+							</IconButton>
+						</div>
+					)}
+					<ChatComposerAttachments attachments={files} onRemove={attachments.remove} />
+				</>
 			}
 			input={{
 				ref: inputRef,
@@ -298,13 +441,35 @@ export function TeamComposer({
 				"aria-busy": sending || undefined,
 				onValueChange: (value) => {
 					setDraft(value);
-					palette.restart();
+					setCaret(inputRef.current?.selectionStart ?? value.length);
+					activePalette.restart();
 				},
 				onFocus: (event) => enter(event.currentTarget),
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
-				onKeyDown: palette.onKeyDown,
-				...broughtFiles<HTMLTextAreaElement>(pick),
-				...palette.inputAria,
+				onCompositionStart: () => setComposing(true),
+				onCompositionEnd: (event) => {
+					setComposing(false);
+					setCaret(event.currentTarget.selectionStart);
+				},
+				onKeyDown: (event) => {
+					activePalette.onKeyDown(event);
+					if (event.defaultPrevented || event.nativeEvent.isComposing || !replies || !snapshot || !conversation) return;
+					// As chat apps do: Up in an empty box picks the newest message,
+					// and Esc lets the quote go.
+					if (event.key === "ArrowUp" && !draft && !answers) {
+						const newest = newestToAnswer(snapshot.messages.get(conversation));
+						if (newest === undefined) return;
+						event.preventDefault();
+						changeDraft({ answers: { seq: newest } });
+					} else if (event.key === "Escape" && replyTo) {
+						// The quote goes, and nothing around the box closes with it.
+						event.preventDefault();
+						event.stopPropagation();
+						changeDraft({ answers: undefined });
+					}
+				},
+				...attachments.inputProps,
+				...activePalette.inputAria,
 			}}
 			controls={
 				<>
@@ -322,12 +487,13 @@ export function TeamComposer({
 								multiple
 								hidden
 								onChange={(event) => {
-									pick([...(event.currentTarget.files ?? [])]);
+									attachments.take([...(event.currentTarget.files ?? [])]);
 									event.currentTarget.value = "";
 								}}
 							/>
 						</>
 					)}
+					{extraControl}
 					{(controls.mentionPeople || controls.mentionAgents) && (
 						<IconButton
 							title={t("team.composer.mention")}

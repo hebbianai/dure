@@ -39,12 +39,6 @@ export interface WorkspaceEnvironment {
 	canSuspend: boolean;
 	connection: EnvironmentConnection | null;
 }
-export interface EnvironmentRecipe {
-	id: string;
-	name: string;
-	digest: string;
-	canSuspend: boolean;
-}
 
 function isStatus(value: unknown): value is EnvironmentStatus {
 	return environmentStatuses.some((status) => status === value);
@@ -126,26 +120,6 @@ export function parseEnvironment(value: unknown): WorkspaceEnvironment | null {
 		updatedAtMs: record.updatedAtMs,
 		canSuspend: record.canSuspend,
 		connection,
-	};
-}
-export function parseEnvironmentRecipe(
-	value: unknown,
-): EnvironmentRecipe | null {
-	const record = asRecord(value);
-	if (
-		!record ||
-		!nonEmptyString(record.id) ||
-		!nonEmptyString(record.name) ||
-		typeof record.digest !== "string" ||
-		!/^sha256:[0-9a-f]{64}$/u.test(record.digest) ||
-		typeof record.canSuspend !== "boolean"
-	)
-		return null;
-	return {
-		id: record.id,
-		name: record.name,
-		digest: record.digest,
-		canSuspend: record.canSuspend,
 	};
 }
 export function environmentPending(environment: WorkspaceEnvironment): boolean {

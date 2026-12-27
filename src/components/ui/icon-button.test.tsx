@@ -11,6 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
 import { IconButton, RowMenuButton } from "@/components/ui/icon-button";
 import { focusByKeyboard } from "@/test/keyboardFocus";
 
@@ -117,6 +118,24 @@ describe("IconButton", () => {
     expect(button.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("keeps the pressed tint and caller's pressed styles while disabled", () => {
+    render(
+      <IconButton
+        disabled
+        pressed
+        title="Offline"
+        className="aria-pressed:bg-muted active:bg-primary dark:hover:bg-primary"
+      />,
+    );
+    const button = screen.getByRole("button");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    const classes = button.className.split(" ");
+    expect(classes).toContain("text-foreground");
+    expect(classes).toContain("aria-pressed:bg-muted");
+    expect(classes).not.toContain("active:bg-primary");
+    expect(classes).not.toContain("dark:hover:bg-primary");
+  });
+
   it("exposes the unpressed toggle state", () => {
     render(
       <IconButton title="고정 해제됨" pressed={false}>
@@ -138,7 +157,7 @@ describe("IconButton", () => {
     expect(button.hasAttribute("aria-pressed")).toBe(false);
   });
 
-  it("onClick과 disabled가 ...rest로 통과한다", () => {
+  it("exposes disabled state and ignores clicks with a tooltip", () => {
     const onClick = vi.fn();
     render(
       <IconButton title="정리" disabled onClick={onClick}>
@@ -146,9 +165,41 @@ describe("IconButton", () => {
       </IconButton>,
     );
     const button = screen.getByRole("button", { name: "정리" });
-    expect(button).toHaveProperty("disabled", true);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(button);
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("stays natively disabled when the tooltip is suppressed", () => {
+    render(<IconButton disabled showTooltip={false} title="Offline" />);
+    const button = screen.getByRole("button", { name: "Offline" });
+    expect(button).toHaveProperty("disabled", true);
+    focusByKeyboard(button);
+    expect(document.activeElement).not.toBe(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe.each([Button, IconButton, RowMenuButton])("disabled $name menu trigger", (Control) => {
+  afterEach(cleanup);
+
+  it("prevents Radix from opening on pointer down or key down", () => {
+    const onOpenChange = vi.fn();
+    render(
+      <DropdownMenu onOpenChange={onOpenChange}>
+        <DropdownMenuTrigger asChild>
+          <Control disabled title="Offline" />
+        </DropdownMenuTrigger>
+      </DropdownMenu>,
+    );
+    const trigger = screen.getByRole("button");
+    expect(trigger.getAttribute("aria-disabled")).toBe("true");
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(fireEvent.pointerDown(trigger, { button: 0 })).toBe(false);
+    for (const key of ["Enter", " ", "ArrowDown"]) {
+      expect(fireEvent.keyDown(trigger, { key })).toBe(false);
+    }
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });
 

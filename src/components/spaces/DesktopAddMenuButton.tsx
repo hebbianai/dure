@@ -7,6 +7,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { t } from "@/lib/i18n";
+import { MENU_WIDTH_FITS_ITEMS_CLASS } from "@/lib/ui/menuSurface";
 import { openMobileSimulatorPanelOnDesktop } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
 
@@ -34,7 +35,7 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 			title={t("spaces.desktop.addTo", { name: desktop.name })}
 			icon={<Plus />}
 			triggerClassName={triggerClassName}
-			contentClassName="w-56"
+			contentClassName={MENU_WIDTH_FITS_ITEMS_CLASS}
 		>
 			{/* ⌘N's compose surface, reachable by pointer too (사용자 요청
 			    2026-08-31). Same name the shortcut list and the overlay use — a

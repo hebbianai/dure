@@ -25,6 +25,8 @@ import {
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { displayName, type LimitNotice, validLimit } from "@/lib/ipc/dureAgentNotices";
+import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -38,6 +40,37 @@ export const RECOVERY_BOUNDARY_CAPABILITY = "account_recovery.boundary.v1";
  * when asked. A backend without it refuses the request field. */
 const LOGIN_OBSERVATION_CAPABILITY = "account_recovery.login_observation.v1";
 
+/** An account whose folder has conversations of its own, and where those stay
+ * once a switch makes it share the person's. */
+export interface OwnConversations {
+	readonly profile: RecoveryProfile;
+	readonly keptFolder: string;
+	/** Files that will be in that folder only. */
+	readonly staysBehind: number;
+}
+
+function ownConversations(
+	value: unknown,
+	providerId: string,
+): OwnConversations[] | undefined {
+	if (!Array.isArray(value)) return;
+	const own: OwnConversations[] = [];
+	for (const entry of value) {
+		const { keptFolder, staysBehind = 0, ...rest } = asRecord(entry) ?? {};
+		const profile = parseRecoveryProfile(rest);
+		if (
+			profile?.providerId !== providerId ||
+			typeof keptFolder !== "string" ||
+			!keptFolder ||
+			!Number.isSafeInteger(staysBehind) ||
+			(staysBehind as number) < 0
+		)
+			return;
+		own.push({ profile, keptFolder, staysBehind: staysBehind as number });
+	}
+	return own;
+}
+
 export interface RecoverySettingsSnapshot {
 	providerId: string;
 	policy: RecoveryPolicy | null;
@@ -45,10 +78,36 @@ export interface RecoverySettingsSnapshot {
 	/** The registered logins Dure ran an Agent on; null from a backend that
 	 * predates the list, which says nothing either way. */
 	agentRan: RecoveryProfile[] | null;
+	/** The registered accounts that keep conversations of their own still;
+	 * null from a backend that predates sharing them. */
+	ownConversations: OwnConversations[] | null;
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
+	/** What people call each login, by credential generation (#2659); null
+	 * from a backend that keeps no names. The backend owns them: the app, the
+	 * CLI and the phone show these. */
+	names?: ReadonlyMap<string, string> | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
+}
+
+/** The names a backend keeps, by credential generation: null when it keeps
+ * none, undefined when the list is malformed. */
+function loginNames(
+	value: unknown,
+): ReadonlyMap<string, string> | null | undefined {
+	if (value === undefined) return null;
+	if (!Array.isArray(value)) return;
+	const names = new Map<string, string>();
+	for (const entry of value) {
+		const named = asRecord(entry);
+		const generation = named?.credentialGeneration;
+		const name = named?.name;
+		if (typeof generation !== "string" || typeof name !== "string" || !name)
+			return;
+		names.set(generation, name);
+	}
+	return names;
 }
 
 /** A list of one provider's profiles, or undefined when any entry is not. */
@@ -61,6 +120,30 @@ function providerProfiles(
 	return profiles.every((profile) => profile?.providerId === providerId)
 		? (profiles as RecoveryProfile[])
 		: undefined;
+}
+
+function offerId(id: unknown): id is string {
+	return typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+}
+
+export interface LimitMove {
+	readonly profileId: string;
+	readonly authority: DureBackendRouteAuthorityV1;
+	readonly id: string;
+	readonly target: string;
+	readonly name?: string;
+	readonly limit: LimitNotice;
+}
+
+export interface LimitMoveOutcome {
+	moved: number;
+	skipped: number;
+	reason: "busy" | "changed" | "failed" | null;
+	retryOfferId?: string;
+}
+
+export interface RecoverySnapshot extends RecoveryWaits {
+	readonly limitMoves?: readonly LimitMove[];
 }
 
 export function createAccountRecoveryClient(
@@ -84,7 +167,25 @@ export function createAccountRecoveryClient(
 			{ kind: "contract" },
 		);
 	}
+	const readWaits = () =>
+		request(
+			"agent_recovery.waits",
+			{ schemaVersion: 1 },
+			{ kind: "complete_selected_snapshot" },
+		);
 	return {
+		/** Ask only the generation that said it delivers limit notices.
+		 * Older backends reject extra fields on the waits request. */
+		async ownsLimit(agentId: string, eventId: string): Promise<boolean> {
+			const snapshot = await readWaits();
+			if (snapshot.result.limitNotices !== true) return false;
+			const response = await request(
+				"agent_recovery.waits",
+				{ schemaVersion: 1, limitEpisode: { agentId, eventId } },
+				{ kind: "exact", authority: snapshot.routeAuthority },
+			);
+			return response.result.limit === true;
+		},
 		/** The provider's registered logins and recovery policy. With
 		 * `observeLogins` the backend also observes each login on its host,
 		 * which asks the provider about every one, so only a caller that
@@ -121,11 +222,18 @@ export function createAccountRecoveryClient(
 				response.result.agentRan === undefined
 					? null
 					: providerProfiles(response.result.agentRan, providerId);
+			const own =
+				response.result.ownConversations === undefined
+					? null
+					: ownConversations(response.result.ownConversations, providerId);
+			const names = loginNames(response.result.names);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
 				!profiles ||
-				agentRan === undefined
+				agentRan === undefined ||
+				own === undefined ||
+				names === undefined
 			)
 				invalid();
 			return {
@@ -133,7 +241,9 @@ export function createAccountRecoveryClient(
 				policy,
 				profiles,
 				agentRan,
+				ownConversations: own,
 				logins: registeredLoginReadings(response.result),
+				names,
 				routeAuthority: response.routeAuthority,
 			};
 		},
@@ -177,12 +287,8 @@ export function createAccountRecoveryClient(
 		 * another account, and every terminal Agent a quota group's limit
 		 * stopped that nothing continues by itself. A backend without the
 		 * list fails with its capability. */
-		async waits(): Promise<RecoveryWaits> {
-			const response = await request(
-				"agent_recovery.waits",
-				{ schemaVersion: 1 },
-				{ kind: "complete_selected_snapshot" },
-			);
+		async waits(): Promise<RecoverySnapshot> {
+			const response = await readWaits();
 			const waits = parseRecoveryWaits(response.result.waits);
 			const signedOutSwitches = parseSignedOutSwitches(
 				response.result.signedOutSwitches,
@@ -202,7 +308,17 @@ export function createAccountRecoveryClient(
 				!limitsReached
 			)
 				invalid();
+			const offers = response.result.limitMoves;
+			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
+				const { id, target, name, limit } = asRecord(raw) ?? {};
+				if (!offerId(id) ||
+					!displayName(target) || !validLimit(limit, { name }) ||
+					!limit.resetsAtMs || limit.resetsAtMs <= Date.now()) return [];
+				return [{ profileId, authority: response.routeAuthority, id, target, limit,
+					...(displayName(name) ? { name } : {}) }];
+			}) : [];
 			return {
+				...(limitMoves.length ? { limitMoves } : {}),
 				waits,
 				signedOutSwitches,
 				held,
@@ -210,6 +326,19 @@ export function createAccountRecoveryClient(
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
 			};
+		},
+		async move(offer: LimitMove): Promise<LimitMoveOutcome> {
+			const { result } = await request("agent_runtime.transition",
+				{ schemaVersion: 1, limitMove: offer.id },
+				{ kind: "exact", authority: offer.authority });
+			const { moved, skipped, reason, retryOfferId } = result;
+			if (!nonNegativeInteger(moved) || !nonNegativeInteger(skipped) ||
+				moved + skipped !== offer.limit.count ||
+				(reason !== null && reason !== "failed" && reason !== "busy" && reason !== "changed") ||
+				(skipped === 0) !== (reason === null)) invalid();
+			return { moved, skipped, reason,
+				...(skipped && moved && offerId(retryOfferId) && retryOfferId !== offer.id ? { retryOfferId } : {}),
+			} as const;
 		},
 		/** Why recovery keeps one Agent on its account, and every account
 		 * move it made for the Agent, oldest first. */

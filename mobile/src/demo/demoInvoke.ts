@@ -12,12 +12,12 @@
  */
 
 import type { InvokeArgs, InvokeOptions } from "@tauri-apps/api/core";
+import type { AgentRemoveOutcome } from "../agentRemoveWire";
 import type { BackgroundWorkAnswer } from "../backgroundWork";
 import type { ServerReport } from "../census";
 import type {
   AgentChatActionAnswer,
   AgentChatTimelineAnswer,
-  AgentPromptAnswer,
   AgentSettingOutcome,
   AttachedSession,
   CommandError,
@@ -30,7 +30,6 @@ import type {
   HubOfferPreview,
   HubProbe,
   HubRow,
-  LaunchOffer,
   PairingOutcome,
   ScmWriteAction,
   ServerListing,
@@ -40,10 +39,11 @@ import type {
   SourceControlOutcome,
   SourceControlReview,
   SshHostAdded,
-  StartAgentOutcome,
 } from "../ipc";
+import type { AgentPromptAnswer } from "../agentPromptCommands";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
+import type { NewAnswer } from "../newAgent";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
   BRANCHES,
@@ -54,7 +54,6 @@ import {
   type DemoSession,
   FOLDERS,
   FOLDER_ROOT,
-  LAUNCH_OFFER,
   MACBOOK_HUB_ID,
   REVIEW,
   REVIEWERS,
@@ -127,7 +126,6 @@ const folders: Record<string, { name: string; path: string }[]> = Object.fromEnt
   Object.entries(FOLDERS).map(([path, entries]) => [path, entries.map((entry) => ({ ...entry }))]),
 );
 const terminals = createDemoTerminals();
-let startedAgents = 0;
 let commitsMade = 0;
 
 function hubState(id: string): HubState {
@@ -289,60 +287,6 @@ function write(sessionId: string, action: ScmWriteAction): SourceControlOutcome 
   return outcome(sessionId, "changes");
 }
 
-function providerFor(kindId: string): string {
-  if (kindId === "claude") return "claude-code";
-  return kindId;
-}
-
-function startAgent(hubId: string, input: Args): StartAgentOutcome {
-  const state = hubState(hubId);
-  const targetId = str(input, "targetId");
-  const kindId = str(input, "kindId");
-  const folderPath = typeof input.folderPath === "string" ? input.folderPath : undefined;
-  const target = LAUNCH_OFFER.targets.find((candidate) => candidate.id === targetId);
-  const kind = LAUNCH_OFFER.kinds.find((candidate) => candidate.id === kindId);
-  if (!kind) return { started: false, agent_id: null, session_id: null, detail: "모르는 종류입니다", code: "unknown_kind" };
-  if (!kind.installed) {
-    return {
-      started: false,
-      agent_id: null,
-      session_id: null,
-      detail: `이 컴퓨터에 설치되어 있지 않습니다: ${kind.label}`,
-      code: "provider_not_installed",
-    };
-  }
-  const segments = folderPath ? folderPath.split("/").filter(Boolean) : [];
-  const folder = folderPath ? segments[segments.length - 1] ?? "폴더" : target?.folder_label ?? "폴더";
-  startedAgents += 1;
-  const id = `s-new-${startedAgents}`;
-  const useWorktree = input.useWorktree === true;
-  const branch = typeof input.branch === "string" && input.branch.trim() ? input.branch.trim() : undefined;
-  const session: DemoSession = {
-    id,
-    name: `${kind.label} · ${folder}`,
-    desktop: target?.space_label ?? "Main",
-    project: folder,
-    branch: useWorktree ? branch ?? `agent/${kindId}-${startedAgents}` : "main",
-    provider: providerFor(kindId),
-    kind: "agent",
-    lifecycle: "starting",
-    display: "connecting",
-    detail: "시작하는 중",
-    agoMinutes: 0,
-    cwd: folderPath ?? `${FOLDER_ROOT}/Dev/${folder}`,
-    git: { ahead: 0, behind: 0, committed: 0, worktree: 0 },
-  };
-  state.sessions = [session, ...state.sessions];
-  setTimeout(() => {
-    state.sessions = state.sessions.map((candidate) =>
-      candidate.id === id
-        ? { ...candidate, lifecycle: "running", display: "working", detail: "관련 파일을 읽는 중" }
-        : candidate,
-    );
-  }, 1_800);
-  return { started: true, agent_id: `agent-${startedAgents}`, session_id: id, detail: null, code: null };
-}
-
 function browse(path: string | null): FolderBrowserOutcome {
   const target = path ?? FOLDER_ROOT;
   if (target !== FOLDER_ROOT && !target.startsWith(`${FOLDER_ROOT}/`)) {
@@ -404,6 +348,19 @@ function remoteSession(session: unknown): RemoteSession {
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────
+
+/** The demo computers do not advertise the New capability. */
+function newUnavailable(args: Args): NewAnswer<never> {
+  hubState(str(args, "id"));
+  return {
+    hub_agent_spawn_version: 1,
+    error: {
+      code: "backend_expectation_mismatch",
+      message: "Update the backend to start a new agent from this note.",
+      disposition: "terminal",
+    },
+  };
+}
 
 const handlers: Record<string, Handler> = {
   list_servers: () => listing(),
@@ -516,19 +473,17 @@ const handlers: Record<string, Handler> = {
     hubState(str(args, "id"));
     return outcome(str(args, "sessionId"), typeof args.want === "string" ? args.want : null);
   },
-  hub_launch_offer: (args): LaunchOffer => {
-    hubState(str(args, "id"));
-    return { ...LAUNCH_OFFER, targets: LAUNCH_OFFER.targets.map((target) => ({ ...target })) };
-  },
   hub_browse_folder: (args) => {
     hubState(str(args, "id"));
     return browse(typeof args.path === "string" ? args.path : null);
   },
+  hub_agent_spawn_offer: newUnavailable,
+  hub_agent_spawn_start: newUnavailable,
+  hub_agent_spawn_status: newUnavailable,
   hub_create_folder: (args) => {
     hubState(str(args, "id"));
     return createFolder(str(args, "parent"), str(args, "name"));
   },
-  hub_start_agent: (args) => startAgent(str(args, "id"), record(args, "input")),
   ssh_git_status: (args) => outcome(str(args, "sessionId"), typeof args.want === "string" ? args.want : null),
   hub_file_diff: (args) => {
     hubState(str(args, "id"));
@@ -634,6 +589,11 @@ const handlers: Record<string, Handler> = {
     fail("unsupported_runtime", "The demo has no agent conversations.");
   },
   hub_unwatch: (): boolean => false,
+  // No agent of the demo's computers waits for a folder.
+  hub_folder_answer: (args): never => {
+    hubState(str(args, "id"));
+    fail("hub_protocol", "The demo has no folder to answer about.");
+  },
   // The demo's computers list no server keys, so the phone never answers one.
   hub_ssh_key_answer: (args): never => {
     hubState(str(args, "id"));
@@ -641,6 +601,14 @@ const handlers: Record<string, Handler> = {
   },
   // The demo's approval lives in its terminal; its Chat never shows a card.
   hub_agent_approval_answer: (args): AgentPromptAnswer => {
+    hubState(str(args, "id"));
+    return {
+      state: "refused",
+      code: "unsupported_runtime",
+      detail: "The demo has no agent conversations.",
+    };
+  },
+  hub_agent_question_answer: (args): AgentPromptAnswer => {
     hubState(str(args, "id"));
     return {
       state: "refused",
@@ -703,6 +671,17 @@ const handlers: Record<string, Handler> = {
     const { [rule.field]: _previous, ...session } = state.sessions[index];
     state.sessions[index] = setting[rule.value] === true ? { ...session, [rule.field]: true } : session;
     return { applied: true, detail: null, code: null };
+  },
+  hub_remove_agent: (args): AgentRemoveOutcome => {
+    const state = hubState(str(args, "id"));
+    const input = record(args, "input");
+    const agentId = str(input, "agentId");
+    const index = state.sessions.findIndex(
+      (session) => session.id === agentId && session.kind === "agent",
+    );
+    if (index < 0) return { removed: false, detail: null, code: "agent_unknown" };
+    state.sessions.splice(index, 1);
+    return { removed: true, detail: null, code: null };
   },
   hub_list: (): HubRow[] => hubs.map((state) => ({ ...state.hub.row })),
   hub_open: (args) => {
@@ -822,13 +801,12 @@ const LATENCY_MS: Record<string, number> = {
   hub_create_pull_request: 1_100,
   hub_set_reviewers: 500,
   hub_commit_detail: 260,
-  hub_launch_offer: 300,
   hub_browse_folder: 220,
   hub_create_folder: 300,
-  hub_start_agent: 1_200,
   hub_session_accounts: 300,
   hub_switch_session_account: 1_000,
   hub_set_agent_setting: 300,
+  hub_remove_agent: 350,
   attach_session: 420,
   attach_hub_session: 380,
   add_ssh_host: 900,

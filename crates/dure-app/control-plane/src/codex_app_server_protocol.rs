@@ -106,15 +106,22 @@ pub(super) fn provider_catalog_from_model_list(response: &Value) -> Option<Value
     (!models.is_empty()).then(|| json!({ "models": models }))
 }
 
-/// Turns one page of a resumed thread's history holds. Codex answers whole
-/// turns: on a 2 GB local thread, the largest page of eight was 13.5 MB, far
-/// below the bound of one socket message.
+/// Turns one page of a resumed thread's history holds. The page leaves their
+/// items out, and [`thread_items_page_params`] reads them in pieces: eight
+/// whole turns of a long thread came to 165 MB in one message, past the
+/// 64 MiB a connection reads. Past the connection driver's, it ended the
+/// driver, and the turn running in it (#3099).
 const HISTORY_PAGE_TURNS: u64 = 8;
+/// Items of one turn that one `thread/items/list` reply holds.
+const HISTORY_PAGE_ITEMS: u64 = 64;
 
 /// Whether a thread's reply leaves its history to pages of turns: the server
-/// pages turns (it names where they continue backwards) and answered none. A
-/// server without turn pages ignores `excludeTurns` and answers the whole
-/// thread, so its reply carries every turn as before.
+/// pages turns (it names where they continue backwards) and answered none,
+/// as Codex 0.151.0 and later answer `excludeTurns`. A reply that holds the
+/// whole thread, as Codex 0.129.0 to 0.150 give once they are asked without
+/// `excludeTurns` ([`refuses_turn_pages`]), carries every turn. Codex
+/// 0.128.0 leaves the turns out without naming where they continue: its
+/// reply seeds none, and the Chat keeps the turns its timeline holds.
 pub(crate) fn thread_turns_paged(response: &Value) -> bool {
     response.get("turnsBackwardsCursor").is_some()
         && response
@@ -123,17 +130,75 @@ pub(crate) fn thread_turns_paged(response: &Value) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
+/// Whether an app-server refused a `thread/resume` for leaving its turns to
+/// pages. Codex 0.129.0 to 0.150 take `excludeTurns`, and `thread/turns/list`,
+/// only from a client that declares the experimental API, which a Chat's
+/// connection doesn't (`initialize_codex`, and the connection driver's own
+/// `initialize_upstream`). Asked without it, they answer the whole thread
+/// (#2653).
+pub(crate) fn refuses_turn_pages(
+    error: &crate::json_rpc_socket_client::JsonRpcSocketClientError,
+) -> bool {
+    error.code == "request_failed_-32600" && error.detail.contains("excludeTurns")
+}
+
+/// Whether an app-server refused a `thread/resume` for finding nothing saved
+/// of the thread: one started without a turn yet has no rollout to resume
+/// (Codex 0.178.0: `no rollout found for thread id <id>`).
+pub(crate) fn has_nothing_to_resume(
+    error: &crate::json_rpc_socket_client::JsonRpcSocketClientError,
+) -> bool {
+    error.code == "request_failed_-32600" && error.detail.contains("no rollout found")
+}
+
+/// `params` of a `thread/resume` that asks for the whole thread in its reply,
+/// for a server that [`refuses_turn_pages`].
+pub(crate) fn whole_thread_params(mut params: Value) -> Value {
+    if let Some(params) = params.as_object_mut() {
+        params.remove("excludeTurns");
+    }
+    params
+}
+
 /// The page of a thread's turns that continues at `cursor`, newest first, or
-/// its newest page without one. A history always pages from the newest turn,
-/// so a reply refreshed after its thread went on never anchors a page on a
-/// turn that is no longer the newest.
-pub(super) fn thread_turns_page_params(thread_id: &str, cursor: Option<&str>) -> Value {
+/// its newest page without one, `with_items` or without them. A history
+/// always pages from the newest turn, so a reply refreshed after its thread
+/// went on never anchors a page on a turn that is no longer the newest.
+pub(super) fn thread_turns_page_params(
+    thread_id: &str,
+    cursor: Option<&str>,
+    with_items: bool,
+) -> Value {
     json!({
         "threadId": thread_id,
         "cursor": cursor,
         "limit": HISTORY_PAGE_TURNS,
         "sortDirection": "desc",
-        "itemsView": "full",
+        "itemsView": if with_items { "full" } else { "notLoaded" },
+    })
+}
+
+/// Whether a page's `turn` came without its items, which
+/// [`thread_items_page_params`] then reads. A server that answers every turn
+/// whole, as one that doesn't know `itemsView` does, leaves none out.
+pub(super) fn turn_items_left_out(turn: &Value) -> bool {
+    turn.get("itemsView").and_then(Value::as_str) == Some("notLoaded")
+}
+
+/// The page of turn `turn_id`'s items that continues at `cursor`, oldest
+/// first, or its first page without one. Codex 0.178 lists each item as
+/// `{"item": …}` beside its turn and times: the item a whole turn holds.
+pub(super) fn thread_items_page_params(
+    thread_id: &str,
+    turn_id: &str,
+    cursor: Option<&str>,
+) -> Value {
+    json!({
+        "threadId": thread_id,
+        "turnId": turn_id,
+        "cursor": cursor,
+        "limit": HISTORY_PAGE_ITEMS,
+        "sortDirection": "asc",
     })
 }
 
@@ -166,7 +231,8 @@ impl ProviderTurnSettings {
             ),
             // The history pages back from the newest turn instead of riding
             // in this reply, which one long thread would carry past a socket
-            // message (see `thread_turns_paged`).
+            // message (see `thread_turns_paged`). A Codex that refuses it is
+            // asked again without it (`refuses_turn_pages`).
             ("excludeTurns".into(), Value::Bool(true)),
         ]);
         self.apply_thread_overrides(&mut params);
@@ -422,6 +488,26 @@ mod tests {
             "thread": thread(json!([{ "id": "turn-1" }])),
             "turnsBackwardsCursor": "turn-1",
         })));
+    }
+
+    #[test]
+    fn only_a_refusal_of_turn_pages_asks_for_the_whole_thread() {
+        let refusal = |detail: &str| crate::json_rpc_socket_client::JsonRpcSocketClientError {
+            code: "request_failed_-32600".into(),
+            detail: detail.into(),
+        };
+        // What Codex 0.129.0 to 0.150 answer a client without the
+        // experimental API.
+        assert!(refuses_turn_pages(&refusal(
+            "thread/resume.excludeTurns requires experimentalApi capability"
+        )));
+        // Any other refusal is the resume's own failure.
+        assert!(!refuses_turn_pages(&refusal("thread not found: thread-1")));
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+        assert_eq!(
+            whole_thread_params(settings.thread_resume_params("thread-1", Path::new("/workspace"))),
+            json!({ "threadId": "thread-1", "cwd": "/workspace" })
+        );
     }
 
     #[test]

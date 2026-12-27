@@ -11,7 +11,6 @@ use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Write as _;
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,23 +24,58 @@ pub(crate) fn chat_backend(
     super::chats::BackendChats::new(backend)
 }
 
+/// What the person's phones read and answer their agents through, as the hub
+/// gives it. Call it off the runtime's threads, as [`chat_backend`].
+pub(crate) async fn personal_phones(
+    state: &Arc<crate::ServiceState>,
+) -> impl dure_phone_hub::personal::PersonalBackend + use<> {
+    let hosting = state.phone_hub.hosting.lock().await;
+    let workspace = Arc::clone(&hosting.as_ref().expect("it hosts").personal);
+    let phones = super::chats::BackendChats::new(Arc::downgrade(state));
+    super::personal_phones::PersonalPhones::new(Arc::new(phones), workspace)
+}
+
+pub(crate) async fn phone_registry(
+    hub: &PhoneHubService,
+) -> Arc<dure_phone_hub::devices::DeviceRegistry> {
+    let hosting = hub.hosting.lock().await;
+    let identity = super::hosted(hosting.as_ref().expect("hosting"))
+        .ok()
+        .unwrap();
+    Arc::clone(&identity.registry)
+}
+
+/// Whether the hub offers them to its phones.
+pub(crate) fn offers_personal() -> bool {
+    super::personal_phones::kept()
+}
+
+/// The hub as whoever turns it on or off holds it, until this is dropped.
+pub(crate) async fn held(hub: &PhoneHubService) -> impl Sized + '_ {
+    hub.hosting.lock().await
+}
+
 /// The host lock of `dure_home`, which no other backend holds in the test.
 pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
-/// A real relay on loopback. It stays up for the rest of the test process,
-/// so the hub tests run under the open-file limit the backend raises itself
-/// to when it starts (`open_files::raise_at_startup`), not the lower default
-/// a test process is given.
+pub(crate) fn host_lock_held(dure_home: &std::path::Path) -> bool {
+    HubHome::in_dure_home(dure_home)
+        .try_lock_host()
+        .unwrap()
+        .is_none()
+}
+
+/// A real relay on loopback until the test that asked for it ends, whichever
+/// helper did (#2346). The hub tests run under the open-file limit the backend
+/// raises itself to when it starts (`open_files::raise_at_startup`), not the
+/// lower default a test process is given.
 pub(crate) fn relay() -> String {
     static RAISED: std::sync::Once = std::sync::Once::new();
     RAISED.call_once(dure_phone_hub::open_files::raise_at_startup);
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = listener.local_addr().unwrap().to_string();
-    let relay = Arc::new(dure_relay::Relay::new());
-    std::thread::spawn(move || dure_relay::serve(&listener, &relay));
-    endpoint
+    let served = dure_relay::OnLoopback::serve(dure_relay::Relay::new()).unwrap();
+    served.for_this_thread().0
 }
 
 pub(crate) async fn operation(hub: &PhoneHubService, name: &str, body: Value) -> Value {
@@ -112,7 +146,11 @@ pub(crate) struct Phone(Value);
 
 impl Phone {
     pub(crate) async fn pair(hub: &PhoneHubService) -> Self {
-        let body = json!({ "schemaVersion": 1, "label": "phone" });
+        Self::pair_named(hub, "phone").await
+    }
+
+    pub(crate) async fn pair_named(hub: &PhoneHubService, label: &str) -> Self {
+        let body = json!({ "schemaVersion": 1, "label": label });
         Self(operation(hub, super::PAIR, body).await)
     }
 
@@ -218,4 +256,13 @@ impl Phone {
             .await
             .unwrap()
     }
+}
+
+/// The New bridge, admitted on the same phone slots as conversation commands.
+pub(crate) fn new_agents(
+    state: &Arc<crate::ServiceState>,
+) -> impl dure_phone_hub::agent_spawn::AgentSpawnBackend + use<> {
+    super::new_agents::NewAgents::new(Arc::new(super::chats::BackendChats::new(Arc::downgrade(
+        state,
+    ))))
 }

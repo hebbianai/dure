@@ -39,6 +39,7 @@ import { t } from "@/lib/i18n";
 import { ghIssueDetails, ghMutateIssue } from "@/lib/ipc/github";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import type { Agent } from "@/types";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 function failureMessage(failure: GitHubQueryFailure): string {
 	if (failure.kind === "invalid-duplicate")
@@ -76,6 +77,8 @@ export function GitHubIssueDetail({
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [comment, setComment] = useState("");
+	// Also while the preview takes the field's place.
+	useUnsentText(comment.trim() !== "");
 	const [preview, setPreview] = useState(false);
 	const request = useRef(0);
 	const commentId = useId();

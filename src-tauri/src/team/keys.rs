@@ -8,6 +8,7 @@
 //! only keeps both and signs with the one it is asked for.
 
 use std::fmt;
+use std::path::Path;
 
 use dure_team::id::KeystoreClass;
 use dure_team::identity::{IdentityKeys, KeyUnavailable, PublicKey, Signature, SigningInput};
@@ -112,6 +113,51 @@ impl OrganizationKeys {
     pub fn forget(self) -> Result<(), KeystoreError> {
         let person = self.keystore.remove(Item::Key(&self.person));
         self.keystore.remove(Item::Key(&self.device)).and(person)
+    }
+}
+
+/// A key of this app's own, for what its main window says on a computer where no
+/// app runs. No organization knows it, and it signs nothing of theirs.
+pub(crate) struct AppKey {
+    keystore: Keystore,
+    key: PublicKey,
+}
+
+impl AppKey {
+    /// The key `known` names for the class this build keeps keys under, or a new
+    /// one where there is none any more. A store that can't be
+    /// read now fails: a new key would be one nobody goes by.
+    pub(crate) fn open_or_make(
+        app_root: &Path,
+        known: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<Self, KeysError> {
+        let keystore = Keystore::of_the_app(app_root)?;
+        let known = known(keystore.class().name().as_str());
+        if let Some(key) = known.and_then(|known| PublicKey::parse(&known).ok()) {
+            match keystore.read(Item::Key(&key)) {
+                Ok(_) => return Ok(Self { keystore, key }),
+                Err(KeystoreError::Missing) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let key = generate(&keystore, &SystemRandom::new())?;
+        Ok(Self { keystore, key })
+    }
+
+    /// The class it is kept under, as `open_or_make` asks for it.
+    pub(crate) fn kept_as(&self) -> String {
+        self.keystore.class().name().as_str().to_owned()
+    }
+
+    pub(crate) fn public(&self) -> String {
+        self.key.to_string()
+    }
+
+    pub(crate) fn sign(&self, message: &[u8]) -> Result<String, KeysError> {
+        let seed = self.keystore.read(Item::Key(&self.key))?;
+        sign(&seed, &self.key, message)
+            .map(|signature| signature.to_string())
+            .ok_or(KeysError::Keystore(KeystoreError::Unavailable))
     }
 }
 

@@ -10,21 +10,30 @@ import {
   type AttentionEpisodeKind,
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
-import { isDispatchedAgent } from "@/lib/agents/agentDispatchOrigin";
+import { agentRecoveryBackendProfileId, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
+import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
-import { isManagedByAnAgent } from "@/lib/agents/relations/agentRelationFacts";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
-import { agentSeatKey, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
+import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
+import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
+import { sshHostIdsByProfile } from "@/lib/ipc/dureBackendProfiles";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import {
   type NotificationDispatchReceipt,
   pushAgentNotification,
 } from "@/lib/ipc/notifications";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { agentAlertTarget } from "@/lib/settings/notificationActivation";
 import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
+import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
+import { windowChatViews } from "@/lib/team/chatViews";
 import {
   agentPaneLocations,
   isAgentPaneSeen,
@@ -34,47 +43,49 @@ import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRe
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { useStore } from "@/store";
 
-export type AgentNotificationKind = AttentionEpisodeKind | "exited" | "message";
+/** What alerts the person. A finished turn raises no alert of its own
+ * (#3124): an agent that has something for the person writes to them in
+ * Work, and that message alerts; the row's unread dot stays either way. */
+export type AgentNotificationKind =
+  | Exclude<AttentionEpisodeKind, "done">
+  | "exited"
+  | "message";
 
 type PhonePushKind = Parameters<typeof pushAgentNotification>[0]["kind"];
 
 /**
  * How one kind of agent event reaches the person: which switch enables it,
- * whether a visible pane, a dispatched worker or a manager silences it, and
+ * whether a visible pane silences it, and
  * which phone push it rides. Every kind, including a new one, is decided here.
  */
 interface AgentNotificationPolicy {
   /** The Settings switch that turns this kind's desktop notification on. */
-  readonly pref: "agentDone" | "approvalRequired" | "agentExited" | "agentMessage";
+  readonly pref: "approvalRequired" | "agentExited" | "agentMessage";
   /** Whether "Suppress while focused" applies to this kind. */
   readonly suppressWhenVisible: boolean;
-  /** Whether a dispatched worker's event is a separate cue for the person. */
-  readonly dispatchedWorkers: boolean;
-  /** For an agent another agent manages: the Settings switch that lets it
-   *  tell the person of this kind itself, or null when it always does. */
-  readonly managedAgents: "managedAgentDone" | null;
   /** The phone push kind the event rides, or none. */
   readonly phone: PhonePushKind | null;
+  /** A click opens the agent in Work where its request is answered: the card
+   *  (#3113) or its own terminal (#4173); otherwise the pane. */
+  readonly answeredInWork: boolean;
 }
 
 const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificationPolicy>> = {
-  approval: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: "approval" },
-  // A dispatched worker's completion or prompt is not a separate cue for the
-  // user. Its unread dot remains; approval and exit still request attention.
-  // Nor is the finished turn of an agent another agent manages: its manager
-  // follows its work, and the person hears from the manager.
-  done: { pref: "agentDone", suppressWhenVisible: true, dispatchedWorkers: false, managedAgents: "managedAgentDone", phone: "done" },
-  input: { pref: "agentDone", suppressWhenVisible: true, dispatchedWorkers: false, managedAgents: null, phone: "input" },
-  // A signed-out agent cannot go on by itself, a dispatched worker or a
-  // managed one included: only a person can sign it in. Phones hear it on
+  approval: { pref: "approvalRequired", suppressWhenVisible: true, phone: "approval", answeredInWork: true },
+  failure: { pref: "approvalRequired", suppressWhenVisible: true, phone: "failure", answeredInWork: false },
+  // A question or trust prompt open in the terminal waits for the person, as
+  // an approval does, under the same switch. A worker's reaches here only
+  // once its lead had its time to answer (`leadAnswersUntil`).
+  input: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: true },
+  // A signed-out agent cannot go on by itself, a managed one included:
+  // only a person can sign it in. Phones hear it on
   // the input push, whose body is generic, under the same "all" preference
   // that hears a question.
-  signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: "input" },
-  exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: null },
-  // `dure notify`: the text is shown nowhere else, so a visible pane does not
-  // hide it, and a dispatched worker sent it on purpose. A backend raises the
-  // phones' part itself (`phone_hub/notices.rs`), so this one sends none.
-  message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, managedAgents: null, phone: null },
+  signIn: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: true },
+  exited: { pref: "agentExited", suppressWhenVisible: true, phone: null, answeredInWork: false },
+  // `dure notify`: a visible pane shows nothing of it, so does not hide it; its
+  // kept conversation in view does (`kept`). A backend raises the phones' part itself (`phone_hub/notices.rs`).
+  message: { pref: "agentMessage", suppressWhenVisible: false, phone: null, answeredInWork: false },
 };
 
 /** The agent a notification names, as a receipt reports it. */
@@ -87,8 +98,6 @@ export interface AgentNotificationSender {
 /** Why a surface was not asked to show the notification at all. */
 type NotificationSkip =
   | "no_agent"
-  | "dispatched_worker"
-  | "managed_agent"
   | "muted"
   | "rate_limited";
 
@@ -125,6 +134,10 @@ export function skippedAgentNotification(
 
 type StoreAgent = ReturnType<typeof useStore.getState>["agents"][number];
 
+export function agentNotificationTitle({ name, project }: { name: string; project?: string }): string {
+  return project ? `${name} · ${project}` : name;
+}
+
 /** The agent a notification names and its title; a command run outside any
  *  agent gets a title that names neither an agent nor the product. */
 export function agentNotificationSender(
@@ -145,10 +158,8 @@ export function agentNotificationSender(
   }
   const project = useStore.getState().projects.find((p) => p.id === agent.projectId);
   const name = agentDisplayName(agent);
-  return {
-    sender: { id: agent.id, name, ...(project ? { project: project.name } : {}) },
-    title: project ? `${name} · ${project.name}` : name,
-  };
+  const sender = { id: agent.id, name, ...(project ? { project: project.name } : {}) };
+  return { sender, title: agentNotificationTitle(sender) };
 }
 
 function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotificationDesktopReceipt {
@@ -159,17 +170,37 @@ function desktopReceipt(receipt: NotificationDispatchReceipt): AgentNotification
   return { status: "failed", reason: receipt.reason ?? "dispatch-failed" };
 }
 
-/** 에피소드 kind → 알림 본문. 순수 함수 — 테스트 대상. The desktop's
- *  turn copy already names both a finished turn and a wait for input; a
- *  sign-out says what the Work detail and the phone card say. */
-const EPISODE_NOTIFICATION_BODY: Readonly<Record<AttentionEpisodeKind, string>> = {
+/** What an episode's alert says. A sign-out says what the Work detail and
+ *  the phone card say. */
+const EPISODE_NOTIFICATION_BODY: Readonly<Record<Exclude<AttentionEpisodeKind, "done">, string>> = {
   approval: "agents.attention.approvalNeeded",
+  failure: "agents.chat.lifecycle.turn_failed",
   signIn: "agents.status.signedOutGuidance",
-  done: "agents.attention.turnFinished",
-  input: "agents.attention.turnFinished",
+  input: "agents.chat.questionRequired",
 };
 
-export function episodeNotificationBody(kind: AttentionEpisodeKind): string {
+/** What a Chat's error alert says when its queued prompt waits on its own
+ *  login, a Resume or a person's fix (#3475): the login as its composer
+ *  words it, that the session ended, as its status card says, or the fix
+ *  and the Resume after it, as its composer says. */
+function waitNotificationBody(
+  wait: DureAgentActivityWaitV1 | undefined,
+): string | undefined {
+  const waiting = waitingRestart(wait);
+  if (waiting?.kind === "login") return waiting.message;
+  if (waiting?.kind === "person") return t("agents.chat.waitsForFix");
+  return waiting && t("sessions.recovery.ended");
+}
+
+export function episodeNotificationBody(
+  kind: Exclude<AttentionEpisodeKind, "done">,
+  /** What a Chat's queued prompt waits on, as its backend reads it. */
+  wait?: DureAgentActivityWaitV1,
+): string {
+  if (kind === "failure") {
+    const reason = waitNotificationBody(wait);
+    if (reason) return reason;
+  }
   return t(EPISODE_NOTIFICATION_BODY[kind]);
 }
 
@@ -186,21 +217,6 @@ function alertApproval(
   const { choices } = approval.request;
   return choices.includes("approve") && choices.includes("deny")
     ? { attentionId: approval.attentionId, terminalEpoch: runtime.terminalEpoch }
-    : undefined;
-}
-
-/**
- * The process a text reply on a finished turn's phone alert must reach: an
- * Hmux agent idle with nothing raised, as the Host admits a prompt. A
- * chat-owned agent takes its prompts on another path, so none.
- */
-function alertReply(
-  agent: Parameters<typeof chatOwnedAgent>[0],
-  runtime: HmuxAgentRuntimeState | undefined,
-): { terminalEpoch: string } | undefined {
-  if (chatOwnedAgent(agent) || runtime?.lifecycle !== "running") return undefined;
-  return runtime.activity === "waiting" && runtime.attention === "none"
-    ? { terminalEpoch: runtime.terminalEpoch }
     : undefined;
 }
 
@@ -234,17 +250,20 @@ function pushToPhone(
   const sessionId = agentSeatKey(agent);
   const runtime = useStore.getState().sessionAgentRuntimeState[agent.sessionId];
   const approval = kind === "approval" && sessionId ? alertApproval(runtime) : undefined;
-  const reply = kind === "done" && sessionId ? alertReply(agent, runtime) : undefined;
+  const { projects, sshHosts } = useStore.getState();
   void pushAgentNotification(
     {
       kind,
       eventId,
       ...(sessionId ? { sessionId } : {}),
       ...(approval ? { approval } : {}),
-      ...(reply ? { reply } : {}),
     },
     agent.provider,
-    agentOnHost(agent, useStore.getState().projects),
+    agentOnHost(
+      agent,
+      projects,
+      sshHostIdsByProfile(useBackendCompatibilityStore.getState().profiles, sshHosts),
+    ),
   ).catch(() => {
     console.warn("Could not deliver the agent event to paired phone notifications");
   });
@@ -265,6 +284,11 @@ export async function notifyAgentEvent(
     eventId?: string;
     /** The person's name for the server a command's message came from. */
     server?: string;
+    /** The conversation an agent's message is kept in (#2968), which a
+     *  click on its alert opens in Work (#3105). */
+    kept?: ChatMessagePlace;
+    /** A notice for Work as a whole, with no single pane to open. */
+    workTitle?: string;
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -272,24 +296,7 @@ export async function notifyAgentEvent(
     agentId === null ? null : useStore.getState().agents.find((a) => a.id === agentId);
   if (agent === undefined) return skippedAgentNotification(null, "no_agent");
   const { sender, title } = agentNotificationSender(agent, options?.server);
-  if (agent && !policy.dispatchedWorkers && isDispatchedAgent(agent)) {
-    return skippedAgentNotification(sender, "dispatched_worker");
-  }
   const np = notifyPrefs();
-  // Whether the event is the person's cue at all, decided once for both
-  // surfaces: an agent managed by another agent (the relation owner's display
-  // manager) is that agent's to follow; one with no known manager, or one a
-  // person started from a plain shell, tells the person as before; and the
-  // person's switch brings the old behavior back on both. Its unread dot
-  // stays.
-  if (
-    agent &&
-    policy.managedAgents &&
-    !np[policy.managedAgents] &&
-    isManagedByAnAgent(useStore.getState(), agent.id)
-  ) {
-    return skippedAgentNotification(sender, "managed_agent");
-  }
   // The person muted this agent: no desktop alert and no phone push. Its
   // attention episode, unread dot and Needs you entry are not touched.
   if (agent && agentNotificationsMuted(agent)) {
@@ -308,6 +315,11 @@ export async function notifyAgentEvent(
       return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
     }
   }
+  // A focused window that shows the newest of the conversation a message is
+  // kept in shows the person the message itself (#2968).
+  if (options?.kept && np.suppressWhenVisible && windowChatViews.shows(options.kept)) {
+    return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
+  }
   // Host 사건은 native adapter의 bounded exact-id receipt가 중복을 판정한다.
   // 서로 다른 연속 counter를 시간 throttle로 잃지 않도록 legacy에만 적용한다.
   if (!options?.eventId) {
@@ -318,12 +330,14 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
-  const paneTarget = agent ? agentPaneTarget(st, agent.id) : undefined;
-  const receipt = await systemNotify(title, body, {
+  const receipt = await systemNotify(options?.workTitle ?? title, body, {
     eventId: options?.eventId,
-    target: paneTarget
-      ? { kind: "pane", ...paneTarget, windowLabel: getCurrentWebviewWindow().label }
-      : undefined,
+    target: agentAlertTarget({
+      pane: agent ? agentPaneTarget(st, agent.id) : undefined,
+      work: options?.workTitle ? "list" : options?.kept,
+      asking: policy.answeredInWork ? agent?.id : undefined,
+      windowLabel: getCurrentWebviewWindow().label,
+    }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
 }
@@ -342,11 +356,47 @@ function agentPaneTarget(st: ReturnType<typeof useStore.getState>, agentId: stri
   );
 }
 
+/** Whether the Agent's backend stopped it to rest it or for a change, so its
+ * exit is no news. A backend that can't say leaves the exit news. */
+async function stoppedByItsBackend(agentId: string): Promise<boolean> {
+  const { agents, projects } = useStore.getState();
+  const agent = agents.find((item) => item.id === agentId);
+  const profileId = agent && agentRecoveryBackendProfileId(agent, projects);
+  if (!profileId) return false;
+  const runtime = await createDureAgentRuntimeClient({ profileId }).inspect(agentId).catch(() => undefined);
+  return runtime?.state === "dormant" || runtime?.state === "transitioning";
+}
+
 /** An agent's process the Host reports gone, told once: every window sees
- * the exit, and the window that shows the app's alerts tells it. */
+ * the exit, and the window that shows the app's alerts tells it. One that its
+ * backend put to rest is not told (#3928): its rows say that it rests. */
 export async function notifyAgentExited(agentId: string): Promise<void> {
+  // Each window lists its agents itself: it asks who rests now.
+  refreshAgentRecovery();
   if (!(await isAlertingWindow().catch(() => false))) return;
+  // The backend may have recorded the rest only after the read above.
+  if (await stoppedByItsBackend(agentId)) return refreshAgentRecovery();
   await notifyAgentEvent(agentId, "exited", t("app.notifications.agentProcessExited"));
+}
+
+/** One confirmed limit belongs to the backend's grouped notice on both
+ * surfaces. Keep the ordinary failure alert when the lookup is unavailable. */
+async function announceEpisode(
+  agentId: string,
+  kind: Exclude<AttentionEpisodeKind, "done">,
+  eventId?: string,
+): Promise<void> {
+  const { agents, projects, structuredAgentRuntimeTiers } = useStore.getState();
+  const agent = agents.find((item) => item.id === agentId);
+  // Read as the episode is announced: by the time the limit lookup
+  // answers, the tier may hold a later reading.
+  const wait = agent && structuredAgentWait(agent, structuredAgentRuntimeTiers);
+  const body = episodeNotificationBody(kind, wait);
+  if (kind === "failure" && eventId) {
+    const profile = agent && agentRecoveryBackendProfileId(agent, projects);
+    if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
+  }
+  await notifyAgentEvent(agentId, kind, body, { eventId });
 }
 
 /** 에피소드 → 알림 구독 설치. The window that shows the app's alerts runs it
@@ -365,9 +415,9 @@ export function installAgentAttentionNotifier(): () => void {
     announced = state.episodes;
     for (const agentId of diffEpisodeBumps(previous, state.episodes)) {
       const kind = state.episodeKinds[agentId] ?? "done";
-      void notifyAgentEvent(agentId, kind, episodeNotificationBody(kind), {
-        eventId: state.episodeIds[agentId],
-      });
+      // A finished turn alerts nothing by itself (#3124).
+      if (kind === "done") continue;
+      void announceEpisode(agentId, kind, state.episodeIds[agentId]);
     }
   });
 }

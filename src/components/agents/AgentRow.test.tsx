@@ -119,6 +119,23 @@ describe("AgentRow", () => {
 		);
 	});
 
+	it("says what Claude asks once, whole on a card however narrow", () => {
+		const asking = agentRowModel({
+			agentId: "agent-1",
+			title: "Fix the build",
+			state: "input",
+			needsPerson: { reason: "input" },
+			hostWait: { reason: "first_run_prompt" },
+			prompt: "Fix the checkout test",
+		});
+		const line = () => screen.getByText(t("agents.row.terminalWait.codeMode"));
+		render(<AgentRow row={asking} variant="card" />);
+		expect(line().className).not.toContain("line-clamp");
+		cleanup();
+		render(<AgentRow row={asking} />);
+		expect(line().className).toContain("line-clamp-2");
+	});
+
 	it("keeps a card's controls beside its first line only", () => {
 		render(
 			<AgentRow
@@ -260,8 +277,11 @@ describe("AgentRow", () => {
 		expect(text).toContain(
 			[agentRecoveryText({ continuesAtMs: atMs }), "repo"].join(" · "),
 		);
-		// It replaces the bare state a card would otherwise say.
+		// It replaces the bare state a card would otherwise say, and its dot
+		// reads as waiting rather than error while recovery continues it.
 		expect(text).not.toContain(activityLabel("error"));
+		const dot = agentRow().querySelector(".agent-status-dot");
+		expect(dot?.getAttribute("data-agent-tone")).toBe("rest");
 	});
 
 	it("says a limit stopped an agent nothing continues, and when it resets", () => {
@@ -444,5 +464,27 @@ describe("AgentRow", () => {
 		rerender(<AgentRow row={row} selected picked="middle" onSelect={onSelect} />);
 		expect(button.classList.contains("rounded-none")).toBe(true);
 		expect(button.classList.contains("inset-ring-1")).toBe(false);
+	});
+
+	it("leaves an unreported quiet mark unnamed on a card", () => {
+		render(
+			<AgentRow
+				row={agentRowModel({
+					agentId: "shell:1",
+					title: "app",
+					state: "waiting",
+					stateUnreported: true,
+					projectName: "app",
+					spaceName: "Main",
+				})}
+				variant="card"
+			/>,
+		);
+		const el = agentRow();
+		expect(el.textContent).not.toContain(activityLabel("waiting"));
+		expect(el.textContent).toContain("app · Main");
+		const dot = el.querySelector(".agent-status-dot");
+		expect(dot?.getAttribute("data-agent-tone")).toBe("rest");
+		expect(dot?.getAttribute("aria-hidden")).toBe("true");
 	});
 });

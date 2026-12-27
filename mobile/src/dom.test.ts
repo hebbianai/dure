@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentDot, lifecycleDot, paintedBackground } from "./dom";
+import { agentDot, paintedBackground } from "./dom";
+import { lifecycleDisplayState } from "./sessionRows";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 describe("localized status announcements", () => {
@@ -12,15 +13,15 @@ describe("localized status announcements", () => {
     ] as const) {
       saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
       expect((["running", "starting", "degraded", "failed", "exited", "something-new"] as const)
-        .map(lifecycle => lifecycleDot(lifecycle).getAttribute("aria-label"))).toEqual(labels);
+        .map(lifecycle => agentDot(lifecycleDisplayState(lifecycle)).getAttribute("aria-label"))).toEqual(labels);
     }
   });
 });
 
-describe("lifecycleDot", () => {
+describe("a lifecycle's mark", () => {
   it("draws a lifecycle with the shared status mark and never as work", () => {
     const look = (lifecycle: string) => {
-      const { agentTone, agentFill, agentMotion } = lifecycleDot(lifecycle).dataset;
+      const { agentTone, agentFill, agentMotion } = agentDot(lifecycleDisplayState(lifecycle)).dataset;
       return [agentTone, agentFill, agentMotion];
     };
     // Green and breathing belong to an agent the desktop reports at work;

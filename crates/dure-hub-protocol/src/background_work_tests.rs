@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversation::{ConversationError, ConversationRefusal, HUB_CONVERSATION_VERSION};
+use crate::conversation::{ConversationRefusal, HUB_CONVERSATION_VERSION};
 
 /// The desktop's clock as it answers.
 const NOW: u64 = 1_793_600_120_000;
@@ -262,6 +262,6 @@ fn a_newer_version_is_refused() {
     let framed = crate::frame::encode(&value, MAX_BACKGROUND_WORK_RESULT_BYTES).unwrap();
     assert!(matches!(
         read_background_work(&mut framed.as_slice()),
-        Err(ConversationError::UnsupportedVersion { .. })
+        Err(DocumentError::UnsupportedVersion { .. })
     ));
 }

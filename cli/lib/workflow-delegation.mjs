@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
+import { shortIds } from "./short-id.mjs";
 import {
   WORKFLOW_COMPLETION_API_VERSION,
   WORKFLOW_COMPLETION_SCHEMA_VERSION,
@@ -17,7 +18,6 @@ import { record } from "./contracts/wire-validation.mjs";
 export const DELEGATE_ONCE_CONTRIBUTION_ID = "dure.core.delegate-once";
 /** Starting a worker launches a provider and delivers its prompt; the backend
  * finishes that journaled effect within its 180 s workflow deadline. */
-const DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS = 185_000;
 export const MAX_TASK_INSTRUCTIONS_BYTES = 16 * 1024;
 
 const BINDING_DEADLINE_MS = 20_000;
@@ -272,7 +272,7 @@ export async function delegateWorkflowTask({
   environment = process.env,
   backend,
   registry,
-  deadlineMs = DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS,
+  deadlineMs = BACKEND_WORKFLOW_DEADLINE_MS,
   now,
   random,
   collectSession = collectSessionQuery,
@@ -299,6 +299,7 @@ export async function delegateWorkflowTask({
 
   let bindingGeneration;
   let receipt;
+  let folder;
   try {
     const binding = await requestBackend(
       backend.profile,
@@ -351,6 +352,7 @@ export async function delegateWorkflowTask({
       providerId: workerProvider,
       workspaceId: session.workspaceId,
     });
+    folder = receipt.status === "starting" ? waitingFolder(response?.result) : undefined;
     if (receipt.status === "start_failed") {
       fail("workflow_delegate_start_failed", {
         taskId: receipt.taskId,
@@ -358,7 +360,7 @@ export async function delegateWorkflowTask({
         disposition: "terminal",
       });
     }
-    if (receipt.status === "starting") {
+    if (receipt.status === "starting" && !folder) {
       fail("workflow_delegate_start_uncertain", {
         taskId: receipt.taskId,
         disposition: "retry_same",
@@ -390,8 +392,15 @@ export async function delegateWorkflowTask({
     generation: receipt.generation,
     status: receipt.status,
     worker: receipt.session,
+    // The worker starts once the person says in Dure that they trust it.
+    ...(folder ? { waitingForFolderTrust: folder } : {}),
     receipt,
   };
+}
+
+function waitingFolder(result) {
+  const folder = result?.waitingForFolderTrust;
+  return typeof folder === "string" && folder.length > 0 ? folder : undefined;
 }
 
 function taskArguments(report) {
@@ -399,12 +408,27 @@ function taskArguments(report) {
 }
 
 export function formatWorkflowDelegation(report) {
+  if (report.waitingForFolderTrust) {
+    const folder = [...report.waitingForFolderTrust]
+      .map((character) => (CONTROL.test(character) ? "\ufffd" : character))
+      .join("");
+    return [
+      `${report.taskId} delegated, but its ${report.providerId} worker hasn't started: it waits for the person to answer in Dure whether to trust ${folder}`,
+      `wait\tdure wait ${taskArguments(report)}`,
+      `result\tdure workflow show ${taskArguments(report)}`,
+      `resend\tonly if this command must run again: the same command with --idempotency-key ${report.idempotencyKey}`,
+    ].join("\n");
+  }
+  // The worker by the beginnings that read takes (#2924); the task, dispatch
+  // and generation whole, as wait and workflow show take them.
+  const { sessionId, workspaceId } = report.worker;
+  const show = shortIds([sessionId, workspaceId]);
   return [
     `\x1b[32m✓\x1b[0m ${report.taskId} delegated to a new ${report.providerId} worker (${report.status})`,
-    `worker\t${report.worker.sessionId} (workspace ${report.worker.workspaceId})`,
+    `worker\t${show(sessionId)} (workspace ${show(workspaceId)})`,
     `wait\tdure wait ${taskArguments(report)}`,
     `result\tdure workflow show ${taskArguments(report)}`,
-    `watch\tdure read ${report.worker.sessionId} --workspace ${report.worker.workspaceId}`,
+    `watch\tdure read ${show(sessionId)} --workspace ${show(workspaceId)}`,
   ].join("\n");
 }
 

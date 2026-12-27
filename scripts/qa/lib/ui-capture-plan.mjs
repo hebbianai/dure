@@ -7,6 +7,17 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const restingTerminal = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
+};
+
+const launchAccount = {
+  page: "scripts/qa/first-start.fixture.html",
+  scenes: ["account-switched", "account-picked", "account-full",
+    "account-default-switched", "account-default-picked", "account-cloud"],
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -20,10 +31,33 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "first-start": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 1100, height: 800 },
+    scenes: ["new", "reply", "phone", "empty", "minimum"],
+    about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
+  },
+  "launch-account": {
+    ...launchAccount,
+    viewport: { width: 1100, height: 660 },
+    about: "The first message on another login, a picked login or a login with no alternative",
+  },
+  "launch-account-narrow": {
+    ...launchAccount,
+    viewport: { width: 380, height: 660 },
+    about: "The same launch choices in a 380px Work pane",
+  },
+  "work-new": {
+    page: "scripts/qa/work-new.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
+      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, a limited account, a start that failed, and one that waits about its folder",
+  },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "late"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "backend-host-setup": {
@@ -31,10 +65,50 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "chat-ended": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 460 },
+    scenes: ["ended", "starting", "refused", "refused-narrow", "waits"],
+    about: "A Chat that ended with a message written: before Send, starting for the message, refused by the backend, and with a queued message that waits on a Resume",
+  },
+  "chat-cloud": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup"],
+    about: "Codex Cloud turn failures with Dure's explanation below the reason",
+  },
+  "chat-queued-again": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
+    about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
+  },
+  "chat-next-turn-settings": {
+    page: "scripts/qa/chat-next-turn-settings.fixture.html",
+    viewport: { width: 900, height: 560 },
+    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow", "menu-model", "menu-permissions"],
+    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, one made during a turn, and what a pick does, said in its menu",
+  },
   "iphone-mirroring": {
     page: "scripts/qa/iphone-mirroring.fixture.html",
     viewport: { width: 440, height: 900 },
     about: "The iPhone panel beside a sample phone screen",
+  },
+  "work-resting": {
+    ...restingTerminal,
+    viewport: { width: 1100, height: 760 },
+    about: "A resting terminal's transcript and first message box in Work, in English and Korean",
+  },
+  "work-resting-narrow": {
+    ...restingTerminal,
+    viewport: { width: 440, height: 760 },
+    about: "The same resting terminal in a narrow Work window",
+  },
+  "native-conversation-launch": {
+    page: "scripts/qa/native-conversation-launch.fixture.html",
+    viewport: { width: 900, height: 640 },
+    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow", "work", "work-pending", "work-elsewhere", "work-busy", "refused", "refused-narrow", "terminal-refused-busy", "work-refused-busy", "menu", "background", "scheduled", "work-background", "pending-ended", "pending-ended-menu", "chat-waits", "chat-scheduled", "chat-scheduled-menu", "chat-ended", "chat-ended-menu"],
+    about: "A terminal agent's pane seen as Chat, and the agent in the Work view: toolbar, Conversation and composer with the launch pills, or the way to its pane, locked while the pane is busy, a pick it refused, the model menu saying a pick restarts the agent, a turn that ended with a shell or a scheduled prompt left, a pick that ended without applying, and a move into Chat that waits for the turn or for scheduled prompts, or ended without applying",
   },
   "pane-toolbar-responsive": {
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
@@ -51,6 +125,35 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 980, height: 700 },
     about: "Agent CLI update results",
   },
+  "provider-colors": {
+    page: "scripts/qa/provider-colors.fixture.html",
+    viewport: { width: 1440, height: 1500 },
+    about: "Every provider in the Work list, New run control and Chat header, with Claude status separation",
+  },
+  "quick-message": {
+    page: "scripts/qa/quick-message.fixture.html",
+    viewport: { width: 640, height: 520 },
+    scenes: [
+      "chosen", "picker", "files", "sending", "refused", "none", "short", "short-picker",
+      "picture", "picture-screen", "picture-taken", "picture-pasted", "picture-before", "picture-denied", "picture-failed",
+    ],
+    about:
+      "The quick message box over a made-up main window: its recipient, picker, files, Send, a refusal, a window too short for it, and its picture button, a picture in the draft and the lines for one not taken",
+  },
+  "quick-message-settings": {
+    page: "scripts/qa/quick-message-settings.fixture.html",
+    viewport: { width: 720, height: 260 },
+    scenes: ["not-set", "recording", "held", "taken", "unsupported", "invalid", "pending", "conflict"],
+    about:
+      "Settings → Shortcuts → Quick message: no key, recording, held, held by another app, no system-wide keys, refused, not answered yet, and a conflict",
+  },
+  "remote-account-sign-in": {
+    page: "scripts/qa/remote-account-sign-in.fixture.html",
+    viewport: { width: 760, height: 620 },
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
+      "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
+    about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
+  },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
@@ -66,6 +169,43 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/space-pane-controls.fixture.html",
     viewport: { width: 1360, height: 780 },
     about: "Space and pane controls",
+  },
+  "team-channels-personal": {
+    page: "scripts/qa/team-channels-personal.fixture.html",
+    viewport: { width: 1200, height: 760 },
+    scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
+    about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
+  },
+  "work-decisions": {
+    page: "scripts/qa/work-decisions.fixture.html",
+    viewport: { width: 900, height: 640 },
+    scenes: ["offer", "kept", "left", "few", "many", "removed"],
+    about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
+  },
+  "work-conversation-wait": {
+    page: "scripts/qa/work-failed-start.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["busy", "busy-narrow", "away", "away-narrow", "transcript", "transcript-narrow",
+      "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko", "transcript-ko", "transcript-narrow-ko"],
+    about: "A slow or unreachable backend in Work and a slow server in an agent transcript, wide and narrow in English and Korean",
+  },
+  "work-failed-start": {
+    page: "scripts/qa/work-failed-start.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow"],
+    about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder",
+  },
+  "work-secret": {
+    page: "scripts/qa/work-secret.fixture.html",
+    viewport: { width: 900, height: 640 },
+    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined"],
+    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
+  },
+  "work-side": {
+    page: "scripts/qa/work-side.fixture.html",
+    viewport: { width: 1200, height: 760 },
+    scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
+    about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
 });
 

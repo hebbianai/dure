@@ -6,7 +6,6 @@ import { resolveText, setLang } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { projectAgentToolingUpdateNotice } from "@/lib/updates/agentToolingUpdateSource";
 import {
-	dismissUpdateNotice,
 	performUpdateNoticeAction,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
@@ -163,7 +162,6 @@ describe("agent tooling update source", () => {
 			notices: [
 				{
 					title: { key: "common.agentToolingUpdateRequired" },
-					details: expect.stringContaining("codex orchestration integration"),
 					primaryAction: {
 						label: { key: "common.openSettings" },
 						completion: "retain",
@@ -171,6 +169,20 @@ describe("agent tooling update source", () => {
 				},
 			],
 		});
+		expect(
+			resolveText(updateNoticeSnapshot().notices[0]?.description ?? ""),
+		).toBe("Durable orchestration integration · Codex");
+		expect(drawnDetails()).toContain(
+			"Durable orchestration integration · Codex · /provider/codex",
+		);
+		setLang("ko");
+		expect(
+			resolveText(updateNoticeSnapshot().notices[0]?.description ?? ""),
+		).toBe("Durable orchestration 연동 · Codex");
+		expect(drawnDetails()).toContain(
+			"Durable orchestration 연동 · Codex · /provider/codex",
+		);
+		setLang("en");
 
 		await performUpdateNoticeAction("dure.agent-tooling");
 
@@ -193,7 +205,6 @@ describe("agent tooling update source", () => {
 					// `dure skills update --all --global`, which leaves removed skills
 					// removed on purpose.
 					title: { key: "common.agentToolingInstallRequired" },
-					details: "Dure skills · dure skills install --global",
 					primaryAction: {
 						label: { key: "common.openSettings" },
 						completion: "retain",
@@ -201,6 +212,7 @@ describe("agent tooling update source", () => {
 				},
 			],
 		});
+		expect(drawnDetails()).toBe("Dure skills · dure skills install --global");
 
 		projectAgentToolingUpdateNotice(skillsSnapshot("current"));
 		expect(updateNoticeSnapshot().unresolvedCount).toBe(0);
@@ -334,15 +346,11 @@ describe("agent tooling update source", () => {
 	it("treats a changed immutable CLI install root as a replacement revision", () => {
 		projectAgentToolingUpdateNotice(cliSnapshot("outdated"));
 		const firstRevision = updateNoticeSnapshot().notices[0]?.revision;
-		dismissUpdateNotice("dure.agent-tooling");
 
 		const relocated = cliSnapshot("outdated");
 		relocated.cliInstallStatus.available.installRoot = "/cli/v2-relocated";
 		projectAgentToolingUpdateNotice(relocated);
 
-		expect(updateNoticeSnapshot()).toMatchObject({
-			notices: [{ dismissed: false }],
-		});
 		expect(drawnDetails()).toContain("/cli/v2-relocated");
 		expect(updateNoticeSnapshot().notices[0]?.revision).not.toBe(firstRevision);
 	});

@@ -42,7 +42,7 @@ describe("enter motion", () => {
     const keys = viewWith("tray__panel");
     const ledger = markEntrances(keys, "terminal", EMPTY_LEDGER);
     expect(entering(keys, ".tray__panel")).toBe(true);
-    const history = viewWith("tray__panel tray__panel--sessions");
+    const history = viewWith("tray__panel");
     markEntrances(history, "terminal", ledger);
     expect(entering(history, ".tray__panel")).toBe(false);
   });

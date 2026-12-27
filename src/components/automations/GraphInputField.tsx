@@ -198,6 +198,7 @@ export function GraphInputField({
 				/>
 			) : multiline ? (
 				<Textarea
+					holdsUnsent={false}
 					id={inputId}
 					className="min-h-24 resize-y bg-background font-mono text-xs"
 					value={text}

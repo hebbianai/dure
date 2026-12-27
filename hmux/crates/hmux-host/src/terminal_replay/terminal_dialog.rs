@@ -21,8 +21,9 @@
 //! A provider's own confirmation after it signed in is such a dialog too
 //! (Claude Code's "Login successful. Press Enter to continue"): the provider
 //! reported the sign-in and its program status shows nothing, so the Host
-//! raises it at once, with no grace, and follows it as a
-//! `SignInConfirmation` until the person's answer settles.
+//! raises it at once, with no grace, also over a turn that failed before the
+//! person ran the sign-in, and follows it as a `SignInConfirmation` until the
+//! person's answer settles.
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
 use crate::local_protocol::{
@@ -80,9 +81,11 @@ impl TerminalReplay {
 
     /// Whether the program itself reports a dialog open and no key that may
     /// have answered or dismissed it reached the terminal since it reported
-    /// it: a submit, Escape, a key that answered it, Ctrl+C or the Host's own
-    /// answer. A key written now, on a settled read, is then surely that
-    /// dialog's. Keys that only choose in it, such as an arrow, keep it so.
+    /// it under the name it gives it now: a submit, Escape, a key that
+    /// answered it, Ctrl+C or the Host's own answer. A key written now, on a
+    /// settled read, is then surely that dialog's, as it is once the program
+    /// named the next dialog that waited behind the one answered. Keys that
+    /// only choose in it, such as an arrow, keep it so.
     /// A provider's confirmation after its sign-in never awaits one this
     /// way: no program report says it is still drawn, and only the answer
     /// the Host sees closes it (`SignInConfirmation`), so a key that answers
@@ -95,7 +98,7 @@ impl TerminalReplay {
 
     /// Whether the confirmation of a sign-in holds the keys of the running
     /// agent. An agent that exited took it along.
-    fn sign_in_confirmation_holds_keys(&self) -> bool {
+    pub(super) fn sign_in_confirmation_holds_keys(&self) -> bool {
         self.sign_in_confirmation != SignInConfirmation::Closed
             && self
                 .agent_runtime_state
@@ -158,9 +161,11 @@ impl TerminalReplay {
     /// still answering the same dialog, and ending its wait would raise it
     /// again as a new episode once they pause. Either key answers the
     /// confirmation of a sign-in too, which stays raised until that settles
-    /// (`SignInConfirmation::Answered`).
+    /// (`SignInConfirmation::Answered`), and a question the provider asks as
+    /// it starts.
     pub(super) fn person_answered_dialog(&mut self, now: Instant) {
         self.program_status.restart_dialog(now);
+        self.past_start_question = true;
         if self.sign_in_confirmation != SignInConfirmation::Closed {
             self.sign_in_confirmation = SignInConfirmation::Answered(now);
         }

@@ -60,7 +60,8 @@ pub enum AgentRuntimeAttention {
 /// A prompt the provider is stopped at that only a person can answer, and
 /// until then it runs no turn: at its start, before any conversation, or
 /// when its sign-in expires in the middle of one. The provider adapter reads
-/// it from the provider's own state; it is never inferred from terminal
+/// it from the provider's own state, or the Host raises it over a silent start
+/// whose account was never signed in; it is never inferred from terminal
 /// output.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,8 +92,11 @@ pub enum AgentInputReason {
     /// `blocked`), until it stops reporting `blocked`, or the confirmation a
     /// provider shows once it signed in (Claude Code's "Login successful.
     /// Press Enter to continue"), whose program status reads idle under it,
-    /// until the person's Enter or Escape closing it settles. The person
-    /// answers it in the terminal.
+    /// until the person's Enter or Escape closing it settles. Or what the
+    /// person's Enter opened there, such as a `/status` panel, has held agent
+    /// prompts back (`held_prompts.opened_by_enter`) as long, or as many of
+    /// them, as makes `HeldPrompts` of unsent text. The person answers or
+    /// closes it in the terminal.
     TerminalDialog,
     /// The person's unsent text at the prompt has held agent prompts back
     /// (`held_prompts`) long enough, or held enough of them, that the
@@ -108,6 +112,12 @@ pub enum AgentInputReason {
     /// starts. Its program's status at rest or at work ends it (on Windows,
     /// also its first report). The person answers it in the terminal.
     FirstRunPrompt,
+    /// The provider reports its own start, started, and has said nothing
+    /// since: something in its terminal stands in the way that neither it nor
+    /// the Host can name. Its first report or its program's status at rest or
+    /// at work ends it. The person looks in the terminal. A start that waits
+    /// for a sign-in says so with `startup_gate` instead.
+    StartHeld,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]
     Unknown,
@@ -120,6 +130,7 @@ impl AgentInputReason {
             Self::TerminalDialog => "terminal_dialog",
             Self::HeldPrompts => "held_prompts",
             Self::FirstRunPrompt => "first_run_prompt",
+            Self::StartHeld => "start_held",
             Self::Unknown => "unknown",
         }
     }
@@ -236,6 +247,13 @@ pub struct AgentApprovalRequest {
     /// predate it never send it, and a reporter's is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always: Option<AgentApprovalAlways>,
+    /// On a projection, why the program asks, as its dialog says under the
+    /// request, such as a safety check's finding, only beside `dialog_name`:
+    /// a surface shows it with the request. The program says it nowhere
+    /// else. Hosts that predate the field never send it, and a reporter's is
+    /// ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What allowing a request always saves, so that its provider stops asking
@@ -427,6 +445,13 @@ fn is_dialog_text(text: &str) -> bool {
 }
 
 impl AgentApprovalRequest {
+    /// Whether `reason` can say why a program asks (`reason`): one line with
+    /// something to read, no longer than a summary.
+    #[must_use]
+    pub fn is_reason(reason: &str) -> bool {
+        is_dialog_text(reason) && reason.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
+    }
+
     /// The answers a surface may offer now: the provider's, while the
     /// request's dialog is on the terminal (`dialog_name`), and else none.
     #[must_use]
@@ -480,6 +505,7 @@ impl AgentApprovalRequest {
                 .always
                 .as_ref()
                 .is_none_or(AgentApprovalAlways::is_valid)
+            && self.reason.as_deref().is_none_or(Self::is_reason)
             && self.choices.len() <= 3
             && distinct
             && self.choices.contains(&AgentApprovalChoice::Approve)
@@ -505,6 +531,7 @@ impl fmt::Debug for AgentApprovalRequest {
                 "always_rule_len",
                 &self.always.as_ref().map(|always| always.rule.len()),
             )
+            .field("reason_len", &self.reason.as_ref().map(String::len))
             .finish()
     }
 }
@@ -575,6 +602,12 @@ pub struct AgentRuntimeStateProjection {
     pub attention: AgentRuntimeAttention,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_id: Option<String>,
+    /// When the attention `attention_id` names began, on the Host's clock in
+    /// Unix milliseconds. Only beside an attention, and kept for exactly that
+    /// one. Additive, so older decoders ignore it and older Hosts never send
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     // Additive turn-completion counter. Completed turns are counted rather
     // than modeled as an activity value so a completion that leaves the
@@ -617,10 +650,10 @@ pub struct AgentRuntimeStateProjection {
     /// send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question_request: Option<Box<super::AgentQuestionRequest>>,
-    /// Agent prompts the person's unsent input holds back: prompts to the
-    /// running conversation, such as inbox messages, that the Host refused
-    /// because that input still stands at the prompt. Present only while it
-    /// stands and beside a running agent. Additive and presentation-only, so
+    /// Agent prompts the person's input holds back: prompts to the running
+    /// conversation, such as inbox messages, that the Host refused because
+    /// unsent text, or what their Enter opened, stands at the prompt. Present
+    /// only while it stands and beside a running agent. Additive and presentation-only, so
     /// older decoders ignore it and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<HeldAgentPromptsProjection>,
@@ -644,7 +677,7 @@ pub struct AgentRuntimeStateProjection {
     pub input_reason: Option<AgentInputReason>,
 }
 
-/// How many messages unsent input holds back, from whom, and since when.
+/// How many messages the person's input holds back, from whom, and since when.
 /// The Host counts each prompt once however often its sender retries it,
 /// and an inbox wake's sender counts the distinct messages behind it: a
 /// repeat or replacement of a held message counts once.
@@ -655,6 +688,12 @@ pub struct HeldAgentPromptsProjection {
     /// When the first of them was refused, in Unix milliseconds.
     #[serde(with = "super::json_u64")]
     pub since_unix_ms: u64,
+    /// Whether what the person's Enter opened in the terminal, such as a
+    /// `/status` panel, holds them, rather than unsent text: the person
+    /// closes it there. Additive, so older decoders ignore it and older Hosts
+    /// never send it: they count only what unsent text holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened_by_enter: bool,
     /// The unsent text that holds them, for the person to send or clear:
     /// present only while the Host counts every character of it and could
     /// resolve it (`DraftResolutionInputIntent`), absent otherwise, when the
@@ -726,11 +765,13 @@ impl HeldMessageSender {
 }
 
 impl HeldAgentPromptsProjection {
-    /// A count of at least one, a valid draft if any, and at most
-    /// [`MAX_HELD_MESSAGE_SENDERS`] valid senders within the count.
+    /// A count of at least one, a valid draft if any and only where unsent
+    /// text holds them, and at most [`MAX_HELD_MESSAGE_SENDERS`] valid senders
+    /// within the count.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.count != 0
+            && !(self.opened_by_enter && self.draft.is_some())
             && self
                 .draft
                 .as_ref()
@@ -852,8 +893,9 @@ impl AgentRuntimeStateProjection {
                 .is_some_and(AgentTurnFailure::is_provider_limit)
     }
 
-    /// The provider is stopped at a gate its adapter reported, such as an
-    /// expired sign-in: nothing runs until a person answers it, and agent
+    /// The provider is stopped at a gate, such as an expired sign-in its
+    /// adapter reported, or a missing one the Host raised over a start that
+    /// said nothing: nothing runs until a person answers it, and agent
     /// prompts stay refused. Like a settled failure it is never idle; it only
     /// admits a fenced managed stop, which ends nothing that was running.
     #[must_use]
@@ -863,7 +905,10 @@ impl AgentRuntimeStateProjection {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.is_some()
             && !self.background_work
-            && self.source == AgentRuntimeStateSource::ProviderEvent
+            && matches!(
+                self.source,
+                AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::ProcessLifecycle
+            )
     }
 }
 
@@ -881,6 +926,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("activity", &self.activity)
             .field("attention", &self.attention)
             .field("has_attention_id", &self.attention_id.is_some())
+            .field("attention_since_unix_ms", &self.attention_since_unix_ms)
             .field("source", &self.source)
             .field("turn_completed_count", &self.turn_completed_count)
             .field("program_status", &self.program_status)

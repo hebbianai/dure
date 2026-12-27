@@ -23,6 +23,42 @@ struct FakeProvider {
 }
 
 #[test]
+fn a_long_provider_failure_still_reaches_the_clients() {
+    // A provider's own sentence can span lines and run past what the app's
+    // and the CLI's readers take; they then call the whole answer malformed.
+    let detail = format!("thread/resume failed:\nCaused by: {}", "é".repeat(400));
+    let error = AgentProviderCommandErrorV1::new("managed_provider_launch_failed", detail);
+    let response = crate::backend_error_body(crate::agent_conversation_api_error(
+        AgentConversationErrorV1::Provider(error).into(),
+    ));
+    let message = response["message"].as_str().unwrap();
+    assert!(message.len() <= 512, "{} bytes", message.len());
+    assert!(!message.chars().any(char::is_control), "{message}");
+    assert!(
+        message.starts_with(
+            "provider command managed_provider_launch_failed: thread/resume failed: Caused by: éé"
+        ),
+        "{message}"
+    );
+    assert!(message.ends_with("é…"), "{message}");
+    assert_eq!(
+        response["details"]["providerCode"],
+        "managed_provider_launch_failed"
+    );
+}
+
+#[test]
+fn a_refusal_without_words_says_its_code() {
+    let response = crate::backend_error_body(crate::BackendDispatchError {
+        code: "agent_conversation_provider_failed".into(),
+        message: "\n\t".into(),
+        details: None,
+        disposition: crate::BackendFailureDispositionV1::Terminal,
+    });
+    assert_eq!(response["message"], "agent_conversation_provider_failed");
+}
+
+#[test]
 fn oversized_provider_diagnostic_still_fits_the_durable_failure_receipt() {
     let error = AgentProviderCommandErrorV1::new("x".repeat(1000), "\0💥".repeat(100_000));
     assert_eq!(error.code, format!("{}…", "x".repeat(256)));
@@ -240,6 +276,100 @@ async fn fake_provider_conformance_commits_before_effect_and_never_replays_a_pro
         .unwrap();
     assert_eq!(retry.state, AgentTurnEffectStateV1::Accepted);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+/// A provider that says when it was asked to stop.
+struct StopsWhenAsked {
+    asked: tokio::sync::Notify,
+}
+
+impl AgentProviderCommands for StopsWhenAsked {
+    fn start_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _intent: &'a AgentPendingAnswerIntentV1,
+        _request: &'a AgentPendingRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+        _request: &'a AgentInterruptTurnRequestV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.asked.notify_one();
+        Box::pin(async { Ok(Value::Null) })
+    }
+}
+
+/// A Stop does not wait for the store (#3633). While another connection
+/// holds the store's write lock, the provider is asked at once, and the Stop
+/// is kept when the lock is free.
+#[tokio::test]
+async fn a_stop_is_asked_of_the_provider_while_the_store_is_busy() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let service = AgentConversationService::new(Arc::clone(&store));
+    let turn = intent();
+    store.record_agent_turn_intent(&turn, None).await.unwrap();
+    let request = AgentInterruptTurnRequestV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: turn.interaction_session_id,
+        runtime: runtime(),
+        turn_id: turn.turn_id,
+        client_message_id: turn.client_message_id,
+        interrupt_request_id: "stop-while-busy".into(),
+        requested_at_ms: 11,
+    };
+    let provider = StopsWhenAsked {
+        asked: tokio::sync::Notify::new(),
+    };
+    let other = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(store.database_path()),
+    )
+    .await
+    .unwrap();
+    let mut writer = other.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+    let stop = service.interrupt_turn(&provider, &request);
+    tokio::pin!(stop);
+    let mut answered = None;
+    // Well inside the time a write waits for the store's lock.
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::select! {
+            answer = &mut stop => {
+                answered = Some(answer);
+                false
+            }
+            () = provider.asked.notified() => true,
+        }
+    })
+    .await;
+    sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
+    let answer = match answered {
+        Some(answer) => answer,
+        None => stop.await,
+    };
+
+    assert!(matches!(asked, Ok(true)), "the Stop waited for the store");
+    answer.unwrap();
+    assert!(
+        !store.record_agent_turn_stop_asked(&request).await.unwrap(),
+        "the Stop was not kept once the store was free"
+    );
 }
 
 #[tokio::test]
@@ -611,4 +741,44 @@ async fn conditional_continuation_preserves_pending_receipts_without_provider_re
     assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
     assert!(!replay.newly_prepared);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn state_notifications_skip_live_text_only_bursts_without_lagging() {
+    let root = TempDir::new().unwrap();
+    let store = fixture(&root.path().join("state-notifications.sqlite")).await;
+    let service = AgentConversationService::new(Arc::clone(&store));
+    let mut state_rx = service.subscribe_state();
+    let mut all_rx = service.subscribe();
+    let session_id = intent().interaction_session_id;
+    let cursor = timeline(&service).await.final_cursor;
+
+    // Emit more LiveText-only notifications than the channel capacity so a raw
+    // subscriber lags, while state_rx remains completely unlagged.
+    for _ in 0..(SUBSCRIPTION_CAPACITY + 64) {
+        service.publish_after_commit(
+            session_id.clone(),
+            cursor.clone(),
+            vec![AgentConversationNotificationKindV1::LiveText],
+        );
+    }
+    service.publish_after_commit(
+        session_id,
+        cursor,
+        vec![AgentConversationNotificationKindV1::Timeline],
+    );
+
+    assert!(matches!(
+        all_rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Lagged(_))
+    ));
+    let received = state_rx.try_recv().expect("state change delivered cleanly");
+    assert_eq!(
+        received.kinds,
+        vec![AgentConversationNotificationKindV1::Timeline]
+    );
+    assert!(matches!(
+        state_rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
 }

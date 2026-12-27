@@ -1,5 +1,4 @@
-// Hide model for the "unopened agents" list — the sibling of
-// detectedWorktreeVisibility with the same meaning: hiding suppresses only the
+// Hide model for the "unopened agents" list: hiding suppresses only the
 // exact observation the user saw, and new activity resurfaces the row. For a
 // registered agent the activity authority is its attention episode sequence
 // (agentAttentionStore.episodes) — the single producer of "this agent needs

@@ -6,9 +6,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   LINUX_UPDATER_PACKAGES,
-  planBetaMetadataUpdate,
+  planFeedUpdate,
   withLinuxPlatforms,
-} from "./beta-release-metadata.mjs";
+} from "./release-feed.mjs";
 import {
   RELEASE_CARGO_WORKSPACES,
   releaseCandidateFiles,
@@ -27,6 +27,19 @@ import {
 export const RELEASE_REPOSITORY = "hebbianai/dure";
 export const COMPATIBILITY_REPOSITORY = "hebbianai/hebbian-releases";
 
+/** What a release checked before publication (#2865). `beta`, the short check,
+ * is the rule for every Beta version, whatever its number; a version needs
+ * `full`, the full regression, before it reaches Stable. */
+export const RELEASE_VERIFICATIONS = Object.freeze(["full", "beta"]);
+
+/** Whether a release of `tag` can have recorded `verification`. Besides the
+ * two above, 0.2.x releases made before the rename recorded the short check as
+ * `emergency-0.2`; their notes and selection records stay readable. */
+export function isRecordedVerification(verification, tag) {
+  return RELEASE_VERIFICATIONS.includes(verification) ||
+    (verification === "emergency-0.2" && /^v0\.2\.\d+$/.test(tag));
+}
+
 /** Jobs of the release run whose signed Linux packages belong to its draft. */
 export const LINUX_SIGNING_JOB = "linux-sign";
 // The jobs of the workflows the release calls, as its run lists them: the
@@ -43,13 +56,17 @@ export const RELEASE_RUN_JOBS = Object.freeze([
   "build",
   LINUX_SIGNING_JOB,
   "launch-report",
-  "release-host",
   "draft",
   "queue-wait",
 ]);
+// Jobs the workflow no longer has, which runs from before their removal still
+// list. Draft recovery accepts those runs while their artifacts last (90 days).
+// release-host went with the self-hosted release host, unused since 2026-11-28.
+export const RETIRED_RELEASE_RUN_JOBS = Object.freeze(["release-host"]);
 
 export function isReleaseRunJob(name) {
-  return RELEASE_RUN_JOBS.includes(name) || CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
+  return RELEASE_RUN_JOBS.includes(name) || RETIRED_RELEASE_RUN_JOBS.includes(name) ||
+    CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
 /** Whether a ref name has the shape of a release tag, such as v0.2.84. */
@@ -100,10 +117,7 @@ export function releaseAdmission({
   const version = bump(laterVersion(current, published), bumpKind);
   const tag = `v${version}`;
   releaseVersion(tag);
-  if (
-    !["full", "emergency-0.2"].includes(verification) ||
-    (verification === "emergency-0.2" && !/^0\.2\.\d+$/.test(version))
-  ) {
+  if (!RELEASE_VERIFICATIONS.includes(verification)) {
     throw new Error("release_verification_scope_invalid");
   }
   return {
@@ -145,9 +159,7 @@ export function releaseProvenance(released) {
     !/[\r\n]/.test(value.sourceRef),
   );
   assert(/^[1-9]\d*$/.test(value.runId));
-  assert(["full", "emergency-0.2"].includes(value.verification));
-  if (value.verification === "emergency-0.2")
-    assert(/^v0\.2\.\d+$/.test(released.tag_name));
+  assert(isRecordedVerification(value.verification, released.tag_name));
   return value;
 }
 
@@ -362,7 +374,7 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
   const bytes = fs.readFileSync(path.join(directory, "latest.json"));
   const read = (name) => fs.readFileSync(path.join(directory, name), "utf8").trim();
   const signature = read(`${MACOS_ARCHIVE}.sig`);
-  planBetaMetadataUpdate({ tag, bytes, signature, previous: null });
+  planFeedUpdate({ tag, bytes, signature, previous: null });
   const manifest = JSON.parse(bytes);
   if (
     manifest.platforms["darwin-aarch64"].url !==

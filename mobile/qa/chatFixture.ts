@@ -11,6 +11,7 @@
 
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { picturePng } from "./pictures";
+import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
@@ -26,6 +27,36 @@ const STEPS = [
 	"Adding libssl-dev to the image and running the build again.",
 	"The build passes on a clean image. Pushing the fix to the branch.",
 ];
+
+/** What the agent asks after its first message (`&asks=one|pick|several`), in
+ * the terminal's dialog: one choice, the same answered from the phone, or
+ * several questions of every shape. */
+const DATABASE = {
+	header: "Database",
+	question: "Which database should the build image ship?",
+	options: [
+		{ label: "PostgreSQL", description: "Matches production. Adds about 90 MB to the image." },
+		{ label: "SQLite", description: "Nothing to run beside the tests, but two of them need rewriting." },
+	],
+	otherAnswer: true,
+} as const;
+const ASKS: Record<"one" | "pick" | "several", AgentQuestionRequest> = {
+	one: { questions: [DATABASE] },
+	pick: { questions: [DATABASE], dialogName: "answer: Which database?" },
+	several: {
+		questions: [
+			DATABASE,
+			{
+				header: "Checks",
+				question: "Which checks should run on every push?",
+				options: [{ label: "Lint" }, { label: "Unit tests" }, { label: "End-to-end tests", description: "About 20 minutes" }],
+				multiSelect: true,
+				otherAnswer: true,
+			},
+			{ question: "What should the image be called?", options: [], otherAnswer: true },
+		],
+	},
+};
 
 const MINUTE = 60_000;
 
@@ -139,6 +170,8 @@ export interface ChatFixtureOptions {
 	/** Messages unsent text at the prompt holds once a done turn ends, as the
 	 * Host reports them past its grace (#1036). */
 	readonly held?: number;
+	/** The agent asks this after its first message, and waits. */
+	readonly asks?: keyof typeof ASKS;
 	/** The agent's own work beside the turn, listed while it runs. */
 	readonly work?: "none" | "few" | "many";
 	/** The tool calls between the agent's messages (#2015); `none`, as an
@@ -147,6 +180,12 @@ export interface ChatFixtureOptions {
 	/** The computer takes a message during the turn (`prompt_while_working`);
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
+	/** Its gateway relays that a message may go during the turn; one that does
+	 * not refuses it there (#2336). */
+	readonly relaysWhileWorking?: boolean;
+	/** The computer's picture limit is reached: it refuses a message with
+	 * pictures, for this long (#2323). */
+	readonly picturesAgainInMs?: number;
 	/** Two compactions before this turn: one the provider ran by itself, then
 	 * a typed `/compact` (#1731). */
 	readonly compacted?: boolean;
@@ -213,7 +252,7 @@ const SUMMARIES = [
 export interface ChatFixture {
 	readonly options: Pick<
 		ChatViewOptions,
-		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork" | "readImage"
+		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork" | "readImage" | "answerQuestion"
 	>;
 	/** Start the turn; `observe` hears the runtime as it works and ends. */
 	start(observe: (runtime: AgentRuntimeState) => void): void;
@@ -224,9 +263,12 @@ export function createChatFixture({
 	history = 0,
 	end = "done",
 	held = 0,
+	asks,
 	work = "none",
 	tools = "none",
 	whileWorking = true,
+	relaysWhileWorking = true,
+	picturesAgainInMs,
 	compacted = false,
 	historyPictures,
 	inbox,
@@ -428,7 +470,13 @@ export function createChatFixture({
 					});
 					return { state: "written_to_pty" };
 				}
+				if (picturesAgainInMs !== undefined && pictures.length > 0) {
+					return { state: "refused", code: "rate_limited", retry_after_ms: picturesAgainInMs };
+				}
 				if (!turnOpen) return { state: "refused", code: "not_idle" };
+				if (!relaysWhileWorking) {
+					return { state: "refused", code: "not_idle", prompt_while_working_negotiated: false };
+				}
 				// As the computer writes it: the words, then a line naming each picture.
 				typed.push(
 					buildPromptWithAttachments(
@@ -439,6 +487,15 @@ export function createChatFixture({
 				return { state: "written_to_pty" };
 			},
 			promptWhileWorking: whileWorking,
+			// The second option meets a terminal that moved on.
+			...(asks === "pick"
+				? {
+						answerQuestion: async (_attention, _question, option) =>
+							option === DATABASE.options[1].label
+								? { state: "refused", code: "attention_changed" }
+								: { state: "written_to_pty" },
+					}
+				: {}),
 			...(work === "none" ? {} : { backgroundWork: async () => backgroundWork(work) }),
 			watch: async (onNotice) => {
 				listener = onNotice;
@@ -473,7 +530,14 @@ export function createChatFixture({
 				write(
 					steps[index],
 					() => {
-						if (index < steps.length - 1) next(index + 1);
+						if (asks)
+							observe({
+								...runtime("waiting"),
+								attention: "input_required",
+								attentionId: "attention-asks",
+								questionRequest: ASKS[asks],
+							});
+						else if (index < steps.length - 1) next(index + 1);
 						// A failed turn ends at its error; a done one a step later.
 						else if (end === "failed") ended();
 						else setTimeout(ended, stepMs);

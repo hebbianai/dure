@@ -1,5 +1,6 @@
 import { t } from "@/lib/i18n";
 import {
+	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeLaunchSelectionTargetV1,
 	type DureAgentRuntimeLaunchSelectionV1,
 	DureAgentRuntimeSourceActiveError,
@@ -13,16 +14,39 @@ export interface AgentRuntimeLaunchFailure {
 	readonly message: string;
 }
 
-/** Preserve the backend's known refusal instead of presenting it as an unknown commit. */
+/** What a permission pick says when the agent's turn was running: a
+ * permission mode never waits for the agent's rest (#3902), so nothing
+ * applies later and the person picks again once the turn ends. */
+export function permissionsBusyRefusal(): AgentRuntimeLaunchFailure {
+	const words = t("agents.runtime.permissionsBusyRefused");
+	return { detail: words, message: words };
+}
+
+/** Preserve the backend's known refusal instead of presenting it as an unknown commit.
+ * `permission`: the change was a permission pick. One refused for a running
+ * turn says when to pick again; busy for another reason (work the turn
+ * left, a question on screen, unsent input), no turn ends, and the
+ * refusal keeps its own words. */
 export function agentRuntimeLaunchFailure(
 	error: unknown,
+	permission = false,
 ): AgentRuntimeLaunchFailure {
+	if (
+		permission &&
+		error instanceof DureAgentRuntimeSourceActiveError &&
+		error.waitable &&
+		error.requestError.details?.reasonCode === "agent_working"
+	) {
+		return permissionsBusyRefusal();
+	}
 	return {
 		detail: error instanceof Error ? error.message : String(error),
 		message:
 			error instanceof DureAgentRuntimeSourceActiveError
 				? error.message
-				: t("agents.runtime.switchFailed"),
+				: error instanceof DureAgentRuntimeChangeRefusal
+					? t("agents.runtime.pickRefused")
+					: t("agents.runtime.pickFailed"),
 	};
 }
 
@@ -32,6 +56,14 @@ export function agentRuntimeLaunchFailure(
 export type AgentRuntimeLaunchSelectionUpdateV1 = (
 	source: DureAgentRuntimeLaunchSelectionV1,
 ) => DureAgentRuntimeLaunchSelectionTargetV1;
+
+export interface AgentRuntimeLaunchSwitchOptions {
+	/** The change is one the running runtime takes from its next turn, so
+	 * nothing shows it restarting. The backend decides. */
+	readonly inPlace?: boolean;
+	/** The change is a permission pick. */
+	readonly permission?: true;
+}
 
 /** Read-only pane projection plus the one controller-owned selection action. */
 export interface AgentRuntimeLaunchSelectionView {
@@ -46,6 +78,9 @@ export interface AgentRuntimeLaunchSelectionView {
 	readonly effort: string | null;
 	readonly permissionMode: DureProviderPermissionModeV1;
 	readonly switching: boolean;
+	/** The change in flight is one the running runtime takes from its next
+	 * turn: nothing restarts (#2718). */
+	readonly switchingInPlace?: boolean;
 	readonly error: string | null;
 	readonly errorMessage?: string;
 	readonly pending?: {
@@ -53,11 +88,13 @@ export interface AgentRuntimeLaunchSelectionView {
 		selection: DureAgentRuntimeLaunchSelectionV1;
 		error?: string;
 	};
-	cancelPending?(): boolean;
+	/** Takes the model and effort out of the change that waits. */
+	cancelPending?(): Promise<boolean>;
 	applyPendingNow?(): Promise<void>;
 	switchSelection(
 		update: AgentRuntimeLaunchSelectionUpdateV1,
 		expected?: AgentRuntimeLaunchExpectation,
+		options?: AgentRuntimeLaunchSwitchOptions,
 	): Promise<PaneActionExecution>;
 	retryHydration(): void;
 	dismissError(): void;
@@ -94,16 +131,25 @@ export function agentRuntimeLaunchApplied(
 export function agentRuntimeLaunchRejected(
 	error: unknown,
 ): PaneActionExecution {
-	const retained = error instanceof DureAgentRuntimeSourceActiveError;
+	// A kept source, or a refusal after which nothing changed (#2662).
+	const refused =
+		error instanceof DureAgentRuntimeSourceActiveError
+			? { code: error.requestError.code, retryable: true }
+			: error instanceof DureAgentRuntimeChangeRefusal
+				? {
+						code: error.code,
+						retryable:
+							error.failure.kind === "operation" &&
+							error.failure.disposition !== "terminal",
+					}
+				: undefined;
 	return {
-		outcome: retained ? "refused" : "failed",
+		outcome: refused ? "refused" : "failed",
 		error: {
-			code: retained
-				? error.requestError.code
-				: "agent_runtime_switch_unconfirmed",
+			code: refused?.code ?? "agent_runtime_switch_unconfirmed",
 			message: error instanceof Error ? error.message : String(error),
-			retryable: retained,
-			nextAction: retained
+			retryable: refused?.retryable ?? false,
+			nextAction: refused
 				? "Inspect the current pane before requesting another change."
 				: "Inspect the current runtime before retrying; the outcome is not confirmed.",
 		},

@@ -1,10 +1,13 @@
 // The client state as the Channels view reads it (`TeamChannelsSnapshot`),
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
+import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
+import type { TeamRefused } from "@/lib/team/client/contract";
 import { placeNotice } from "@/lib/team/client/placeConflicts";
 import { UNREACHABLE } from "@/lib/team/client/reads";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientState, TeamClientStore } from "@/lib/team/client/teamClientStore";
+import { MAX_FILE_BYTES, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import {
 	type ConversationId,
@@ -15,6 +18,9 @@ import {
 	type PrincipalId,
 	type TeamChannelsActions,
 	type TeamChannelsSnapshot,
+	type TeamConversationProgress,
+	type TeamAttachment,
+	type TeamDraftFile,
 	type TeamListedConversation,
 	type TeamMessage,
 	type TeamMissingMessages,
@@ -23,11 +29,14 @@ import {
 	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
-/** The view shows one organization's viewer: whom this app is there. */
+/** The view shows one organization's viewer: whom this app is there. Files
+ * are offered only where `takesFiles`: a personal workspace that keeps them. */
 export function channelsSnapshot(
 	state: TeamClientState,
 	organization: OrganizationId | null,
+	takesFiles = false,
 ): TeamChannelsSnapshot {
+	const canDo = (action: string) => takesFiles || action !== "file.upload";
 	// The person's own first, where the hello said which it is.
 	const workspaces = [...state.workspaces.values()].sort(
 		(a, b) => Number(b.workspace.personal === true) - Number(a.workspace.personal === true),
@@ -38,6 +47,8 @@ export function channelsSnapshot(
 	const members = new Map<ConversationKey, readonly PrincipalId[]>();
 	const moreMembers = new Set<ConversationKey>();
 	const messages = new Map<ConversationKey, readonly TeamMessage[]>();
+	const progress = new Map<ConversationKey, TeamConversationProgress>();
+	const earlier = new Set<ConversationKey>();
 	const missing = new Map<ConversationKey, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationKey, TeamUnsent[]>();
@@ -49,7 +60,7 @@ export function channelsSnapshot(
 			const key = keyOf(conversation);
 			unsent.set(key, [...(unsent.get(key) ?? []), change]);
 		}
-		for (const { conversation, seq: _seq, ...change } of held.refused) {
+		for (const { conversation, seq: _seq, notSent: _notSent, ...change } of held.refused) {
 			const key = keyOf(conversation);
 			refused.set(key, [...(refused.get(key) ?? []), change]);
 		}
@@ -75,8 +86,11 @@ export function channelsSnapshot(
 		for (const [conversation, list] of held.members) members.set(keyOf(conversation), list.filter(isIn));
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(keyOf(conversation));
 		for (const [conversation, window] of held.timelines) {
-			messages.set(keyOf(conversation), window.messages);
-			if (window.missing !== undefined) missing.set(keyOf(conversation), [{ seq: window.missing }]);
+			const key = keyOf(conversation);
+			messages.set(key, window.messages);
+			if (window.progress) progress.set(key, window.progress);
+			if (window.older) earlier.add(key);
+			if (window.missing !== undefined) missing.set(key, [{ seq: window.missing }]);
 		}
 		for (const [key, window] of held.threads) {
 			const [id, root] = key.split("\u0000");
@@ -132,7 +146,9 @@ export function channelsSnapshot(
 		conversations,
 		members,
 		moreMembers,
+		earlier,
 		messages,
+		progress,
 		missing,
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),
@@ -141,14 +157,70 @@ export function channelsSnapshot(
 	};
 }
 
-/** A grant this app can make use of. No signature covers a message's files
- * yet, so the host takes none from a person, and the composer offers none. */
-const canDo = (action: string) => action !== "file.upload";
+/** A workspace's files, where it keeps them (a personal workspace, #2651):
+ * the way they go and come, and how one that came is shown. */
+export interface ChannelsFiles {
+	files: WorkspaceFiles;
+	/** Puts the bytes of a file a message carries in front of the person. */
+	show(file: TeamAttachment, bytes: Uint8Array<ArrayBuffer>): Promise<void>;
+}
 
-/** The view's requests, sent through the store as the contract's commands. */
+/** The most files one message carries, as the core counts them. */
+const MOST_FILES = 10;
+
+/** The files of a post, each sent before it in the order the person
+ * picked them, under names its client id gives, so an upload's own tries
+ * are one file. One a message that did not go out carried goes as it is. */
+export async function sendPostFiles(
+	files: WorkspaceFiles | undefined,
+	conversation: ConversationId,
+	drafts: readonly TeamDraftFile[],
+	clientId: string,
+): Promise<readonly TeamAttachment[] | TeamRefused> {
+	if (drafts.length === 0) return [];
+	if (!files) return { refused: { reason: "files" } };
+	if (drafts.length > MOST_FILES) return { refused: { reason: "too_many_attachments" } };
+	const sent: TeamAttachment[] = [];
+	for (const [at, draft] of drafts.entries()) {
+		if (draft.sent) {
+			sent.push(draft.sent);
+			continue;
+		}
+		if (draft.dataB64 === undefined) return { refused: { reason: "unknown_attachment" } };
+		// Not decoded at all past what a workspace keeps.
+		if (draft.bytes > MAX_FILE_BYTES) return { refused: { reason: "invalid_file.too_large" } };
+		const one = await files.send(conversation, {
+			name: draft.fileName,
+			mediaType: draft.mediaType,
+			bytes: base64ToBytes(draft.dataB64),
+			clientId: `${clientId}-f${at}`,
+		});
+		if ("refused" in one) return one;
+		sent.push(one);
+	}
+	return sent;
+}
+
 /** What the view asks of `store`; `client` signs again what a host that went
- * back lost (#1402), which the store holds nothing of. */
-export function channelsActions(store: TeamClientStore, client?: TeamClient): TeamChannelsActions {
+ * back lost (#1402), which the store holds nothing of. A team workspace's
+ * hosts take no files from a person: no signature covers them yet. */
+export function channelsActions(
+	store: TeamClientStore,
+	client?: TeamClient,
+	files?: ChannelsFiles,
+): TeamChannelsActions {
+	/** One file's bytes at a time: each takes memory for the whole file. */
+	let reading: Promise<unknown> = Promise.resolve();
+	const readFile = async (key: ConversationKey, attachment: TeamAttachment, seq: number) => {
+		if (!files) throw new Error("team_files_unsupported");
+		const { conversation } = conversationOf(key);
+		const read = () => files.files.read({ conversation, seq }, attachment);
+		const run = reading.then(read, read);
+		reading = run.catch(() => undefined);
+		const bytes = await run;
+		if ("refused" in bytes) throw new Error(bytes.refused.reason);
+		return bytes;
+	};
 	const unknownConversation = { taken: false, notice: { reason: "unknown_conversation" } } as const;
 	const unknownMessage = { taken: false, notice: { reason: "unknown_message" } } as const;
 	/** Message `seq` of `conversation` as the view shows it: at the top level
@@ -185,22 +257,35 @@ export function channelsActions(store: TeamClientStore, client?: TeamClient): Te
 	return {
 		show(key, threadRoot) {
 			const { organization, conversation } = conversationOf(key);
-			void store.show(organization, conversation, threadRoot);
+			return store.show(organization, conversation, threadRoot).release;
+		},
+		refreshMessages(key, threadRoot) {
+			const { organization, conversation } = conversationOf(key);
+			return store.refreshMessages(organization, conversation, threadRoot);
 		},
 		showMoreMembers: (key) =>
 			inConversation(key, (organization, conversation) => store.showMoreMembers(organization, conversation)),
+		showEarlier: (key) => {
+			const { organization, conversation } = conversationOf(key);
+			return store.older(organization, conversation);
+		},
 		post: (key, draft, threadRoot) =>
 			inConversation(key, async (organization, conversation) => {
 				// A reply answers the root the view shows.
 				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
 				if (threadRoot !== undefined && !root) return unknownMessage;
+				const clientId = crypto.randomUUID();
+				const attachments = await sendPostFiles(files?.files, conversation, draft.files, clientId);
+				if ("refused" in attachments) return { taken: false, notice: attachments.refused };
 				const outcome = await store.send(organization, {
 					do: "post",
 					conversation,
 					...(threadRoot === undefined || !root ? {} : { thread: threadRoot, target: targetOf(root) }),
 					body: draft.body,
 					mentions: draft.mentions,
-					clientId: crypto.randomUUID(),
+					clientId,
+					...(draft.answers === undefined ? {} : { answers: { seq: draft.answers } }),
+					...(attachments.length ? { attachments } : {}),
 				});
 				if (!outcome.taken) return outcome;
 				// A post that went out while a limit kept agents from it says so.
@@ -253,13 +338,34 @@ export function channelsActions(store: TeamClientStore, client?: TeamClient): Te
 			),
 		markRead: (key, seq) =>
 			inConversation(key, (organization, conversation) => store.markRead(organization, conversation, seq)),
-		// Questions and files are not in the contract at the people-only
-		// milestone.
-		answer: async () => ({ taken: false, notice: { reason: "unsupported" } }),
-		readAttachment: async () => {
-			throw new Error("team_files_unsupported");
+		// An answer is one of the person's messages with no words of its own:
+		// the host writes them from what was chosen or filled in (#2651).
+		answer: (key, seq, value) =>
+			inConversation(key, async (organization, conversation) => {
+				const outcome = await store.send(organization, {
+					do: "post",
+					conversation,
+					body: "",
+					mentions: [],
+					clientId: crypto.randomUUID(),
+					answers: { seq, value },
+				});
+				return outcome.taken ? { taken: true } : outcome;
+			}),
+		readAttachment: async (key, attachment, seq) => ({
+			mime: attachment.mediaType,
+			dataB64: bytesToBase64(await readFile(key, attachment, seq)),
+		}),
+		readAttachmentHead: async (key, attachment, seq, limit) => {
+			if (!files) throw new Error("team_files_unsupported");
+			const head = await files.files.head({ conversation: conversationOf(key).conversation, seq }, attachment, limit);
+			if ("refused" in head) throw new Error(head.refused.reason);
+			return head;
 		},
-		openAttachment: () => {},
+		openAttachment: async (key, attachment, seq) => {
+			if (!files) throw new Error("team_files_unsupported");
+			await files.show(attachment, await readFile(key, attachment, seq));
+		},
 		createChannel: async (organization, channel) => {
 			const outcome = await store.send(organization, { do: "create_channel", ...channel });
 			return outcome.taken && outcome.conversation
@@ -288,6 +394,29 @@ export function channelsActions(store: TeamClientStore, client?: TeamClient): Te
 			inConversation(key, (organization) => store.tryAgain(organization, message)),
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
 		closeRefused: (key, id) => store.closeRefused(conversationOf(key).organization, id),
+		addAgents: async (key, agents) => {
+			const { organization, conversation } = conversationOf(key);
+			if (store.getState().workspaces.get(organization)?.workspace.personal !== true)
+				return { taken: false, notice: { reason: "unsupported" } };
+			// One at a time, each into the workspace and then the channel: an
+			// agent already in either is let in again as it is.
+			for (const agent of agents) {
+				const registered = await store.send(organization, { do: "register_agent", agent, managers: [] });
+				if (!registered.taken) return registered;
+				if (registered.principal === undefined) return { taken: false, notice: { reason: "unreadable" } };
+				const seated = await store.send(organization, {
+					do: "seat_agent",
+					conversation,
+					agent: registered.principal,
+					withManagers: false,
+				});
+				if (!seated.taken) return seated;
+			}
+			// Who they are, by name, is read again; the watch tells that they
+			// entered the channel.
+			void store.refresh(organization);
+			return { taken: true };
+		},
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };

@@ -11,6 +11,20 @@
  * preserves (and whatever later fixes make it preserve, such as launch
  * settings), a switch from the phone preserves too.
  *
+ * # The way back
+ *
+ * A press that names the account the session runs on takes back a switch
+ * that waits for the agent's rest (#3902), through the removal the desktop's
+ * own Cancel runs. A phone that predates it never sends that press: its sheet
+ * does not offer the account in use.
+ *
+ * The phone sends that press confirmed, as it sends every press, and asks
+ * its person nothing first. It restarts nothing only because a switch always
+ * gives the agent a new session: a Cancel that arrives after the switch was
+ * made names a session that is gone and is answered `session_missing`. A
+ * switch that kept its session ID would turn that late Cancel into a switch
+ * back that nobody confirmed, so that may not change without a look here.
+ *
  * # Why the press has a name
  *
  * A phone whose answer never arrived cannot tell "it did not switch" from
@@ -46,6 +60,11 @@ import {
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import {
+	isSharingNotAgreed,
+	isSwitchNotFailed,
+	isSwitchRecovering,
+} from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
@@ -79,20 +98,29 @@ export interface SessionAccountPorts {
 	readonly usage: (provider: Provider) => Promise<UsageRecentReport>;
 	/** One backend's registry for a provider (`provider_recovery.get`): the
 	 * logins registered there, those it ran an Agent on (null from a backend
-	 * that predates the list) and, when `observeLogins`, what it observed of
-	 * each on its host. Advisory like usage. */
+	 * that predates the list), what it calls each and, when `observeLogins`,
+	 * what it observed of each on its host. Advisory like usage. */
 	readonly registry: (
 		backendProfileId: string,
 		provider: Provider,
 		observeLogins: boolean,
 	) => Promise<
-		Pick<RecoverySettingsSnapshot, "profiles" | "policy" | "agentRan" | "logins">
+		Pick<
+			RecoverySettingsSnapshot,
+			"profiles" | "policy" | "agentRan" | "logins" | "names"
+		>
 	>;
 	/** The selector's transition. */
 	readonly switchAccount: (
 		agentId: string,
 		targetCredentialId: string | null,
 	) => Promise<AgentCredentialTransitionResult>;
+	/** Takes the account switch that waits for the agent's rest out of what
+	 * waits, and leaves the rest waiting. */
+	readonly keepAccount: (agentId: string) => Promise<unknown>;
+	/** Whether this window is making or changing a switch for the agent right
+	 * now. One that is past its stop lands whatever is taken back meanwhile. */
+	readonly switching: (agentId: string) => boolean;
 	readonly report: (
 		requestId: string,
 		reply: HubSessionAccountReply,
@@ -110,7 +138,10 @@ type Settled =
 			readonly kind: "refused";
 			readonly detail: string;
 			readonly code: string;
-	  };
+	  }
+	/** A switch the backend admitted that waits on a check of the new
+	 * account's folder, and finishes by itself once it passes (#2662). */
+	| { readonly kind: "under_way"; readonly detail: string };
 
 /** One press being (or already) carried out. */
 interface Press {
@@ -122,18 +153,56 @@ function refused(detail: string, code: string): HubSessionAccountReply {
 	return { outcome: "refused", accounts: [], detail, code };
 }
 
+/** A switch under way is still running on this computer, as one that
+ * outlasts the hub's deadline is: the phone keeps its press and doesn't
+ * call it failed. */
+function underWay(
+	detail: string,
+	accounts: HubSessionAccountReply["accounts"],
+): HubSessionAccountReply {
+	return { outcome: "in_progress", accounts, detail, code: "still_switching" };
+}
+
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
 /** The refusal a failed transition becomes. Busy is its own code: it asks the
  * person to wait for the turn, not to try another account. */
-function failure(error: unknown): Extract<Settled, { kind: "refused" }> {
+function failure(
+	error: unknown,
+): Exclude<Settled, { kind: "switched" | "scheduled" }> {
+	// A switch under way, or one Dure couldn't learn of in time, keeps the
+	// press: another press is that same switch, never a second (#2662).
+	if (isSwitchNotFailed(error)) {
+		const message = errorText(error);
+		return {
+			kind: "under_way",
+			detail: credentialSwitchFailureDescription(message) ?? message,
+		};
+	}
+	// A session Dure is still bringing back says so whole, with its step: a
+	// "Could not switch" before it would say the outcome twice (#2662).
+	if (isSwitchRecovering(error)) {
+		const message = errorText(error);
+		return {
+			kind: "refused",
+			detail: credentialSwitchFailureDescription(message) ?? message,
+			code: "failed",
+		};
+	}
 	if (error instanceof DureAgentRuntimeSourceActiveError) {
 		return {
 			kind: "refused",
 			detail: t("sessions.hubAccountSwitch.busy"),
 			code: "busy",
+		};
+	}
+	if (isSharingNotAgreed(error)) {
+		return {
+			kind: "refused",
+			detail: t("sessions.hubAccountSwitch.needsComputer"),
+			code: "failed",
 		};
 	}
 	const message = errorText(error);
@@ -219,6 +288,7 @@ export function createHubSessionAccountAnswerer(
 	): Promise<SessionAccountChoiceReply[] | null> {
 		if (!agent) return [];
 		const [usage, registry] = await Promise.all([
+			remoteBackendOf(agent) === undefined &&
 			sessionAccountUsageObservable(agent, ports.projects())
 				? ports.usage(agent.provider).catch(() => null)
 				: null,
@@ -277,6 +347,8 @@ export function createHubSessionAccountAnswerer(
 		}
 		if (settled.kind === "refused")
 			return refused(settled.detail, settled.code);
+		if (settled.kind === "under_way")
+			return underWay(settled.detail, (await choices(agent, until)) ?? []);
 		return {
 			outcome: settled.kind,
 			accounts: (await choices(agent, until)) ?? [],
@@ -325,13 +397,49 @@ export function createHubSessionAccountAnswerer(
 				"account_missing",
 			);
 		}
-		// The selector ignores a press on the account already in use; a phone
-		// gets the reason instead of silence.
+		// Naming the account the session runs on asks to stay on it (#3902): a
+		// switch that waits for the agent's rest is taken back, and nothing
+		// restarts. The session then is where the phone asked it to be, so the
+		// answer is the one a switch gets. A change the backend kept that
+		// ended is no waiting switch: it keeps its cause on this computer.
 		if (target.current) {
-			return refused(
-				t("sessions.hubAccountSwitch.alreadyCurrent"),
-				"already_current",
-			);
+			const stay = async (): Promise<Settled> => {
+				const waits = (choice: SessionAccountChoiceReply) => choice.pending;
+				const making = ports.switching(agent.id);
+				if (!making && sessionAccountChoices(agent, pool).some(waits)) {
+					await ports.keepAccount(agent.id);
+				}
+				const kept = ports.agentById(agent.id);
+				const listed = kept ? sessionAccountChoices(kept, pool) : [];
+				// A switch that still waits, or one made meanwhile, is one this
+				// computer is making or changing right now.
+				return !making &&
+					!listed.some(waits) &&
+					listed.some(
+						(choice) => choice.current && choice.accountId === target.accountId,
+					)
+					? { kind: "switched" }
+					: {
+							kind: "under_way",
+							detail: t("sessions.hubAccountSwitch.stillSwitching"),
+						};
+			};
+			const press: Press = {
+				agentId: agent.id,
+				settled: stay().catch(failure),
+			};
+			remember(request.action_id, press);
+			// Nothing goes on running for a stay, unlike a switch: one that
+			// could not be taken back is tried again by the same press.
+			void press.settled.then((settled) => {
+				if (
+					settled.kind === "under_way" &&
+					presses.get(request.action_id) === press
+				) {
+					presses.delete(request.action_id);
+				}
+			});
+			return answer(press, until);
 		}
 		const press: Press = {
 			agentId: agent.id,
@@ -353,7 +461,10 @@ export function createHubSessionAccountAnswerer(
 			reply = await decide(dispatch, until);
 		} catch (cause) {
 			const settled = failure(cause);
-			reply = refused(settled.detail, settled.code);
+			reply =
+				settled.kind === "refused"
+					? refused(settled.detail, settled.code)
+					: underWay(settled.detail, []);
 		}
 		await ports.report(dispatch.request_id, reply);
 	};

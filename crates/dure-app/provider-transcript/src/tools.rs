@@ -37,8 +37,9 @@ const MAX_TOOL_ID_BYTES: usize = 256;
 
 /// The fields a reader scans a tool row for. When a whole input is too long,
 /// these survive (each only while short) so the row still names its file,
-/// command or query.
-const SUMMARY_FIELDS: [&str; 11] = [
+/// command or query. The first one present names a step in the handover an
+/// agent moved to another provider is told (#2857).
+pub const TOOL_SUMMARY_FIELDS: [&str; 11] = [
     "file_path",
     "notebook_path",
     "path",
@@ -194,7 +195,7 @@ pub fn bounded_input(input: &Value) -> Value {
     }
     let mut summary = Map::new();
     if let Some(fields) = input.as_object() {
-        for field in SUMMARY_FIELDS {
+        for field in TOOL_SUMMARY_FIELDS {
             let Some(value) = fields.get(field) else {
                 continue;
             };
@@ -405,6 +406,43 @@ pub fn pi_tool_events(value: &Value) -> Vec<ToolEvent> {
     }
 }
 
+/// Antigravity records each tool invocation in `tool_calls` on a
+/// `PLANNER_RESPONSE` step without a separate call ID on its `GENERIC`
+/// result step, so finished planner calls are emitted as completed calls.
+#[must_use]
+pub fn antigravity_tool_events(value: &Value) -> Vec<ToolEvent> {
+    if value.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
+        return Vec::new();
+    }
+    let Some(step_index) = value.get("step_index").and_then(Value::as_u64) else {
+        return Vec::new();
+    };
+    let state = match value.get("status").and_then(Value::as_str) {
+        Some("ERROR") => ProviderToolState::Failed,
+        Some("RUNNING") => ProviderToolState::Running,
+        _ => ProviderToolState::Completed,
+    };
+    value
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, call)| {
+            let name = call
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty() && name.len() <= MAX_TOOL_ID_BYTES)?;
+            Some(ToolEvent::Call {
+                call_id: format!("step-{step_index}-{index}"),
+                name: name.to_owned(),
+                state,
+                input: call.get("args").map_or(Value::Null, bounded_input),
+            })
+        })
+        .collect()
+}
+
 /// The tool parser of a provider whose transcript this crate reads.
 #[must_use]
 pub fn tool_events_for(provider: &str) -> Option<ToolEventParser> {
@@ -412,6 +450,7 @@ pub fn tool_events_for(provider: &str) -> Option<ToolEventParser> {
         "claude" => Some(claude_tool_events),
         "codex" => Some(codex_tool_events),
         "pi" => Some(pi_tool_events),
+        "antigravity" => Some(antigravity_tool_events),
         _ => None,
     }
 }

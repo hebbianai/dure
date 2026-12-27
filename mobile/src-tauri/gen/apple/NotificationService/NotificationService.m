@@ -8,7 +8,8 @@
 #import <UserNotifications/UserNotifications.h>
 
 // The alert's whole JSON payload in; a JSON object with `title`, `body` and
-// optional `subtitle` and `category` out, or NULL to keep the alert as it is.
+// optional `subtitle`, `category` and `thread` out, or NULL to keep the alert as
+// it is.
 extern char *dure_alert_text(const uint8_t *payload, size_t length);
 extern void dure_alert_text_free(char *text);
 
@@ -67,6 +68,7 @@ extern void dure_alert_text_free(char *text);
     NSString *subtitle = text[@"subtitle"];
     NSString *body = text[@"body"];
     NSString *category = text[@"category"];
+    NSString *thread = text[@"thread"];
     if (![title isKindOfClass:[NSString class]] || ![body isKindOfClass:[NSString class]]) return nil;
     UNMutableNotificationContent *content = [delivered mutableCopy];
     content.title = title;
@@ -75,6 +77,8 @@ extern void dure_alert_text_free(char *text);
     // Which actions the new text allows: Allow once only beside a whole request,
     // and none (an empty name) when the computer takes no answer to it.
     if ([category isKindOfClass:[NSString class]]) content.categoryIdentifier = category;
+    // The messages of one conversation stand in one stack.
+    if ([thread isKindOfClass:[NSString class]]) content.threadIdentifier = thread;
     return content;
 }
 

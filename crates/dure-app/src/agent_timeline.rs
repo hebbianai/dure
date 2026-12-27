@@ -20,6 +20,7 @@ pub const AGENT_TIMELINE_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_AGENT_TIMELINE_PAGE_ITEMS_V1: usize = 128;
 pub const MAX_AGENT_TIMELINE_EVENT_MUTATIONS_V1: usize = 64;
 pub const MAX_AGENT_TIMELINE_LIVE_TEXT_HEADS_V1: usize = 64;
+pub const MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1: usize = 512;
 pub const MAX_AGENT_TIMELINE_TEXT_BYTES_V1: usize = 256 * 1024;
 pub const MAX_AGENT_TIMELINE_JSON_BYTES_V1: usize = 128 * 1024;
 pub const MAX_AGENT_PENDING_REQUESTS_V1: usize = 32;
@@ -261,13 +262,16 @@ impl AgentInteractionBindingV1 {
     }
 
     /// The timeline epoch a replacement of this binding's runtime writes to
-    /// when its `target` runtime resumes `conversation`. A timeline holds one
-    /// provider conversation: a replacement that continues it keeps the epoch,
-    /// and one that resumes another conversation, as a Chat move after
-    /// Claude's `/clear` in the Terminal does, opens a new, empty epoch named
-    /// by its target runtime. That conversation's history then seeds the new
-    /// epoch as on a first move into Chat, and the earlier rows stay under
-    /// their own epoch.
+    /// when its `target` runtime resumes `conversation`. A timeline holds the
+    /// person's conversation with the Agent: a replacement that continues the
+    /// provider conversation keeps the epoch, and so does one that starts a
+    /// new provider conversation (`None`), as a move to another provider
+    /// does (#2857), whose rows follow the earlier provider's. One that
+    /// resumes another existing conversation, as a Chat move after Claude's
+    /// `/clear` in the Terminal does, opens a new, empty epoch named by its
+    /// target runtime. That conversation's history then seeds the new epoch
+    /// as on a first move into Chat, and the earlier rows stay under their
+    /// own epoch.
     pub fn replacement_timeline_epoch(
         &self,
         conversation: Option<&str>,
@@ -307,6 +311,11 @@ pub struct AgentRuntimeReplacementV1 {
     pub target: AgentProviderRuntimeFenceV1,
     pub target_execution_profile: AgentExecutionProfileV1,
     pub provider_conversation_ref: Option<String>,
+    /// Present when the target runtime runs another provider (#2857): the
+    /// binding then names it, starts a new provider conversation with no
+    /// history of its own to seed, and keeps the timeline epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider_id: Option<ProviderIdV1>,
     pub replaced_at_ms: i64,
 }
 
@@ -323,6 +332,12 @@ impl AgentRuntimeReplacementV1 {
         }
         if let Some(reference) = &self.provider_conversation_ref {
             validate_token("providerConversationRef", reference)?;
+        }
+        if self.target_provider_id.is_some() && self.provider_conversation_ref.is_some() {
+            return invalid(
+                "targetProviderId",
+                "another provider starts a new provider conversation",
+            );
         }
         timestamp("replacedAtMs", self.replaced_at_ms)
     }
@@ -386,6 +401,18 @@ pub enum AgentPromptStateV1 {
 mod prompt_take_up;
 pub use prompt_take_up::waiting_prompts;
 
+mod failed_turn_resend;
+pub use failed_turn_resend::{
+    cut_turn_only_messages, cut_turn_unread_messages, failed_turn_only_message,
+    provider_process_exited,
+};
+
+mod input_shown_once;
+pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on_page};
+
+mod cut_notice_message;
+pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
+
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,
@@ -402,6 +429,12 @@ mod turn_failure_cause;
 pub use turn_failure_cause::{
     AGENT_PROVIDER_ERROR_CODE_V1, AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
     AgentTurnFailureCauseV1,
+};
+
+mod turn_stop_asked;
+pub use turn_stop_asked::{
+    AGENT_DURE_EVIDENCE_NAMESPACE_V1, AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1,
+    turn_stop_asked_evidence,
 };
 
 /// Why a turn ended in `TurnFailed`. Every provider bridge writes it as the
@@ -446,10 +479,13 @@ impl AgentTurnFailureReasonV1 {
     /// What the HTTP status of a request the provider refused says about the
     /// turn it ended, when the provider says nothing more exact. Only 401 says
     /// the sign-in is gone: a 403 can be a policy, plan or region refusal that
-    /// signing in again cannot fix.
+    /// signing in again cannot fix. A 402 is the account out of credits or
+    /// over its plan, and a 429 is its rate limit: another account can go on
+    /// at once (#3246).
     pub const fn from_http_status(status: Option<u64>) -> Self {
         match status {
             Some(401) => Self::AuthenticationFailed,
+            Some(402) => Self::UsageLimit,
             Some(429) => Self::RateLimit,
             _ => Self::ProviderError,
         }
@@ -643,12 +679,13 @@ impl AgentTimelineItemBodyV1 {
     #[must_use]
     pub fn for_read(self, version: u16) -> Self {
         match self {
-            Self::Notice { notice, markdown } if notice.kind.first_read_version() > version => {
-                Self::Message {
+            Self::Notice { notice, markdown } => match notice.for_read(version) {
+                Some(notice) => Self::Notice { notice, markdown },
+                None => Self::Message {
                     role: AgentTimelineMessageRoleV1::User,
                     markdown,
-                }
-            }
+                },
+            },
             body => body,
         }
     }
@@ -697,7 +734,7 @@ impl AgentTimelineItemBodyV1 {
                 ..
             } => {
                 validate_token("tool.toolCallId", tool_call_id)?;
-                bounded_text("tool.name", name)?;
+                bounded_tool_name("tool.name", name)?;
                 bounded_optional_json("tool.input", input.as_ref())?;
                 bounded_optional_json("tool.output", output.as_ref())?;
             }
@@ -758,6 +795,17 @@ impl AgentTimelineItemBodyV1 {
         fitted.unwrap_or(self)
     }
 
+    /// Normalizes a legacy `Tool` row persisted before `tool.name` was bounded
+    /// to [`MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1`], so older databases remain
+    /// readable without losing tool calls or requiring manual edits.
+    pub fn normalize_legacy_tool_name(&mut self) {
+        if let Self::Tool { name, .. } = self
+            && (name.is_empty() || name.len() > MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1)
+        {
+            *name = normalize_agent_timeline_tool_name(name);
+        }
+    }
+
     /// The smaller forms `fitted` tries, largest first.
     fn smaller_forms(&self) -> Box<dyn Iterator<Item = Self> + '_> {
         match self {
@@ -768,22 +816,29 @@ impl AgentTimelineItemBodyV1 {
                 input,
                 output,
             } => {
-                let tool = |input: Option<&Value>, output: Option<&Value>| Self::Tool {
+                let normalized_name = if !name.contains('\0')
+                    && (name.is_empty() || name.len() > MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1)
+                {
+                    Some(normalize_agent_timeline_tool_name(name))
+                } else {
+                    None
+                };
+                let effective_name = normalized_name.as_deref().unwrap_or(name).to_owned();
+                let tool = move |input: Option<&Value>, output: Option<&Value>| Self::Tool {
                     tool_call_id: tool_call_id.clone(),
-                    name: name.clone(),
+                    name: effective_name.clone(),
                     state: state.clone(),
                     input: input.cloned(),
                     output: output.cloned(),
                 };
-                Box::new(
-                    [
-                        (None, output.as_ref()),
-                        (input.as_ref(), None),
-                        (None, None),
-                    ]
-                    .into_iter()
-                    .map(move |(input, output)| tool(input, output)),
-                )
+                let mut forms = Vec::with_capacity(4);
+                if normalized_name.is_some() {
+                    forms.push(tool(input.as_ref(), output.as_ref()));
+                }
+                forms.push(tool(None, output.as_ref()));
+                forms.push(tool(input.as_ref(), None));
+                forms.push(tool(None, None));
+                Box::new(forms.into_iter())
             }
             Self::Message { role, markdown } => {
                 Box::new(clipped_texts(markdown).map(|markdown| Self::Message {
@@ -836,7 +891,78 @@ pub struct AgentTimelineItemDraftV1 {
     pub created_at_ms: i64,
 }
 
+/// What every reader says first of a lost Codex Cloud client. A linked
+/// computer gets only text, so it knows the report by this sentence.
+pub const CODEX_CLOUD_CONTACT_LOST: &str =
+    "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.";
+const CODEX_CLOUD_CONTACT_LOST_KIND: &str = "codex_cloud_contact_lost";
+
+/// The detail of the SessionExited row that ends one Codex Cloud turn whose
+/// local client is gone. The SessionReady beside it says that the binding
+/// still takes input, even across a page boundary. Readers know the row by
+/// its kind (cloudContactLost in cli/lib/contracts/agent-session-exit.mjs),
+/// never by its words; one that doesn't shows the whole reason.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CodexCloudContactLostV1 {
+    kind: String,
+    pub reason: String,
+    pub cause: String,
+    /// Whether the cloud thread's ID is known, so that a message continues it.
+    pub resumable: bool,
+}
+
+impl CodexCloudContactLostV1 {
+    #[must_use]
+    pub fn new(cause: &str, resumable: bool) -> Self {
+        let next = Self::next(resumable);
+        Self {
+            kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
+            reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
+            cause: cause.into(),
+            resumable,
+        }
+    }
+
+    /// What the person can do now.
+    #[must_use]
+    pub fn next_step(&self) -> &'static str {
+        Self::next(self.resumable)
+    }
+
+    fn next(resumable: bool) -> &'static str {
+        if resumable {
+            "Check the thread in Codex before asking again."
+        } else {
+            "Dure can't continue this thread. Start a new agent to go on."
+        }
+    }
+}
+
 impl AgentTimelineItemDraftV1 {
+    /// A provider exit can also name a prompt. Only the cloud client's
+    /// diagnostic identifies a loss of contact with that turn.
+    pub fn codex_cloud_client_exit(
+        &self,
+        provider: &ProviderIdV1,
+    ) -> Option<CodexCloudContactLostV1> {
+        if provider.as_str() != "codex"
+            || self.turn_id.is_none()
+            || self.client_message_id.is_none()
+        {
+            return None;
+        }
+        let AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::SessionExited,
+            detail: Some(detail),
+        } = &self.body
+        else {
+            return None;
+        };
+        serde_json::from_str::<CodexCloudContactLostV1>(detail)
+            .ok()
+            .filter(|lost| lost.kind == CODEX_CLOUD_CONTACT_LOST_KIND)
+    }
+
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         self.body.validate()?;
         timestamp("createdAtMs", self.created_at_ms)
@@ -944,6 +1070,17 @@ pub enum AgentTimelineMutationV1 {
     StartSession {
         item: AgentTimelineItemDraftV1,
     },
+    /// A turn its provider began by itself, such as Claude's on what a
+    /// background task returned. The store appends `item`, a `TurnStarted`
+    /// lifecycle row naming the turn and its client message, unless a turn
+    /// is active: a prompt's turn that began a moment earlier then holds what
+    /// the provider says. A provider that took the prompt into its own turn
+    /// ends that turn as the prompt's. One that had already ended its own
+    /// turn before the prompt reached it records that end inside the
+    /// prompt's turn, which stays active until its own end.
+    StartTurn {
+        item: AgentTimelineItemDraftV1,
+    },
     /// Something that stays true until the provider says otherwise. The store
     /// appends `item`, provider evidence, unless the newest evidence of its
     /// namespace and kind on the timeline says the same; a timeline without
@@ -955,9 +1092,15 @@ pub enum AgentTimelineMutationV1 {
     AppendText {
         fragment: AgentTimelineTextFragmentV1,
     },
+    /// The provider ended this message: its streamed text becomes its row.
     FinishTextForProviderMessage {
         provider_message_id: AgentProviderMessageIdV1,
         finished_at_ms: i64,
+        /// The answer as the provider recorded it, when what was streamed
+        /// here isn't it, as after a part of it was lost (#3664). The row
+        /// gets this text instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorded_answer: Option<String>,
     },
     PutPending {
         request: AgentPendingRequestDraftV1,
@@ -1002,6 +1145,19 @@ impl AgentTimelineMutationV1 {
                         ..
                     } => Ok(()),
                     _ => invalid("startSession.item", "must be a session_ready lifecycle row"),
+                }
+            }
+            Self::StartTurn { item } => {
+                item.validate()?;
+                match item.body {
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnStarted,
+                        ..
+                    } if item.turn_id.is_some() && item.client_message_id.is_some() => Ok(()),
+                    _ => invalid(
+                        "startTurn.item",
+                        "must be a turn_started lifecycle row naming its turn and client message",
+                    ),
                 }
             }
             Self::RecordChange { item, .. } => {
@@ -1352,6 +1508,16 @@ pub struct AgentTurnEffectReceiptV1 {
     pub updated_at_ms: i64,
 }
 
+/// A provider may have taken the input before its acknowledgement was lost.
+/// This receipt never authorizes an automatic retry, regardless of provider.
+pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_unconfirmed";
+
+pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
+    provider_receipt.is_some_and(|receipt| {
+        receipt.get("errorCode").and_then(Value::as_str) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentCompleteTurnEffectV1 {
@@ -1532,6 +1698,8 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
+    /// The person's message that opened the turn; none when Dure's own notice
+    /// did, such as a move's, which nobody sends again.
     pub user_input: Option<String>,
 }
 
@@ -1587,6 +1755,13 @@ impl AgentTimelineReadV1 {
     }
 }
 
+/// Local instructions for the existing effect-completion transaction.
+/// A retry has no turn boundary. Diagnostics may still explain the wait.
+pub struct AgentTurnAdmission {
+    pub retry: bool,
+    pub rows: Vec<AgentTimelineItemBodyV1>,
+}
+
 pub trait AgentTimelineStore: Send + Sync {
     fn create_agent_interaction<'a>(
         &'a self,
@@ -1639,6 +1814,18 @@ pub trait AgentTimelineStore: Send + Sync {
         gap: &'a AgentProviderGapV1,
     ) -> DomainStoreFuture<'a, AgentTimelineCommitReceiptV1>;
 
+    /// Replaces the markdown of a committed assistant message row in place when
+    /// a provider's own transcript holds the complete answer that a Host replay
+    /// gap dropped during handover (#2565). Returns the timeline cursor when
+    /// the row changed, or `None` when it already matched or was absent.
+    fn backfill_agent_timeline_assistant_message<'a>(
+        &'a self,
+        interaction_session_id: &'a AgentInteractionSessionIdV1,
+        timeline_epoch: &'a AgentTimelineEpochV1,
+        item_id: &'a AgentTimelineItemIdV1,
+        markdown: &'a str,
+    ) -> DomainStoreFuture<'a, Option<AgentTimelineCursorV1>>;
+
     fn agent_history_hydration_authority<'a>(
         &'a self,
         interaction_session_id: &'a AgentInteractionSessionIdV1,
@@ -1684,12 +1871,51 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.record_agent_steer_intent_from(intent, origin, None)
+    }
+
+    /// The same steer journal, with the steered row kept as Dure's `notice`
+    /// when the input is one, such as a backend link's verified sender.
+    fn record_agent_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&'a crate::AgentNoticeV1>,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Journals a mid-turn steer for background/non-person traffic (other
+    /// agents' messages, remote relays, schedules, or child notices): refuses
+    /// with `IdentityConflict` without recording anything when the active turn
+    /// already carries a person input so the caller queues it for the next
+    /// turn instead of extending the person's turn.
+    fn record_agent_background_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.complete_agent_turn_effect_with_admission(completion, None)
+    }
+
+    fn complete_agent_turn_effect_with_admission<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+        deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Keeps the person's Stop of the turn `request` names, while that turn
+    /// runs on the request's runtime
+    /// ([`AGENT_TURN_STOP_ASKED_EVIDENCE_KIND_V1`]). False when it no longer
+    /// runs, or its Stop was kept before.
+    fn record_agent_turn_stop_asked<'a>(
+        &'a self,
+        request: &'a AgentInterruptTurnRequestV1,
+    ) -> DomainStoreFuture<'a, bool>;
 
     fn prepare_agent_pending_answer<'a>(
         &'a self,
@@ -1719,6 +1945,44 @@ fn bounded_text(field: &'static str, value: &str) -> Result<(), DomainStoreError
         return invalid(field, "must be bounded and free of NUL bytes");
     }
     Ok(())
+}
+
+fn bounded_tool_name(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    if value.is_empty()
+        || value.len() > MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1
+        || value.contains('\0')
+    {
+        return invalid(
+            field,
+            "must be non-empty, within 512 bytes, and free of NUL bytes",
+        );
+    }
+    Ok(())
+}
+
+/// Reduces a provider-supplied tool title to a single-line, non-empty label
+/// within [`MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1`] on a UTF-8 char boundary.
+pub fn normalize_agent_timeline_tool_name(raw: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Tool");
+    let cleaned: String = first_line.chars().filter(|ch| *ch != '\0').collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Tool".to_string();
+    }
+    if trimmed.len() <= MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1 {
+        return trimmed.to_string();
+    }
+    let ellipsis = '…';
+    let max_prefix = MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1 - ellipsis.len_utf8();
+    let mut end = max_prefix.min(trimmed.len());
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ellipsis}", &trimmed[..end])
 }
 
 fn bounded_optional_json(
@@ -1770,6 +2034,46 @@ fn invalid<T>(field: &'static str, reason: &'static str) -> Result<T, DomainStor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_acknowledgements_are_classified_by_error_code_only() {
+        for receipt in [
+            serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed"}),
+            serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed", "provider": "terminal"}),
+            serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed", "provider": "cloud"}),
+        ] {
+            assert!(agent_input_is_unconfirmed(Some(&receipt)));
+        }
+        for receipt in [
+            serde_json::json!({"errorCode": "turn_not_running"}),
+            serde_json::json!({"message": "agent_conversation_turn_unconfirmed"}),
+            serde_json::json!({"errorCode": null}),
+        ] {
+            assert!(!agent_input_is_unconfirmed(Some(&receipt)));
+        }
+        assert!(!agent_input_is_unconfirmed(None));
+    }
+
+    /// A provider that says no more than the HTTP status: 402 is the
+    /// account out of credits and 429 its rate limit, both limits another
+    /// account moves past (#3246); only 401 is a sign-out.
+    #[test]
+    fn an_http_status_names_the_accounts_limit_or_sign_out() {
+        for (status, reason) in [
+            (Some(401), AgentTurnFailureReasonV1::AuthenticationFailed),
+            (Some(402), AgentTurnFailureReasonV1::UsageLimit),
+            (Some(429), AgentTurnFailureReasonV1::RateLimit),
+            (Some(403), AgentTurnFailureReasonV1::ProviderError),
+            (Some(500), AgentTurnFailureReasonV1::ProviderError),
+            (None, AgentTurnFailureReasonV1::ProviderError),
+        ] {
+            assert_eq!(
+                AgentTurnFailureReasonV1::from_http_status(status),
+                reason,
+                "{status:?}"
+            );
+        }
+    }
 
     fn binding() -> AgentInteractionBindingV1 {
         AgentInteractionBindingV1 {
@@ -1889,6 +2193,35 @@ mod tests {
         };
         let fits = tool(Some("small"), Some("small"));
         assert_eq!(fits.clone().fitted(), fits);
+        // An oversized multiline tool name clips to 512 bytes while preserving
+        // both input and output payloads.
+        let long_name = format!("python3 -c '\n{}\n'", "한".repeat(400));
+        let mut oversized_name_tool = AgentTimelineItemBodyV1::Tool {
+            tool_call_id: "call-long".into(),
+            name: long_name.clone(),
+            state: AgentTimelineToolStateV1::Completed,
+            input: Some(Value::from("small-in")),
+            output: Some(Value::from("small-out")),
+        };
+        assert!(oversized_name_tool.validate().is_err());
+        let fitted_tool = oversized_name_tool.clone().fitted();
+        fitted_tool.validate().unwrap();
+        let AgentTimelineItemBodyV1::Tool {
+            name: fitted_name,
+            input: fitted_input,
+            output: fitted_output,
+            ..
+        } = fitted_tool
+        else {
+            panic!("expected tool body");
+        };
+        assert!(fitted_name.len() <= MAX_AGENT_TIMELINE_TOOL_NAME_BYTES_V1);
+        assert!(!fitted_name.contains('\n'));
+        assert_eq!(fitted_input, Some(Value::from("small-in")));
+        assert_eq!(fitted_output, Some(Value::from("small-out")));
+
+        oversized_name_tool.normalize_legacy_tool_name();
+        oversized_name_tool.validate().unwrap();
         // A tool keeps its call and drops its input, then its output, then
         // both, also when each fits alone but not together.
         for (body, expected) in [

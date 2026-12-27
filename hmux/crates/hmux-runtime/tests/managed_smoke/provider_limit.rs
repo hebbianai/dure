@@ -103,3 +103,101 @@ fn a_provider_limit_holds_an_agent_message_only_until_its_known_reset() {
     );
     fixture.stop("provider-limit");
 }
+
+/// A person signs in to another account at the limit. The confirmation the
+/// provider leaves open takes the next Enter, so every client reads it as the
+/// terminal dialog it is, and a prompt is refused with nothing written. Their
+/// Enter closes it, the same limit stands again, and the message a limit held
+/// before the sign-in goes through.
+#[test]
+fn a_sign_in_at_a_limit_shows_its_confirmation_until_it_is_answered() {
+    let fixture = UnixAgentPromptFixture::new("sign-in-at-limit");
+    let conversation_id = "conversation-sign-in-at-limit";
+    let expected = ProviderConversationIdentitySeed::new("codex", conversation_id).unwrap();
+    let descriptor = fixture.created.session().descriptor();
+    let shown = || {
+        super::background_work::observe(&fixture.discovery_root, descriptor)
+            .agent_runtime_state
+            .unwrap()
+    };
+    let send = |prompt: &str| {
+        let mut agent = fixture.surface();
+        let outcome = agent.send_existing_agent_message_confirmed(
+            prompt.into(),
+            &expected,
+            false,
+            Some(unix_ms_now() + 3_600_000),
+            None,
+            Duration::from_secs(3),
+        );
+        agent.detach().unwrap();
+        outcome
+    };
+    let enter = || {
+        let mut person = fixture.writer();
+        person
+            .send_key_confirmed(
+                "Enter".into(),
+                "Enter".into(),
+                0,
+                false,
+                Duration::from_secs(3),
+            )
+            .unwrap();
+        person.detach().unwrap();
+    };
+
+    fixture.report_waiting(conversation_id);
+    assert_eq!(
+        fixture.report(AgentStateReport {
+            attention: hmux_client::AgentRuntimeAttention::Error,
+            turn_failure: Some(hmux_client::AgentTurnFailure::UsageLimit),
+            ..fixture.waiting_report(Some(conversation_id))
+        }),
+        AgentStateReportOutcome::Applied
+    );
+    let limit = shown();
+    assert_eq!(limit.attention, hmux_client::AgentRuntimeAttention::Error);
+
+    // The Enter that ran the sign-in, then the provider's word that it passed.
+    enter();
+    assert_eq!(
+        fixture.report(AgentStateReport {
+            resolved_startup_gate: Some(hmux_client::AgentStartupGate::Login),
+            ..fixture.waiting_report(Some(conversation_id))
+        }),
+        AgentStateReportOutcome::Applied
+    );
+    let confirmation = shown();
+    assert_eq!(
+        confirmation.attention,
+        hmux_client::AgentRuntimeAttention::InputRequired
+    );
+    assert_eq!(
+        confirmation.input_reason,
+        Some(hmux_client::AgentInputReason::TerminalDialog)
+    );
+    assert_ne!(confirmation.attention_id, limit.attention_id);
+    let refused = send("too early").expect_err("the confirmation would take the text");
+    assert_eq!(refused.delivery_state(), "not_written");
+
+    enter();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let back = loop {
+        let state = shown();
+        if state.input_reason.is_none() {
+            break state;
+        }
+        assert!(Instant::now() < deadline, "the answer never settled");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(back.attention, hmux_client::AgentRuntimeAttention::Error);
+    assert_eq!(back.attention_id, limit.attention_id);
+    assert_eq!(back.turn_failure, limit.turn_failure);
+    send("on the other account").expect("the person's sign-in ended the hold");
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:on the other account"],
+    );
+    fixture.stop("sign-in-at-limit");
+}

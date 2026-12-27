@@ -230,6 +230,14 @@ pub const AGENT_RUN: LimitSpec = LimitSpec {
     ..spec(limit::AGENT_RUN, 8, None, Over::Refuse)
 };
 
+/// What [`AGENT_RUN`] is in a personal workspace where none is set
+/// (#2651). There the person's own budgets count nothing their agents ask
+/// of each other, so this is the only brake (lead ruling).
+pub const PERSONAL_AGENT_RUN: Limit = Limit {
+    max: 4,
+    window_ms: None,
+};
+
 /// The invites that are open at once: neither used nor past their time.
 pub const ORGANIZATION_INVITES: LimitSpec = LimitSpec {
     per_principal: false,

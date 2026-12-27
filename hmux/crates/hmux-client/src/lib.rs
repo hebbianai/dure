@@ -18,6 +18,10 @@ mod error;
 mod exact_discovery;
 #[cfg(feature = "local-runtime")]
 mod exited_retirement;
+// The control plane's tests write their fixtures the same way.
+#[cfg(all(test, unix))]
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
 // Shared by the side that writes the forced command and the side that sends an
 // SSH command, which live in crates that cannot depend on each other.
 pub mod gateway_invocation;
@@ -75,6 +79,8 @@ pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";
 #[cfg(feature = "local-runtime")]
 mod session_builds;
 mod session_liveness;
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+mod session_processes;
 mod shell_bridge;
 #[cfg(feature = "local-runtime")]
 mod standalone_completed_target;
@@ -87,6 +93,9 @@ mod standalone_retirement;
 mod standalone_terminate;
 #[cfg(feature = "local-runtime")]
 mod state_gc;
+// The runtime's multi-process tests wait with the same bound.
+#[cfg(test)]
+mod state_wait;
 #[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
 #[cfg(feature = "terminal-state-stream")]
@@ -98,7 +107,7 @@ pub use catalog::{
     SessionCatalogTruncation,
 };
 #[cfg(feature = "local-runtime")]
-pub use catalog::{StaleSessionRetirement, default_discovery_root};
+pub use catalog::{HOST_START_TIMEOUT, StaleSessionRetirement, default_discovery_root};
 #[cfg(feature = "local-runtime")]
 pub use catalog_census::{
     CATALOG_CENSUS_WORKER_SUBCOMMAND, CatalogCensusError, CatalogCensusOperation,
@@ -139,7 +148,8 @@ pub use error::{ClientError, HostErrorCode, RetryDirective};
 #[cfg(feature = "local-runtime")]
 pub use exact_discovery::{
     EXACT_DISCOVERY_WORKER_SUBCOMMAND, ExactDiscoveryLookupRequest, ExactDiscoveryLookupResponse,
-    ExactDiscoveryWorker, inspect_local_sessions_exact_isolated, serve_exact_discovery_lookup,
+    ExactDiscoveryWorker, exact_discovery_default_budget, inspect_local_sessions_exact_isolated,
+    inspect_local_sessions_exact_isolated_default, serve_exact_discovery_lookup,
 };
 #[cfg(all(feature = "local-runtime", any(unix, windows)))]
 pub use exited_retirement::CompletedStandaloneTargetLifecycle;
@@ -153,13 +163,15 @@ pub use exited_retirement::{
 };
 #[cfg(feature = "local-runtime")]
 #[doc(hidden)]
-pub use managed_attach::prepare_managed_attach_receipt;
+pub use managed_attach::{managed_attach_refusal_code, prepare_managed_attach_receipt};
 #[cfg(feature = "local-runtime")]
 pub use session_builds::{SessionBuildUse, SessionBuilds, SessionBuildsError, safe_build_id};
 pub use session_liveness::{
     LivenessState, Recoverability, SessionLiveness, SessionLivenessInput, liveness_state_name,
     project_session_liveness, recoverability_name,
 };
+#[cfg(all(any(unix, windows), feature = "local-runtime"))]
+pub use session_processes::local_session_processes_gone;
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
     FrameHold, FreshAgentPromptDelivery, TerminalAgentPromptError, TerminalAgentPromptHeld,
@@ -216,14 +228,15 @@ pub use hmux_runtime_contract::{
     ManagedRehostReplacement, ManagedRehostRequest, ManagedRehostResolution,
     ManagedRehostSourceRecipe, ManagedStopBrokerResponse, ManagedStopConversationFence,
     ManagedStopFailure, ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopReceipt,
-    ManagedStopReconcileRequest, ManagedStopRequest, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
-    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY, PermissionMode,
-    PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
-    STANDALONE_CREATE_BROKER_SUBCOMMAND, STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY,
-    StandaloneCreateBrokerResponse, StandaloneCreateFailure, StandaloneCreateReceipt,
-    StandaloneCreateRequest, StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity,
-    StandaloneResurrectionRecipe, StandaloneResurrectionReplayPolicy, TerminalDefaultColors,
-    TerminalEnvironment, TerminalEnvironmentPolicy, interactive_terminal_environment_policy,
+    ManagedStopReconcileRequest, ManagedStopRefusalReason, ManagedStopRequest,
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
+    PermissionMode, PresentationCheckpointPredecessor, ProviderConversationIdentitySeed,
+    ProviderStateEnvironment, STANDALONE_CREATE_BROKER_SUBCOMMAND,
+    STANDALONE_REQUEST_BOUND_CREATE_CAPABILITY, StandaloneCreateBrokerResponse,
+    StandaloneCreateFailure, StandaloneCreateReceipt, StandaloneCreateRequest,
+    StandaloneRecipeRequirement, StandaloneRecoveryCreateIdentity, StandaloneResurrectionRecipe,
+    StandaloneResurrectionReplayPolicy, TerminalDefaultColors, TerminalEnvironment,
+    TerminalEnvironmentPolicy, interactive_terminal_environment_policy,
     read_managed_attach_finalization, read_managed_attach_request,
     read_managed_create_advance_request, read_managed_create_chain_stop_request,
     read_managed_create_request, read_standalone_create_request, write_managed_attach_finalization,
@@ -264,9 +277,10 @@ pub use hmux_session_protocol::{
 pub use host_socket_owner::local_host_socket_owner_absent;
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use legacy_terminate::{
-    LocalProcessGenerationStatus, exact_local_process_generation, local_process_exit_finished,
-    local_process_generation_retained, local_process_session_is_stably_empty,
-    probe_local_process_generation,
+    LocalProcessGenerationStatus, ProviderSessionCensus, exact_local_process_generation,
+    exact_local_process_parent, exact_process_start_unix_ms, local_process_exit_finished,
+    local_process_generation_retained, local_process_ids, local_process_session_is_stably_empty,
+    probe_local_process_generation, provider_process_session_census,
 };
 #[cfg(all(unix, feature = "local-runtime"))]
 mod boot_identity;
@@ -289,6 +303,7 @@ pub use managed_create_reconcile::ManagedSessionCreateReconciler;
 #[cfg(feature = "local-runtime")]
 pub use managed_rehost::{
     MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV, ManagedRehostSource, ManagedSessionRehoster,
+    refused_for_conversation_writer,
 };
 #[cfg(feature = "local-runtime")]
 pub use managed_stop::{
@@ -306,12 +321,12 @@ pub use observer::{
     project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
     project_working_directory_projection,
 };
-#[cfg(feature = "local-runtime")]
-pub use report_agent_state::ManagedAgentStateReporter;
 pub use report_agent_state::{
     AgentStateReport, AgentStateReportObservationFence, AgentStateReportOutcome,
     ProviderConversationIdentity,
 };
+#[cfg(feature = "local-runtime")]
+pub use report_agent_state::{ManagedAgentStateReporter, ReportWait};
 pub use session::{
     EndpointDescriptor, EndpointKind, ExitDescriptor, ProcessDescriptor, ProtocolVersion,
     SessionClass, SessionDescriptor, SessionFailureDescriptor, SessionLifecycle, SessionSelector,

@@ -1,5 +1,6 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { ExternalTextLink } from "@/components/common/ExternalTextLink";
 import { ProviderCliUpdateFeedback } from "@/components/settings/ProviderCliUpdateFeedback";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -136,14 +137,9 @@ export function ProviderCliUpdateRow({
 					{t("settings.providers.cliUpdate.unknownChannel", {
 						version: update.latestVersion,
 					})}{" "}
-					<a
-						className="underline"
-						href={update.docsUrl}
-						target="_blank"
-						rel="noreferrer"
-					>
+					<ExternalTextLink href={update.docsUrl}>
 						{update.docsUrl}
-					</a>
+					</ExternalTextLink>
 					{update.resolvedPath && (
 						<>
 							{" "}

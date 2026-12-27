@@ -18,10 +18,12 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,14 +45,14 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
+import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRemoval";
+import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import {
-	openProviderAccountRemoval,
-	openProviderSignIn,
-} from "@/lib/agents/providerSignIn";
+import { providerSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -244,7 +246,7 @@ function useAccountLoginParts(
 				size="xs"
 				variant={active ? "default" : "outline"}
 				className="shrink-0"
-				aria-label={t("common.loginWithName", { name })}
+				aria-label={signInTitle(provider, name)}
 				onClick={(event) => {
 					// The row itself selects the account.
 					event.stopPropagation();
@@ -424,11 +426,11 @@ function AccountRecoveryNotice({
 
 /** AI 제공업체 계정 페이지 (디자인 상세) */
 export function AccountsPage({
-	onClose,
+	embedded,
 	recovery,
 	initialAddingProvider,
 }: {
-	onClose: () => void;
+	embedded?: boolean;
 	recovery?: CredentialProfileRecovery;
 	initialAddingProvider?: Provider;
 }) {
@@ -436,8 +438,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		renameAccount,
-		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
 	const { u5, checkWhenBehind } = useRecentUsage(accounts);
@@ -499,11 +499,12 @@ export function AccountsPage({
 	} | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
-	const [renameDraft, setRenameDraft] = useState("");
 	/** Account id awaiting in-place removal confirmation (SOUL §6). */
 	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
 		null,
 	);
+	/** Accounts whose confirmed removal is under way: their rows wait. */
+	const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
 	const nowSec = Date.now() / 1000;
 
 	const accountUsage = (
@@ -526,14 +527,12 @@ export function AccountsPage({
 		};
 	};
 
-	// The sign-in pane takes focus, so the page closes once it opens.
+	const terminal = useSignInDialog();
 	const signIn = (
 		provider: Provider,
 		name: string,
 		account?: AccountProfile,
-	) => {
-		if (openProviderSignIn(provider, name, account)) onClose();
-	};
+	) => void terminal.open(providerSignIn(provider, name, account));
 
 	const loginFor = (
 		provider: Provider,
@@ -549,17 +548,16 @@ export function AccountsPage({
 		onSignIn: () => signIn(provider, name, account),
 	});
 
-	const commitRename = () => {
-		const name = renameDraft.trim();
-		if (renaming && name) renameAccount(renaming, name);
-		setRenaming(null);
-	};
-
 	const add = async (provider: Provider) => {
 		const name = draft.trim();
 		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
 		// 한 번 더 누르면 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 		if (!name || submitting) return;
+		// Two accounts of one provider never share a name (#2659).
+		if (accountNameTaken(provider, name)) {
+			setError({ provider, message: accountNameRefusal(provider, name, "taken") });
+			return;
+		}
 		setSubmitting(true);
 		setError(null);
 		try {
@@ -590,10 +588,9 @@ export function AccountsPage({
 
 	return (
 		<>
-			<PageTitle
-				title={t("settings.accounts.title")}
-				desc={t("settings.accounts.description")}
-			/>
+			{embedded ? <p className="text-sm text-muted-foreground">{t("settings.accounts.description")}</p> : (
+				<PageTitle title={t("settings.accounts.title")} desc={t("settings.accounts.description")} />
+			)}
 			{recovery && <AccountRecoveryNotice recovery={recovery} />}
 			<div className="flex w-full flex-col">
 				{providers.map((provider, idx) => {
@@ -729,31 +726,43 @@ export function AccountsPage({
 										{pool.map((a) => (
 											<Fragment key={a.id}>
 												<Separator />
-												{confirmingRemoveId === a.id ? (
+												{confirmingRemoveId === a.id || removing.has(a.id) ? (
 													<InlineConfirmRow
-														question={t(
-															PROVIDERS[provider].accountsThroughDure
-																? "settings.accounts.removeSignedInConfirm"
-																: "settings.accounts.removeConfirm",
-															{ name: a.name },
-														)}
+														question={[
+															t(
+																PROVIDERS[provider].accountsThroughDure
+																	? "settings.accounts.removeSignedInConfirm"
+																	: "settings.accounts.removeConfirm",
+																{ name: a.name },
+															),
+															accountInRecovery(a, registry) &&
+																t("settings.accounts.removeLeavesRecovery"),
+														]
+															.filter(Boolean)
+															.join(" ")}
+														wholeQuestion={accountInRecovery(a, registry)}
 														confirmLabel={t(
-															"settings.accounts.removeConfirmLabel",
+															removing.has(a.id)
+																? "common.removing"
+																: "settings.accounts.removeConfirmLabel",
 														)}
+														busy={removing.has(a.id)}
 														onConfirm={() => {
-															// Its sign-in goes with it; the pane says how
-															// that went, and a removal that failed brings
-															// the account back on the next sync.
-															setConfirmingRemoveId(null);
-															if (
-																PROVIDERS[provider].accountsThroughDure &&
-																!openProviderAccountRemoval(a)
-															) {
-																return;
-															}
-															removeAccount(a.id);
+															setError(null);
+															setRemoving((ids) => new Set(ids).add(a.id));
+															void removeAccountFromApp(a, registry, terminal.open).then((outcome) => {
+																setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
+																setConfirmingRemoveId((id) => (id === a.id ? null : id));
+																if (outcome === "recovery_failed")
+																	setError({
+																		provider,
+																		message: t("settings.accounts.removeKeptInRecovery", {
+																			name: a.name,
+																		}),
+																	});
+															});
 														}}
-														onCancel={() => setConfirmingRemoveId(null)}
+														onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
 													/>
 												) : (
 												<AccountRow
@@ -767,21 +776,10 @@ export function AccountsPage({
 													}
 													editor={
 														renaming === a.id ? (
-															<Input
-																autoFocus
-																value={renameDraft}
-																onChange={(e) => setRenameDraft(e.target.value)}
-																onClick={(e) => e.stopPropagation()}
-																onBlur={commitRename}
-																onKeyDown={(e) => {
-																	if (e.key === "Enter") commitRename();
-																	if (e.key === "Escape") {
-																		// 위로 새면 설정 모달 자체가 닫힌다
-																		e.stopPropagation();
-																		setRenaming(null);
-																	}
-																}}
-																className="h-5 rounded-md px-1.5 py-0 text-sm"
+															<AccountNameEditor
+																account={a}
+																onClose={() => setRenaming(null)}
+																setError={setError}
 															/>
 														) : undefined
 													}
@@ -822,12 +820,7 @@ export function AccountsPage({
 																	{t("settings.storage.revealInFolder")}
 																</DropdownMenuItem>
 																<DropdownMenuSeparator />
-																<DropdownMenuItem
-																	onSelect={() => {
-																		setRenameDraft(a.name);
-																		setRenaming(a.id);
-																	}}
-																>
+																<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
 																	<PenLine />
 																	{t("settings.accounts.rename")}
 																</DropdownMenuItem>
@@ -880,6 +873,7 @@ export function AccountsPage({
 					);
 				})}
 			</div>
+			{terminal.dialog}
 		</>
 	);
 }

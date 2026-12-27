@@ -1,6 +1,7 @@
 import { readAgentRegistryFile } from "./agent-registry-file.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
+import { beginsWith, idBeginning } from "./short-id.mjs";
 
 export function agentDisplayName(agent) {
   const displayName = typeof agent?.displayName === "string" ? agent.displayName.trim() : "";
@@ -19,26 +20,34 @@ export function qualifiedAgentName(agent) {
   return agent.project ? `${agent.project}/${agentDisplayName(agent)}` : agentDisplayName(agent);
 }
 
-/** The Agents that go by `name`: the app shows them under that name, or they
- * are registered under it. An ended Agent whose conversation another one
+/** A name as people type it: letters in any case, any run of spaces as one.
+ * The app compares names the same way (agentNameQuery.ts). */
+export const agentNameKey = (name) => String(name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
+/** The Agents that go by `name` (agentNameKey): the app shows them under that name,
+ * or they are registered under it. An ended Agent whose conversation another one
  * continues passed its name on (#2385): while that one is shown under it, the
  * ended one's registered name no longer selects it. */
 function agentsCalled(agents, name) {
-  const shown = new Set(agents.filter((agent) => agentDisplayName(agent) === name));
+  const key = agentNameKey(name);
+  const shown = new Set(agents.filter((agent) => agentNameKey(agentDisplayName(agent)) === key));
   const conversations = new Set([...shown].map((agent) => agent.conversationId).filter(Boolean));
   return agents.filter((agent) =>
-    shown.has(agent) || (agent.name === name && !conversations.has(agent.conversationId)));
+    shown.has(agent) || (agentNameKey(agent.name) === key && !conversations.has(agent.conversationId)));
 }
 
 /** The registered Agents a query selects: an exact Agent ID, such as the
- * sender an inbox message names, before a name, project/name, Session ID and
- * then the ID of a saved pane that shows the Agent, mounted in a window or not.
- * Names select a presentation record, not runtime identity or liveness.
- * With `callerSessionId`, a name that several Agents share selects the one
- * in the caller's own project when exactly one there has it, as if the
- * caller had written project/name. The caller is the one registered Agent
- * whose Session that is; otherwise every match stays. */
-export function matchingAgents(registry, query, { callerSessionId } = {}) {
+ * sender an inbox message names, before a name, project/name, Session ID, the
+ * ID of a saved pane that shows the Agent, mounted in a window or not, and
+ * last the beginning of an Agent or Session ID (short-id.mjs), so that a name
+ * that looks like one still wins. Names select a presentation record, not
+ * runtime identity or liveness. With `callerSessionId`, a name that several
+ * Agents share selects the one in the caller's own project when exactly one
+ * there has it, as if the caller had written project/name. The caller is the
+ * one registered Agent whose Session that is; otherwise every match stays,
+ * and a beginning that fits several always keeps them all. `beginnings:
+ * false` leaves beginnings out, for a caller that weighs them with others. */
+export function matchingAgents(registry, query, { callerSessionId, beginnings = true } = {}) {
   if (!query || !Array.isArray(registry?.agents)) return [];
   const byId = registry.agents.filter((agent) => agent.id === query);
   if (byId.length) return byId;
@@ -57,7 +66,34 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
     const shown = paneAgentIds(parseClientPresentation(registry.clientPresentation), query);
     matches = registry.agents.filter((agent) => shown.has(agent.id));
   }
-  return inCallerProject(registry, matches, callerSessionId);
+  if (matches.length === 0) return beginnings ? agentsByBeginning(registry, query) : [];
+  // One Agent's handle and another's name: no project says which was meant.
+  return severalMeanings(matches, query, agentDisplayName) ? matches
+    : inCallerProject(registry, matches, callerSessionId);
+}
+
+/** Whether `word` is the handle of one of `agents` and only the name (`nameOf`)
+ * of another. */
+export function severalMeanings(agents, word, nameOf) {
+  const key = agentNameKey(word);
+  const byHandle = (agent) => agentNameKey(agent.name) === key;
+  return agents.some(byHandle) && agents.some((agent) => !byHandle(agent) && agentNameKey(nameOf(agent)) === key);
+}
+
+/** What a list of candidates says of an Agent beside its name: its handle,
+ * where that differs, and the backend it runs on, if its entry names one. */
+export function candidateDetails(agent) {
+  const backendId = agentNamedBackend(agent);
+  return { ...(agent.name && agent.name !== agentDisplayName(agent) ? { handle: agent.name } : {}),
+    ...(backendId ? { backendId } : {}) };
+}
+
+/** The registered Agents whose Agent or Session ID begins with `query`
+ * (short-id.mjs), whatever their names are. */
+export function agentsByBeginning(registry, query) {
+  const beginning = Array.isArray(registry?.agents) ? idBeginning(query) : null;
+  return beginning ? registry.agents.filter((agent) =>
+    beginsWith(agent.id, beginning) || beginsWith(agent.sessionId, beginning)) : [];
 }
 
 /** The shortest name that selects exactly this registered Agent: its own, or
@@ -104,6 +140,10 @@ export function agentPlacement(agent) {
  * that a backend runs it, so its ID from agentPlacement may name none. */
 export const placedOnHostOnly = (agent) => agent.interactionProfile?.kind !== "structured_protocol" &&
   agent.runtimeBinding?.source === "ssh" && agent.runtimeBinding.backendProfileId === undefined;
+
+/** The backend to name in a command for a listed Agent, if its entry names one. */
+export const agentNamedBackend = (agent) =>
+  (placedOnHostOnly(agent) ? undefined : agentPlacement(agent) ?? backendProfileId());
 
 /** Whether the app's Agent list can mean an Agent on this backend. An Agent
  * it places on none stays possible, since the backend confirms it. */

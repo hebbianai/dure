@@ -1,9 +1,10 @@
 //! The desktop app behind the task that owns its phone connection (#1246,
 //! design v2 4.1–4.4).
 //!
-//! What to do is decided in `dure_phone_hub::app_host`: where the hub lives,
-//! when it moves, when the app attaches. Here is only how this app does it:
-//! the hub it hosts itself, its backend, its data directory and its windows.
+//! What to do is decided in `dure_phone_hub::app_host`: when an earlier
+//! version's identity moves to the backend, and when the app attaches as the
+//! screen of the backend's hub. Here is only how this app does it: its backend,
+//! its data directory and its windows. The app hosts no hub of its own.
 
 use super::backend_hub::{BackendHub, BackendHubError, BackendHubStatus};
 use super::commands::HubState;
@@ -11,6 +12,7 @@ use super::desktop_host::TransportBackend;
 use super::linked::LinkedRoundTrips;
 use super::phones::DEFAULT_RELAY_ENDPOINT;
 use super::screen_answers::ScreenAnswers;
+use super::server_messages::AppServers;
 use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoordinatorHandle};
 use dure_phone_hub::app_host::app_data::AppData;
 use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
@@ -92,7 +94,6 @@ impl AppEffects for Desktop {
             stable: self.channel == crate::app_channel::STABLE_CHANNEL,
             handed_over: self.app_data.handed_over(),
             in_app_on: super::autostart::load(self.app_data.directory()).is_some(),
-            in_app_server_id: self.app_data.server_id(),
         }
     }
 
@@ -101,25 +102,6 @@ impl AppEffects for Desktop {
             return app_host::BackendHub::NoAnswer;
         }
         heard(super::team_switch::status(&self.app, &self.hub).await)
-    }
-
-    async fn start_in_app(&self) {
-        let started = self.blocking(super::commands::resume_in_app).await;
-        if let Err(error) = started {
-            eprintln!("[hub] Could not resume the phone hub: {error}");
-        }
-    }
-
-    async fn stop_in_app(&self) {
-        let stopped = self
-            .blocking(|app| {
-                super::commands::stop_in_app(app);
-                Ok(())
-            })
-            .await;
-        if let Err(error) = stopped {
-            eprintln!("[hub] Could not stop the phone hub: {error}");
-        }
     }
 
     async fn hand_over(&self) -> Result<(), HandOverError> {
@@ -199,6 +181,7 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
         Ok(status) => app_host::BackendHub::Status(status.hub),
         Err(BackendHubError::Unsupported) => app_host::BackendHub::Undeclared,
         Err(BackendHubError::NotHosted) => app_host::BackendHub::NotYet,
+        Err(BackendHubError::CannotHost(why)) => app_host::BackendHub::CannotHost(why),
         // The hub's own code: a backend that has it answered.
         Err(BackendHubError::Failed { code, .. }) if code.starts_with("phone_hub_") => {
             app_host::BackendHub::NotYet
@@ -212,7 +195,9 @@ fn heard(status: Result<BackendHubStatus, BackendHubError>) -> app_host::Backend
 /// either.
 fn answer_lost(error: &BackendHubError) -> bool {
     match error {
-        BackendHubError::Unsupported | BackendHubError::NotHosted => true,
+        BackendHubError::Unsupported
+        | BackendHubError::NotHosted
+        | BackendHubError::CannotHost(_) => true,
         BackendHubError::Failed { code, .. } => {
             code == super::backend_hub::ANSWER_INVALID || !code.starts_with("phone_hub_")
         }
@@ -252,6 +237,10 @@ fn attach(
             reached: ScreenAnswers {
                 layout: Arc::clone(&state.layout),
                 chats: Arc::new(TransportBackend { app: app.clone() }),
+                servers: Box::new(AppServers {
+                    app: app.clone(),
+                    layout: Arc::clone(&state.layout),
+                }),
                 widths: {
                     let app = app.clone();
                     Box::new(move |widths| {
@@ -260,6 +249,7 @@ fn attach(
                     })
                 },
                 key_answers: Box::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
+                folder_answers: Box::new(crate::folder_trust::phone::AppFolderAnswers { app: app.clone() }),
             },
         }),
         {
@@ -272,9 +262,14 @@ fn attach(
     )
     .map_err(|error| format!("{error:?}"))?;
     let attachment = Arc::new(attachment);
-    state
-        .screen
-        .attached(&attachment, &state.layout, &state.launch, &state.key_asks, takes_alert_rules);
+    state.screen.attached(
+        &attachment,
+        &state.layout,
+        &state.launch,
+        &state.key_asks,
+        &state.folder_questions,
+        takes_alert_rules,
+    );
     Ok(attachment)
 }
 
@@ -322,6 +317,7 @@ mod tests {
     use dure_hub_protocol::{frame, HubGitStatusResult};
     use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
     use dure_phone_hub::roundtrip::RoundTrip as _;
+    use dure_phone_hub::screen_link::server_messages::ServerMessages;
     use dure_phone_hub::screen_link::wire::{
         self, RemoteAttachAnswer, RemoteAttachRequest, RoundTripRequest,
     };
@@ -339,8 +335,7 @@ mod tests {
     }
 
     /// A backend that has the hub and cannot say is asked again. One nobody
-    /// reaches says nothing, and an app whose phones are still its own goes on
-    /// serving them.
+    /// reaches says nothing, and is asked again too.
     #[test]
     fn a_status_that_failed_says_whether_a_backend_answered() {
         let relay = json!({ "running": false, "registered": false });
@@ -379,8 +374,23 @@ mod tests {
     /// Declines each key a phone answers.
     struct DeclinesEveryKey;
 
+    impl dure_phone_hub::folder_questions::FolderAnswers for DeclinesEveryKey {
+        fn answer(
+            &self,
+            _: &dure_hub_protocol::folder_question::FolderAnswer,
+            _: &dure_phone_hub::folder_questions::AnsweringPhone,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> dure_hub_protocol::folder_question::HubFolderAnswerResult {
+            unreachable!("no folder is answered")
+        }
+    }
+
     impl KeyAnswers for DeclinesEveryKey {
-        fn answer(&self, _: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+        fn answer(
+            &self,
+            _: &SshKeyAnswer,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> HubSshKeyAnswerResult {
             HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Declined)
         }
     }
@@ -397,6 +407,7 @@ mod tests {
             _: serde_json::Value,
             _: Duration,
             _: Option<dure_app::AgentInputOriginV1>,
+            _: dure_phone_hub::permission::Asks<'_>,
         ) -> Result<serde_json::Value, BackendFailure> {
             Err(BackendFailure::deadline_exceeded())
         }
@@ -411,6 +422,23 @@ mod tests {
         }
     }
 
+    impl ServerMessages for NoBackend {
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: Duration,
+            _: dure_phone_hub::permission::Asks<'_>,
+        ) -> Result<serde_json::Value, BackendFailure> {
+            Err(BackendFailure::deadline_exceeded())
+        }
+
+        fn changes(&self, _: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
+            Err(BackendFailure::deadline_exceeded())
+        }
+    }
+
     /// The hub asks for what `serves` names, and each question is answered by the
     /// half of the app that knows: its main window, or what it reaches over SSH.
     #[test]
@@ -421,8 +449,10 @@ mod tests {
             reached: ScreenAnswers {
                 layout: Arc::default(),
                 chats: Arc::new(NoBackend),
+                servers: Box::new(NoBackend),
                 widths: Box::new(|_| {}),
                 key_answers: Box::new(DeclinesEveryKey),
+                folder_answers: Box::new(DeclinesEveryKey),
             },
         };
         let ask = |serves: &str, question: &[u8]| {

@@ -92,6 +92,34 @@ describe("managed runtime ensure", () => {
 		expect(mocks.remote).toHaveBeenCalledWith(remoteAgent, options);
 	});
 
+	it("hands each adapter the first prompt and keeps its acceptance, so callers send it once", async () => {
+		const options = { columns: 120, rows: 30, initialPrompt: "continue" };
+		const localAgent = agent("local");
+		const remoteAgent = agent("ssh");
+		mocks.local.mockResolvedValueOnce({
+			agent: localAgent,
+			session: { sessionId: "local-session", workspaceId: "local-workspace" },
+			idempotencyKey: "local-create",
+			initialPromptAccepted: true,
+		});
+		mocks.remote.mockResolvedValueOnce({
+			agent: remoteAgent,
+			sessionId: "remote-session",
+			workspaceId: "remote-workspace",
+			idempotencyKey: "remote-create",
+			initialPromptAccepted: true,
+		});
+
+		const local = await beginManagedRuntimeEnsure(localAgent, options)?.receipt;
+		const remote = await beginManagedRuntimeEnsure(remoteAgent, options)
+			?.receipt;
+
+		expect(local?.initialPromptAccepted).toBe(true);
+		expect(remote?.initialPromptAccepted).toBe(true);
+		expect(mocks.local).toHaveBeenCalledWith(localAgent, options);
+		expect(mocks.remote).toHaveBeenCalledWith(remoteAgent, options);
+	});
+
 	it("has no fallback creator for an unbound Agent", () => {
 		const unbound = { ...agent("local"), runtimeBinding: undefined };
 

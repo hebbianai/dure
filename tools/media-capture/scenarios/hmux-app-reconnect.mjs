@@ -61,9 +61,6 @@ export function createHmuxAppReconnectScenario({
       untracked: 0,
     },
   };
-  fixture.diffBadges = {
-    [agent.id]: { added: 84, deleted: 12, binary: 0, files: 5 },
-  };
   fixture.diffReviews = {};
   fixture.terminalSnapshots = {
     [agent.sessionId]: baseScenario.fixture.terminalSnapshots["session-codex"],

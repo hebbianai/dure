@@ -1,0 +1,317 @@
+import { ChevronRight } from "lucide-react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { SidebarHairline } from "@/components/sidebar/SidebarItems";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { Button } from "@/components/ui/button";
+import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { useWorkConversations, type WorkRow } from "@/components/work/useWorkConversations";
+import { useWorkFound } from "@/components/work/useWorkFound";
+import { useWorkListProjection } from "@/components/work/useWorkListProjection";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
+import { MemoWorkConversationRow } from "@/components/work/WorkConversationRow";
+import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
+import { WorkListBand } from "@/components/work/WorkListBand";
+import { WorkListGroup } from "@/components/work/WorkListGroup";
+import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkStarts } from "@/components/work/WorkStarts";
+import { currentLang, subscribeLang, t } from "@/lib/i18n";
+import { showErrorToast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { workShortIds } from "@/lib/work/workIdentity";
+import { changeWorkRow, clearWorkReminder } from "@/lib/work/workListActions";
+import {
+	hasActiveWorkListFilter,
+	type WorkProjectedGroup,
+} from "@/lib/work/workListViewOptions";
+import { useWorkListViewStore } from "@/lib/work/workListViewStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { groupDropChange, rowChoices } from "@/lib/work/workSections";
+
+/** The Work screen's left sidebar list (#2651): waiting items first, then
+ * organized into Pinned, custom sections, collapsible Projects or Connections,
+ * and optional Recents according to the user's sidebar view options. While
+ * searching, every matching agent and conversation shows flat with nothing
+ * folded away. */
+export function WorkConversationList({ className }: { className?: string }) {
+	const list = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
+	const all = useWorkConversationStore((state) => state.all);
+	const showAll = useWorkConversationStore((state) => state.showAll);
+	const select = useWorkConversationStore((state) => state.select);
+	const toggleBandFolded = useWorkListViewStore(
+		(state) => state.toggleBandFolded,
+	);
+	const removeCustomSection = useWorkListViewStore(
+		(state) => state.removeCustomSection,
+	);
+	const setFilterBy = useWorkListViewStore((state) => state.setFilterBy);
+	const { view, projected, projectOf, nameOf, stillFinished } = useWorkListProjection(list);
+	// Read once for the whole list rather than subscribing per row.
+	const needsPerson = useNeedsPerson();
+	// Times say "Yesterday" from midnight on, and rows re-render on language switch.
+	const day = useLocalDayTick();
+	const lang = useSyncExternalStore(subscribeLang, currentLang, currentLang);
+	const starts = useWorkStarts();
+	const found = useWorkFound(list);
+	const [showHidden, setShowHidden] = useState(false);
+	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
+	const stableSectionNamesRef = useRef<readonly string[]>(projected.sectionNames);
+	if (
+		stableSectionNamesRef.current.length !== projected.sectionNames.length ||
+		!stableSectionNamesRef.current.every(
+			(name, index) => name === projected.sectionNames[index],
+		)
+	) {
+		stableSectionNamesRef.current = projected.sectionNames;
+	}
+	const sectionNames = stableSectionNamesRef.current;
+	const menu = useMemo(
+		() => ({
+			names: sectionNames,
+			choices: list.choices,
+			shortId,
+		}),
+		[sectionNames, list.choices, shortId],
+	);
+	const handleSelectRow = useCallback(
+		(row: WorkRow) => {
+			useWorkNewStore.getState().close();
+			clearWorkReminder(row);
+			select(row.key);
+		},
+		[select],
+	);
+
+	const isFilteredEmpty =
+		!found &&
+		hasActiveWorkListFilter(view) &&
+		projected.visibleCount === 0 &&
+		projected.totalBeforeFilter > 0;
+	const hasHidden = !found && projected.hidden.length > 0;
+	const isTrulyEmpty = found
+		? found.length === 0
+		: projected.visibleCount === 0 && !hasHidden && !isFilteredEmpty;
+
+	// A row dropped on a group: into a section, or out of one on its own
+	// project's group. Connection/Pinned/Recents groups ignore drops.
+	const dropOn = (group: WorkProjectedGroup<WorkRow>) => (key: string) => {
+		if (
+			group.kind !== "section" &&
+			group.kind !== "project" &&
+			group.kind !== "other"
+		) {
+			return undefined;
+		}
+		const row = list.every.find((each) => each.key === key);
+		const change = row && groupDropChange(row, list.choices, group, projectOf);
+		return row && change
+			? () =>
+					void changeWorkRow(row, change).catch(() =>
+						showErrorToast(t("work.row.saveFailed")),
+					)
+			: undefined;
+	};
+
+	const rowClassName = view.showPreviews
+		? "[content-visibility:auto] [contain-intrinsic-size:auto_46px]"
+		: "[content-visibility:auto] [contain-intrinsic-size:auto_28px]";
+
+	const renderRow = (
+		row: WorkRow,
+		under = false,
+		headedPinned = false,
+		indented = false,
+	) => (
+		<li key={row.key} className={rowClassName}>
+			<MemoWorkConversationRow
+				row={row}
+				menu={menu}
+				need={row.agent ? needsPerson.get(row.agent.id) : undefined}
+				day={day}
+				lang={lang}
+				under={under}
+				indented={indented}
+				compact={!view.showPreviews}
+				pinMark={!headedPinned}
+				markedUnread={rowChoices(row, list.choices).markedUnread}
+				selected={!newOpen && row.key === list.selected?.key}
+				onSelectRow={handleSelectRow}
+			/>
+		</li>
+	);
+
+	const renderGroup = (
+		group: WorkProjectedGroup<WorkRow>,
+		headed = projected.headed,
+	) => (
+		<WorkListGroup
+			key={group.key}
+			group={group}
+			headed={headed}
+			folded={headed && list.choices.folded[group.key] !== undefined}
+			all={all}
+			showAll={showAll}
+			renderRow={(row, under, indented) =>
+				renderRow(row, under, headed && group.pinned === true, indented)
+			}
+			dropOf={dropOn(group)}
+			onRemoveSection={group.removable ? removeCustomSection : undefined}
+		/>
+	);
+
+	const hasContentBelowUrgent = Boolean(
+		projected.pinnedGroup ||
+			projected.sectionGroups.length > 0 ||
+			projected.groupedBand ||
+			projected.recentsGroup,
+	);
+	const hasContentAboveFinished = Boolean(
+		projected.urgent.length > 0 ||
+			projected.pinnedGroup ||
+			projected.sectionGroups.length > 0 ||
+			projected.groupedBand ||
+			projected.recentsGroup,
+	);
+	const groupedRowCount =
+		projected.groupedBand?.groups.reduce(
+			(sum, group) => sum + group.rows.length,
+			0,
+		) ?? 0;
+
+	return (
+		<div
+			data-slot="work-conversations"
+			className={cn("flex min-h-0 min-w-0 flex-col", className)}
+		>
+			<WorkListHead collapsibleGroupKeys={projected.collapsibleGroupKeys} />
+			{!found && <WorkStarts starts={starts} />}
+			{isFilteredEmpty ? (
+				<div className="flex flex-col items-start gap-2 px-3 py-3 text-meta text-muted-foreground">
+					<p className="m-0">{t("work.list.view.noFilterMatches")}</p>
+					<Button
+						type="button"
+						variant="ghost"
+						size="xs"
+						className="-ml-1.5 h-6 px-2 text-meta"
+						onClick={() => setFilterBy("all")}
+					>
+						{t("work.list.view.clearFilter")}
+					</Button>
+				</div>
+			) : isTrulyEmpty ? (
+				starts.length === 0 || found ? (
+					<p className="px-3 py-2 text-meta text-muted-foreground">
+						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+					</p>
+				) : null
+			) : (
+				<SidebarScrollArea
+					edgeFade
+					className="min-h-0 flex-1"
+					viewportClassName="pt-1.5 pb-3"
+				>
+					{found ? (
+						<ul className="flex flex-col gap-px px-1.5">
+							{found.map((row) => renderRow(row))}
+						</ul>
+					) : (
+						<>
+							{projected.urgent.length > 0 && (
+								<ul className="flex flex-col gap-px px-1.5">
+									{projected.urgent.map((row) => renderRow(row, projected.under.has(row.key)))}
+								</ul>
+							)}
+							{projected.urgent.length > 0 && hasContentBelowUrgent && (
+								<SidebarHairline />
+							)}
+							{projected.pinnedGroup && renderGroup(projected.pinnedGroup)}
+							{projected.sectionGroups.map((group) => renderGroup(group))}
+							{projected.groupedBand &&
+								(projected.showGroupedBandHeader ? (
+									<WorkListBand
+										band={projected.groupedBand.key}
+										label={t(
+											projected.groupedBand.key === "connections"
+												? "work.list.view.sectionConnections"
+												: "work.list.view.sectionProjects",
+										)}
+										folded={Boolean(view.bandFolded[projected.groupedBand.key])}
+										count={groupedRowCount}
+										onToggle={() =>
+											toggleBandFolded(
+												projected.groupedBand?.key ?? "projects",
+											)
+										}
+									>
+										{projected.groupedBand.groups.map((group) =>
+											renderGroup(group),
+										)}
+									</WorkListBand>
+								) : (
+									projected.groupedBand.groups.map((group) =>
+										renderGroup(group),
+									)
+								))}
+							{projected.recentsGroup &&
+								Boolean(
+									projected.pinnedGroup ||
+										projected.sectionGroups.length > 0 ||
+										projected.groupedBand,
+								) && (
+								<SidebarHairline className="mt-1.5" />
+							)}
+							{projected.recentsGroup && (
+								<WorkListBand
+									band="recents"
+									label={t("work.list.view.sectionRecents")}
+									folded={Boolean(view.bandFolded.recents)}
+									count={projected.recentsGroup.rows.length}
+									onToggle={() => toggleBandFolded("recents")}
+								>
+									{renderGroup(projected.recentsGroup, false)}
+								</WorkListBand>
+							)}
+							{projected.finished.length > 0 && hasContentAboveFinished && (
+								<SidebarHairline className="mt-1.5" />
+							)}
+							{projected.finished.length > 0 && (
+								<WorkFinishedBand
+									rows={projected.finished}
+									stillFinished={stillFinished}
+									renderRow={(row) => renderRow(row)}
+									rowNameOf={nameOf}
+								/>
+							)}
+						</>
+					)}
+					{hasHidden && (
+						<>
+							<button
+								type="button"
+								aria-expanded={showHidden}
+								className="mx-1.5 mt-1.5 flex items-center gap-1 rounded-md px-2 py-1 text-meta text-muted-foreground transition-colors hover:bg-glass-tint-hover hover:text-foreground"
+								onClick={() => setShowHidden(!showHidden)}
+							>
+								<ChevronRight
+									aria-hidden="true"
+									className={cn(
+										"size-3 transition-transform duration-150",
+										showHidden && "rotate-90",
+									)}
+								/>
+								{t("work.row.hidden", { count: projected.hidden.length })}
+							</button>
+							{showHidden && (
+								<ul className="flex flex-col gap-px px-1.5">
+									{projected.hidden.map((row) => renderRow(row))}
+								</ul>
+							)}
+						</>
+					)}
+				</SidebarScrollArea>
+			)}
+		</div>
+	);
+}

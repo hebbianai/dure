@@ -25,10 +25,15 @@ afterEach(() => {
 
 /** The Channels tab as it is while team chat is off: the workspaces this
  * device keeps, and nothing read of them. */
-function show(name?: string) {
+function show(name?: string, { personal = false } = {}) {
 	const snapshot: TeamChannelsSnapshot = {
 		viewer: "prn-mina",
-		organizations: [{ id: "org_harbor_7f3a", ...(name ? { name } : {}), granted: [] }],
+		organizations: [
+			...(personal
+				? [{ id: "org_mine", name: "Mina", personal: true, granted: ["organization.read", "conversation.create"] }]
+				: []),
+			{ id: "org_harbor_7f3a", ...(name ? { name } : {}), granted: [] },
+		],
 		organizationMembers: new Map(),
 		directory: new Map(),
 		conversations: new Map(),
@@ -68,5 +73,12 @@ describe("the Channels tab while team chat is off", () => {
 		});
 		expect(space.turn).toHaveBeenCalledWith(true);
 		expect(screen.getByText(t("team.notice.hostingSwitch"))).toBeTruthy();
+	});
+
+	it("leaves the person's personal workspace as it is: it needs none of team chat", () => {
+		show("Harbor", { personal: true });
+		expect(screen.queryByText(t("team.space.off"))).toBeNull();
+		expect(screen.getByText(t("team.sidebar.channels"))).toBeTruthy();
+		expect(screen.getByRole("heading", { name: t("team.personal.start.title") })).toBeTruthy();
 	});
 });

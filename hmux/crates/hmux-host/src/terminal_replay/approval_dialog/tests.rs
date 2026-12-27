@@ -171,6 +171,93 @@ fn a_dialog_takes_keys_where_it_is_drawn_whole() {
     assert!(!takes(&test, &rows));
 }
 
+/// The dialog with `notes` between its request and its question.
+fn drawn_noting(notes: &[&str]) -> Vec<String> {
+    let rows = drawn(&[" Bash command"], &[" cargo test"]);
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with(" Rule Bash"))
+        .unwrap();
+    let notes: Vec<String> = notes.iter().map(|note| (*note).into()).collect();
+    [&rows[..at], &notes, &rows[at + 1..]].concat()
+}
+
+/// Why the program asks is the first text under the request, whole: on 40
+/// columns a text behind a gutter wraps at 36, one without at 38 (#2704).
+/// Where it is unclear where that text ends, the program says none.
+#[test]
+fn the_first_text_under_the_request_says_why_it_asks() {
+    let test = asks_for(&["cargo test"]);
+    let reason = |notes: &[&str]| {
+        let rows = drawn_noting(notes);
+        let shown = shown(&test, &screen(&rows), pointer(&rows), None);
+        shown.expect("the dialog takes its keys").reason
+    };
+    let danger = " │ Dangerous rm operation on '*': it";
+    for (notes, said) in [
+        (&[][..], None),
+        (&[" Rule says to ask."], Some("Rule says to ask.")),
+        // A hint, or another text, starts where its first word would have
+        // fitted on the row above.
+        (
+            &[" Rule says to ask.", " /permissions to update rules"],
+            Some("Rule says to ask."),
+        ),
+        (
+            &[" A variable can't be checked", " Rule says to ask."],
+            Some("A variable can't be checked"),
+        ),
+        (
+            &[
+                danger,
+                " │ can't tell what that removes",
+                " ⚠ Blocked in 1:58",
+            ],
+            Some("Dangerous rm operation on '*': it can't tell what that removes"),
+        ),
+        (
+            &[
+                danger,
+                " │ can't tell what that removes",
+                " │ Rule says to ask.",
+            ],
+            Some("Dangerous rm operation on '*': it can't tell what that removes"),
+        ),
+        (
+            &["", danger, " │ can't tell", "", " Rule says to ask."],
+            Some("Dangerous rm operation on '*': it can't tell"),
+        ),
+        // Without a gutter, a row whose first word would not have fitted
+        // above may start another text: the hint, or the time it waits.
+        (
+            &[
+                " Rule says to ask, as user settings",
+                " /permissions to update rules",
+            ],
+            None,
+        ),
+        (
+            &[" ⚠ Claude Code will block this request", " in 1:58"],
+            None,
+        ),
+        // A full row may end in a broken word, and one that reaches the end
+        // of the screen may be cut, also after the first.
+        (&[" │ Dangerous rm operation on '*': it ca"], None),
+        (&[" │ Dangerous rm operation on '*': it can"], None),
+        (&[" Dangerous rm operation on '*': it canno"], None),
+        (&[danger, " │ can't tell what that removes, or mor"], None),
+        (&[danger, " │ can't tell what that removes, or more"], None),
+        // A row that starts elsewhere than the text may go on it, or not.
+        (
+            &[" ⚠ Claude Code will block this request", "   in 1:58"],
+            None,
+        ),
+        (&[danger, " │   can't tell"], None),
+    ] {
+        assert_eq!(reason(notes).as_deref(), said, "{notes:?}");
+    }
+}
+
 /// A line is broken only where its next word does not fit, with the blank
 /// before that word on the next row. Any other end of a row ends its line.
 #[test]

@@ -1,9 +1,11 @@
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import type { Agent } from "@/types";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import {
   localNativeAgentViewPort,
   useChatHandoverInFlight,
@@ -21,34 +23,30 @@ import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessio
 import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
+import { useAgentConversations } from "@/components/agents/useAgentConversations";
 import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { useManagedAgentTerminalFallback } from "@/components/agents/useManagedAgentTerminalFallback";
 import {
   useRuntimeOwnedRequest,
   useRuntimeOwnedValue,
 } from "@/components/agents/useRuntimeOwnedValue";
-import {
-  hostToOpts,
-  listConversations,
-  sshListConversations,
-  type Conversation,
-} from "@/lib/ipc";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import {
   providerLoginCmd,
   supportsAccounts,
   supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
 import {
-  applyDeferredCredentialSwitchNow,
-  cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+  applyWaitingChangeNow,
+  removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import {
   managedAgentAwaitsFirstStart,
-  startManagedAgentFirstSession,
+  startAgentFirstSessionInPane,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
@@ -69,9 +67,10 @@ import type {
   TerminalAttachSignInRecovery,
 } from "@/lib/terminal/terminalAttachRecovery";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
-import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -80,9 +79,9 @@ import { useRemoteAgentCredentialActions } from "@/components/panels/useRemoteAg
 import { useNamedPaneAction } from "@/components/workspace/useNamedPaneAction";
 import { presentForkInAgentPanelDesktop } from "@/components/panels/AgentPanelToolbarFrame";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
-import { useAgentLaunchSelectionOwner } from "@/components/agents/AgentLaunchSelectionControls";
+import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
+import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
-import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { DelegateTaskControl } from "@/components/agents/DelegateTaskControl";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -112,6 +111,7 @@ export function NativeAgentPanel({
   switchCredential: (
     agentId: string,
     targetCredentialId: string | null,
+    options?: { shareConversations?: true; keepCurrentLogin?: true },
   ) => Promise<AgentCredentialTransitionResult>;
   switchToStructuredChat: (
     agentId: string,
@@ -133,7 +133,6 @@ export function NativeAgentPanel({
     sshHosts,
     project,
     getActiveSpaceId,
-    getProjectSshHost,
   } = useNativeAgentPanelState(agent);
   const binding = agent.runtimeBinding;
   const isHmux = isHmuxPaneBinding(binding);
@@ -174,9 +173,11 @@ export function NativeAgentPanel({
     return () => workspacePerformance.cancelPaneOpen(paneId);
   }, [paneId, paneProvider, paneDesktopId, props.api, getActiveSpaceId, statusCard]);
   useAgentPaneAttentionAck(agentId, props.api);
+  const restingSinceMs = useAgentAttention((state) => state.restingSince[agentId]);
   const [ownedResuming, setResuming] =
     useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
   const resuming = ownedResuming ?? false;
+  useHoldLaunchPicks(agent, resuming);
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;
@@ -186,8 +187,7 @@ export function NativeAgentPanel({
     backendManaged &&
       supportsStructuredChat(agent.provider) &&
       !runtimeTransitioning &&
-      !agent.pendingCredentialSwitch &&
-      !agent.pendingChatHandover,
+      !agentWaitingChange(agent),
     () =>
       runAgentRuntimePaneAction((sourceStopPolicy, expectedSourceRevision) =>
         switchToStructuredChat(
@@ -203,17 +203,14 @@ export function NativeAgentPanel({
     useState(false);
   const [structuredAttachRecoveryVisible, setStructuredAttachRecoveryVisible] =
     useState(false);
+  const currentAccount = agentLoginAccount(agent, project, accounts);
   // This pane owns its launch pills; its large window renders the same ones
   // from what the pane publishes and runs their commands here.
-  const launchControls = useAgentLaunchSelectionOwner({
-    provider: agent.provider,
-    runtime: "terminal",
-    launch: backendManaged ? launchSelection : undefined,
-    catalogSource: agentProviderCatalogSource(agent, project, accounts),
-    busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
-    account: accounts.find(
-      (entry) => entry.provider === agent.provider && entry.id === agentCredentialReferenceId(agent),
-    ),
+  const launchControls = useTerminalLaunchSelectionOwner(agent, {
+    launch: launchSelection,
+    project,
+    accounts,
+    busy: runtimeTransitioning,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
@@ -236,12 +233,16 @@ export function NativeAgentPanel({
     onTransitioningChange: setResuming,
     onError: reportConversationError,
   });
-  const [ownedConvs, setConvs] =
-    useRuntimeOwnedValue<Conversation[] | null>(runtimeOwnerKey);
-  const beginConversationLoad = useRuntimeOwnedRequest(runtimeOwnerKey);
+  const { conversations, load: loadConversations } = useAgentConversations({
+    agent,
+    accounts,
+    project,
+    sshHosts,
+    onFailure: (error) =>
+      setConversationFailure(error === undefined ? undefined : String(error)),
+  });
   const beginExitedConversationTransition =
     useRuntimeOwnedRequest(runtimeOwnerKey);
-  const convs = ownedConvs ?? null;
   const [ownedActiveConvId, setActiveConvId] =
     useRuntimeOwnedValue<string | null>(runtimeOwnerKey);
   const activeConvId = ownedActiveConvId ?? null;
@@ -341,39 +342,7 @@ export function NativeAgentPanel({
   const switchConversation = (target: AgentConversationTarget) =>
     runExitedConversationTransition(async () => target);
 
-  // 대화 목록 조회 (드롭다운/폴백 공용)
-  const fetchConversations = async (): Promise<Conversation[]> => {
-    const credentialProfile = conversationHistoryCredentialProfile({
-      agent,
-      accounts,
-      remote: isSshSession,
-    });
-    if (!isSshSession) {
-      return await listConversations(
-        agent.worktreePath,
-        agent.provider,
-        credentialProfile,
-      );
-    }
-    const host = getProjectSshHost(agent.projectId);
-    return host
-      ? await sshListConversations({
-          connectOpts: hostToOpts(host),
-          cwd: agent.worktreePath,
-          provider: agent.provider,
-          credentialProfile,
-        })
-      : [];
-  };
-
   // --- 계정 스위처 ---
-  const accountPool = supportsAccounts(agent.provider)
-    ? accounts.filter((a) => a.provider === agent.provider)
-    : [];
-  const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
-  const currentAccount = effectiveAccountId
-    ? accountPool.find((a) => a.id === effectiveAccountId)
-    : undefined;
   // A provider that exited at its sign-in screen recovers the way a chat turn
   // with a sign-in failure does: sign the pane's account in again, or choose
   // another account for this pane.
@@ -391,6 +360,7 @@ export function NativeAgentPanel({
                     title: t("agents.chat.recovery.signIn"),
                     command: providerLoginCmd(agent.provider, currentAccount),
                     closeOnSuccess: true,
+                    onExit: ({ exitCode }) => exitCode === 0 && noteProviderSignedIn(agent.provider, currentAccount),
                   }),
               }),
           switchAccount: () => setAccountMenuOpen(true),
@@ -412,10 +382,31 @@ export function NativeAgentPanel({
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
     transitioning: runtimeTransitioning,
     intent: recoveryConversationId ? "resume" : "start_fresh",
+    remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
+    ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
     checkingContinuation: continuation.state === "checking",
     heldElsewhere: continuation.state === "held",
+    ...(continuation.checkRevision !== undefined
+      ? { continuationCheckRevision: continuation.checkRevision }
+      : {}),
+    ...(continuation.state === "held" &&
+    continuation.holder &&
+    recoveryConversationId
+      ? {
+          openHeldSession: () => {
+            const holder = continuation.holder;
+            if (!holder) return;
+            void openConversationInSessions({
+              provider: agent.provider,
+              conversationId: recoveryConversationId,
+              sessionId: holder.sessionId,
+              workspaceId: holder.workspaceId,
+            });
+          },
+        }
+      : {}),
     close: () => props.api.close(),
     ...("agentId" in continuation
       ? {
@@ -430,6 +421,11 @@ export function NativeAgentPanel({
       setResuming(true);
       try {
         if (recoveryConversationId) {
+          // A fork whose provider takes the new conversation's ID has that ID
+          // before its session: there is nothing to resume until it starts.
+          if (managedAgentAwaitsFirstStart(agent)) {
+            return await startAgentFirstSessionInPane(agent.id, props.api.id);
+          }
           return await recoverManagedConversationPane(
             agent.id,
             props.api.id,
@@ -459,7 +455,7 @@ export function NativeAgentPanel({
     ...(managedAgentAwaitsFirstStart(agent)
       ? {
           startSession: () =>
-            startManagedAgentFirstSession(agent.id).catch(
+            startAgentFirstSessionInPane(agent.id, props.api.id).catch(
               signInOnMissingCredential,
             ),
         }
@@ -467,42 +463,21 @@ export function NativeAgentPanel({
     context: paneContext,
   };
 
-  // 대화 목록 로드 (드롭다운 열 때)
-  const loadConversations = async () => {
-    const isCurrent = beginConversationLoad();
-    setConversationFailure(undefined);
-    setConvs(null);
-    try {
-      const conversations = await fetchConversations();
-      if (!isCurrent()) return;
-      setConvs(conversations);
-    } catch (error) {
-      if (!isCurrent()) return;
-      setConvs([]);
-      reportConversationError(error);
-    }
-  };
-
-  const responseViewDisabled =
-    runtimeTransitioning ||
-    structuredAttachRecoveryVisible ||
-    staleManagedRecoveryVisible;
-  const viewPort = localNativeAgentViewPort(
-    agent.id,
-    (sourceStopPolicy, expectedSourceRevision) =>
-      switchToStructuredChat(
-        agent.id,
-        effectiveAccountId,
-        sourceStopPolicy,
-        expectedSourceRevision,
-      ),
-  );
+  // The toolbar's View and the response view read the same two locks, so
+  // both agree on what the pane presents, and the launch pills sit in one.
+  const conversationViewDisabled =
+    structuredAttachRecoveryVisible || staleManagedRecoveryVisible;
+  const responseViewDisabled = runtimeTransitioning || conversationViewDisabled;
+  const viewPort = localNativeAgentViewPort({ agentId: agent.id });
 
   /** Credential 변경은 확인된 conversation id를 명시적으로 유지한다.
    * managed Host만 실행 중인 provider 프로세스를 교체할 수 있다 —
    * legacy PTY/SSH migration 경로는 2026-08-16 은퇴했다. */
-  const switchAccount = async (accountId: string | null) => {
-    const result = await switchCredential(agent.id, accountId);
+  const switchAccount = async (
+    accountId: string | null,
+    options?: { shareConversations?: true; keepCurrentLogin?: true },
+  ) => {
+    const result = await switchCredential(agent.id, accountId, options);
     setActiveConvId(result.conversationId);
   };
 
@@ -510,7 +485,7 @@ export function NativeAgentPanel({
     actionLease: historyActionLease,
     activeConversationId: agent.conversationId ?? activeConvId,
     activity,
-    conversations: convs,
+    conversations,
     mutationAllowed: conversationMutation.allowed,
     mutationDisabledTitle: standaloneMutationMessage,
     onError: reportConversationError,
@@ -576,8 +551,7 @@ export function NativeAgentPanel({
             surface: "pane",
             transitioning: runtimeTransitioning,
             setTransitioning: setResuming,
-            conversationViewDisabled:
-              structuredAttachRecoveryVisible || staleManagedRecoveryVisible,
+            conversationViewDisabled,
             presentFork: (forkedAgent) =>
               presentForkInAgentPanelDesktop(
                 { desktopId: paneDesktopId, panelId: paneId },
@@ -585,8 +559,11 @@ export function NativeAgentPanel({
               ),
             account: {
               switch: switchAccount,
-              applyPending: () => applyDeferredCredentialSwitchNow(agent.id),
-              cancelPending: async () => cancelDeferredCredentialSwitch(agent.id),
+              // The switch that waits, whoever keeps it: applied with
+              // whatever else waits, and taken out alone (#3902).
+              applyPending: () => applyWaitingChangeNow({ agentId: agent.id }),
+              cancelPending: () =>
+                removeFromWaitingChange({ agentId: agent.id }, "account"),
               menu: { open: accountMenuOpen, onOpenChange: setAccountMenuOpen },
               remote: {
                 hostName: remoteAgentHost?.name,
@@ -639,6 +616,7 @@ export function NativeAgentPanel({
               disabled={responseViewDisabled}
               shown={paneVisible}
               paneId={paneId}
+              launchSelection={launchControls}
               setView={viewPort.setView}
             >
               <TerminalView

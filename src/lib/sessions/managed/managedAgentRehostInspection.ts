@@ -1,6 +1,7 @@
 import { resolvePaneById, resolvePaneReference } from "@/lib/workspace/dock";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
+import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -169,16 +170,23 @@ export async function resolveFencedManagedAgentPanel(
 }
 
 /** Resolve optional Dockview presentation without turning it into runtime
- * authority. Agent/source generation fences remain sufficient when unmounted. */
+ * authority. Agent/source generation fences remain sufficient when unmounted.
+ * `null` looks for no pane, so no Space is mounted for one. */
 export async function resolveManagedAgentPresentationTarget(
 	agent: Agent,
 	state: ReturnType<typeof useStore.getState> = useStore.getState(),
-	requestedPanelId?: string,
+	requestedPanelId?: string | null,
 ): Promise<{
 	desktopId: string;
 	panelId: string;
 	sourcePaneState: "present" | "absent";
 }> {
+	const absent = () => ({
+		desktopId: state.activeSpaceId.trim() || "detached",
+		panelId: requestedPanelId ?? resolveLegacyAgentPaneTarget(agent).panelId,
+		sourcePaneState: "absent" as const,
+	});
+	if (requestedPanelId === null) return absent();
 	try {
 		const panel = await resolveFencedManagedAgentPanel(
 			agent.id,
@@ -196,11 +204,7 @@ export async function resolveManagedAgentPresentationTarget(
 		) {
 			throw error;
 		}
-		return {
-			desktopId: state.activeSpaceId.trim() || "detached",
-			panelId: requestedPanelId ?? resolveLegacyAgentPaneTarget(agent).panelId,
-			sourcePaneState: "absent",
-		};
+		return absent();
 	}
 }
 
@@ -309,11 +313,12 @@ export async function inspectManagedAgentRehost(
 	};
 }
 
-/** Inspect a disconnected source against one exact user-selected conversation. */
+/** Inspect a disconnected source against one exact user-selected conversation.
+ * `null` for the pane: the caller needs none. */
 export async function inspectDisconnectedManagedAgentRecovery(
 	name: string,
 	conversationId: string,
-	requestedPanelId?: string,
+	requestedPanelId?: string | null,
 ): Promise<ManagedAgentRehostInspection> {
 	const exactConversationId = conversationId.trim();
 	if (!exactConversationId) {
@@ -367,10 +372,11 @@ async function inspectManagedAgentCredentialReplacement(
 		);
 	}
 	const targetAccount = targetCredentialId
-		? state.accounts.find(
-				(account) =>
-					account.id === targetCredentialId &&
-					account.provider === target.agent.provider,
+		? loginAccount(
+				target.agent.provider,
+				targetCredentialId,
+				state.accounts,
+				false,
 			)
 		: undefined;
 	if (targetCredentialId && !targetAccount) {
@@ -460,10 +466,11 @@ export async function inspectInterruptedManagedAgentCredentialSwitch(
 		);
 	}
 	const targetAccount = intent.targetCredentialId
-		? state.accounts.find(
-				(account) =>
-					account.id === intent.targetCredentialId &&
-					account.provider === target.agent.provider,
+		? loginAccount(
+				target.agent.provider,
+				intent.targetCredentialId,
+				state.accounts,
+				false,
 			)
 		: undefined;
 	if (

@@ -17,7 +17,7 @@ import {
 } from "@/lib/team/chatAlertMarks";
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
 import { senderName } from "@/lib/team/chatAlerts";
-import { listenChatViews, windowChatViews } from "@/lib/team/chatViews";
+import { followWindowChatViews, windowChatViews } from "@/lib/team/chatViews";
 import { isPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientStore } from "@/lib/team/client/teamClientStore";
@@ -38,7 +38,7 @@ export function installChatAlerts(
 	}
 	const marksFirst = offMeanwhile;
 	offMeanwhile = false;
-	const stopViews = listenChatViews(windowChatViews);
+	const stopViews = followWindowChatViews();
 	const wanted = () => {
 		const prefs = notifyPrefs();
 		return prefs.enabled && prefs.teamMessages;

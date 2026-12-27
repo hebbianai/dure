@@ -9,6 +9,7 @@ import type {
 } from "@/contracts/generated/extensionContracts";
 import { Badge } from "@/components/ui/badge";
 import { t } from "@/lib/i18n";
+import { escapeCodePoint, isUnsafeDisplayCharacter } from "@/lib/ui/visibleText";
 
 // Same scale as PluginPermissionPlanReview: 13px words and mono values,
 // 11px labels, no pixel literals under the tokens.
@@ -16,40 +17,6 @@ const technicalValueClass =
 	"whitespace-pre-wrap break-all [unicode-bidi:isolate] font-mono text-xs text-foreground";
 const itemClass =
 	"rounded-md border border-border/50 bg-foreground/[0.03] px-2.5 py-2 text-xs";
-
-function isUnsafeDisplayCharacter(character: string): boolean {
-	const codePoint = character.codePointAt(0) ?? -1;
-	return (
-		codePoint <= 0x1f ||
-		(codePoint >= 0x7f && codePoint <= 0x9f) ||
-		codePoint === 0xad ||
-		codePoint === 0x34f ||
-		codePoint === 0x61c ||
-		(codePoint >= 0x115f && codePoint <= 0x1160) ||
-		(codePoint >= 0x17b4 && codePoint <= 0x17b5) ||
-		(codePoint >= 0x180b && codePoint <= 0x180f) ||
-		(codePoint >= 0x200b && codePoint <= 0x200f) ||
-		(codePoint >= 0x2028 && codePoint <= 0x202e) ||
-		(codePoint >= 0x2060 && codePoint <= 0x206f) ||
-		codePoint === 0x3164 ||
-		(codePoint >= 0xfe00 && codePoint <= 0xfe0f) ||
-		codePoint === 0xfeff ||
-		codePoint === 0xffa0 ||
-		(codePoint >= 0xfff0 && codePoint <= 0xfff8) ||
-		(codePoint >= 0x1bca0 && codePoint <= 0x1bca3) ||
-		(codePoint >= 0x1d173 && codePoint <= 0x1d17a) ||
-		(codePoint >= 0xe0000 && codePoint <= 0xe0fff)
-	);
-}
-
-function escapeCodePoint(character: string): string {
-	const codePoint = character.codePointAt(0);
-	if (codePoint === undefined) return "";
-	const hexadecimal = codePoint.toString(16);
-	return codePoint <= 0xffff
-		? `\\u${hexadecimal.padStart(4, "0")}`
-		: `\\u{${hexadecimal}}`;
-}
 
 export function encodePluginPermissionReviewValue(value: unknown): string {
 	const encoded = JSON.stringify(value) ?? "null";

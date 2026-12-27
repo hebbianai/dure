@@ -42,13 +42,12 @@ function session(
 }
 
 function rows(sessions: HubProbeSession[]) {
-	const model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "rests"> = {
+	const model: Pick<CensusModel, "census" | "hubs" | "layout" | "held"> = {
 		census: [],
 		hubs: [{ hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions }],
 		layout: { desktop_order: [], placements: {} },
-		rests: new Map(),
 	};
-	return homeRows(model as CensusModel, now).rows;
+	return homeRows(model as CensusModel).rows;
 }
 
 const key = (id: string) => JSON.stringify(["qa-hub", "this-laptop", "qa", id]);

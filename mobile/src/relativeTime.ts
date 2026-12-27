@@ -27,3 +27,17 @@ export function relativeTime(atMs: number, nowMs: number): string {
   if (elapsed < DAY) return t("{count}시간 전", { count: Math.floor(elapsed / HOUR) });
   return t("{count}일 전", { count: Math.floor(elapsed / DAY) });
 }
+
+/**
+ * The Work list's time beside a row: "now", "2m", "3h", "4d" (`2분` in
+ * Korean). The words of `relativeTime` take a third of a phone row; a list
+ * read at a glance needs only the number and its unit. Rounds down for the
+ * same reason, and a clock that went backwards reads now.
+ */
+export function compactTime(atMs: number, nowMs: number): string {
+  const elapsed = Math.max(0, nowMs - atMs);
+  if (elapsed < MINUTE) return t("work.time.now");
+  if (elapsed < HOUR) return t("work.time.minutes", { n: Math.floor(elapsed / MINUTE) });
+  if (elapsed < DAY) return t("work.time.hours", { n: Math.floor(elapsed / HOUR) });
+  return t("work.time.days", { n: Math.floor(elapsed / DAY) });
+}

@@ -17,6 +17,19 @@ const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
 // #1812: `dure profiles add` may write a profile catalog of up to 1 MiB.
 const PROFILE_CATALOG_WRITER_1_MIB = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
+// #3216: the CLI installs without group or other write access and reinstalling repairs an older install.
+const CLI_INSTALL_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
+// #3263: older backends cannot read a Runs page containing a Cloud agent.
+const CLOUD_AGENT_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
+// #3634: a message's lines call a file that is no picture a file; a reader
+// from before #3910 knows only the earlier word and takes none of the lines.
+// The newest phone build without #3910 is 0.2.1 build 19.
+const ATTACHED_FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
+// #3700: Chat's Claude Code 2.1.353 asks before read-only commands with shell syntax.
+const CHAT_SHELL_SYNTAX_APPROVALS = "7bf815aacc78be2577aeca5456e2bf69b0b75faa";
+// #4288: an agent takes up to 120 messages an hour from a remote backend, and
+// those that wait for the pace are never dropped.
+const REMOTE_MESSAGES_120_AN_HOUR = "245c4dc2a2a1d49b7db2e46d651b081aac2355f3";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -26,6 +39,26 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.advertisedCapabilities() > OLDER_READER_LIMITS.capabilities,
     text: OLDER_READER_NOTICES.capabilities,
+  },
+  {
+    appliesTo: (source) => source.contains(CLI_INSTALL_MODES),
+    text: "The CLI is installed without group or other write access; run `dure install --global` to repair an existing install.",
+  },
+  {
+    appliesTo: (source) => source.contains(CLOUD_AGENT_WRITER),
+    text: "After you create a Cloud agent, don't go back to 0.3.4 or older.",
+  },
+  {
+    appliesTo: (source) => source.contains(ATTACHED_FILE_LINE_WRITER),
+    text: "On a computer with an older Dure, and in the phone app 0.2.1 (build 19) or older, a message with a file that is not a picture shows its files as text, without thumbnails.",
+  },
+  {
+    appliesTo: (source) => source.contains(CHAT_SHELL_SYNTAX_APPROVALS),
+    text: "Claude Chat now asks for approval before some read-only shell commands that use shell syntax, such as `echo $HOME`; this comes from the Claude runtime.",
+  },
+  {
+    appliesTo: (source) => source.contains(REMOTE_MESSAGES_120_AN_HOUR),
+    text: "Each of your agents now takes up to 120 messages an hour from a remote backend instead of 30, and messages past that wait instead of being lost.",
   },
 ]);
 
@@ -58,13 +91,18 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
       if (result.status === 0 || result.status === 1) return result.status === 0;
       return fail(result, "git merge-base failed");
     },
-    /** How many capabilities the source's control plane advertises. */
+    /** How many capabilities the source's control plane advertises on the
+     * platform whose build lists the most: the shared list and that
+     * platform's own names. */
     advertisedCapabilities() {
       const result = git("show", `${sha}:${BUILD_IDENTITY_PATH}`);
       if (result.status !== 0) return fail(result, `${BUILD_IDENTITY_PATH} is unreadable`);
-      const capabilities = JSON.parse(result.stdout)?.identity?.capabilities;
+      const identity = JSON.parse(result.stdout)?.identity;
+      const capabilities = identity?.capabilities;
       if (!Array.isArray(capabilities)) return fail(result, `${BUILD_IDENTITY_PATH} lists no capabilities`);
-      return capabilities.length;
+      const added = Object.values(identity.platformCapabilities ?? {});
+      if (!added.every(Array.isArray)) return fail(result, `${BUILD_IDENTITY_PATH} lists invalid platform capabilities`);
+      return capabilities.length + Math.max(0, ...added.map((names) => names.length));
     },
   };
 }
@@ -83,7 +121,7 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
   const notice =
     verification === "full"
       ? "Full release regression completed."
-      : "Full regression is DEFERRED for this emergency 0.2.x beta; no full-suite success is claimed. Focused and packaged checks do not certify every provider, platform or previously reported incident.";
+      : "Beta: this version had the short check every Beta version gets: the repository checks of its commit, signing, notarization and the packaged start. The full regression comes before a version reaches Stable, and no full-suite success is claimed for this one.";
   const platforms = linux
     ? "macOS Apple Silicon and Linux (x86_64, arm64)"
     : "macOS Apple Silicon";

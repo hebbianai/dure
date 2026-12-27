@@ -21,8 +21,8 @@ const CONNECT_BUDGET: Duration = Duration::from_secs(10);
 /// is the hub's, and the next layer is [`crate::attach_tls`].
 ///
 /// `budget` starts now and covers this, TLS and the hello
-/// ([`crate::OPEN_BUDGET`]). Only looking up the relay's name is outside it:
-/// the system's resolver takes no deadline.
+/// ([`crate::OPEN_BUDGET`]). Looking up the relay's name counts as well, but
+/// can't be cut short: the system's resolver takes no deadline.
 ///
 /// # Errors
 /// [`HubClientError::Relay`] with the relay's own reason when it answered and
@@ -57,19 +57,19 @@ fn dial(endpoint: &str, budget: Duration) -> Result<TimedSocket, HubClientError>
     // is one that can be dialled.
     let (host, port) = offer::split_endpoint(endpoint)
         .ok_or_else(|| HubClientError::Unreachable(format!("not an endpoint: {endpoint}")))?;
+    let deadline = Instant::now() + budget;
     let addresses = (offer::bare_host(host), port)
         .to_socket_addrs()
         .map_err(unreachable)?;
     // One deadline for all addresses. One each would make a name with both an
     // IPv6 and an IPv4 address wait twice as long.
-    let started = Instant::now();
-    let connected_by = started + budget.min(CONNECT_BUDGET);
+    let connected_by = deadline.min(Instant::now() + CONNECT_BUDGET);
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
     for address in addresses {
         match connect_before(connected_by, |remaining| {
             TcpStream::connect_timeout(&address, remaining)
         }) {
-            Ok(stream) => return Ok(TimedSocket::new(stream, started + budget)),
+            Ok(stream) => return Ok(TimedSocket::new(stream, deadline)),
             // The next address may be the one this network reaches.
             Err(error) => last = error,
         }

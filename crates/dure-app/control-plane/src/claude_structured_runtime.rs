@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -23,8 +23,8 @@ use hmux_client::{
     ManagedAgentStateReporter, ManagedCreateAdvanceResolution, ManagedCreateChainResolution,
     ManagedCreateFailureDisposition, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest,
-    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
-    probe_local_process_generation,
+    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, ReportWait,
+    SessionDescriptor, probe_local_process_generation,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,21 +34,24 @@ use tokio::time::{Duration, Instant};
 use crate::agent_conversation::{AgentConversationErrorV1, AgentConversationService};
 use crate::claude_conversation_host::{
     ClaudeConversationAttachmentV1, ClaudeConversationHost, ClaudeConversationHostErrorV1,
-    ClaudeConversationProcessBindingV1,
+    ClaudeConversationProcessBindingV1, NO_ROOM_REASON, PROGRAM_CHANGED_REASON,
 };
 use crate::claude_sdk_host_client::{ClaudeDch1HostIdentity, ClaudeDch1QueryIdentity};
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::launch_failures::{LaunchFailures, STARTS_FAILED};
 use crate::managed_conversation_identity::{
     ManagedSessionConversationReporter, ProviderConversationObserver,
 };
+use crate::managed_stop::stop_until_known;
 use crate::provider_credential_profile::{
-    ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
+    AccountLookup, ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, replacement_provider_conversation_ref,
-    replacement_target_conversation_matches, runs_session_generation,
-    transition_owns_structured_source,
+    SourceDriver, StructuredProviderTargetQuiescenceV1, StructuredStop,
+    replacement_provider_conversation_ref, replacement_target_conversation_matches,
+    runs_session_generation, transition_owns_structured_source,
 };
+use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
 
 #[cfg(test)]
 mod credential_detail_tests;
@@ -60,9 +63,12 @@ mod managed_create_recovery_tests;
 mod open;
 #[cfg(test)]
 mod recovery_tests;
+mod resume;
 mod retirement;
+mod unrecorded;
 
 pub use open::{ClaudeStructuredOpenReceiptV1, ClaudeStructuredOpenRequestV1};
+pub(crate) use resume::RecordedFailure;
 
 use self::journal::{
     ClaudeManagedCreateIdentityV1, ClaudeRuntimeLaunchJournalV1, ClaudeRuntimeLaunchStateV1,
@@ -156,9 +162,13 @@ pub enum ClaudeStructuredRuntimeErrorV1 {
     HostAttachFailed,
     /// The same, because the host has no room for Claude's chat runtime.
     RuntimeNoRoom,
+    /// The same, because Claude's installed program was changed.
+    RuntimeChanged,
     HostAttachUncertain,
     HostAttachRecoveryRequired,
     RelayReadinessRecoveryRequired,
+    /// Its starts keep failing: none starts for a while.
+    StartsFailed,
     JournalFailed,
     StopFailed,
     /// The Chat's folder is gone, so nothing can start there (#2639).
@@ -215,9 +225,11 @@ impl ClaudeStructuredRuntimeErrorV1 {
             Self::RelayReadinessFailed => "claude_conversation_relay_readiness_failed",
             Self::HostAttachFailed => "claude_conversation_host_attach_failed",
             Self::RuntimeNoRoom => "claude_conversation_runtime_no_room",
+            Self::RuntimeChanged => "claude_conversation_runtime_changed",
             Self::HostAttachUncertain => "claude_conversation_host_attach_failed",
             Self::HostAttachRecoveryRequired => "claude_conversation_host_attach_failed",
             Self::RelayReadinessRecoveryRequired => "claude_conversation_relay_readiness_failed",
+            Self::StartsFailed => STARTS_FAILED,
             Self::JournalFailed => "claude_conversation_journal_failed",
             Self::StopFailed => "claude_conversation_stop_failed",
             Self::WorkspaceUnavailable => "agent_runtime_workspace_unavailable",
@@ -332,6 +344,7 @@ struct ClaudeRuntimeFiles {
 }
 
 struct PreparedClaudeRuntime {
+    spawned_host: Option<hmux_client::ProcessDescriptor>,
     /// The relay's launch capability until the relay consumes it.
     capability: Option<String>,
     files: ClaudeRuntimeFiles,
@@ -360,6 +373,7 @@ impl PreparedClaudeRuntime {
 
 enum ManagedRelayCreateOutcome {
     Created {
+        spawned_host: Option<hmux_client::ProcessDescriptor>,
         descriptor: Box<SessionDescriptor>,
         identity: ClaudeManagedCreateIdentityV1,
     },
@@ -384,12 +398,22 @@ struct ClaudeRuntimeContext {
     cwd: PathBuf,
 }
 
+/// Where a launch takes its account's environment from.
+enum LaunchCredential {
+    /// The transition that admitted the launch prepared it.
+    Prepared(BTreeMap<String, String>),
+    /// The launch prepares it from its binding's account, found as the
+    /// lookup finds it.
+    Found(AccountLookup),
+}
+
 #[derive(Clone, Copy)]
 enum ClaudeFailedTargetDisposition {
     Launch,
     Stop,
 }
 
+pub(crate) mod cloud;
 mod workspace_move;
 
 type ClaudeRuntimeSlot = Arc<Mutex<Option<ActiveClaudeRuntime>>>;
@@ -402,6 +426,7 @@ where
         + ProviderCredentialProfileStore
         + 'static,
 {
+    started_hosts: Arc<StartedHosts>,
     slots: Mutex<BTreeMap<AgentInteractionSessionIdV1, ClaudeRuntimeSlot>>,
     configuration: ClaudeStructuredRuntimeConfiguration,
     conversation_service: Arc<AgentConversationService<S>>,
@@ -409,6 +434,7 @@ where
     host: Arc<ClaudeConversationHost<S>>,
     store: Arc<S>,
     claude_code_version: Option<String>,
+    launch_failures: LaunchFailures,
 }
 
 impl<S> ClaudeStructuredRuntimeManager<S>
@@ -427,6 +453,7 @@ where
         store: Arc<S>,
     ) -> Self {
         Self {
+            started_hosts: Arc::default(),
             slots: Mutex::new(BTreeMap::new()),
             configuration,
             conversation_service,
@@ -434,7 +461,13 @@ where
             host,
             store,
             claude_code_version: None,
+            launch_failures: LaunchFailures::default(),
         }
+    }
+
+    pub(crate) fn with_started_hosts(mut self, hosts: Arc<StartedHosts>) -> Self {
+        self.started_hosts = hosts;
+        self
     }
 
     /// Names the Claude Code version every Chat turn of this runtime runs.
@@ -647,8 +680,50 @@ where
         if prepared.relay_is_unclaimed() {
             return Ok(true);
         }
-        let descriptor = prepared
-            .journal
+        self.attached_query_is_live(&prepared.journal).await
+    }
+
+    /// Whether `binding`'s exact query still runs. The host may have kept it
+    /// alive after the last backend disconnected. An unfinished launch, stop
+    /// or cleanup proves nothing.
+    pub(crate) async fn source_driver(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<SourceDriver, ClaudeStructuredRuntimeErrorV1> {
+        let files = runtime_files(&self.configuration, binding)?;
+        if !runtime_directory_exists(&files.runtime_directory)? {
+            return Ok(SourceDriver::Unknown);
+        }
+        let journal = read_journal(&files.runtime_directory)?;
+        if journal.query_identity() != runtime_query_identity(&self.configuration, binding)? {
+            return Ok(SourceDriver::Unknown);
+        }
+        Ok(match journal.state() {
+            ClaudeRuntimeLaunchStateV1::Stopped => SourceDriver::Ended,
+            ClaudeRuntimeLaunchStateV1::Attached => {
+                if self.attached_query_is_live(&journal).await? {
+                    SourceDriver::Running
+                } else if relay_is_ready(&files.endpoint) {
+                    // No host has connected to this relay yet.
+                    SourceDriver::Unknown
+                } else {
+                    SourceDriver::Ended
+                }
+            }
+            ClaudeRuntimeLaunchStateV1::Prepared
+            | ClaudeRuntimeLaunchStateV1::RelayReady
+            | ClaudeRuntimeLaunchStateV1::QueryRetired
+            | ClaudeRuntimeLaunchStateV1::StopCleanupPending
+            | ClaudeRuntimeLaunchStateV1::FailureCleanupPending
+            | ClaudeRuntimeLaunchStateV1::Failed => SourceDriver::Unknown,
+        })
+    }
+
+    async fn attached_query_is_live(
+        &self,
+        journal: &ClaudeRuntimeLaunchJournalV1,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let descriptor = journal
             .descriptor()
             .ok_or(ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
         // A failed probe proves no absence; the Host still decides.
@@ -656,9 +731,63 @@ where
             return Ok(false);
         }
         self.host
-            .hosts_live_query(&prepared.journal.query_identity())
+            .hosts_live_query(&journal.query_identity())
             .await
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)
+    }
+
+    /// The Claude Chats whose Query an earlier build's host still runs, with
+    /// that build's host code (#2553). `None` once no such host is left.
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Result<Option<Vec<AgentInteractionBindingV1>>, ClaudeStructuredRuntimeErrorV1> {
+        const PAGE: usize = 128;
+        let Some(older) = self
+            .host
+            .queries_on_predecessors()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)?
+        else {
+            return Ok(None);
+        };
+        if older.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut found = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self
+                .store
+                .agent_interactions(after.as_ref(), PAGE)
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+            found.extend(
+                page.iter()
+                    .filter(|binding| {
+                        binding.provider_id.as_str() == "claude"
+                            && runtime_query_identity_for_binding(binding)
+                                .is_ok_and(|identity| older.contains(&identity))
+                    })
+                    .cloned(),
+            );
+            if page.len() < PAGE {
+                return Ok(Some(found));
+            }
+            after = page
+                .last()
+                .map(|binding| binding.interaction_session_id.clone());
+        }
+    }
+
+    /// Marks the Query of `binding` as moving to this build's host, or no
+    /// longer: its end then writes no row (#2553).
+    pub(crate) fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        let moves = self.host.moves();
+        if moving {
+            moves.begin(&binding.runtime.runtime_generation);
+        } else {
+            moves.end(&binding.runtime.runtime_generation);
+        }
     }
 
     async fn is_active_transition_source(
@@ -720,37 +849,52 @@ where
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
             }
         }
-        if !matches!(
-            source.journal.state(),
-            ClaudeRuntimeLaunchStateV1::Failed | ClaudeRuntimeLaunchStateV1::Stopped
-        ) && let Some(descriptor) = source.journal.descriptor()
-        {
-            stop_exact_or_confirm_absent(
-                &self.configuration,
-                cwd,
-                descriptor,
-                "claude-chat-recovery-stop",
-            )
-            .await?;
-        }
-        source.journal.stopped();
-        write_journal(&source.files.runtime_directory, &source.journal)?;
-        let target = match self.read_runtime(&expected, workspace_id, cwd)? {
-            Some(target)
-                if source.journal.accepts_existing_target_predecessor(
-                    &target_identity,
-                    target.journal.provider_predecessor(),
-                ) && target.journal.state() == ClaudeRuntimeLaunchStateV1::Prepared =>
+        // A failed source stays on record as failed: only then may the
+        // retirement of the runtime it replaced move on to the next target.
+        let failed = source.journal.state() == ClaudeRuntimeLaunchStateV1::Failed;
+        let handed_on = if failed {
+            self.failed_target_replacement_source(&binding, &mut source)
+                .await?
+        } else {
+            if source.journal.state() != ClaudeRuntimeLaunchStateV1::Stopped
+                && let Some(descriptor) = source.journal.descriptor()
             {
+                stop_exact_or_confirm_absent(
+                    &self.configuration,
+                    cwd,
+                    descriptor,
+                    "claude-chat-recovery-stop",
+                )
+                .await?;
+            }
+            self.release_and_consume_predecessor(&mut source).await?;
+            source.journal.stopped();
+            write_journal(&source.files.runtime_directory, &source.journal)?;
+            None
+        };
+        let target = match self.read_runtime(&expected, workspace_id, cwd)? {
+            Some(target) => {
+                let predecessor = target.journal.provider_predecessor();
+                let accepted = if failed {
+                    predecessor == handed_on.as_ref()
+                } else {
+                    source
+                        .journal
+                        .accepts_existing_target_predecessor(&target_identity, predecessor)
+                };
+                if !accepted || target.journal.state() != ClaudeRuntimeLaunchStateV1::Prepared {
+                    return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+                }
                 target
             }
-            Some(_) => return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict),
-            None => self.create_runtime(
-                &expected,
-                workspace_id,
-                cwd,
-                source.journal.provider_predecessor_for_new_target()?,
-            )?,
+            None => {
+                let predecessor = if failed {
+                    handed_on
+                } else {
+                    source.journal.provider_predecessor_for_new_target()?
+                };
+                self.create_runtime(&expected, workspace_id, cwd, predecessor)?
+            }
         };
         let replacement = AgentRuntimeReplacementV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -762,6 +906,7 @@ where
             target_execution_profile: binding.execution_profile.clone(),
             provider_conversation_ref: binding.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -795,6 +940,7 @@ where
         .await?
         {
             ManagedRelayCreateOutcome::Created {
+                spawned_host,
                 descriptor,
                 identity,
             } => {
@@ -807,6 +953,7 @@ where
                     // return it and retry this journal checkpoint.
                     return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
                 }
+                prepared.spawned_host = spawned_host;
                 prepared.journal = relay_ready;
                 Ok(descriptor)
             }
@@ -854,7 +1001,9 @@ where
     ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
         self.release_failed_target_predecessor(prepared).await?;
         if let Some(descriptor) = prepared.journal.descriptor() {
-            stop_exact(
+            // Hmux refuses a stop for a session it no longer knows; without the
+            // absence proof every later open would repeat that refusal.
+            stop_exact_or_confirm_absent(
                 &self.configuration,
                 cwd,
                 descriptor,
@@ -871,11 +1020,12 @@ where
         cwd: &Path,
         runtime_directory: &Path,
         journal: &mut ClaudeRuntimeLaunchJournalV1,
-    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<StructuredStop, ClaudeStructuredRuntimeErrorV1> {
+        let mut outcome = ManagedStopOutcome::AlreadyExited;
         match journal.state() {
             ClaudeRuntimeLaunchStateV1::StopCleanupPending => {
                 if let Some(descriptor) = journal.descriptor().cloned() {
-                    stop_exact_or_confirm_absent(
+                    outcome = stop_exact_or_confirm_absent(
                         &self.configuration,
                         cwd,
                         &descriptor,
@@ -900,8 +1050,10 @@ where
             self.release_terminal_predecessor(journal).await?;
             journal.consume_provider_predecessor();
         }
+        let stopped = StructuredStop::new(outcome, journal.descriptor());
         journal.stopped();
-        write_journal(runtime_directory, journal)
+        write_journal(runtime_directory, journal)?;
+        Ok(stopped)
     }
 
     async fn begin_prepared_stop_cleanup(
@@ -987,6 +1139,7 @@ where
         }
         let capability = read_owner_capability(&files.capability_file)?;
         Ok(Some(PreparedClaudeRuntime {
+            spawned_host: None,
             capability,
             files,
             journal,
@@ -1017,6 +1170,7 @@ where
         );
         write_journal(&files.runtime_directory, &journal)?;
         Ok(PreparedClaudeRuntime {
+            spawned_host: None,
             capability: Some(capability),
             files,
             journal,
@@ -1035,15 +1189,20 @@ where
             .committed_launch_options(&context)
             .await?
             .unwrap_or_default();
-        self.launch_context(context, launch_options, None)
-            .await
-            .map_err(|failure| failure.error)
+        self.launch_context(
+            context,
+            launch_options,
+            LaunchCredential::Found(AccountLookup::Bound),
+        )
+        .await
+        .map_err(|failure| failure.error)
     }
 
     async fn launch_with_options(
         &self,
         request: ClaudeStructuredLaunchRequestV1,
         launch_options: ClaudeStructuredLaunchOptionsV1,
+        lookup: AccountLookup,
     ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let context = self
             .runtime_context(&request.interaction_session_id)
@@ -1056,7 +1215,8 @@ where
         {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
-        self.launch_context(context, launch_options, None).await
+        self.launch_context(context, launch_options, LaunchCredential::Found(lookup))
+            .await
     }
 
     async fn launch_with_transition_options(
@@ -1072,7 +1232,11 @@ where
             .await?
             .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
         match self
-            .launch_context(context, launch_options, Some(environment))
+            .launch_context(
+                context,
+                launch_options,
+                LaunchCredential::Prepared(environment),
+            )
             .await
         {
             Ok(receipt) => Ok(receipt),
@@ -1134,10 +1298,11 @@ where
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
+        lookup: AccountLookup,
     ) -> Result<BTreeMap<String, String>, ClaudeStructuredReplacementFailureV1> {
         let prepared_profile = self
             .credential_profiles
-            .prepare_for_launch_with_detail(provider_id, execution_profile)
+            .prepare_for_launch_found(provider_id, execution_profile, lookup)
             .await
             .map_err(|failure| ClaudeStructuredReplacementFailureV1 {
                 detail: failure.detail,
@@ -1149,6 +1314,21 @@ where
         )?)
     }
 
+    /// The provider launch-feature settings a Claude Chat Query starts with,
+    /// read from the backend's launch defaults at each start or resume so
+    /// running conversations keep what they started with (#2159).
+    async fn launch_settings(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, ClaudeStructuredRuntimeErrorV1> {
+        let defaults = self
+            .store
+            .provider_launch_defaults()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+        Ok(launching_claude_settings(&defaults, provider_id))
+    }
+
     /// Returns the replacement carrier rather than the bare error: this is the
     /// frame where a host attach failure still knows *why*, and every caller
     /// that does not want the evidence narrows it back with one map_err.
@@ -1156,7 +1336,7 @@ where
         &self,
         context: ClaudeRuntimeContext,
         launch_options: ClaudeStructuredLaunchOptionsV1,
-        prepared_environment: Option<BTreeMap<String, String>>,
+        credential: LaunchCredential,
     ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredReplacementFailureV1> {
         let ClaudeRuntimeContext {
             binding,
@@ -1193,13 +1373,14 @@ where
         // Credential resolution depends only on the exact persisted binding.
         // Keep it before runtime-directory or relay creation so a stale account
         // generation cannot leave a provider process for repair to discover.
-        let environment = match prepared_environment {
-            Some(environment) => environment,
-            None => {
-                self.prepared_environment(&binding.provider_id, &binding.execution_profile)
+        let environment = match credential {
+            LaunchCredential::Prepared(environment) => environment,
+            LaunchCredential::Found(lookup) => {
+                self.prepared_environment(&binding.provider_id, &binding.execution_profile, lookup)
                     .await?
             }
         };
+        let launch_settings = self.launch_settings(&binding.provider_id).await?;
 
         let (binding, mut prepared) = self.prepare_launch(binding, &workspace_id, &cwd).await?;
         let descriptor = match prepared.journal.state() {
@@ -1245,7 +1426,7 @@ where
         let replacement_authority = if reattaching {
             None
         } else {
-            self.replacement_authority_for_target(&binding, &workspace_id, &cwd, &prepared.journal)
+            self.replacement_authority_for_target(&binding, &prepared.journal)
                 .await?
         };
 
@@ -1256,6 +1437,7 @@ where
                 binding: binding.clone(),
                 cwd: cwd.clone(),
                 environment,
+                launch_settings,
                 permission_mode: launch_options.permission_mode.clone(),
                 model: launch_options.model.clone(),
                 effort: launch_options.effort.clone(),
@@ -1272,6 +1454,8 @@ where
                     .await?;
                 let failure = if error.is_without_room() {
                     ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+                } else if error.is_program_changed() {
+                    ClaudeStructuredRuntimeErrorV1::RuntimeChanged
                 } else {
                     ClaudeStructuredRuntimeErrorV1::HostAttachFailed
                 };
@@ -1304,8 +1488,11 @@ where
             .await;
             return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed.into());
         }
-        self.finalize_replacement_authority(&binding, &workspace_id, &cwd, &mut prepared)
+        self.finalize_replacement_authority(&binding, &mut prepared)
             .await?;
+        self.launch_failures.ready(&binding.interaction_session_id);
+        self.started_hosts
+            .chat_started(&binding, &descriptor, prepared.spawned_host);
         *active = Some(ActiveClaudeRuntime {
             binding,
             cwd,
@@ -1327,6 +1514,36 @@ where
         selection: &AgentRuntimeSelectionV1,
         binding: &AgentInteractionBindingV1,
     ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+        self.attach_existing_with_detail(selection, binding)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// `attach_existing`, keeping what an unavailable account lacked so the
+    /// refusal can say which account to add again.
+    pub(crate) async fn attach_existing_with_detail(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
+        self.attach_existing_found(
+            selection,
+            binding,
+            AccountLookup::Bound,
+            RecordedFailure::Park,
+        )
+        .await
+    }
+
+    /// `attach_existing`, finding the binding's account as `lookup` does: a
+    /// new Agent's first open takes only a registered account.
+    async fn attach_existing_found(
+        &self,
+        selection: &AgentRuntimeSelectionV1,
+        binding: &AgentInteractionBindingV1,
+        lookup: AccountLookup,
+        recorded_failure: RecordedFailure,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         selection
             .validate()
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
@@ -1338,7 +1555,7 @@ where
         if selection.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
             || selection.provider_id.as_str() != CLAUDE_PROVIDER_ID
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
 
         let context = self
@@ -1346,7 +1563,7 @@ where
             .await?
             .ok_or(ClaudeStructuredRuntimeErrorV1::RuntimeConflict)?;
         if !context.binding.same_runtime_authority(binding) {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         let authoritative_binding = context.binding.clone();
         let launch_options = ClaudeStructuredLaunchOptionsV1::from_selection(selection);
@@ -1366,7 +1583,7 @@ where
                 || existing.cwd != context.cwd
                 || existing.launch_options != launch_options
             {
-                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+                return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
             }
             if self
                 .host
@@ -1384,7 +1601,9 @@ where
             self.read_runtime(&authoritative_binding, &context.workspace_id, &context.cwd)?
         else {
             drop(active);
-            return self.recover_existing_context(context, launch_options).await;
+            return self
+                .recover_existing_context(context, launch_options, lookup)
+                .await;
         };
         match prepared.journal.state() {
             ClaudeRuntimeLaunchStateV1::StopCleanupPending => {
@@ -1395,7 +1614,9 @@ where
                 )
                 .await?;
                 drop(active);
-                return self.recover_existing_context(context, launch_options).await;
+                return self
+                    .recover_existing_context(context, launch_options, lookup)
+                    .await;
             }
             ClaudeRuntimeLaunchStateV1::FailureCleanupPending
             | ClaudeRuntimeLaunchStateV1::Failed => {
@@ -1408,7 +1629,22 @@ where
                     self.complete_failed_runtime_cleanup(&context.cwd, &mut prepared)
                         .await?;
                 }
-                return Err(recorded_failure_error(&failure));
+                if recorded_failure == RecordedFailure::Report {
+                    return Err(recorded_failure_error(&failure).into());
+                }
+                if self
+                    .launch_failures
+                    .held(&authoritative_binding.interaction_session_id)
+                {
+                    return Err(ClaudeStructuredRuntimeErrorV1::StartsFailed.into());
+                }
+                if recorded_failure == RecordedFailure::Park {
+                    return Err(parked_failure_error(&failure).into());
+                }
+                drop(active);
+                return self
+                    .recover_existing_context(context, launch_options, lookup)
+                    .await;
             }
             ClaudeRuntimeLaunchStateV1::Attached => {}
             ClaudeRuntimeLaunchStateV1::Prepared
@@ -1419,7 +1655,9 @@ where
                 // Its incomplete transaction resumes through the same launch
                 // authority; a recorded failure waits for explicit launch.
                 drop(active);
-                return self.recover_existing_context(context, launch_options).await;
+                return self
+                    .recover_existing_context(context, launch_options, lookup)
+                    .await;
             }
         }
         let relay = prepared
@@ -1429,20 +1667,29 @@ where
             .ok_or(ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
         if !self.attached_relay_is_live(&prepared).await? {
             drop(active);
-            return self.recover_existing_context(context, launch_options).await;
+            return self
+                .recover_existing_context(context, launch_options, lookup)
+                .await;
         }
         let prepared_profile = self
             .credential_profiles
-            .prepare_for_launch(
+            .prepare_for_launch_found(
                 &authoritative_binding.provider_id,
                 &authoritative_binding.execution_profile,
+                lookup,
             )
             .await
-            .map_err(map_credential_error)?;
+            .map_err(|failure| ClaudeStructuredReplacementFailureV1 {
+                detail: failure.detail,
+                ..ClaudeStructuredReplacementFailureV1::from(map_credential_error(failure.error))
+            })?;
         let environment = prepared_claude_environment(
             &self.configuration.environment,
             &prepared_profile.environment(),
         )?;
+        let launch_settings = self
+            .launch_settings(&authoritative_binding.provider_id)
+            .await?;
         let conversation_observer = self.relay_conversation_observer(&relay);
         let attachment = self
             .host
@@ -1450,6 +1697,7 @@ where
                 binding: authoritative_binding.clone(),
                 cwd: context.cwd.clone(),
                 environment,
+                launch_settings,
                 permission_mode: launch_options.permission_mode.clone(),
                 model: launch_options.model.clone(),
                 effort: launch_options.effort.clone(),
@@ -1464,7 +1712,7 @@ where
             Err(error) => {
                 self.record_host_attach_failure(&context.cwd, &mut prepared, &error)
                     .await?;
-                return Err(ClaudeStructuredRuntimeErrorV1::HostAttachFailed);
+                return Err(ClaudeStructuredRuntimeErrorV1::HostAttachFailed.into());
             }
         };
         let attached_binding = attachment.binding;
@@ -1474,7 +1722,7 @@ where
             || attachment.identity.runtime_generation != attached_binding.runtime.runtime_generation
             || attachment.identity.query_epoch != attached_binding.runtime.provider_epoch
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         tell_reattached_relay(conversation_observer.as_ref(), &attached_binding);
         let receipt = ClaudeStructuredLaunchReceiptV1 {
@@ -1483,13 +1731,8 @@ where
             runtime_generation: attached_binding.runtime.runtime_generation.clone(),
             query_epoch: attached_binding.runtime.provider_epoch.clone(),
         };
-        self.finalize_replacement_authority(
-            &attached_binding,
-            &context.workspace_id,
-            &context.cwd,
-            &mut prepared,
-        )
-        .await?;
+        self.finalize_replacement_authority(&attached_binding, &mut prepared)
+            .await?;
         *active = Some(ActiveClaudeRuntime {
             binding: attached_binding.clone(),
             cwd: context.cwd,
@@ -1511,10 +1754,12 @@ where
         relay: &SessionDescriptor,
     ) -> Arc<dyn ProviderConversationObserver> {
         // Like a stop, the report never runs in the project's directory,
-        // which may be gone.
+        // which may be gone. The observer reports each conversation once, off
+        // its caller's task, so nothing waits while a late Host gets its time.
         let reporter = ManagedAgentStateReporter::new(
             &self.configuration.hmux_runtime,
             &self.configuration.state_root,
+            ReportWait::Patient,
         )
         .with_discovery_root(&self.configuration.discovery_root);
         Arc::new(ManagedSessionConversationReporter::new(
@@ -1527,11 +1772,11 @@ where
         &self,
         context: ClaudeRuntimeContext,
         launch_options: ClaudeStructuredLaunchOptionsV1,
-    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
+        lookup: AccountLookup,
+    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredReplacementFailureV1> {
         let receipt = self
-            .launch_context(context, launch_options, None)
-            .await
-            .map_err(|failure| failure.error)?;
+            .launch_context(context, launch_options, LaunchCredential::Found(lookup))
+            .await?;
         let replacement = self
             .conversation_service
             .binding(&receipt.interaction_session_id)
@@ -1541,7 +1786,7 @@ where
         if replacement.runtime.runtime_generation != receipt.runtime_generation
             || replacement.runtime.provider_epoch != receipt.query_epoch
         {
-            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
+            return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
         }
         Ok(replacement)
     }
@@ -1746,8 +1991,11 @@ where
         if current != *binding {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
+        // A Chat on another provider (#2857) takes no Query here: the
+        // source retires as it does for a Terminal target.
         let allowed_target = if transition.intent.target_interaction_profile
             == AgentInteractionProfileV1::StructuredProtocol
+            && !transition.intent.moves_provider()
         {
             let mut target = binding.clone();
             target.runtime = replacement_runtime_for_operation(
@@ -1768,6 +2016,35 @@ where
         )
         .await?;
         Ok(())
+    }
+
+    /// Where this manager keeps the runtime of `binding`'s conversation, once
+    /// it launched or attached one.
+    async fn slot(&self, binding: &AgentInteractionBindingV1) -> Option<ClaudeRuntimeSlot> {
+        self.slots
+            .lock()
+            .await
+            .get(&binding.interaction_session_id)
+            .cloned()
+    }
+
+    pub(crate) async fn live_generation(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<Generation> {
+        let slot = self.slot(binding).await?;
+        let active = slot.try_lock().ok()?;
+        let runtime = active.as_ref()?;
+        if !runtime.binding.same_runtime_authority(binding)
+            || !self
+                .host
+                .attachment_is_live(&runtime.query_identity, &runtime.host_identity)
+                .await
+                .ok()?
+        {
+            return None;
+        }
+        Some(Generation::from_descriptor(&runtime.relay))
     }
 
     /// The binding of this manager's live runtime whose relay runs in this
@@ -1803,6 +2080,64 @@ where
                 &files.create_idempotency_key,
             )
             .map(str::to_owned)
+    }
+
+    /// Whether the live runtime this manager holds for `binding` takes a pick
+    /// of its model and effort without a restart (#3902).
+    pub async fn takes_turn_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let Some(slot) = self.slot(binding).await else {
+            return Ok(false);
+        };
+        // Its host is asked with the slot free: a launch or stop of this
+        // runtime does not wait for the answer.
+        let query_identity = {
+            let active = slot.lock().await;
+            let Some(runtime) = active
+                .as_ref()
+                .filter(|runtime| runtime.binding.same_runtime_authority(binding))
+            else {
+                return Ok(false);
+            };
+            runtime.query_identity.clone()
+        };
+        Ok(self.host.takes_turn_settings(&query_identity).await)
+    }
+
+    /// Has the live runtime this manager holds for `binding` run `model` and
+    /// `effort` from Claude's next call to its model. The selection that
+    /// names them is committed by now, so the runtime is held as the one that
+    /// selection launches whatever its Query answers: a later launch or attach
+    /// finds it instead of a conflict, and its host tells a session that did
+    /// not take them again when its next turn starts. `false` when no such
+    /// runtime is held or its Query did not take them.
+    pub async fn take_turn_settings(
+        &self,
+        binding: &AgentInteractionBindingV1,
+        model: &Option<AgentSpawnModelSelectionV1>,
+        effort: &Option<AgentSpawnEffortSelectionV1>,
+    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+        let Some(slot) = self.slot(binding).await else {
+            return Ok(false);
+        };
+        let query_identity = {
+            let mut active = slot.lock().await;
+            let Some(runtime) = active
+                .as_mut()
+                .filter(|runtime| runtime.binding.same_runtime_authority(binding))
+            else {
+                return Ok(false);
+            };
+            runtime.launch_options.model = model.clone();
+            runtime.launch_options.effort = effort.clone();
+            runtime.query_identity.clone()
+        };
+        Ok(self
+            .host
+            .take_turn_settings(&query_identity, model, effort)
+            .await)
     }
 
     /// What the connected SDK host reports this exact source's Query doing.
@@ -1943,12 +2278,27 @@ where
                 return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict.into());
             }
         }
-        let binding = match self
+        let existing_binding = self
             .conversation_service
             .binding_for_agent(&request.agent_id)
             .await
-            .map_err(map_conversation_error)?
-        {
+            .map_err(map_conversation_error)?;
+        // An Agent whose launch committed keeps a forgotten account. A new
+        // one, or a start that failed or was cut off before it committed,
+        // takes only a registered account.
+        let committed = existing_binding.is_some()
+            && self
+                .store
+                .agent_runtime_selection(&request.agent_id)
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?
+                .is_some();
+        let lookup = if committed {
+            AccountLookup::Bound
+        } else {
+            AccountLookup::Registered
+        };
+        let binding = match existing_binding {
             Some(existing) => {
                 if let Some((_, transition)) = authorized_native {
                     let context = self
@@ -2028,25 +2378,31 @@ where
                 .await
                 .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
             match selection {
-                Some(selection) => match self.attach_existing(&selection, &binding).await {
+                Some(selection) => match self
+                    .attach_existing_found(&selection, &binding, lookup, RecordedFailure::Report)
+                    .await
+                {
                     Ok(attached) => ClaudeStructuredLaunchReceiptV1 {
                         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
                         interaction_session_id: attached.interaction_session_id,
                         runtime_generation: attached.runtime.runtime_generation,
                         query_epoch: attached.runtime.provider_epoch,
                     },
-                    Err(
-                        ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
-                        | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
-                        | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired,
-                    ) => {
-                        self.launch_with_options(launch_request, launch_options)
+                    Err(failure)
+                        if matches!(
+                            failure.error,
+                            ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
+                                | ClaudeStructuredRuntimeErrorV1::RuntimeLaunchRequired
+                        ) =>
+                    {
+                        self.launch_with_options(launch_request, launch_options, lookup)
                             .await?
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(failure) => return Err(failure),
                 },
                 None => {
-                    self.launch_with_options(launch_request, launch_options)
+                    self.launch_with_options(launch_request, launch_options, lookup)
                         .await?
                 }
             }
@@ -2094,8 +2450,8 @@ where
             {
                 Ok(Some(binding.clone()))
             }
+            Some(AgentRuntimeBindingAuthorityV1::NativeCli { .. }) | None => Ok(None),
             Some(_) => Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict),
-            None => Ok(None),
         }
     }
 
@@ -2192,6 +2548,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -2241,12 +2598,7 @@ where
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
         let replacement_source = self
-            .failed_target_replacement_source(
-                failed,
-                &context.workspace_id,
-                &context.cwd,
-                &mut failed_runtime,
-            )
+            .failed_target_replacement_source(failed, &mut failed_runtime)
             .await?;
 
         if is_exact_replacement_target(
@@ -2352,6 +2704,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -2433,25 +2786,22 @@ where
             None,
         )
         .await
+        .map(|outcome| outcome.is_some())
     }
 
     pub(crate) async fn stop_terminal(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
-        let stopped = self
-            .stop_runtime(
-                &binding.interaction_session_id,
-                &binding.runtime.runtime_generation,
-                Some(binding),
-                false,
-                None,
-            )
-            .await?;
-        if !stopped {
-            return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
-        }
-        Ok(())
+    ) -> Result<StructuredStop, ClaudeStructuredRuntimeErrorV1> {
+        self.stop_runtime(
+            &binding.interaction_session_id,
+            &binding.runtime.runtime_generation,
+            Some(binding),
+            false,
+            None,
+        )
+        .await?
+        .ok_or(ClaudeStructuredRuntimeErrorV1::StopFailed)
     }
 
     async fn stop_runtime(
@@ -2461,7 +2811,7 @@ where
         expected_binding: Option<&AgentInteractionBindingV1>,
         require_idle: bool,
         allowed_target: Option<ClaudeDch1QueryIdentity>,
-    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<Option<StructuredStop>, ClaudeStructuredRuntimeErrorV1> {
         if !safe_token(runtime_generation) {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }
@@ -2469,7 +2819,7 @@ where
             .runtime_context_for_stop(interaction_session_id)
             .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if context.binding.runtime.runtime_generation != runtime_generation
             || expected_binding
@@ -2503,7 +2853,7 @@ where
             }
             drop(active);
             self.remove_idle_slot(interaction_session_id, &slot).await;
-            return Ok(false);
+            return Ok(None);
         };
         if matches!(
             prepared.journal.state(),
@@ -2521,16 +2871,17 @@ where
         }
         self.begin_prepared_stop_cleanup(&context.workspace_id, &mut prepared)
             .await?;
-        self.complete_stop_cleanup(
-            &context.cwd,
-            &prepared.files.runtime_directory,
-            &mut prepared.journal,
-        )
-        .await?;
+        let outcome = self
+            .complete_stop_cleanup(
+                &context.cwd,
+                &prepared.files.runtime_directory,
+                &mut prepared.journal,
+            )
+            .await?;
         active.take();
         drop(active);
         self.remove_idle_slot(interaction_session_id, &slot).await;
-        Ok(true)
+        Ok(Some(outcome))
     }
 
     async fn remove_idle_slot(
@@ -2642,9 +2993,10 @@ fn prepared_claude_environment(
     base: &BTreeMap<String, String>,
     mutation: &ProviderStateEnvironment,
 ) -> Result<BTreeMap<String, String>, ClaudeStructuredRuntimeErrorV1> {
+    let outer_session = outer_claude_session_environment(base.keys());
     let mut environment = base
         .iter()
-        .filter(|(key, _)| !control_environment(key) && !outer_claude_session_environment(key))
+        .filter(|(key, _)| !control_environment(key) && !outer_session.contains(*key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<BTreeMap<_, _>>();
     for key in mutation.removals() {
@@ -2660,19 +3012,39 @@ fn prepared_claude_environment(
     Ok(environment)
 }
 
+/// The settings document that `defaults` turns on for `provider_id` through
+/// the same provider-adapter table terminal launches use.
+fn launching_claude_settings(
+    defaults: &dure_app::ProviderLaunchDefaultsV1,
+    provider_id: &ProviderIdV1,
+) -> serde_json::Map<String, serde_json::Value> {
+    dure_provider_adapter::native_provider_launch_feature_settings(
+        provider_id,
+        defaults.launch_features(provider_id),
+    )
+}
+
 fn control_environment(key: &str) -> bool {
     key == "HMUX" || key.starts_with("HMUX_") || key.starts_with("DURE_")
 }
 
-/// Remove inherited client identity plus settings reserved by the SDK host.
+/// The `present` keys to remove: inherited client identity plus settings
+/// reserved by the SDK host.
 /// Authentication and provider configuration retain their existing authority;
 /// the SDK host supplies its own reserved settings after this boundary.
-pub(crate) fn outer_claude_session_environment(key: &str) -> bool {
-    hmux_runtime_contract::is_launching_client_session_env_key(key)
-        || matches!(
-            key,
-            "CLAUDE_AGENT_SDK_VERSION" | "CLAUDE_PID" | "CLAUDE_EFFORT" | "DISABLE_AUTOUPDATER"
-        )
+pub(crate) fn outer_claude_session_environment<'a>(
+    present: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    const RESERVED: [&str; 4] = [
+        "CLAUDE_AGENT_SDK_VERSION",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "DISABLE_AUTOUPDATER",
+    ];
+    hmux_runtime_contract::launching_client_session_env_keys(present)
+        .into_iter()
+        .chain(RESERVED.map(String::from))
+        .collect()
 }
 
 fn validate_environment(
@@ -2693,7 +3065,9 @@ fn validate_environment(
     Ok(())
 }
 
-fn map_credential_error(error: ProviderCredentialProfileErrorV1) -> ClaudeStructuredRuntimeErrorV1 {
+pub(crate) fn map_credential_error(
+    error: ProviderCredentialProfileErrorV1,
+) -> ClaudeStructuredRuntimeErrorV1 {
     match error {
         ProviderCredentialProfileErrorV1::StaleGeneration => {
             ClaudeStructuredRuntimeErrorV1::CredentialStale
@@ -2782,6 +3156,26 @@ fn map_conversation_error(error: AgentConversationErrorV1) -> ClaudeStructuredRu
     }
 }
 
+/// [`recorded_failure_error`], with a cause someone must fix first under its
+/// own name, as the start that failed named it.
+fn parked_failure_error(
+    failure: &ClaudeStructuredRecordedFailureV1,
+) -> ClaudeStructuredRuntimeErrorV1 {
+    match failure {
+        ClaudeStructuredRecordedFailureV1::HostAttach { reason, .. }
+            if reason == NO_ROOM_REASON =>
+        {
+            ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+        }
+        ClaudeStructuredRecordedFailureV1::HostAttach { reason, .. }
+            if reason == PROGRAM_CHANGED_REASON =>
+        {
+            ClaudeStructuredRuntimeErrorV1::RuntimeChanged
+        }
+        _ => recorded_failure_error(failure),
+    }
+}
+
 fn recorded_failure_error(
     failure: &ClaudeStructuredRecordedFailureV1,
 ) -> ClaudeStructuredRuntimeErrorV1 {
@@ -2808,6 +3202,7 @@ fn replacement_failure_is_quiescent(error: ClaudeStructuredRuntimeErrorV1) -> bo
             | ClaudeStructuredRuntimeErrorV1::CredentialStale
             | ClaudeStructuredRuntimeErrorV1::HostAttachFailed
             | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+            | ClaudeStructuredRuntimeErrorV1::RuntimeChanged
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
             | ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired
@@ -2908,6 +3303,7 @@ async fn create_managed_relay(
                 created.receipt().idempotency_key(),
             )?;
             Ok(ManagedRelayCreateOutcome::Created {
+                spawned_host: created.spawned_host().cloned(),
                 descriptor: Box::new(created.session().descriptor().clone()),
                 identity,
             })
@@ -3233,7 +3629,7 @@ async fn stop_exact(
     _recorded_cwd: &Path,
     descriptor: &SessionDescriptor,
     idempotency_prefix: &str,
-) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
     let idempotency_key = format!("{idempotency_prefix}-{}", exact_stop_identity(descriptor));
     let channel_epoch = descriptor
         .channel_epoch
@@ -3259,34 +3655,15 @@ async fn stop_exact(
     let stopper =
         ManagedSessionStopper::new(&configuration.hmux_runtime, &configuration.state_root)
             .with_discovery_root(&configuration.discovery_root);
-    let deadline = Instant::now() + EXACT_STOP_RECONCILE_TIMEOUT;
-    let receipt = loop {
-        let stopper = stopper.clone();
-        let request = request.clone();
-        let result = tokio::task::spawn_blocking(move || stopper.stop(request))
-            .await
-            .map_err(|_| ClaudeStructuredRuntimeErrorV1::StopFailed)?;
-        match result {
-            Ok(receipt) => break receipt,
-            Err(error)
-                if error.code() == "hmux_managed_stop_outcome_unknown"
-                    && Instant::now() < deadline =>
-            {
-                tokio::time::sleep(EXACT_STOP_RECONCILE_INTERVAL).await;
-            }
-            Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::StopFailed),
-        }
-    };
-    if !matches!(
-        receipt.outcome(),
-        ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
-    ) {
-        return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
-    }
+    let receipt = stop_until_known(stopper, request)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(ClaudeStructuredRuntimeErrorV1::StopFailed)?;
     let deadline = Instant::now() + EXACT_STOP_RECONCILE_TIMEOUT;
     loop {
         if relay_generation_is_absent(descriptor)? {
-            return Ok(());
+            return Ok(receipt.outcome());
         }
         if Instant::now() >= deadline {
             return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
@@ -3300,10 +3677,10 @@ async fn stop_exact_or_confirm_absent(
     cwd: &Path,
     descriptor: &SessionDescriptor,
     idempotency_prefix: &str,
-) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
     match stop_exact(configuration, cwd, descriptor, idempotency_prefix).await {
-        Ok(()) => Ok(()),
-        Err(_) if relay_generation_is_absent(descriptor)? => Ok(()),
+        Ok(outcome) => Ok(outcome),
+        Err(_) if relay_generation_is_absent(descriptor)? => Ok(ManagedStopOutcome::AlreadyExited),
         Err(error) => Err(error),
     }
 }

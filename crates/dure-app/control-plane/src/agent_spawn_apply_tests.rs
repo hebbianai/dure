@@ -48,12 +48,14 @@ impl WorkspaceAcquirer for FixtureWorkspace {
 
 fn fixture_workspace_handle(request: WorkspaceAcquireRequest) -> WorkspaceHandle {
     match request.policy {
-        AgentSpawnWorktreePolicyV1::ProjectRoot => WorkspaceHandle {
-            root: request.project_root,
-            disposition: AgentSpawnStageDispositionV1::AdoptedExisting,
-            lease: None,
-            registration: None,
-        },
+        AgentSpawnWorktreePolicyV1::Cloud { .. } | AgentSpawnWorktreePolicyV1::ProjectRoot => {
+            WorkspaceHandle {
+                root: request.project_root,
+                disposition: AgentSpawnStageDispositionV1::AdoptedExisting,
+                lease: None,
+                registration: None,
+            }
+        }
         AgentSpawnWorktreePolicyV1::Dedicated { branch, .. } => {
             let lease =
                 dure_app::AgentSpawnWorkspaceLeaseV1::for_dedicated(&request.workspace_id, &branch)
@@ -411,11 +413,15 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let workspace = RecordingWorkspace::default();
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -496,11 +502,15 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let body = apply_body(&planned, "private prompt");
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
@@ -609,6 +619,56 @@ async fn native_preflight_rejection_names_the_failed_provider_check() {
     ));
 }
 
+#[tokio::test]
+async fn a_start_whose_cli_is_missing_records_nothing_and_goes_through_once_it_is_there() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let mut native = request();
+    native.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+    native.provider_id = ProviderIdV1::new("claude").unwrap();
+    let start = |executable: String| {
+        let (store, native) = (store.clone(), native.clone());
+        async move {
+            let providers = crate::provider_extension::test_installed_provider_registry(
+                "claude",
+                &executable,
+                dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+                    path: "/fixture/managed-claude-settings.json".into(),
+                },
+            );
+            agent_spawn_api::preview(
+                &store,
+                &providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                native,
+                1,
+            )
+            .await
+        }
+    };
+    let recorded = || async {
+        store
+            .list_agent_spawn_receipts(None, dure_app_sqlite::AgentSpawnListing::All)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        start("dure-missing-provider-fixture".into())
+            .await
+            .unwrap_err(),
+        "agent_spawn_provider_preflight_failed:provider_executable_unavailable"
+    );
+    assert_eq!(recorded().await, 0);
+    let installed = std::env::current_exe().unwrap();
+    start(installed.to_str().unwrap().into()).await.unwrap();
+    assert_eq!(recorded().await, 1);
+}
+
 #[test]
 fn unattended_launches_unpin_the_terminal_only_without_the_native_integration() {
     let codex = ProviderIdV1::new("codex").unwrap();
@@ -678,15 +738,92 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
         .await
         .unwrap();
+    let run = apply_codex(&store, request(), 1).await;
+    assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let login = |id: &str, generation: &str| AgentExecutionProfileV1::CredentialReference {
+        reference_id: id.into(),
+        credential_generation: Some(generation.into()),
+    };
+    let owner = login("owner", "generation-1");
+    let provider = request().provider_id;
+    for (index, (execution_profile, environment_id)) in [
+        (owner.clone(), Some("asenvcfg_one")),
+        (owner.clone(), Some("asenvcfg_two")),
+        (owner.clone(), Some("asenvcfg_one")),
+        (owner.clone(), None),
+        (login("other", "generation-1"), Some("asenvcfg_other")),
+        (login("owner", "generation-2"), Some("asenvcfg_changed")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut intent = request();
+        intent.idempotency_key = format!("cloud-start-{index}");
+        intent.agent_name = format!("cloud-{index}");
+        intent.execution_profile = execution_profile;
+        intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+            environment_id: environment_id.map(str::to_owned),
+        };
+        let run = apply_codex(&store, intent, index as i64 + 1).await;
+        assert!(store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
+    }
+    for (profile, project, expected) in [
+        (&owner, "dure", Some("cloud-3")), // Default supersedes the previous choice.
+        (&owner, "other", None),
+        (&login("owner", "generation-2"), "dure", Some("cloud-5")),
+        (&login("other", "generation-1"), "dure", Some("cloud-4")),
+    ] {
+        let last = store
+            .recent_cloud_runs(&provider, profile, Some(project))
+            .await
+            .unwrap();
+        assert_eq!(
+            last.first().map(|run| run.plan.request.agent_name.as_str()),
+            expected
+        );
+    }
+    let recent = store
+        .recent_cloud_runs(&provider, &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        recent
+            .iter()
+            .map(|run| run.plan.request.agent_name.as_str())
+            .collect::<Vec<_>>(),
+        ["cloud-2", "cloud-1"]
+    );
+    assert!(
+        store
+            .recent_cloud_runs(&provider, &AgentExecutionProfileV1::ProviderDefault, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+async fn apply_codex(
+    store: &SqliteDomainStore,
+    intent: AgentSpawnPreviewIntentV1,
+    at: i64,
+) -> AgentSpawnJournalReceiptV1 {
     let providers = crate::provider_extension::test_codex_structured_agent_provider_registry();
     let planned = agent_spawn_api::preview(
-        &store,
+        store,
         &providers,
         "dure-local",
         "generation-1",
         project(),
-        request(),
-        1,
+        intent,
+        at,
     )
     .await
     .unwrap();
@@ -697,17 +834,21 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let body = apply_body(&planned, "private prompt");
     let launcher = FixtureStructuredLauncher::for_provider("codex");
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::StructuredProtocol {
             launcher: &launcher,
+            provider_state_preparer: &FIXTURE_PROVIDER_STATE_PREPARER,
         },
     };
 
     let succeeded = apply(
-        &store,
-        authorize(&store, "dure-local", &body).await.unwrap(),
+        store,
+        authorize(store, "dure-local", &body).await.unwrap(),
         &body,
         Some(execution),
     )
@@ -720,6 +861,7 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let binding = structured_binding(&succeeded).unwrap();
     assert_eq!(binding.provider_id.as_str(), "codex");
     assert_eq!(binding.agent_id, succeeded.plan.agent_id);
+    succeeded
 }
 
 #[derive(Clone)]
@@ -1280,9 +1422,12 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
         uncertain: false,
     };
     let execution = AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
@@ -1401,9 +1546,17 @@ async fn native_exact_resume_reaches_the_existing_launcher_and_durable_binding()
 async fn planned_native_claude_prompt_spawn(
     store: &SqliteDomainStore,
 ) -> AgentSpawnJournalReceiptV1 {
+    planned_native_claude_prompt_spawn_in(store, AgentSpawnWorktreePolicyV1::ProjectRoot).await
+}
+
+async fn planned_native_claude_prompt_spawn_in(
+    store: &SqliteDomainStore,
+    worktree: AgentSpawnWorktreePolicyV1,
+) -> AgentSpawnJournalReceiptV1 {
     register_project(store).await;
     let providers = crate::provider_extension::test_local_agent_provider_registry();
     let mut request = request();
+    request.worktree = worktree;
     request.idempotency_key = "spawn-native-claude-prompt".into();
     request.provider_id = ProviderIdV1::new("claude").unwrap();
     request.agent_name = "claude-1".into();
@@ -1468,9 +1621,12 @@ fn execution_with_prompt_target<'a>(
     prompt_target: dure_app::AgentProviderPromptTargetV1,
 ) -> AgentSpawnExecution<'a> {
     AgentSpawnExecution {
+        start_cause: Some(dure_app::AgentStartCauseV1::Request),
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
+        hold_untrusted_folder: FolderHold::Nowhere,
+        keep_folder: &|_, _| Ok(()),
         launch: AgentSpawnLaunchExecution::NativeCli {
             provider_executable: "/fixture/codex".into(),
             provider_arguments: Vec::new(),
@@ -1582,6 +1738,99 @@ async fn apply_journals_runtime_launch_and_persists_reasoning_effort() {
     assert_eq!(replayed, succeeded);
     assert_eq!(launch_calls.load(Ordering::SeqCst), 1);
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn brief_waits_for_sign_in() {
+    use crate::fixture_executable::write_fixture_executable;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    register_project(&store).await;
+    let prompt = "yesterday's first turn";
+    let mut request = request();
+    request.provider_id = ProviderIdV1::new("amp").unwrap();
+    request.prompt_digest = Some(AgentSpawnPromptDigestV1::sha256(prompt));
+    let planned = agent_spawn_api::preview(
+        &store,
+        &crate::provider_extension::test_local_agent_provider_registry(),
+        "dure-local",
+        "generation-1",
+        project(),
+        request,
+        1,
+    )
+    .await
+    .unwrap();
+    let body = apply_body(&planned, prompt);
+    let executable = root.path().join("amp");
+    write_fixture_executable(
+        &executable,
+        r#"#!/bin/sh
+printf '%s' "$*" > checked
+/bin/cat > received
+exit 1
+"#,
+    );
+    let launcher = RecordingLauncher::default();
+    let deliverer = FixturePromptDeliverer {
+        calls: Arc::default(),
+        uncertain: false,
+    };
+    let observer = FixturePromptActivityObserver::observed();
+    let mut execution = execution_with_prompt_target(
+        &launcher,
+        &deliverer,
+        &FIXTURE_PROVIDER_STATE_PREPARER,
+        &observer,
+        dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+    );
+    execution.project_root = root.path().into();
+    let AgentSpawnLaunchExecution::NativeCli {
+        provider_executable,
+        provider_arguments,
+        ..
+    } = &mut execution.launch
+    else {
+        unreachable!()
+    };
+    let mut command =
+        dure_provider_adapter::managed_environment::unix_managed_launch_prefix("stable", None);
+    command.push(executable.to_str().unwrap().into());
+    *provider_executable = command.remove(0);
+    *provider_arguments = command;
+    let result = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(root.path().join("checked")).unwrap(),
+        b"usage"
+    );
+    assert!(
+        std::fs::read(root.path().join("received"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
+    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage: AgentSpawnStageV1::RuntimeLaunch,
+        error_code,
+        error_detail: Some(detail),
+        ..
+    } = result.recovery
+    else {
+        panic!("expected sign-in refusal")
+    };
+    assert_eq!(error_code, "managed_provider_credential_unavailable");
+    assert!(detail.contains("default amp account") && detail.contains("amp login"));
 }
 
 #[tokio::test]
@@ -2050,6 +2299,275 @@ async fn a_binding_lost_after_launch_names_the_running_session_and_binds_it_on_r
         session_id
     );
     assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
+    // The provider runs since the first try, and the retry doesn't say that it
+    // started the Agent, or when (#3249).
+    let runtime = dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch);
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let start = store.agent_last_start(&bound.plan.agent_id, &runtime).await;
+        assert_eq!(start.unwrap(), None);
+    }
+}
+
+/// A single transient `Busy` on the checkpoint binding read after the provider
+/// has started retries that read once and binds the exact returned generation
+/// without relaunching the provider or resending its prompt (#2884).
+#[tokio::test]
+async fn a_single_busy_binding_read_after_launch_binds_the_session_without_relaunching() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_prompt_spawn(&store).await;
+    let session_id = native_launch(&planned.plan).unwrap().0.to_owned();
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let prompt_calls = Arc::new(AtomicUsize::new(0));
+    let prompt_deliverer = FixturePromptDeliverer {
+        calls: Arc::clone(&prompt_calls),
+        uncertain: false,
+    };
+    let prompt_activity = FixturePromptActivityObserver::observed();
+
+    super::binding_read_fault::inject_busy(planned.plan.agent_id.as_str(), 1);
+    let bound = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &FIXTURE_PROVIDER_STATE_PREPARER,
+            &prompt_activity,
+            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+        )),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(bound.state, AgentSpawnJournalStateV1::Succeeded);
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_calls.load(Ordering::SeqCst), 0);
+    let authority = store
+        .agent_checkpoint_binding_authority(&planned.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(authority.binding.session_id, session_id);
+    assert_eq!(authority.binding.binding_generation, 1);
+}
+
+/// When both the initial binding read and its single bounded retry see `Busy`,
+/// the spawn still reports `RetryRequired` so a retry with the original launch
+/// key can finish binding (#2884).
+#[tokio::test]
+async fn a_sustained_busy_binding_read_still_offers_recovery_with_the_original_launch_key() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_prompt_spawn(&store).await;
+    let session_id = native_launch(&planned.plan).unwrap().0.to_owned();
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let prompt_calls = Arc::new(AtomicUsize::new(0));
+    let prompt_deliverer = FixturePromptDeliverer {
+        calls: Arc::clone(&prompt_calls),
+        uncertain: false,
+    };
+    let prompt_activity = FixturePromptActivityObserver::observed();
+    let launch_argument = || {
+        execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &FIXTURE_PROVIDER_STATE_PREPARER,
+            &prompt_activity,
+            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+        )
+    };
+
+    super::binding_read_fault::inject_busy(planned.plan.agent_id.as_str(), 2);
+    let unbound = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(launch_argument()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(unbound.state, AgentSpawnJournalStateV1::RetryRequired);
+    let AgentSpawnRecoveryDirectiveV1::RetryRequired {
+        stage: AgentSpawnStageV1::RuntimeLaunch,
+        ref error_code,
+        error_detail: Some(ref detail),
+        ..
+    } = unbound.recovery
+    else {
+        panic!(
+            "expected a runtime launch retry, got {:?}",
+            unbound.recovery
+        );
+    };
+    assert_eq!(error_code, "agent_spawn_native_binding_failed");
+    assert!(detail.contains(&session_id), "{detail}");
+    assert_eq!(
+        store
+            .agent_checkpoint_binding_authority(&planned.plan.agent_id)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let mut retry = body.clone();
+    retry.expected_last_sequence = unbound.last_sequence;
+    let bound = apply(
+        &store,
+        authorize(&store, "dure-local", &retry).await.unwrap(),
+        &retry,
+        Some(launch_argument()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(bound.state, AgentSpawnJournalStateV1::Succeeded);
+    let launch_idempotency_key = bound
+        .completed
+        .iter()
+        .find_map(|stage| match &stage.evidence {
+            AgentSpawnStageEvidenceV1::RuntimeLaunch {
+                launch_idempotency_key,
+                ..
+            } => launch_idempotency_key.as_deref(),
+            _ => None,
+        });
+    assert_eq!(
+        launch_idempotency_key,
+        Some(format!("spawn-runtime:{}", planned.operation_id.as_str()).as_str())
+    );
+    assert_eq!(
+        store
+            .agent_checkpoint_binding_authority(&planned.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .session_id,
+        session_id
+    );
+}
+
+/// Retrying a transient busy read still enforces existing ownership checks and
+/// never overwrites a conflicting owner of the exact session generation (#2884).
+#[tokio::test]
+async fn a_busy_binding_read_retry_never_overwrites_another_owner_of_the_exact_session() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_prompt_spawn(&store).await;
+    let (session_id, runtime) = native_launch(&planned.plan).unwrap();
+    let other_project = dure_app::ProjectIdV1::new("other-owner-project").unwrap();
+    let other_workspace = dure_app::WorkspaceIdV1::new("other-owner-workspace").unwrap();
+    let other_agent = AgentIdV1::new("other-owner-agent").unwrap();
+    store
+        .upsert_project(&dure_app::ProjectRecordV1 {
+            project_id: other_project.clone(),
+            display_name: "Other owner project".into(),
+            root_path: root.path().to_string_lossy().into_owned(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_workspace(&dure_app::WorkspaceRecordV1 {
+            workspace_id: other_workspace.clone(),
+            project_id: other_project,
+            root_path: root.path().to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_agent(&dure_app::AgentRecordV1 {
+            agent_id: other_agent.clone(),
+            workspace_id: other_workspace,
+            provider_id: planned.plan.request.provider_id.clone(),
+            display_name: "Other owner".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let other_authority = AgentCheckpointBindingAuthorityV1 {
+        schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: SessionBindingRecordV1 {
+            agent_id: other_agent.clone(),
+            runtime_kind_id: runtime.runtime_kind_id.clone(),
+            session_id: session_id.to_owned(),
+            provider_conversation_id: None,
+            credential_reference_id: None,
+            binding_generation: 1,
+            bound_at_ms: 1,
+        },
+        runtime_workspace_id: planned.plan.workspace_id.as_str().to_owned(),
+        runner_principal: "runner-principal-1".into(),
+        runner_instance: "runner-instance-1".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host-instance-1".into(),
+        terminal_epoch: "terminal-epoch-1".into(),
+        updated_at_ms: 1,
+    };
+    store
+        .upsert_agent_checkpoint_binding_authority(&other_authority)
+        .await
+        .unwrap();
+
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let prompt_calls = Arc::new(AtomicUsize::new(0));
+    let prompt_deliverer = FixturePromptDeliverer {
+        calls: Arc::clone(&prompt_calls),
+        uncertain: false,
+    };
+    let prompt_activity = FixturePromptActivityObserver::observed();
+
+    super::binding_read_fault::inject_busy(planned.plan.agent_id.as_str(), 1);
+    let refused = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &FIXTURE_PROVIDER_STATE_PREPARER,
+            &prompt_activity,
+            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+        )),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(refused.state, AgentSpawnJournalStateV1::RetryRequired);
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store
+            .agent_checkpoint_binding_authority(&other_agent)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(&other_authority)
+    );
+    assert_eq!(
+        store
+            .agent_checkpoint_binding_authority(&planned.plan.agent_id)
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -2396,6 +2914,109 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
 }
 
+/// A provider that trusts the repository, and a worktree only once that trust
+/// was carried to it.
+#[derive(Default)]
+struct RepositoryTrustPreparer {
+    carried: Mutex<Vec<PathBuf>>,
+    from_accounts: Mutex<Vec<PathBuf>>,
+}
+
+impl AgentSpawnProviderStatePreparer for RepositoryTrustPreparer {
+    fn prepare<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+    ) -> ProviderStatePreparationFuture<'a> {
+        Box::pin(async { Ok(provider_default_state_environment()) })
+    }
+
+    fn workspace_trusted<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        workspace: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        assert_eq!(*self.from_accounts.lock().unwrap(), [workspace]);
+        let trusted = self
+            .carried
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|it| it == workspace);
+        Box::pin(async move { Ok(trusted) })
+    }
+
+    fn carry_account_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        folder: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        self.from_accounts.lock().unwrap().push(folder.into());
+        // The launch goes on without it.
+        Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
+    }
+
+    fn carry_repository_trust<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _execution_profile: &'a AgentExecutionProfileV1,
+        worktree: &'a Path,
+    ) -> WorkspaceTrustFuture<'a> {
+        self.carried.lock().unwrap().push(worktree.into());
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// The trust reaches the provider's record before the launch reads it, so the
+/// receipt names no question. A folder Dure did not make takes on nothing.
+#[tokio::test]
+async fn a_worktree_dure_made_is_trusted_before_its_agent_starts() {
+    let dedicated = dedicated_request().worktree;
+    for (worktree, made_by_dure) in [
+        (dedicated, true),
+        (AgentSpawnWorktreePolicyV1::ProjectRoot, false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let planned = planned_native_claude_prompt_spawn_in(&store, worktree).await;
+        let body = apply_body(&planned, "private prompt");
+        let launcher = RecordingLauncher::default();
+        let prompt_deliverer = FixturePromptDeliverer {
+            calls: Arc::new(AtomicUsize::new(0)),
+            uncertain: false,
+        };
+        let preparer = RepositoryTrustPreparer::default();
+        let applied = apply(
+            &store,
+            authorize(&store, "dure-local", &body).await.unwrap(),
+            &body,
+            Some(execution_with_prompt_target(
+                &launcher,
+                &prompt_deliverer,
+                &preparer,
+                &FixturePromptActivityObserver::observed(),
+                dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(preparer.from_accounts.lock().unwrap().len(), 1);
+        assert_eq!(
+            preparer.carried.lock().unwrap().len(),
+            usize::from(made_by_dure)
+        );
+        assert_eq!(
+            runtime_launch_startup_gate(&applied).map(|gate| gate.kind),
+            (!made_by_dure).then_some(AgentSpawnStartupGateKindV1::WorkspaceTrust)
+        );
+    }
+}
+
 /// Claude's brief never rides its launch command (#865), so behind the trust
 /// prompt the Host holds it: Claude fires no SessionStart until the person
 /// trusts the folder, and the Host types the brief only after that. The Hub
@@ -2614,7 +3235,7 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
         *launcher.launch_prompt_watches.lock().unwrap(),
         vec![(
             session_id.to_string(),
-            LaunchPromptWatch::FirstRunPromptWithin(super::FIRST_RUN_PROMPT_RAISE_WINDOW)
+            LaunchPromptWatch::StartWaitWithin(super::START_WAIT_RAISE_WINDOW)
         )]
     );
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
@@ -2646,6 +3267,62 @@ async fn claude_leaves_its_brief_with_the_host_behind_the_code_mode_question() {
         error_detail.as_deref().is_some_and(|detail| detail
             .contains("Dure holds the prompt and types it once the question is answered")),
         "{error_detail:?}"
+    );
+}
+
+/// Behind Claude's own sign-in, which it shows before it reads anything on an
+/// account never signed in, a typed brief is held the same way: the receipt
+/// names the sign-in, and Claude never read the brief, so Dure types it later.
+#[tokio::test]
+async fn claude_leaves_its_brief_with_the_host_behind_a_sign_in() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_native_claude_prompt_spawn(&store).await;
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(Some(
+        hmux_client::AgentStartupGate::Login,
+    )));
+    let prompt_deliverer = HoldingPromptDeliverer::default();
+    let held = apply(
+        &store,
+        authorize(&store, "dure-local", &body).await.unwrap(),
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &prompt_deliverer,
+            &TRUSTED_CLAUDE_WORKSPACE_PREPARER,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::ProviderEvent,
+        )),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code,
+        error_detail,
+        ..
+    } = &held.recovery
+    else {
+        panic!("a brief the Host holds must never be sent again, got {held:?}");
+    };
+    // The code of a turn that failed at sign-in asks for the prompt again.
+    assert_eq!(error_code.as_deref(), Some("agent_spawn_prompt_held"));
+    assert!(
+        error_detail.as_deref().is_some_and(|detail| {
+            detail.contains("Claude Code is asking for a sign-in")
+                && detail.contains("Dure holds the prompt and types it once someone signs in")
+                && !detail.contains("first turn")
+        }),
+        "{error_detail:?}"
+    );
+    assert!(!terminal_prompt_taken(&held, None));
+    assert!(
+        terminal_prompt_taken(&held, held.plan.request.prompt_digest.as_ref()),
+        "typed after the sign-in, it is the conversation's first prompt"
     );
 }
 
@@ -2749,7 +3426,7 @@ async fn a_brief_the_host_holds_without_a_known_gate_is_never_sent_again() {
             .is_some_and(|detail| detail.contains("Dure holds the prompt")),
         "{error_detail:?}"
     );
-    assert!(launcher.launch_prompt_watches.lock().unwrap().is_empty());
+    assert_eq!(launcher.launch_prompt_watches.lock().unwrap().len(), 1);
 }
 
 /// A trusted folder has no gate before launch, so the brief is typed once
@@ -3261,6 +3938,7 @@ fn each_provider_names_its_own_folder_trust_question() {
             "claude",
             "Claude Code is asking whether to trust this folder",
         ),
+        ("codex", "Codex is asking whether to trust this folder"),
     ] {
         for (prompt, sent_again) in [
             (GatedPrompt::Carried, false),

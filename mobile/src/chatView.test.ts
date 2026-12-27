@@ -7,15 +7,16 @@ import { type ChatController, type ChatViewOptions, createChatView } from "./cha
 import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { relativeTime } from "./relativeTime";
 import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
-  AgentPromptAnswer,
   ConversationImageAnswer,
   ConversationTranscriptAnswer,
   WatchNotice,
 } from "./ipc";
+import type { AgentPromptAnswer } from "./agentPromptCommands";
 import type { FollowNotice } from "./watchCommands";
 
 /**
@@ -206,9 +207,10 @@ describe("images in the person's messages", () => {
         {
           role: "user",
           text,
+          // The pictures' lines come first: the computer names them by those places.
           attachments: [
             { record: 8_192, index: 0 },
-            { record: 8_192, index: 2 },
+            { record: 8_192, index: 1 },
           ],
         },
         TRANSCRIPT.entries[1],
@@ -227,7 +229,7 @@ describe("images in the person's messages", () => {
     });
     expect(readImage).toHaveBeenCalledWith("conversation-1", {
       record: 8_192,
-      index: 2,
+      index: 1,
       attached: true,
       label: "after.png",
     });
@@ -364,6 +366,23 @@ describe("images in the person's messages", () => {
 });
 
 describe("the chat view", () => {
+  it("keeps the agent's quote separate in an older Work reply from the transcript", async () => {
+    const reply = workMessages.messages.find((message) => message.case === "a reply, whose quoted message is not the person's words now");
+    if (!reply) throw new Error("Missing Work reply");
+    const { container } = open({
+      fetch: async () => ({
+        ...TRANSCRIPT,
+        entries: [{ role: "user", text: reply.prompt }],
+      }),
+    });
+    controller?.setVisible(true);
+    await flush();
+    const bubble = container.querySelector(".chat__row--user .chat__bubble");
+    expect(bubble?.querySelector("blockquote.chat__quote + .chat__p")?.textContent).toBe("Yes.");
+    expect(bubble?.firstElementChild?.textContent).toBe("The release can go out tomorrow");
+    expect(bubble?.textContent).not.toContain("personal workspace");
+  });
+
   it("shows the conversation as messages once visible, agent text as markdown", async () => {
     const { options, container } = open();
     controller?.setVisible(true);
@@ -701,6 +720,48 @@ describe("the chat view", () => {
       expect(send).toHaveBeenCalledTimes(2);
       expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
     });
+
+    it("withdraws the mid-turn offer when the server did not negotiate it, and delivers once at idle (#2336)", async () => {
+      const send = vi
+        .fn<ChatViewOptions["send"]>()
+        .mockResolvedValueOnce({
+          state: "refused",
+          code: "not_idle",
+          prompt_while_working_negotiated: false,
+        })
+        .mockResolvedValueOnce({ state: "written_to_pty", record_id: "r-2" })
+        .mockResolvedValueOnce({ state: "written_to_pty", record_id: "r-3" });
+      const { container } = open({ send, promptWhileWorking: true, pollIntervalMs: 20 });
+      controller?.observe(working());
+      type(container, "deploy");
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat__row--queued")?.textContent).toContain(t("chat.queue.queued"));
+      expect(container.querySelector(".chat__row--queued")?.textContent).not.toContain(t("chat.queue.sending"));
+
+      // Waiting past multiple poll intervals and working steps makes no further dials.
+      for (const revision of ["2", "3", "4"]) controller?.observe(working({ revision }));
+      await new Promise((resolve) => setTimeout(resolve, 65));
+      expect(send).toHaveBeenCalledTimes(1);
+
+      // Idle delivers the queued prompt once.
+      controller?.observe(runtime({ turnCompletedCount: "2" }));
+      await flush();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain("deploy");
+
+      // A later turn on the same chat queues immediately without dialing or showing "Sending...".
+      controller?.observe(working({ revision: "5", turnCompletedCount: "2" }));
+      type(container, "second");
+      await flush();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.querySelector(".chat__row--queued")?.textContent).toContain(t("chat.queue.queued"));
+      expect(container.querySelector(".chat__row--queued")?.textContent).not.toContain(t("chat.queue.sending"));
+
+      controller?.observe(runtime({ turnCompletedCount: "3" }));
+      await flush();
+      expect(send).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("keeps the sent bubble until a read shows the prompt's own turn", async () => {
@@ -754,6 +815,33 @@ describe("the chat view", () => {
     expect(attention?.textContent).not.toContain(t("chat.attention.asking"));
     controller?.observe(runtime({ revision: "2", attention: "input_required", attentionId: "attention-7" }));
     expect(attention?.textContent).toContain(t("chat.attention.asking"));
+    controller?.observe(
+      runtime({
+        revision: "3",
+        attention: "input_required",
+        attentionId: "attention-8",
+        inputReason: "terminal_dialog",
+      }),
+    );
+    expect(attention?.textContent).toContain(t("chat.attention.dialog"));
+    controller?.observe(
+      runtime({
+        revision: "4",
+        attention: "input_required",
+        attentionId: "attention-9",
+        inputReason: "first_run_prompt",
+      }),
+    );
+    expect(attention?.textContent).toContain(t("chat.attention.codeMode"));
+    controller?.observe(
+      runtime({
+        revision: "5",
+        attention: "input_required",
+        attentionId: "attention-10",
+        inputReason: "start_held",
+      }),
+    );
+    expect(attention?.textContent).toContain(t("chat.attention.startHeld"));
   });
 
   it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {
@@ -1364,7 +1452,7 @@ describe("background work line", () => {
   const whens = (container: HTMLElement) =>
     [...container.querySelectorAll(".chat__background-when")].map((each) => each.textContent);
   const onComputer = (elapsedMinutes: number) => [
-    t("chat.backgroundWork.runningFor", { elapsed: `${5 + elapsedMinutes}m` }),
+    t("chat.backgroundWork.runningFor", { elapsed: `${5 + elapsedMinutes} min` }),
     t("chat.backgroundWork.failedAgo", {
       age: relativeTime(COMPUTER_NOW - 3 * MINUTE, COMPUTER_NOW + elapsedMinutes * MINUTE),
     }),
@@ -1989,6 +2077,35 @@ describe("pictures with a prompt", () => {
     );
     const { container } = open({ pictures: "offered" });
     expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
+  });
+
+  it("gives words and pictures back past the computer's limit, says for how long, and sends nothing by itself (#2323)", async () => {
+    vi.useFakeTimers();
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);
+    const send = vi.fn(
+      async (): Promise<AgentPromptAnswer> => ({ state: "refused", code: "rate_limited", retry_after_ms: 190_000 }),
+    );
+    const first = open({ pictures: "offered", send });
+    controller?.observe(runtime({ turnCompletedCount: "2" }));
+    controller?.setVisible(true);
+    first.container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const noteOf = (container: HTMLElement) => container.querySelector(".chat__note")?.textContent;
+    expect(composer(first.container).value).toBe("look");
+    expect(tray(first.container)).toHaveLength(1);
+    expect(noteOf(first.container)).toBe(t("chat.returned.rateLimitedFor", { wait: "4 min" }));
+
+    // Opened again, it still knows until when; once that passed, no wait is said.
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    leave(first);
+    const again = open({ pictures: "offered", send });
+    controller?.observe(runtime({ turnCompletedCount: "3" }));
+    controller?.setVisible(true);
+    expect(tray(again.container)).toHaveLength(1);
+    expect(noteOf(again.container)).toBe(t("chat.returned.rateLimitedFor", { wait: "2 min" }));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(noteOf(again.container)).toBe(t("chat.returned.rateLimited"));
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("offers pictures only where the computer takes them", () => {

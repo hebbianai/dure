@@ -47,7 +47,7 @@ import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapab
 import type { FileTarget } from "@/lib/files/fileTarget";
 import { t } from "@/lib/i18n";
 import { shareFileAtPointer } from "@/lib/platform/share";
-import { movePaneToSpace, openAgentPanel } from "@/lib/workspace/dock";
+import { movePaneToSpaceFromMenu, openAgentPanel } from "@/lib/workspace/dock";
 import { balanceActiveSpacePanes } from "@/lib/workspace/pane/paneShortcuts";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { popOutPanels, returnPopoutPanels } from "@/lib/workspace/window/popout";
@@ -110,6 +110,7 @@ export function buildPaneActionMenuSections({
   refreshDisabled = false,
   rehostAvailable,
   rehostBusy,
+  rehostLabel = t("workspace.rehost.action"),
   recentSshHostId,
   rehostToCurrentBuild,
   removableWorktree,
@@ -160,6 +161,8 @@ export function buildPaneActionMenuSections({
   refreshDisabled?: boolean;
   rehostAvailable: boolean;
   rehostBusy: boolean;
+  /** The rehost item's name: "Update to <release>" for a local agent. */
+  rehostLabel?: string;
   /** 마지막으로 연 SSH 호스트 — 분할 서브메뉴의 "최근" 표시 대상. */
   recentSshHostId: string | undefined;
   rehostToCurrentBuild: () => void;
@@ -447,8 +450,7 @@ export function buildPaneActionMenuSections({
         id: space.id,
         label: space.name,
         deferUntilClosed: true,
-        onSelect: () => void movePaneToSpace(panelId, desktopId, space.id).catch((error: unknown) =>
-          messageDialog(String(error), { title: t("workspace.paneMenu.moveToSpace"), kind: "error" })),
+        onSelect: () => void movePaneToSpaceFromMenu(panelId, desktopId, space.id),
       })) }],
     });
   }
@@ -596,7 +598,7 @@ export function buildPaneActionMenuSections({
   if (rehostAvailable && !basicInterface) {
     runtimeActions.push({
       id: "rehost",
-      label: t("workspace.rehost.action"),
+      label: rehostLabel,
       icon: <CircleArrowUp />,
       disabled: rehostBusy,
       onSelect: rehostToCurrentBuild,

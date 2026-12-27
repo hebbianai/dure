@@ -5,6 +5,11 @@
 //! the exact state that previously leaked `No such file or directory`.
 #![cfg(unix)]
 
+// The control plane's tests write their fixtures the same way.
+#[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]
+mod fixture_executable;
+
+use fixture_executable::write_fixture_executable;
 use hmux_client::{
     LocalSessionCatalog, SessionClass, SessionLifecycle, SessionProbeStatus,
     SessionRetirementPolicy, SessionSelector, StandaloneCreateRequest, StandaloneSessionCreator,
@@ -14,7 +19,6 @@ use hmux_host::local_discovery::{DiscoveryRoot, LifetimeLock};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -625,15 +629,13 @@ fn completed_replay_uses_a_live_target_before_requiring_its_saved_build() {
     }
 
     let unavailable_runtime = fixture._state.path().join("unavailable-hmux-runtime");
-    fs::write(
+    write_fixture_executable(
         &unavailable_runtime,
         format!(
             "#!/bin/sh\ncase \"$*\" in\n  *hmux-build-info*) printf '%s\\n' '{{\"buildId\":\"different-build\"}}' ;;\n  *) exec '{}' \"$@\" ;;\nesac\n",
             runtime_executable().display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&unavailable_runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let healthy_replay = run_attach_with_runtime(
         &fixture.discovery_root,

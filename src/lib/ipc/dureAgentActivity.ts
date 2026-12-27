@@ -13,6 +13,18 @@ import { hasOnlyKeys, asRecord as record } from "@/lib/payloadGuards";
 
 const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+/** A closed value a `wait` may carry: its kind, code or check. */
+const WAIT_TOKEN = /^[a-z0-9_]{1,128}$/;
+
+/** What a prompt that waits on a person waits on (#3475): `kind` is
+ * `login` (the session's own login), `resume` or `person`, or a kind this
+ * app doesn't know yet; `code` is the runtime's code and `check` the failed
+ * check of the account's folder, each only when the backend gave one. */
+export interface DureAgentActivityWaitV1 {
+	kind: string;
+	code?: string;
+	check?: string;
+}
 
 /** One chat Agent's state as its backend reads it from the committed
  * conversation and the runtime projection. */
@@ -24,10 +36,16 @@ export interface DureAgentActivityV1 {
 	attention: "none" | "input_required" | "approval_required" | "error";
 	/** The open request a person must answer, or the failed turn. */
 	attentionId?: string;
+	/** When that request began (Unix ms), from a backend that sends the
+	 * feed's since form. */
+	attentionSinceUnixMs?: number;
 	timelineEpoch: string;
 	/** The newest finished turn's row (decimal); grows exactly when a turn
 	 * finishes. */
 	turnCompletedSequence: string;
+	/** What the prompt that waits on a person waits on, from a backend that
+	 * sends the feed's wait form. A record without it waits on nobody. */
+	wait?: DureAgentActivityWaitV1;
 }
 
 export type DureAgentActivityEventV1 =
@@ -42,6 +60,22 @@ export type DureAgentActivitySubscriptionV1 = DureBackendFeedSubscriptionV1;
 
 function domainId(value: unknown): value is string {
 	return typeof value === "string" && DOMAIN_ID.test(value);
+}
+
+function waitToken(value: unknown): value is string {
+	return typeof value === "string" && WAIT_TOKEN.test(value);
+}
+
+/** A record's `wait`, read leniently: one this app can't read is dropped,
+ * never the record, so a newer backend's wait can't break the feed. */
+function parseWait(value: unknown): DureAgentActivityWaitV1 | undefined {
+	const wait = record(value);
+	if (!wait || !waitToken(wait.kind)) return undefined;
+	return {
+		kind: wait.kind,
+		...(waitToken(wait.code) && { code: wait.code }),
+		...(waitToken(wait.check) && { check: wait.check }),
+	};
 }
 
 function contractError() {
@@ -65,8 +99,10 @@ export function parseDureAgentActivityV1(
 			"activity",
 			"attention",
 			"attentionId",
+			"attentionSinceUnixMs",
 			"timelineEpoch",
 			"turnCompletedSequence",
+			"wait",
 		]) ||
 		!domainId(candidate.agentId) ||
 		!domainId(candidate.interactionSessionId) ||
@@ -90,6 +126,7 @@ export function parseDureAgentActivityV1(
 	) {
 		return undefined;
 	}
+	const wait = parseWait(candidate.wait);
 	return {
 		agentId: candidate.agentId,
 		interactionSessionId: candidate.interactionSessionId,
@@ -99,8 +136,12 @@ export function parseDureAgentActivityV1(
 		...(candidate.attentionId === undefined
 			? {}
 			: { attentionId: candidate.attentionId }),
+		...(Number.isSafeInteger(candidate.attentionSinceUnixMs) && {
+			attentionSinceUnixMs: candidate.attentionSinceUnixMs as number,
+		}),
 		timelineEpoch: candidate.timelineEpoch,
 		turnCompletedSequence: candidate.turnCompletedSequence,
+		...(wait && { wait }),
 	};
 }
 

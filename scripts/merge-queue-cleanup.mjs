@@ -15,7 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { gitHubApi } from "./lib/github-api.mjs";
-import { MERGE_QUEUE_BRANCH_PREFIX, mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
+import { entryReplaced, mergeQueueEntryBase, queueBranchCommits } from "./lib/main-merge-queue.mjs";
 
 // The checks the queue waits for. Not this workflow's own runs, which are also
 // on the entries' branches.
@@ -37,9 +37,7 @@ export function cancelReplacedRuns({ api, cancel, repository, entry }) {
   // here whose branch is missing afterwards is not a new one.
   const runs = api(`repos/${repository}/actions/workflows/${WORKFLOW}/runs?event=merge_group&per_page=100`)?.workflow_runs;
   if (!Array.isArray(runs)) throw new Error("the merge queue run listing is incomplete");
-  const branches = api(`repos/${repository}/git/matching-refs/heads/${MERGE_QUEUE_BRANCH_PREFIX}?per_page=100`);
-  if (!Array.isArray(branches)) throw new Error("the merge queue branch listing is incomplete");
-  const current = new Set(branches.map((branch) => branch.object.sha));
+  const current = queueBranchCommits({ api, repository });
 
   // This entry's branch existed when GitHub started this run. Without it the
   // entry was replaced itself, or the listing does not show the queue as it is.
@@ -55,10 +53,8 @@ export function cancelReplacedRuns({ api, cancel, repository, entry }) {
     const name = `[run ${run.id}](${run.html_url}) of \`${run.head_branch}\``;
     try {
       // An entry that landed has no branch either, and its run is evidence for
-      // main. It normally completes before the merge; main moves before the
-      // branch is deleted, so this comparison shows any that has not.
-      const { status } = api(`repos/${repository}/compare/${run.head_sha}...main`);
-      if (status === "ahead" || status === "identical") {
+      // main. It normally completes before the merge.
+      if (!entryReplaced({ api, repository, entry: run.head_sha, branches: current })) {
         lines.push(`- Kept the ${name}: its commit is on main.`);
         continue;
       }

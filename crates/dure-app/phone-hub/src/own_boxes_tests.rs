@@ -3,6 +3,7 @@
 //! names resolve nowhere: nothing here dials.
 
 use super::*;
+use crate::trouble::{TerminalStep, take_reported};
 use std::fs;
 use std::process::Command;
 
@@ -203,7 +204,7 @@ fn a_failure_the_person_can_mend_is_named() {
     // It had shown the trusted key, and the handshake broke off after that.
     assert_eq!(Unreached::failed(code, true), Unreached::Failed(code));
     let user = "dev".to_string();
-    let refused = Error::Authentication { user }.code();
+    let refused = Error::Authentication { user, agent: None }.code();
     assert_eq!(Unreached::failed(refused, true), Unreached::LoginRefused);
     let key = Error::PrivateKey { detail: detail() }.code();
     assert_eq!(Unreached::failed(key, true), Unreached::KeyUnusable);
@@ -315,14 +316,17 @@ fn a_box_nothing_is_known_of_or_with_a_password_is_never_dialed() {
         let listed = boxes.catalog(&host, Duration::from_secs(5)).err().unwrap();
         assert_eq!(
             boxes
-                .gateway(&host, true, &StillAsked::always())
+                .gateway(&host, true, &PhonePermission::always())
                 .err()
                 .unwrap(),
             listed
         );
         listed
     };
+    let _ = take_reported();
     assert_eq!(why(None), Unreached::NotTold.to_string());
+    let not_told = HubTrouble::Terminal(TerminalStep::OtherHost(Some("not_told")));
+    assert_eq!(take_reported(), [(not_told, None)]);
     let password = BoxAccess {
         id: "build".into(),
         login: BoxLogin::Password,
@@ -362,7 +366,7 @@ fn a_box_that_moves_while_it_is_looked_up_is_not_dialed() {
         ssh: None,
     };
     assert_eq!(
-        boxes.config(&build, &StillAsked::always()).err(),
+        boxes.config(&build, Some(&PhonePermission::always())).err(),
         Some(Unreached::NotTold)
     );
 }
@@ -388,8 +392,10 @@ fn a_login_is_for_somebody_who_still_may_have_it() {
     let boxes = OwnBoxes::new(Arc::new(told), person.ssh(), Arc::clone(&reach));
     let there = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let paired = Arc::clone(&there);
-    let asked = StillAsked::new(move || paired.load(std::sync::atomic::Ordering::SeqCst));
-    let wanted = |asked: &StillAsked| boxes.config(&build, asked).map(|it| it.still_wanted);
+    let asked =
+        PhonePermission::given_while(move || paired.load(std::sync::atomic::Ordering::SeqCst));
+    let wanted =
+        |asked: &PhonePermission| boxes.config(&build, Some(asked)).map(|it| it.still_wanted);
 
     let first = wanted(&asked).unwrap();
     assert!(first.says_so());
@@ -401,9 +407,9 @@ fn a_login_is_for_somebody_who_still_may_have_it() {
     assert!(!next.says_so(), "it was removed");
     assert!(wanted(&asked).is_err());
     let held = reach.hold();
-    assert!(wanted(&StillAsked::always()).is_err(), "the hub stops");
+    assert!(wanted(&PhonePermission::always()).is_err(), "the hub stops");
     drop(held);
-    assert!(wanted(&StillAsked::always()).is_ok());
+    assert!(wanted(&PhonePermission::always()).is_ok());
 }
 
 /// What the hub opens on a box is for a phone, and the gateway there hears so:
@@ -426,14 +432,14 @@ fn what_the_hub_opens_on_a_box_says_it_is_for_a_phone() {
         login: BoxLogin::Key(address(Some("~/.ssh/id_ed25519"))),
     }));
     let boxes = OwnBoxes::new(Arc::new(told), person.ssh(), Arc::default());
-    let listing = boxes.config(&build, &StillAsked::always()).unwrap();
+    let listing = boxes.config(&build, None).unwrap();
     assert_eq!(
         listing.command,
         gateway_invocation_for(GatewayLogin::Phone, false)
     );
     for writable in [false, true] {
         let gateway = boxes
-            .gateway_config(&build, writable, &StillAsked::always())
+            .gateway_config(&build, writable, &PhonePermission::always())
             .unwrap();
         assert_eq!(
             gateway.command,

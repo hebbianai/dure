@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type {
-	ClaudeUsageSnapshot,
-	ClaudeUsageWindow,
-	UsageRecentReport,
-} from "@/lib/ipc";
+import type { UsageRecentReport } from "@/lib/ipc";
 import {
 	appAccountChoices,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
+import { servedLogin } from "@/test/loginUsageFixture";
 import type { AccountProfile, Agent } from "@/types";
 import {
 	type SessionAccountReadings,
@@ -56,20 +53,18 @@ function agent(overrides: Partial<Agent> = {}): Agent {
 }
 
 const nowSec = 1_000;
-const report = {
-	claudeAccounts: [
-		{
-			profileKey: "claude-work",
-			usedPercent: 100,
-			usedPercentWeekly: 40,
-			resetsAt: nowSec + 5_400,
-			weeklyResetsAt: null,
-			usedPercentCapturedAt: nowSec,
-		},
-	],
-} as unknown as UsageRecentReport;
+const work = servedLogin("acct-work", {
+	capturedAt: nowSec,
+	fiveHour: { usedPercent: 100, resetsAt: nowSec + 5_400 },
+	weekly: { usedPercent: 40, resetsAt: null },
+});
+const report = { claudeLogins: [work] } as unknown as UsageRecentReport;
 
 describe("sessionAccountSummary", () => {
+	it("keeps a server-only login distinct from the default", () => {
+		expect(sessionAccountSummary(agent(), [])).toEqual({ label: "acct-work" });
+	});
+
 	it("names the account the selector shows, and nothing for the default", () => {
 		expect(sessionAccountSummary(agent(), accounts)).toEqual({ label: "Work" });
 		expect(
@@ -80,6 +75,79 @@ describe("sessionAccountSummary", () => {
 				accounts,
 			),
 		).toEqual({});
+	});
+
+	it("names the account of a login that goes by its folder's name, as the selector does (#3901)", () => {
+		// A login registered from the CLI is the agent's reference, while the
+		// app's account for that folder has its own ID.
+		const onFolder = agent({
+			executionProfile: { kind: "credential_reference" as const, reference_id: "claude-work", credential_generation: null },
+		} as Partial<Agent>);
+		expect(sessionAccountSummary(onFolder, accounts)).toEqual({ label: "Work" });
+		const current = sessionAccountChoices(
+			onFolder,
+			appAccountChoices("claude", accounts),
+		).filter((choice) => choice.current);
+		// Not the default, which the sheet marked before.
+		expect(current.map((choice) => choice.accountId)).toEqual(["acct-work"]);
+	});
+
+	it("takes neither of two accounts whose folders have that name: no row is marked", () => {
+		const onFolder = agent({
+			executionProfile: { kind: "credential_reference" as const, reference_id: "claude-work", credential_generation: null },
+		} as Partial<Agent>);
+		const twice: AccountProfile[] = [
+			...accounts,
+			{ id: "acct-old", provider: "claude", name: "Old work", dir: "/backup/claude-work" },
+		];
+		// Neither account's name: the login's own, from its registration.
+		expect(sessionAccountSummary(onFolder, twice)).toEqual({ label: "work" });
+		// A wrong mark would refuse a real switch to that account as already
+		// current.
+		expect(
+			sessionAccountChoices(onFolder, appAccountChoices("claude", twice)).filter(
+				(choice) => choice.current,
+			),
+		).toEqual([]);
+	});
+
+	it("names a login no account here lists by its registration, by its ID where that names no folder, and a server's by its ID (#3901)", () => {
+		const on = (reference_id: string) =>
+			agent({
+				executionProfile: {
+					kind: "credential_reference",
+					reference_id,
+					credential_generation: null,
+				},
+			} as Partial<Agent>);
+		expect(sessionAccountSummary(on("claude-team"), accounts)).toEqual({ label: "team" });
+		// Never the desktop's words for an unnamed login: the phone shows the
+		// label as sent.
+		expect(sessionAccountSummary(on("acct-gone"), accounts)).toEqual({ label: "acct-gone" });
+		// A remote backend's login is not this computer's to name: not by
+		// its registration, and not by an account here whose folder has its
+		// name. Only the account with that very ID names it, as before.
+		expect(sessionAccountSummary(on("claude-team"), accounts, true)).toEqual({
+			label: "claude-team",
+		});
+		expect(sessionAccountSummary(on("claude-work"), accounts, true)).toEqual({
+			label: "claude-work",
+		});
+		expect(sessionAccountSummary(on("acct-work"), accounts, true)).toEqual({
+			label: "Work",
+		});
+		// A queued switch's target reads the same way.
+		expect(
+			sessionAccountSummary(
+				agent({
+					pendingCredentialSwitch: {
+						targetCredentialId: "claude-team",
+						sourceCredentialId: "acct-work",
+					},
+				} as Partial<Agent>),
+				accounts,
+			),
+		).toEqual({ label: "Work", pending: { label: "team" } });
 	});
 
 	it("carries a queued switch, including one back to the default", () => {
@@ -100,12 +168,50 @@ describe("sessionAccountSummary", () => {
 		});
 	});
 
-	it("does not call a queued launch-settings change an account switch", () => {
+	// The phone's pending line is computed here from what the agent's
+	// backend keeps for the agent's rest (#3902).
+	it("carries the account that waits at the agent's backend, and none for a change that ended", () => {
+		const waiting = (choice: object, cause?: string) =>
+			agent({
+				atRest: {
+					changeId: "change-1",
+					askedRevision: 7,
+					choice,
+					askedAtMs: 1,
+					deadlineMs: 2,
+					...(cause !== undefined && { cause }),
+				},
+			} as Partial<Agent>);
+		expect(
+			sessionAccountSummary(
+				waiting({ account: { id: "acct-spare" }, model: { id: "opus" } }),
+				accounts,
+			),
+		).toEqual({ label: "Work", pending: { label: "Spare" } });
+		expect(
+			sessionAccountSummary(waiting({ account: { id: null } }), accounts),
+		).toEqual({ label: "Work", pending: {} });
+		// The phone has no words for a change that ended: it never applies,
+		// so the phone shows no switch as pending.
+		expect(
+			sessionAccountSummary(
+				waiting({ account: { id: "acct-spare" } }, "deadline_passed"),
+				accounts,
+			),
+		).toEqual({ label: "Work" });
+	});
+
+	it("does not call a model, an effort or a move into Chat that waits an account switch", () => {
 		const settingsOnly = agent({
-			pendingCredentialSwitch: {
-				targetCredentialId: "acct-work",
-				sourceCredentialId: "acct-work",
-				targetLaunchSelection: {},
+			atRest: {
+				changeId: "change-1",
+				askedRevision: 7,
+				choice: {
+					model: { id: "opus" },
+					interactionProfile: "structured_protocol",
+				},
+				askedAtMs: 1,
+				deadlineMs: 2,
 			},
 		} as Partial<Agent>);
 		expect(sessionAccountSummary(settingsOnly, accounts)).toEqual({
@@ -136,6 +242,46 @@ const ranOn = (referenceId: string) => ({
 	providerId: "claude",
 	referenceId,
 	credentialGeneration: `generation-${referenceId}`,
+});
+
+describe("sessionAccountChoices and the row in use (#3901)", () => {
+	const on = (reference_id: string) =>
+		agent({
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id,
+				credential_generation: null,
+			},
+		} as Partial<Agent>);
+	const inUse = (who: Agent, pool = appAccountChoices("claude", accounts)) =>
+		sessionAccountChoices(who, pool)
+			.filter((choice) => choice.current)
+			.map((choice) => choice.accountId);
+
+	it("marks the default only for the provider's own login", () => {
+		expect(
+			inUse(agent({ executionProfile: { kind: "provider_default" } } as Partial<Agent>)),
+		).toEqual([null]);
+		expect(inUse(on("acct-spare"))).toEqual(["acct-spare"]);
+	});
+
+	it("marks no row for a login the pool does not list, a server's included: unknown is not the default", () => {
+		// No account here has it.
+		expect(inUse(on("claude-team"))).toEqual([]);
+		// A server's login among this computer's accounts.
+		expect(inUse(on("acct-on-the-server"))).toEqual([]);
+		// A remote backend's registry that does not list the login either.
+		expect(
+			inUse(
+				on("acct-work"),
+				registryLoginChoices("claude", {
+					profiles: [ranOn("claude-spare")],
+					policy: null,
+					logins: null,
+				}),
+			),
+		).toEqual([]);
+	});
 });
 
 describe("sessionAccountChoices", () => {
@@ -170,36 +316,20 @@ describe("sessionAccountChoices", () => {
 	 * key. One the account has not used, or whose reset has passed, says
 	 * nothing about which account to pick. */
 	it("sends each separate limit in use with its reset", () => {
-		const window = (
-			id: string,
-			kind: ClaudeUsageWindow["kind"],
-			usedPercent: number,
-			resetsAt: number | null,
-			model: string | null = null,
-		): ClaudeUsageWindow => ({ id, kind, model, usedPercent, resetsAt });
-		const check: ClaudeUsageSnapshot = {
-			credentialId: "acct-spare",
+		const spareLogin = servedLogin("acct-spare", {
 			capturedAt: nowSec,
-			attemptedAt: nowSec,
-			error: null,
-			windows: [
-				window("five_hour", "fiveHour", 20, nowSec + 3_600),
-				window("seven_day", "weekly", 40, nowSec + 3 * 86_400),
-				window(
-					"seven_day_fable",
-					"modelWeekly",
-					100,
-					nowSec + 93_600,
-					"Fable 5.1",
-				),
-				window("seven_day_opus", "modelWeekly", 0, null, "Opus"),
-				window("seven_day_sonnet", "modelWeekly", 64, nowSec - 1, "Sonnet"),
-				window("seven_day_lantern", "other", 7, null),
+			fiveHour: { usedPercent: 20, resetsAt: nowSec + 3_600 },
+			weekly: { usedPercent: 40, resetsAt: nowSec + 3 * 86_400 },
+			modelWeekly: [
+				{ model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 93_600 },
+				{ model: "Opus", usedPercent: 0, resetsAt: null },
+				{ model: "Sonnet", usedPercent: 64, resetsAt: nowSec - 1 },
 			],
-		};
+			otherWindows: [{ name: "seven_day_lantern", usedPercent: 7, resetsAt: null }],
+		});
 		const spare = sessionAccountChoices(agent(), appAccountChoices("claude", accounts), {
 			...unread,
-			usage: { ...report, claudeAccountSnapshots: [check] },
+			usage: { ...report, claudeLogins: [work, spareLogin] },
 			nowSec,
 		})[2];
 		expect(spare).toEqual({
@@ -223,9 +353,7 @@ describe("sessionAccountChoices", () => {
 	});
 
 	it("sends an Antigravity account's tightest quota alone, as the desktop menu shows it", () => {
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -244,18 +372,15 @@ describe("sessionAccountChoices", () => {
 				...unread,
 				usage: {
 					...report,
-					antigravityAccountSnapshots: [
-						{
-							credentialId: "acct-agy",
+					antigravityLogins: [
+						servedLogin("acct-agy", {
 							capturedAt: nowSec,
-							attemptedAt: nowSec,
-							error: null,
-							buckets: [
-								bucket("Gemini Models", "5h", 23),
-								bucket("Claude and GPT models", "5h", 64),
-								bucket("Claude and GPT models", "weekly", 8),
+							groupWindows: [
+								quota("Gemini Models", "5h", 23),
+								quota("Claude and GPT models", "5h", 64),
+								quota("Claude and GPT models", "weekly", 8),
 							],
-						},
+						}),
 					],
 				},
 				nowSec,
@@ -319,7 +444,13 @@ describe("sessionAccountChoices", () => {
 							modelWeekly: [],
 							otherWindows: [],
 							groupWindows: [],
+							quotaGroups: [],
+							separateLimits: [],
+							credits: null,
 							resetWindows: [],
+							source: null,
+							usageResetsAvailable: null,
+							lastCheck: null,
 						},
 					},
 				],

@@ -1,22 +1,18 @@
-//! 리스너의 수명. 켜고, 끄고, 지금 상태를 말한다.
+//! What the hub answers on each phone's connection, and what it holds open.
 //!
-//! # 왜 스레드마다 한 연결인가, 그리고 왜 개수를 묶나
+//! A phone reaches the hub only through the relay ([`super::relay_dial`]), which
+//! hands each connection it pairs with this hub to [`serve_one`]. This module has
+//! that answer, the services a host attaches to it ([`HubServices`]) and the
+//! connections the hub holds open ([`LiveConnections`]): their pre-auth deadline,
+//! their places and the removal of a device.
 //!
-//! 이 리스너는 네트워크에 열려 있다. 연결마다 스레드를 무한히 띄우면 아직
-//! 아무것도 증명하지 않은 쪽이 이 프로세스의 스레드를 원하는 만큼 쓰게 만들 수
-//! 있다 — `hmux-runtime` 의 accept 루프가 같은 모양이지만, 그것은 도달 가능성이
-//! 곧 같은 사용자를 뜻하는 유닉스 소켓이라는 단서가 붙어 있다. 여기에는 그
-//! 단서가 없다.
+//! # Why one thread per connection, and why their number is bounded
 //!
-//! 그래서 동시 연결 수를 묶고, 넘으면 **받자마자 닫는다**. 대기열에 쌓지 않는
-//! 이유: 쌓아 두면 메모리로 같은 문제가 되고, 폰은 다시 붙으면 그만이다.
-//!
-//! # 왜 `accept` 를 논블로킹으로 도나
-//!
-//! 끄려면 `accept` 를 깨워야 한다. 자기 자신에게 붙어 깨우는 방법도 있지만,
-//! 그러면 인증 없는 연결이 하나 생기고 "그 연결은 예외" 라는 것을 아는 코드가 두
-//! 곳에 필요해진다. 논블로킹 + 짧은 잠은 끄기 지연이 조금 늘 뿐이고, 그 지연은
-//! 사람이 스위치를 누르는 시간에 묻힌다.
+//! Anyone who reaches the relay can open a connection to this hub. One thread per
+//! connection without a bound would let a peer that has proved nothing take as
+//! many of this process's threads as it likes. So their number is bounded
+//! ([`places`]), and a connection past it is declined at once rather than queued:
+//! a queue would be the same problem in memory, and a phone connects again.
 
 use super::agent_setting;
 use super::catalog::{
@@ -27,32 +23,24 @@ use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
 use super::host::{ChatAgents, ListedBox, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
-use super::identity::{self, DeviceToken, HubCertificate};
+use super::identity::{self, DeviceToken};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};
+use super::permission::PhonePermission;
 use super::places::{self, Budget, Holder};
 use super::seats::{self, SessionKey};
 use super::session_account;
 use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure};
+use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
-use std::net::TcpListener;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-/// 논블로킹 `accept` 사이의 잠. 끄기 지연의 상한이기도 하다.
-const ACCEPT_IDLE: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// 방금 이 허브가 놓은 포트를 OS 가 완전히 반환할 때까지 기다리는 상한.
-///
-/// 아무 포트나 재시도하면 실제 충돌을 숨긴다. 아래 재시도는 `HubServer` 가 직전에
-/// 소유했던 정확한 endpoint 에만 적용되고, 그 밖의 `AddrInUse` 는 첫 bind 에서
-/// 그대로 실패한다.
-const OWNED_RESTART_BIND_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
-const OWNED_RESTART_BIND_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// TLS 핸드셰이크와 인증을 마치기까지 주는 전체 시간.
 ///
@@ -63,17 +51,6 @@ pub(super) const PRE_AUTH_BUDGET: std::time::Duration = std::time::Duration::fro
 
 /// 붙어 놓고 아무것도 보내지 않는 상대가 슬롯을 잡아 두지 못하게 하는 시간.
 pub(super) const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// Whether the listener runs, and where.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HubStatus {
-    pub running: bool,
-    /// 실제로 바인딩된 주소. 요청한 포트가 0 이면 OS 가 고른 값이 여기 들어온다.
-    pub address: Option<String>,
-    pub port: Option<u16>,
-    /// 폰이 고정할 인증서 지문.
-    pub fingerprint: Option<String>,
-}
 
 /// How this box's own `hmux mobile-gateway` runs for an `Attach`: the box it
 /// serves, the hmux binary and the discovery root the host chose.
@@ -115,8 +92,11 @@ impl GatewayProcess {
 /// 다시 읽어야 한다 — 게이트웨이는 없을 수 있고 답 받을 곳도 없을 수 있는데,
 /// 그 둘은 서로 무관하다. 한 묶음으로 두면 그 사실이 타입에 적힌다.
 pub(super) struct ServedHub<'a> {
-    /// The connection it is served over. None: nobody can be removed from it.
+    pub agent_spawn: Option<&'a dyn super::agent_spawn::AgentSpawnBackend>,
+    /// The connection it is served over. None in tests without one.
     pub connection: Option<&'a ConnectionRegistration>,
+    /// What anything needs to write for the phone on it.
+    pub permission: PhonePermission,
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
@@ -143,16 +123,33 @@ pub(super) struct ServedHub<'a> {
     /// The side that holds this box's agents' mutes. Without it only the
     /// screen changes one.
     pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
+    /// The side that stops and removes this box's own agents on the backend.
+    pub agent_removals: Option<&'a dyn super::agent_remove::AgentRemovals>,
+    /// The screen that closes the row and panes of an agent it removed.
+    pub agent_remove_sink: Option<&'a super::agent_remove::AgentRemoveSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
+    /// The side that keeps what this box's agents say to the person: its
+    /// backend. None: it keeps nothing, and a phone's question reads as
+    /// unknown.
+    pub personal: Option<&'a Arc<dyn super::personal::PersonalBackend>>,
+    /// The holder at this TLS endpoint, if installed.
+    pub secrets: Option<&'a dyn super::secret::LocalSecrets>,
+    /// The way to the messages servers keep: the open app. None: no server's
+    /// are served.
+    pub server_messages: Option<&'a Arc<super::screen_link::server_messages::ServerLink>>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
     /// Where the pictures a phone attaches to a prompt are saved: the app's
     /// chat attachments. None saves none, and such a prompt is refused.
     pub attachments: Option<&'a std::path::Path>,
+    /// Each phone's per-device budget for pictures attached to a prompt
+    /// (`AgentPromptV2`, #2323). Shared with `pastes.budget` when pastes are
+    /// configured so one host-wide budget paces both across reconnects.
+    pub prompt_image_budget: &'a super::session_file::PasteBudget,
     /// Where a phone's push subscription is registered. None: this computer
     /// has no push service.
     pub push: Option<&'a super::push::PushService>,
@@ -166,17 +163,12 @@ pub(super) struct ServedHub<'a> {
     /// The server keys that wait on the person, and who answers them. None:
     /// no desktop app publishes any here.
     pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
+    /// The starts that wait for the person to trust their folder, and who
+    /// answers them. None: no desktop app publishes any here.
+    pub folder_questions: Option<&'a super::folder_questions::FolderQuestions>,
 }
 
 impl ServedHub<'_> {
-    /// Whether whoever asked still may have it: no longer once their phone is removed.
-    pub(super) fn still_asked(&self) -> super::host::StillAsked {
-        self.connection.map_or_else(
-            super::host::StillAsked::always,
-            ConnectionRegistration::still_asked,
-        )
-    }
-
     /// Whether a request's box is this desktop's own, a remote host it
     /// reaches, or neither — the same distinction `Attach` makes.
     pub(super) fn box_route(&self, box_id: &str) -> conversation::BoxRoute {
@@ -188,10 +180,43 @@ impl ServedHub<'_> {
             conversation::BoxRoute::Unknown
         }
     }
+
+    /// Who keeps what the agents of `box_id` say to the person (#2824): this
+    /// box's own backend or a server's. Only opening a conversation may
+    /// found this box's workspace. The backend checks the agent first.
+    /// Any other box goes to the app, which alone knows its servers.
+    pub(super) fn messages_of(
+        &self,
+        own: &Arc<dyn super::personal::PersonalBackend>,
+        box_id: &str,
+        command: Option<&PersonalCommand>,
+    ) -> Result<Arc<dyn super::personal::PersonalBackend>, PersonalFailure> {
+        match self.box_route(box_id) {
+            conversation::BoxRoute::Local => {
+                if matches!(command, Some(PersonalCommand::Open { .. })) || own.has_any() {
+                    Ok(Arc::clone(own))
+                } else {
+                    Err(PersonalFailure::RemoteUnsupported)
+                }
+            }
+            conversation::BoxRoute::Remote | conversation::BoxRoute::Unknown => {
+                let servers = self
+                    .server_messages
+                    .ok_or(PersonalFailure::RemoteUnsupported)?;
+                Ok(Arc::new(
+                    super::screen_link::server_messages::ScreenMessages::new(
+                        Arc::clone(servers),
+                        box_id,
+                    ),
+                ))
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct HubServices {
+    pub(crate) agent_spawn: Option<Arc<dyn super::agent_spawn::AgentSpawnBackend>>,
     pub(crate) source: Arc<dyn CatalogSource>,
     pub(crate) gateway: Option<GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽.
@@ -212,15 +237,23 @@ pub struct HubServices {
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
+    pub(crate) agent_removals: Option<Arc<dyn super::agent_remove::AgentRemovals>>,
+    pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
+    /// The side that keeps what this box's agents say to the person.
+    pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
+    pub(crate) secrets: Option<Arc<dyn super::secret::LocalSecrets>>,
+    pub(crate) server_messages: Option<Arc<super::screen_link::server_messages::ServerLink>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
     /// Where the pictures a phone attaches to a prompt are saved.
     pub(crate) attachments: Option<PathBuf>,
+    /// Fallback per-device budget for prompt pictures when `pastes` is absent.
+    pub(crate) prompt_image_budget: Arc<super::session_file::PasteBudget>,
     /// Where a phone's push subscription is registered.
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
@@ -231,6 +264,7 @@ pub struct HubServices {
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
     pub(crate) key_asks: Option<super::ssh_key_asks::KeyAsks>,
+    pub(crate) folder_questions: Option<super::folder_questions::FolderQuestions>,
 }
 
 impl HubServices {
@@ -266,16 +300,24 @@ impl HubServices {
             agent_settings: None,
             agent_reads: None,
             agent_mutes: None,
+            agent_removals: None,
+            agent_remove_sink: None,
             conversations: None,
             agent_chats: None,
+            personal: None,
+            secrets: None,
+            server_messages: None,
+            agent_spawn: None,
             terminal_widths: None,
             home: None,
             attachments: None,
+            prompt_image_budget: Arc::default(),
             push: None,
             codes: None,
             untold: None,
             notices: None,
             key_asks: None,
+            folder_questions: None,
         }
     }
 
@@ -287,9 +329,18 @@ impl HubServices {
     }
 
     /// What one connection reaches, borrowed for as long as it is served.
-    pub(super) fn served(&self) -> ServedHub<'_> {
+    pub(super) fn served<'a>(&'a self, connection: &'a ConnectionRegistration) -> ServedHub<'a> {
+        ServedHub {
+            connection: Some(connection),
+            ..self.reaching(connection.permission())
+        }
+    }
+
+    /// What a request reaches that may write as `permission` says.
+    pub(super) fn reaching(&self, permission: PhonePermission) -> ServedHub<'_> {
         ServedHub {
             connection: None,
+            permission,
             source: self.source.as_ref(),
             gateway: self.gateway.as_ref(),
             statuses: self.statuses.as_deref(),
@@ -301,16 +352,29 @@ impl HubServices {
             agent_settings: self.agent_settings.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
+            agent_removals: self.agent_removals.as_deref(),
+            agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
+            personal: self.personal.as_ref(),
+            secrets: self.secrets.as_deref(),
+            server_messages: self.server_messages.as_ref(),
+            agent_spawn: self.agent_spawn.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
             attachments: self.attachments.as_deref(),
+            prompt_image_budget: self
+                .pastes
+                .as_ref()
+                .map_or(self.prompt_image_budget.as_ref(), |pasting| {
+                    pasting.budget.as_ref()
+                }),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
             untold: self.untold.as_deref(),
             notices: self.notices.as_deref(),
             key_asks: self.key_asks.as_ref(),
+            folder_questions: self.folder_questions.as_ref(),
         }
     }
 
@@ -326,6 +390,14 @@ impl HubServices {
     #[must_use]
     pub fn asking_keys(mut self, key_asks: super::ssh_key_asks::KeyAsks) -> Self {
         self.key_asks = Some(key_asks);
+        self
+    }
+
+    /// Show this hub's own paired phones the starts that wait for the person
+    /// to trust their folder, and take their answers to `questions`.
+    #[must_use]
+    pub fn asking_folders(mut self, questions: super::folder_questions::FolderQuestions) -> Self {
+        self.folder_questions = Some(questions);
         self
     }
 
@@ -369,7 +441,7 @@ impl HubServices {
     ///
     /// 둘을 한 번에 받는 이유: 하나만 있으면 폰이 고를 수는 있는데 누를 수 없거나,
     /// 누를 수는 있는데 무엇을 고를지 모르는 화면이 된다. 둘 다 없는 것은 정상이고
-    /// (시험용 리스너), 하나만 있는 것은 배선 실수다.
+    /// (시험용 허브), 하나만 있는 것은 배선 실수다.
     #[must_use]
     pub fn launching(
         mut self,
@@ -433,6 +505,27 @@ impl HubServices {
         self
     }
 
+    /// Stop and remove this box's own agents on its backend (`RemoveAgentV1`).
+    #[must_use]
+    pub fn removing_agents(
+        mut self,
+        removals: Arc<dyn super::agent_remove::AgentRemovals>,
+    ) -> Self {
+        self.agent_removals = Some(removals);
+        self
+    }
+
+    /// Tell the desktop screen which agent the backend removed for a phone, so
+    /// its row and panes close (`RemoveAgentV1`).
+    #[must_use]
+    pub fn removing_agents_on_screen(
+        mut self,
+        sink: Arc<super::agent_remove::AgentRemoveSink>,
+    ) -> Self {
+        self.agent_remove_sink = Some(sink);
+        self
+    }
+
     /// Ask the screen behind `link` every kind only it answers (#1246):
     /// source control, patches, launches, accounts and settings. `offer` is
     /// the launch offer that screen published. A kind no
@@ -444,12 +537,17 @@ impl HubServices {
         link: &Arc<super::screen_link::hub::HubLink>,
         offer: Arc<start_agent::LaunchOfferState>,
         key_asks: Arc<super::ssh_key_asks::KeyAskState>,
+        folder_questions: Arc<super::folder_questions::FolderQuestionState>,
     ) -> Self {
         use super::screen_link::hub::ScreenSink;
         let link = || Arc::clone(link);
         self.asking_keys(super::ssh_key_asks::KeyAsks::new(
             key_asks,
             Arc::new(super::screen_link::key_asks::ScreenKeyAnswers::new(link())),
+        ))
+        .asking_folders(super::folder_questions::FolderQuestions::new(
+            folder_questions,
+            Arc::new(super::screen_link::folder_questions::ScreenFolderAnswers::new(link())),
         ))
         .reporting_status(Arc::new(
             ScreenSink::<dure_hub_protocol::HubGitStatusResult>::new(link()),
@@ -469,6 +567,9 @@ impl HubServices {
         .changing_agent_settings(Arc::new(ScreenSink::<
             dure_hub_protocol::agent_setting::HubAgentSettingResult,
         >::new(link())))
+        .removing_agents_on_screen(Arc::new(ScreenSink::<
+            dure_hub_protocol::agent_remove::HubAgentRemoveResult,
+        >::new(link())))
     }
 
     /// Attach the side that serves chat-owned agents. Without it, their
@@ -482,6 +583,41 @@ impl HubServices {
         self
     }
 
+    /// Let phones read and answer what this box's agents say to the person,
+    /// which `personal` keeps, and say so in the catalog (#2824).
+    #[must_use]
+    pub fn serving_personal(mut self, personal: Arc<dyn super::personal::PersonalBackend>) -> Self {
+        self.personal = Some(personal);
+        self
+    }
+
+    /// Serve secret cards only from the backend which terminates this session.
+    #[must_use]
+    pub fn serving_local_secrets(mut self, holder: Arc<dyn super::secret::LocalSecrets>) -> Self {
+        self.secrets = Some(holder);
+        self
+    }
+
+    /// Let them also read and answer what agents on servers say, which the app
+    /// attached to `link` reaches.
+    #[must_use]
+    pub fn serving_server_messages(mut self, link: &Arc<super::screen_link::hub::HubLink>) -> Self {
+        self.server_messages = Some(Arc::new(
+            super::screen_link::server_messages::ServerLink::new(Arc::clone(link)),
+        ));
+        self
+    }
+
+    /// Offer New only while the backend itself advertises its contract.
+    #[must_use]
+    pub fn serving_agent_spawn(
+        mut self,
+        backend: Arc<dyn super::agent_spawn::AgentSpawnBackend>,
+    ) -> Self {
+        self.agent_spawn = Some(backend);
+        self
+    }
+
     /// Attach the side that serves agent conversations. Without it,
     /// conversation requests are refused `unavailable`.
     #[must_use]
@@ -491,55 +627,6 @@ impl HubServices {
     ) -> Self {
         self.conversations = Some(conversations);
         self
-    }
-}
-
-/// 돌고 있는 허브 하나. Tauri 상태로 관리된다.
-#[derive(Default)]
-pub struct HubServer {
-    state: Mutex<HubServerState>,
-}
-
-#[derive(Default)]
-struct HubServerState {
-    running: Option<Running>,
-    /// 명시적인 `stop` 뒤의 `start` 도 같은 소유권 근거를 쓸 수 있어야 한다.
-    /// 다음 start 한 번이 가져가므로 오래된 포트에 재시도를 계속 허용하지 않는다.
-    last_stopped: Option<StoppedEndpoint>,
-}
-
-struct Running {
-    requested_address: String,
-    requested_port: u16,
-    address: String,
-    port: u16,
-    fingerprint: String,
-    stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-    connections: Arc<LiveConnections>,
-}
-
-struct StoppedEndpoint {
-    requested_address: String,
-    requested_port: u16,
-    bound_address: String,
-    bound_port: u16,
-}
-
-impl StoppedEndpoint {
-    fn from_running(running: &Running) -> Self {
-        Self {
-            requested_address: running.requested_address.clone(),
-            requested_port: running.requested_port,
-            bound_address: running.address.clone(),
-            bound_port: running.port,
-        }
-    }
-
-    fn matches(&self, address: &str, port: u16) -> bool {
-        port != 0
-            && ((self.requested_address == address && self.requested_port == port)
-                || (self.bound_address == address && self.bound_port == port))
     }
 }
 
@@ -578,6 +665,8 @@ pub(super) struct LiveConnections {
     /// 버려지므로 이 등록부에 손을 뻗을 길이 사라진다 — 다음 `start` 는 새
     /// 등록부를 만든다. 그러면 그 연결은 앱을 종료해야 끊긴다.
     closed: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    permits_nothing: AtomicBool,
 }
 
 struct RemovedDevice {
@@ -605,6 +694,9 @@ struct LiveConnection {
     watch: bool,
     /// Ends what it has open elsewhere, as a terminal on a server.
     end: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Ends what its watch waits on. A watch with nothing to tell sleeps for
+    /// seconds and reads nothing meanwhile, so its socket doesn't wake it.
+    wake: Option<Arc<Ender>>,
 }
 
 /// One connection in the registry, for as long as this is held.
@@ -641,20 +733,32 @@ impl ConnectionRegistration {
 
     /// Whether whoever is on it still may have what it asked for: no longer once the
     /// hub ends the connection, or it has ended.
-    pub(super) fn still_asked(&self) -> super::host::StillAsked {
+    pub(super) fn permission(&self) -> PhonePermission {
         let (registry, id) = (Arc::clone(&self.registry), self.id);
-        super::host::StillAsked::new(move || registry.serves(id))
+        PhonePermission::given_while(move || registry.serves(id))
     }
 
     /// `end` ends what the connection has open elsewhere, once the hub ends the
-    /// connection: at once where it already does.
+    /// connection or closes all of them: at once where it already did.
     pub(super) fn ends_with(&self, end: impl Fn() + Send + Sync + 'static) {
         let end: Arc<dyn Fn() + Send + Sync> = Arc::new(end);
         let ours = Arc::clone(&end);
         self.registry
             .change(self.id, move |entry| entry.end = Some(ours));
-        if self.is_ending() {
+        if self.is_ending() || self.registry.closed.load(Ordering::Acquire) {
             end();
+        }
+    }
+
+    /// `wake` ends what the connection's watch waits on, once the hub ends the
+    /// connection or closes all of them: at once where it already did.
+    fn wakes_with(&self, wake: Ender) {
+        let wake = Arc::new(wake);
+        let ours = Arc::clone(&wake);
+        self.registry
+            .change(self.id, move |entry| entry.wake = Some(ours));
+        if self.is_ending() || self.registry.closed.load(Ordering::Acquire) {
+            wake();
         }
     }
 
@@ -688,6 +792,21 @@ impl ConnectionRegistration {
         self.registry
             .prove(self.id, holder, Some(budget), hosted, true)
     }
+}
+
+/// Serve a phone's watch until what it follows ends, a write finds the phone
+/// gone, or the hub ends its `connection`: whoever stops the hub waits for the
+/// thread that serves it.
+pub(super) fn serve_watch(
+    connection: Option<&ConnectionRegistration>,
+    changes: &dyn Changes,
+    pace: WatchPace,
+    say: impl FnMut(WatchSignal) -> std::io::Result<()>,
+) {
+    if let Some(connection) = connection {
+        connection.wakes_with(changes.ender());
+    }
+    watch::serve(changes, pace, say);
 }
 
 /// One of a fixed number of places, given back however the connection that took
@@ -728,6 +847,8 @@ impl LiveConnections {
             changed: std::sync::Condvar::new(),
             next_id: AtomicUsize::default(),
             closed: AtomicBool::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            permits_nothing: AtomicBool::default(),
         }
     }
 
@@ -769,6 +890,7 @@ impl LiveConnections {
             let_go: false,
             watch: false,
             end: None,
+            wake: None,
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
@@ -779,7 +901,7 @@ impl LiveConnections {
 
     /// 지금 등록된 연결 수. 시험이 "받아졌다" 를 고정 시간 대신 이것으로 기다린다.
     #[cfg(test)]
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.entries
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -854,6 +976,10 @@ impl LiveConnections {
         entry.holder = Some(holder);
         entry.watch = watch;
         entry.let_go = removed.is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        if self.permits_nothing.load(Ordering::Acquire) {
+            entry.let_go = true;
+        }
         entry.deadline = removed.or_else(|| budget.map(|budget| now + budget));
         self.changed.notify_all();
         true
@@ -890,7 +1016,7 @@ impl LiveConnections {
     /// a thread of its own, until [`Self::close_all`]. The thread sleeps until
     /// the earliest deadline still pending, so the budget never depends on a
     /// loop waking for something else: the relay link's loop blocks on its
-    /// control socket, and the listener's on `accept`.
+    /// control socket.
     pub(super) fn enforce_deadlines(self: &Arc<Self>) -> std::io::Result<()> {
         let registry = Arc::clone(self);
         std::thread::Builder::new()
@@ -924,17 +1050,31 @@ impl LiveConnections {
     /// 전부 닫는다. 인증 여부를 보지 않는다 — 끄기는 "지금 붙어 있는 것을
     /// 끊는다" 는 뜻이어야 한다.
     pub(super) fn close_all(&self) {
-        let entries = self
+        let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         // 잠금을 쥔 채로 세운다. 그래야 이 뒤에 도착한 `register` 는 잠금을
         // 기다렸다가 깃발을 보고 물러난다.
         self.closed.store(true, Ordering::Release);
-        for entry in entries.iter() {
+        let (mut ends, mut wakes) = (Vec::new(), Vec::new());
+        for entry in entries.iter_mut() {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            // What it has open elsewhere, as `close_device` ends it: a terminal on
+            // a quiet box would otherwise hold its thread, and a `join`, until the
+            // box says something.
+            ends.extend(entry.end.take());
+            wakes.extend(entry.wake.take());
         }
         self.changed.notify_all();
+        // As in `forget`, not under the lock.
+        drop(entries);
+        for end in ends {
+            end();
+        }
+        for wake in wakes {
+            wake();
+        }
     }
 
     /// End what this member's device has open, within `grace`, and what it opens with a
@@ -975,6 +1115,13 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
+    /// Whether a phone's permission ends as it gets its place: it is answered then, as
+    /// one that is removed right after.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn permit_nothing(&self, nothing: bool) {
+        self.permits_nothing.store(nothing, Ordering::Release);
+    }
+
     /// As a removal does, except that every socket stays: what still comes is read.
     #[cfg(test)]
     pub(super) fn let_go_of_all(&self) {
@@ -987,7 +1134,7 @@ impl LiveConnections {
     /// are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
         let phone = Holder::phone(device_id);
-        let ends: Vec<_> = {
+        let (ends, wakes): (Vec<_>, Vec<_>) = {
             let mut entries = self
                 .entries
                 .lock()
@@ -996,27 +1143,33 @@ impl LiveConnections {
             entries
                 .iter_mut()
                 .filter(of_phone)
-                .filter_map(|entry| {
+                .map(|entry| {
                     // First, so that nothing it still says is passed on.
                     entry.let_go = true;
                     let _ = entry.handle.shutdown(std::net::Shutdown::Both);
-                    entry.end.take()
+                    (entry.end.take(), entry.wake.take())
                 })
-                .collect()
+                .unzip()
         };
-        for end in ends {
+        for end in ends.into_iter().flatten() {
             end();
+        }
+        for wake in wakes.into_iter().flatten() {
+            wake();
         }
     }
 
-    /// Whether the connection is there and the hub is ending neither it nor all.
+    /// Whether the connection has its phone's place and the hub is ending neither it nor
+    /// all.
     fn serves(&self, id: usize) -> bool {
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         !self.closed.load(Ordering::Acquire)
-            && entries.iter().any(|entry| entry.id == id && !entry.let_go)
+            && entries
+                .iter()
+                .any(|entry| entry.id == id && entry.holder.is_some() && !entry.let_go)
     }
 
     fn is_ending(&self, id: usize) -> bool {
@@ -1051,7 +1204,7 @@ fn close_expired_in(
 /// 목록을 만들어 주는 것.
 ///
 /// 트레이트로 두는 이유: 진짜 목록은 이 기계의 discovery root 를 읽고, 그건
-/// 시험이 만들 수 없다. 리스너가 목록을 *흘리는지* 와 목록이 *무엇인지* 는 다른
+/// 시험이 만들 수 없다. 허브가 목록을 *흘리는지* 와 목록이 *무엇인지* 는 다른
 /// 질문이고, 여기서 보는 것은 앞의 것이다.
 pub trait CatalogSource: Send + Sync + 'static {
     fn catalog(&self) -> HubCatalog;
@@ -1065,7 +1218,7 @@ pub trait CatalogSource: Send + Sync + 'static {
         &self,
         _host: &super::layout::RemoteHost,
         _writable: bool,
-        _asked: &super::host::StillAsked,
+        _asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
@@ -1079,8 +1232,9 @@ pub trait CatalogSource: Send + Sync + 'static {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: std::time::Instant,
+        permission: &PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        let _ = (host, target, image, picture, until);
+        let _ = (host, target, image, picture, until, permission);
         dure_hub_protocol::session_file::SessionFileResult::refused(
             "This computer reaches no server's sessions",
         )
@@ -1105,7 +1259,7 @@ pub struct LocalSessions {
     /// Who names this box's agents that no seat names (`seats.rs`).
     pub unplaced: Arc<dyn UnplacedAgents>,
     /// What the hub's own readers read of this box's agents, for the rows
-    /// no screen holds: the approval each waits on. None where nothing reads
+    /// no screen holds: the approval or question each waits on. None where nothing reads
     /// them.
     pub rows: Option<Arc<super::watched_rows::WatchedRows>>,
     /// Whether `rows` gives each row its state too: in a build that lists
@@ -1117,6 +1271,8 @@ pub struct LocalSessions {
     /// their state too (#2056). None where the host keeps none: the rows
     /// then say nothing of how far they were read.
     pub reads: Option<Arc<dyn super::agent_read::AgentReads>>,
+    /// Which rows keep their question when a list would carry too much text.
+    pub questions: super::questions::QuestionWaits,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1131,8 +1287,25 @@ const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a list waits for what recovery does for the agents.
 const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// This box's sessions as they stand: one whose manifest still says ready
+/// though the box proves its Host and provider gone ended without a record,
+/// and goes to a phone ended, as the desktop shows it. Its row is then left
+/// to Search, as the desktop's Work list leaves it, and no seat is found for it.
+fn ended_where_gone(
+    mut sessions: Vec<SessionDescriptor>,
+    local: &dyn LocalBox,
+) -> Vec<SessionDescriptor> {
+    for session in &mut sessions {
+        if session.lifecycle == SessionLifecycle::Ready && local.session_processes_gone(session) {
+            session.lifecycle = SessionLifecycle::Exited;
+        }
+    }
+    sessions
+}
+
 impl LocalSessions {
-    /// Seat this box's running agents that `layout` does not (`seats.rs`).
+    /// Seat this box's running agents, and those of `resting`, that `layout`
+    /// does not (`seats.rs`).
     /// A layout no screen published stays unpublished: the phone keeps the
     /// one it remembers rather than a layout of these seats alone. Its
     /// agents are named all the same, in the sidebar this returns, which
@@ -1143,16 +1316,19 @@ impl LocalSessions {
         layout: &mut SidebarLayout,
         sessions: &[SessionDescriptor],
         chats: &[ChatAgent],
+        resting: &HashMap<SessionKey, crate::watched_rows::Rest>,
     ) -> Option<SidebarLayout> {
         let sessions = sessions
             .iter()
-            .filter(|session| {
-                session.lifecycle == SessionLifecycle::Ready
-                    && !layout.placements.contains_key(&session.session_id)
-            })
-            .map(|session| SessionKey {
-                session_id: session.session_id.clone(),
-                workspace_id: session.workspace_id.clone(),
+            .filter(|session| !layout.placements.contains_key(&session.session_id))
+            .filter_map(|session| {
+                let key = SessionKey {
+                    session_id: session.session_id.clone(),
+                    workspace_id: session.workspace_id.clone(),
+                };
+                let listed =
+                    session.lifecycle == SessionLifecycle::Ready || resting.contains_key(&key);
+                listed.then_some(key)
             })
             .collect::<Vec<_>>();
         let chats = chats
@@ -1179,6 +1355,10 @@ impl CatalogSource for LocalSessions {
             rows.asked(rows.now_ms());
         }
         let (mut layout, screen) = self.layout.get_with_screen();
+        if !screen.any() {
+            let agents = layout.agent_ids();
+            layout.name_agents(&self.unplaced.given_names(&agents, UNPLACED_BUDGET));
+        }
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
@@ -1211,11 +1391,18 @@ impl CatalogSource for LocalSessions {
                     let agents = rows.agents();
                     scope.spawn(move || reads.marks(&agents, super::agent_read::MARKS_BUDGET))
                 });
-            let census = self.local.census(std::time::Duration::from_millis(1_500));
+            let census = self
+                .local
+                .census(std::time::Duration::from_millis(1_500))
+                .map(|sessions| ended_where_gone(sessions, self.local.as_ref()));
+            let recovery = recovery
+                .map(|task| task.join().unwrap_or_default())
+                .unwrap_or_default();
             let names = self.seat_unplaced(
                 &mut layout,
                 census.as_deref().unwrap_or_default(),
                 &chats.agents,
+                &recovery.resting_sessions,
             );
             let shown = names.as_ref().unwrap_or(&layout);
             let mut catalog = HubCatalog {
@@ -1225,6 +1412,7 @@ impl CatalogSource for LocalSessions {
                 held_hosts: true,
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
+                now_unix_ms: None,
                 layout: layout.to_catalog_layout(),
                 // Every host takes a grant (#660 S3). With no service to use,
                 // the registration answers `not_configured`.
@@ -1233,10 +1421,11 @@ impl CatalogSource for LocalSessions {
                 unreachable: Vec::new(),
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
+                folder_questions: Vec::new(),
+                folder_answer: false,
+                personal: None,
+                agent_spawn: None,
             };
-            let recovery = recovery
-                .map(|task| task.join().unwrap_or_default())
-                .unwrap_or_default();
             let marks = marks.and_then(|task| task.join().ok().flatten());
             if let Some(rows) = &self.rows {
                 rows.serve_chats(
@@ -1322,6 +1511,7 @@ impl CatalogSource for LocalSessions {
                     catalog.name_box(box_id.clone(), account.clone());
                 }
             }
+            self.questions.budget(&mut catalog.sessions);
             catalog
         })
     }
@@ -1334,7 +1524,7 @@ impl CatalogSource for LocalSessions {
         &self,
         host: &super::layout::RemoteHost,
         writable: bool,
-        asked: &super::host::StillAsked,
+        asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         self.remotes.gateway(host, writable, asked)
     }
@@ -1346,265 +1536,10 @@ impl CatalogSource for LocalSessions {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: std::time::Instant,
+        permission: &PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.remotes.paste(host, target, image, picture, until)
-    }
-}
-
-impl HubServer {
-    /// 켠다. 이미 돌고 있으면 먼저 끈다 — 두 리스너가 같은 인증서로 다른 포트를
-    /// 듣고 있으면 페어링 QR 이 어느 쪽을 가리키는지 알 수 없다.
-    pub fn start(
-        &self,
-        address: &str,
-        port: u16,
-        certificate: &HubCertificate,
-        registry: Arc<DeviceRegistry>,
-        source: Arc<dyn CatalogSource>,
-    ) -> Result<HubStatus, String> {
-        self.start_with_budget(
-            (address, port),
-            certificate,
-            registry,
-            HubServices::catalog_only(source),
-            PRE_AUTH_BUDGET,
-        )
-    }
-
-    pub fn start_with_gateway(
-        &self,
-        address: &str,
-        port: u16,
-        certificate: &HubCertificate,
-        registry: Arc<DeviceRegistry>,
-        services: HubServices,
-    ) -> Result<HubStatus, String> {
-        self.start_with_budget(
-            (address, port),
-            certificate,
-            registry,
-            services,
-            PRE_AUTH_BUDGET,
-        )
-    }
-
-    /// 인증 마감을 주입하는 형태.
-    ///
-    /// 시험을 위해서만 갈라져 있다. 30 초를 기다리는 시험은 아무도 돌리지
-    /// 않으므로, 마감이 *실제 루프를 지나 집행되는지* 를 보려면 그 값을 바꿔
-    /// 끼울 수 있어야 한다 — 등록부를 직접 만들어 보는 시험은 루프가 그것을
-    /// 부르는지까지는 말해 주지 못한다.
-    fn start_with_budget(
-        &self,
-        endpoint: (&str, u16),
-        certificate: &HubCertificate,
-        registry: Arc<DeviceRegistry>,
-        services: HubServices,
-        pre_auth_budget: std::time::Duration,
-    ) -> Result<HubStatus, String> {
-        let (address, port) = endpoint;
-        self.stop();
-
-        let config = listener::server_config(certificate).map_err(|error| error.to_string())?;
-        let owned_restart = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state
-                .last_stopped
-                .take()
-                .is_some_and(|endpoint| endpoint.matches(address, port))
-        };
-        let socket = bind_listener(address, port, owned_restart)
-            .map_err(|error| format!("Could not open a listener at {address}:{port}: {error}"))?;
-        let bound = socket.local_addr().map_err(|error| error.to_string())?;
-        socket
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(LiveConnections::default());
-        // 인증 마감은 등록부의 청소 스레드가 집행한다. 그것 없이 연결을 받으면
-        // 마감 없는 슬롯이 생기므로, 띄우지 못하면 켜지 않는다.
-        connections
-            .enforce_deadlines()
-            .map_err(|error| format!("Could not enforce the connection deadline: {error}"))?;
-        let fingerprint = certificate.fingerprint();
-        let handle = std::thread::spawn({
-            let stop = stop.clone();
-            let connections = Arc::clone(&connections);
-            move || {
-                serve_loop(
-                    socket,
-                    config,
-                    registry,
-                    services,
-                    stop,
-                    connections,
-                    pre_auth_budget,
-                )
-            }
-        });
-
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.running = Some(Running {
-            requested_address: address.to_string(),
-            requested_port: port,
-            address: bound.ip().to_string(),
-            port: bound.port(),
-            fingerprint: fingerprint.clone(),
-            stop,
-            handle: Some(handle),
-            connections,
-        });
-        Ok(HubStatus {
-            running: true,
-            address: Some(bound.ip().to_string()),
-            port: Some(bound.port()),
-            fingerprint: Some(fingerprint),
-        })
-    }
-
-    /// 끈다. 돌고 있지 않으면 아무 일도 하지 않는다.
-    ///
-    /// 스레드가 끝날 때까지 기다린다. 기다리지 않으면 다음 `start` 가 같은 포트에
-    /// 바인딩하려다 "주소 사용 중" 으로 실패하고, 사용자에게는 "껐다 켰더니 안
-    /// 된다" 로 보인다.
-    pub fn stop(&self) {
-        let taken = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.running.take()
-        };
-        if let Some(mut running) = taken {
-            let stopped_endpoint = StoppedEndpoint::from_running(&running);
-            running.stop.store(true, Ordering::Release);
-            // 붙어 있는 연결을 먼저 닫는다. accept 루프만 세우면 그 스레드들은
-            // `read` 안에 남아 앱이 끝날 때까지 계속 서빙한다 — 사용자가 끄기를
-            // 누른 뒤에도.
-            running.connections.close_all();
-            if let Some(handle) = running.handle.take() {
-                let _ = handle.join();
-            }
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            // 동시에 새 start 가 이미 성공했다면 그 리스너의 소유권을 덮지 않는다.
-            if state.running.is_none() {
-                state.last_stopped = Some(stopped_endpoint);
-            }
-        }
-    }
-
-    pub fn status(&self) -> HubStatus {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        match state.running.as_ref() {
-            Some(running) => HubStatus {
-                running: true,
-                address: Some(running.address.clone()),
-                port: Some(running.port),
-                fingerprint: Some(running.fingerprint.clone()),
-            },
-            None => HubStatus::default(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn connections(&self) -> Arc<LiveConnections> {
-        let state = self.state.lock().unwrap();
-        Arc::clone(&state.running.as_ref().unwrap().connections)
-    }
-
-    pub fn disconnect_device(&self, device_id: &str) {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(running) = state.running.as_ref() {
-            running.connections.close_device(device_id);
-        }
-    }
-}
-
-fn bind_listener(address: &str, port: u16, owned_restart: bool) -> std::io::Result<TcpListener> {
-    bind_listener_with_retry(
-        address,
-        port,
-        owned_restart,
-        OWNED_RESTART_BIND_BUDGET,
-        OWNED_RESTART_BIND_INTERVAL,
-        listener::bind,
-    )
-}
-
-fn bind_listener_with_retry(
-    address: &str,
-    port: u16,
-    owned_restart: bool,
-    budget: std::time::Duration,
-    interval: std::time::Duration,
-    mut bind: impl FnMut(&str, u16) -> std::io::Result<TcpListener>,
-) -> std::io::Result<TcpListener> {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        match bind(address, port) {
-            Ok(socket) => return Ok(socket),
-            Err(error) if owned_restart && error.kind() == std::io::ErrorKind::AddrInUse => {
-                let now = std::time::Instant::now();
-                if now >= deadline {
-                    return Err(error);
-                }
-                std::thread::sleep(interval.min(deadline.saturating_duration_since(now)));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-impl Drop for HubServer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn serve_loop(
-    socket: TcpListener,
-    config: Arc<rustls::ServerConfig>,
-    registry: Arc<DeviceRegistry>,
-    services: HubServices,
-    stop: Arc<AtomicBool>,
-    connections: Arc<LiveConnections>,
-    pre_auth_budget: std::time::Duration,
-) {
-    let live = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Acquire) {
-        match socket.accept() {
-            Ok((stream, _)) => {
-                // 상한을 넘으면 받자마자 닫는다. 대기열에 쌓으면 메모리로 같은
-                // 문제가 되고, 폰은 다시 붙으면 그만이다.
-                let Some(place) = Place::take(&live, places::PHONES.threads()) else {
-                    drop(stream);
-                    continue;
-                };
-                // 닫을 손잡이를 못 얻으면 서빙하지 않는다. 그런 연결은 끄기로도
-                // 마감으로도 닫히지 않아서, 받아 두면 아무도 못 끊는 슬롯이 된다.
-                let Some(registration) = connections.register(&stream, pre_auth_budget) else {
-                    drop(stream);
-                    continue;
-                };
-                let config = config.clone();
-                let registry = registry.clone();
-                let services = services.clone();
-                std::thread::spawn(move || {
-                    let _place = place;
-                    serve_one(
-                        stream,
-                        config,
-                        registry.as_ref(),
-                        services.served(),
-                        &registration,
-                    );
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_IDLE);
-            }
-            // 다른 오류로 루프를 멈추지 않는다. 한 연결이 실패하는 것과 리스너가
-            // 죽는 것은 다르고, 후자는 사용자가 끌 때만 일어나야 한다.
-            Err(_) => std::thread::sleep(ACCEPT_IDLE),
-        }
+        self.remotes
+            .paste(host, target, image, picture, until, permission)
     }
 }
 
@@ -1619,19 +1554,11 @@ fn takes_a_phones_place(
     if !connection.prove_phone(&device.device_id) {
         return false;
     }
-    match registry.snapshot() {
-        Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
-        Err(error) => {
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            false
-        }
-    }
+    let list = registry.snapshot();
+    list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
 }
 
-/// Serve one phone, on a connection the listener accepted or the relay paired
-/// with this hub.
+/// Serve one phone, on a connection the relay paired with this hub.
 pub(super) fn serve_one(
     stream: std::net::TcpStream,
     config: Arc<rustls::ServerConfig>,
@@ -1639,14 +1566,9 @@ pub(super) fn serve_one(
     hub: ServedHub<'_>,
     connection: &ConnectionRegistration,
 ) {
-    let hub = ServedHub {
-        connection: Some(connection),
-        ..hub
-    };
-    // BSD 계열(macOS 포함)에서 `accept` 는 리스너의 O_NONBLOCK 를 물려준다.
-    // 리눅스는 물려주지 않는다. 되돌리지 않으면 첫 `read` 가 `WouldBlock` 으로
-    // 즉시 실패하고, 폰 쪽에서는 "붙자마자 끊긴다" 로만 보인다 — 그리고 그
-    // 증상은 리눅스 CI 에서 재현되지 않는다.
+    // Its reads block, with the timeouts below, whatever made the socket: on
+    // BSD (macOS included) one accepted from a non-blocking listener is
+    // non-blocking too, and its first `read` would fail with `WouldBlock`.
     if stream.set_nonblocking(false).is_err() {
         return;
     }
@@ -1690,16 +1612,9 @@ pub(super) fn serve_one(
 
     // 연결마다 목록을 다시 읽는다. 켤 때 찍은 스냅샷을 들고 있으면 취소가 앱을
     // 다시 켤 때까지 반영되지 않는다 — `devices` 모듈 주석 참조.
-    let devices = match registry.snapshot() {
-        Ok(devices) => devices,
-        Err(error) => {
-            // 목록을 읽지 못하면 아무도 통과하지 못한다. 조용히 실패하면
-            // "폰이 안 붙는다" 만 남고 이유가 어디에도 없다.
-            eprintln!(
-                "[hub] Rejecting the connection because the device list could not be read: {error}"
-            );
-            return;
-        }
+    // While it can't be read nobody gets in, and the registry reports why.
+    let Ok(devices) = registry.snapshot() else {
+        return;
     };
 
     // A phone drops this computer only when its session list is refused. Its other
@@ -1730,16 +1645,10 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if hello
-        .device
-        .redeemed
-        .is_some_and(|redeemed| !redeemed.connected)
-    {
+    if !hello.device.has_connected() {
         // Once per pairing. A failure keeps no phone out: its next connection
         // records it.
-        if let Err(error) = registry.record_connection(&hello.device.device_id) {
-            eprintln!("[hub] Could not record a phone's first connection: {error}");
-        }
+        let _ = registry.record_connection(&hello.device.device_id);
     }
     if listener::write_ack(&mut tls, hello.device).is_err() {
         return;
@@ -1755,37 +1664,8 @@ mod tests {
     use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
     use dure_hub_protocol::hello;
     use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
 
-    static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct FixedCatalog(HubCatalog);
-
-    impl CatalogSource for FixedCatalog {
-        fn catalog(&self) -> HubCatalog {
-            self.0.clone()
-        }
-    }
-
-    fn empty_catalog() -> Arc<dyn CatalogSource> {
-        Arc::new(FixedCatalog(HubCatalog {
-            boxes: Vec::new(),
-            held_hosts: false,
-            chat_sessions: Vec::new(),
-            hub_catalog_version: HUB_CATALOG_VERSION,
-            layout: None,
-            push_registration: None,
-            sessions: Vec::new(),
-            unreachable: Vec::new(),
-            ssh_key_asks: Vec::new(),
-            ssh_key_answer: false,
-        }))
-    }
-
-    /// 소켓이 *닫혔는지*. 타임아웃은 닫힌 것이 아니라 아직 살아 있는 것이다.
-    ///
-    /// `is_err()` 로 판정하면 읽기 타임아웃이 "닫혔다" 로 세어져, 연결이 멀쩡히
-    /// 살아 있을 때도 통과하는 시험이 된다 — 실제로 한 번 그렇게 썼고, 고친 코드를
-    /// 되돌려도 통과하는 것으로 들켰다.
     /// A box with no sessions, and its chat agents.
     struct OnlyChats(ListedChats);
 
@@ -1825,7 +1705,7 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: bool,
-            _: &crate::host::StillAsked,
+            _: &PhonePermission,
         ) -> Result<RemoteGateway, String> {
             unreachable!("no phone attaches")
         }
@@ -1838,6 +1718,7 @@ mod tests {
             backend_profile_id: "local".into(),
             provider_id: "claude".into(),
             name: name.map(str::to_string),
+            rest: None,
         }
     }
 
@@ -1854,6 +1735,7 @@ mod tests {
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
             reads: None,
+            questions: Default::default(),
         }
         .catalog()
     }
@@ -1934,6 +1816,8 @@ mod tests {
     /// was asked.
     struct Census {
         sessions: Vec<hmux_client::SessionDescriptor>,
+        /// The sessions whose Host and provider this box proves gone.
+        gone: Vec<&'static str>,
         chats: ListedChats,
         asked: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     }
@@ -1953,6 +1837,10 @@ mod tests {
         fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
             None
         }
+
+        fn session_processes_gone(&self, session: &hmux_client::SessionDescriptor) -> bool {
+            self.gone.contains(&session.session_id.as_str())
+        }
     }
 
     impl ChatAgents for Census {
@@ -1962,6 +1850,28 @@ mod tests {
 
         fn find(&self, _: &str, _: std::time::Duration) -> Result<Option<ChatAgent>, String> {
             unreachable!("the list names every agent itself")
+        }
+    }
+
+    /// `session-rests` ended because its agent rests (#3928).
+    impl crate::host::AgentRecovery for Census {
+        fn read(&self, _: std::time::Duration) -> crate::watched_rows::Recovery {
+            let session = session("session-rests", SessionLifecycle::Exited);
+            let key = SessionKey {
+                session_id: session.session_id,
+                workspace_id: session.workspace_id,
+            };
+            crate::watched_rows::Recovery {
+                resting_sessions: [(
+                    key,
+                    crate::watched_rows::Rest {
+                        since_ms: 7,
+                        after_failure: false,
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }
         }
     }
 
@@ -2008,7 +1918,10 @@ mod tests {
                 session("session-placed", SessionLifecycle::Ready),
                 session("session-new", SessionLifecycle::Ready),
                 session("session-ended", SessionLifecycle::Exited),
+                session("session-rests", SessionLifecycle::Exited),
+                session("session-gone", SessionLifecycle::Ready),
             ],
+            gone: vec!["session-gone"],
             chats: ListedChats {
                 agents: vec![chat("agent-chat", Some("Plan the release"))],
                 unread: None,
@@ -2020,15 +1933,16 @@ mod tests {
         let catalog = LocalSessions {
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),
-            layout: state,
+            layout: Arc::clone(&state),
             chats: census.clone(),
             local: census.clone(),
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: census.clone(),
-            rows: None,
-            live_states: false,
-            recovery: Arc::new(crate::host::NoAgentRecovery),
+            rows: Some(Arc::new(crate::watched_rows::WatchedRows::new(state))),
+            live_states: true,
+            recovery: census.clone(),
             reads: None,
+            questions: Default::default(),
         }
         .catalog();
         (census, catalog)
@@ -2055,10 +1969,10 @@ mod tests {
         assert_eq!(
             *census.asked.lock().unwrap(),
             [(
-                vec!["session-new".to_string()],
+                vec!["session-new".to_string(), "session-rests".to_string()],
                 vec!["agent-chat".to_string()]
             )],
-            "an exited row and a seated one are not asked about"
+            "an ended row and a seated one are not asked about"
         );
         // Every host takes a phone's alert grant (#660 S3).
         assert_eq!(
@@ -2118,13 +2032,15 @@ mod tests {
         assert_eq!(
             *census.asked.lock().unwrap(),
             [(
-                vec!["session-placed".to_string(), "session-new".to_string()],
+                ["session-placed", "session-new", "session-rests"]
+                    .map(String::from)
+                    .to_vec(),
                 vec!["agent-chat".to_string()]
             )],
-            "an exited row is not asked about"
+            "an ended row is not asked about"
         );
         assert_eq!(catalog.layout, None);
-        assert_eq!(catalog.sessions.len(), 3);
+        assert_eq!(catalog.sessions.len(), 5);
         let entry = |session_id: &str| {
             catalog
                 .sessions
@@ -2144,12 +2060,53 @@ mod tests {
             Some("agent-of-session-new")
         );
         assert_eq!(entry("session-ended").display_title, None);
+        let rests = entry("session-rests").presentation.as_ref().unwrap();
+        assert_eq!(
+            (rests.agent_id.as_deref(), rests.resting_since_ms),
+            (Some("agent-of-session-rests"), Some(7))
+        );
         assert_eq!(
             catalog.chat_sessions[0].display_title.as_deref(),
             Some("Started while closed: agent-chat")
         );
     }
 
+    /// A session whose manifest still says ready though the box proves its
+    /// Host and provider gone, as every one is after its computer restarts,
+    /// goes to a phone ended, as the desktop shows it: it offers what an ended
+    /// session offers, and no seat is looked for. One the box can't prove gone
+    /// goes as its manifest says.
+    #[test]
+    fn a_running_session_whose_processes_are_proven_gone_goes_as_ended() {
+        let (census, catalog) = census_of(SidebarLayout::default());
+        let entry = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .unwrap()
+        };
+        assert_eq!(entry("session-gone").lifecycle, "exited");
+        assert_eq!(entry("session-new").lifecycle, "ready");
+        let mut gone = entry("session-gone").clone();
+        gone.session_id = "session-ended".into();
+        assert_eq!(&gone, entry("session-ended"));
+        assert!(
+            census
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(sessions, _)| !sessions.contains(&"session-gone".to_string())),
+            "no seat is looked for an ended session"
+        );
+    }
+
+    /// 소켓이 *닫혔는지*. 타임아웃은 닫힌 것이 아니라 아직 살아 있는 것이다.
+    ///
+    /// `is_err()` 로 판정하면 읽기 타임아웃이 "닫혔다" 로 세어져, 연결이 멀쩡히
+    /// 살아 있을 때도 통과하는 시험이 된다 — 실제로 한 번 그렇게 썼고, 고친 코드를
+    /// 되돌려도 통과하는 것으로 들켰다.
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {
         match outcome {
             Ok(0) => true,
@@ -2159,311 +2116,6 @@ mod tests {
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
             ),
         }
-    }
-
-    fn network_test_guard() -> std::sync::MutexGuard<'static, ()> {
-        HUB_TEST_NETWORK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
-    #[test]
-    fn a_stopped_hub_says_so_rather_than_guessing() {
-        let server = HubServer::default();
-
-        let status = server.status();
-
-        assert!(!status.running);
-        assert_eq!(status.address, None);
-        assert_eq!(status.port, None);
-        assert_eq!(status.fingerprint, None);
-    }
-
-    #[test]
-    fn starting_reports_the_address_the_os_actually_chose() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-
-        // 포트 0 을 요청하면 OS 가 고른다. 화면은 요청한 값이 아니라 고른 값을
-        // 보여줘야 한다 — 폰이 그 포트로 온다.
-        let status = server
-            .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
-            .expect("리스너가 선다");
-
-        assert!(status.running);
-        assert_eq!(status.address.as_deref(), Some("127.0.0.1"));
-        assert!(status.port.unwrap() > 0);
-        assert_eq!(status.fingerprint, Some(certificate.fingerprint()));
-
-        server.stop();
-        assert!(!server.status().running);
-    }
-
-    /// 껐다 켜는 것이 반복해서 되어야 한다. 스레드를 기다리지 않거나 직전에
-    /// 소유했던 포트의 반환을 기다리지 않으면 다음 `start` 가 같은 포트에
-    /// 바인딩하지 못하고, 사용자에게는 "껐다 켰더니 안 된다" 로 보인다.
-    #[test]
-    fn a_hub_can_be_restarted_on_the_same_port() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-
-        let port = server
-            .start(
-                "127.0.0.1",
-                0,
-                &certificate,
-                registry.clone(),
-                empty_catalog(),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-
-        for attempt in 1..=32 {
-            server.stop();
-
-            let restarted = server
-                .start(
-                    "127.0.0.1",
-                    port,
-                    &certificate,
-                    registry.clone(),
-                    empty_catalog(),
-                )
-                .unwrap_or_else(|error| panic!("hub restart {attempt} failed: {error}"));
-            assert_eq!(restarted.port, Some(port));
-        }
-        server.stop();
-    }
-
-    #[test]
-    fn an_owned_restart_retries_the_bind_operation_itself() {
-        let _network = network_test_guard();
-        let mut attempts = 0;
-
-        let socket = bind_listener_with_retry(
-            "127.0.0.1",
-            0,
-            true,
-            std::time::Duration::from_secs(1),
-            std::time::Duration::from_millis(1),
-            |address, port| {
-                attempts += 1;
-                if attempts < 3 {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "injected transient conflict",
-                    ))
-                } else {
-                    listener::bind(address, port)
-                }
-            },
-        )
-        .expect("직전 소유 포트의 일시 충돌은 bind 자체를 다시 시도한다");
-
-        assert_eq!(attempts, 3);
-        drop(socket);
-    }
-
-    #[test]
-    fn bind_retry_is_bounded_and_requires_prior_ownership() {
-        for (owned_restart, budget) in [
-            (true, std::time::Duration::ZERO),
-            (false, std::time::Duration::from_secs(1)),
-        ] {
-            let mut attempts = 0;
-            let error = bind_listener_with_retry(
-                "127.0.0.1",
-                1,
-                owned_restart,
-                budget,
-                std::time::Duration::ZERO,
-                |_, _| {
-                    attempts += 1;
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "injected persistent conflict",
-                    ))
-                },
-            )
-            .expect_err("재시도 예산 또는 소유권이 없으면 충돌을 그대로 돌려준다");
-
-            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
-            assert_eq!(attempts, 1);
-        }
-    }
-
-    /// 끄기가 이미 붙어 있는 연결을 끊는다.
-    ///
-    /// 이 시험이 잡는 실패: `stop` 이 accept 루프만 세우고 연결 스레드는 그대로
-    /// 두는 것. 그러면 기기 접근을 취소하고 허브를 껐다 켜도 이미 붙은 폰이 계속
-    /// 서빙되고, 앱을 종료해야 끊긴다 — 사용자에게는 취소가 듣지 않는 것으로
-    /// 보인다.
-    ///
-    /// TLS 를 하지 않고 TCP 로만 붙는다. 여기서 보는 것은 "붙어 있는 소켓이
-    /// 끄기에 닫히는가" 이고, 그 답은 핸드셰이크를 마쳤는지와 무관하다.
-    #[test]
-    fn stopping_closes_a_connection_that_is_already_open() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-        let port = server
-            .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
-            .unwrap()
-            .port
-            .unwrap();
-
-        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
-        // 등록될 때까지 *관측하며* 기다린다. 고정 시간으로 기다리면, 부하가 걸려
-        // 아직 backlog 에 있을 때 이 시험이 조용히 통과한다 — `stop` 이 리스너를
-        // 떨어뜨리면 macOS 가 backlog 를 RST 로 털고, 그 RST 는 "닫혔다" 로
-        // 읽히기 때문이다. 그러면 시험은 고친 것을 검사하지 않는다.
-        assert!(
-            wait_until(|| registered_count(&server) == 1),
-            "연결이 등록되지 않았다 — 이 뒤의 판정은 아무것도 증명하지 못한다"
-        );
-
-        server.stop();
-
-        // 닫힌 소켓에서의 read 는 0(EOF) 이거나 오류다. 둘 다 "끊겼다" 이고,
-        // 끊기지 않았다면 여기서 읽기 타임아웃까지 막힌다.
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-        let mut buffer = [0_u8; 1];
-        let outcome = peer.read(&mut buffer);
-        assert!(
-            is_closed(&outcome),
-            "끄기 뒤에도 연결이 살아 있다: {outcome:?}"
-        );
-    }
-
-    /// 조건이 참이 될 때까지 짧게 기다린다. 참이면 `true`.
-    ///
-    /// 고정 `sleep` 대신 쓰는 이유: 기다림이 짧으면 시험이 흔들리고, 길면 매번
-    /// 그만큼 느려진다. 관측할 수 있는 신호가 있으면 둘 다 피한다.
-    fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            if condition() {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        condition()
-    }
-
-    /// 지금 등록된 연결 수. 돌고 있지 않으면 0.
-    fn registered_count(server: &HubServer) -> usize {
-        let state = server
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state
-            .running
-            .as_ref()
-            .map_or(0, |running| running.connections.len())
-    }
-
-    /// 마감이 *실제 루프를 지나* 집행된다.
-    ///
-    /// 등록부를 직접 만들어 보는 시험은 `close_expired` 가 옳게 도는지까지만
-    /// 말한다. 이 시험은 그 위를 본다 — accept 루프가 그것을 부르는지, 그리고
-    /// `register` 가 예산을 받는지. 둘 중 하나만 빠져도 조용한 상대가 슬롯을
-    /// 무한히 잡는 상태로 돌아간다.
-    #[test]
-    fn the_accept_loop_closes_a_silent_peer_at_the_deadline() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-        let port = server
-            .start_with_budget(
-                ("127.0.0.1", 0),
-                &certificate,
-                registry,
-                HubServices::catalog_only(empty_catalog()),
-                std::time::Duration::from_millis(50),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-
-        // 붙기만 하고 한 바이트도 보내지 않는다. TLS 핸드셰이크조차 시작하지
-        // 않으므로 인증은 영영 일어나지 않는다.
-        let mut peer = std::net::TcpStream::connect(("127.0.0.1", port)).expect("붙는다");
-        peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-            .unwrap();
-
-        let mut buffer = [0_u8; 1];
-        let outcome = peer.read(&mut buffer);
-
-        assert!(
-            is_closed(&outcome),
-            "마감이 지나도 조용한 상대가 슬롯을 쥐고 있다: {outcome:?}"
-        );
-        server.stop();
-    }
-
-    #[test]
-    fn completing_tls_without_a_device_token_does_not_escape_the_deadline() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-        let port = server
-            .start_with_budget(
-                ("127.0.0.1", 0),
-                &certificate,
-                registry,
-                HubServices::catalog_only(empty_catalog()),
-                std::time::Duration::from_millis(50),
-            )
-            .unwrap()
-            .port
-            .unwrap();
-
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(rustls::pki_types::CertificateDer::from(
-                certificate.der.clone(),
-            ))
-            .unwrap();
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        let connection = rustls::ClientConnection::new(
-            Arc::new(config),
-            rustls::pki_types::ServerName::try_from("hebbian-hub.local")
-                .unwrap()
-                .to_owned(),
-        )
-        .unwrap();
-        let mut tls = rustls::StreamOwned::new(connection, socket);
-        while tls.conn.is_handshaking() {
-            tls.conn.complete_io(&mut tls.sock).unwrap();
-        }
-
-        let mut byte = [0_u8; 1];
-        assert!(is_closed(&tls.read(&mut byte)));
-        server.stop();
     }
 
     /// 끄기가 시작된 뒤에 받아진 연결도 닫힌다.
@@ -2670,15 +2322,15 @@ mod tests {
     fn a_phone_removed_while_it_connects_hears_nothing() {
         let hub = crate::test_hub::TestHub::start(|services| services);
         let mut phone = hub.connect();
-        let connections = hub.connections();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while connections.len() == 0 {
-            assert!(std::time::Instant::now() < until, "never accepted");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        // The hub takes the lock below twice before it answers a handshake: to list the
+        // connection, and to give it its time. Holding it earlier would hold that answer.
+        while phone.conn.is_handshaking() {
+            phone.conn.complete_io(&mut phone.sock).unwrap();
         }
+        let connections = hub.connections();
         let places = connections.entries.lock().unwrap();
         let hello = hello::encode_phone_hello_for(hub.token(), HubRequest::Catalog).unwrap();
-        // The hub answers the handshake, and then nothing while it waits.
+        // The hub reads this, and then answers nothing while it waits.
         phone.write_all(&hello).unwrap();
         phone.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -2704,37 +2356,34 @@ mod tests {
             (peer, registration)
         };
         let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
-        let (of_removed, of_left) = (removed.still_asked(), left.still_asked());
-        assert!(of_removed.says_so() && of_left.says_so());
+        let (of_removed, of_left) = (removed.permission(), left.permission());
+        assert!(of_removed.holds() && of_left.holds());
 
         connections.close_device("device-1");
-        assert!(!of_removed.says_so());
+        assert!(!of_removed.holds());
         // It never counts again, also once its thread has gone.
         drop(removed);
-        assert!(!of_removed.says_so() && of_left.says_so());
+        assert!(!of_removed.holds() && of_left.holds());
         drop(left);
-        assert!(!of_left.says_so());
+        assert!(!of_left.holds());
 
         // Nor once the hub is turned off.
         let (_three, stays) = dial("device-3");
-        let of_stays = stays.still_asked();
-        assert!(of_stays.says_so());
+        let of_stays = stays.permission();
+        assert!(of_stays.holds());
         connections.close_all();
-        assert!(!of_stays.says_so());
+        assert!(!of_stays.holds());
     }
 
     /// What a connection has open elsewhere is let go without the list's lock: the
     /// thread that ends it may be asking whether a connection is still there.
     #[test]
     fn a_connection_that_ends_lets_go_without_the_lists_lock() {
-        struct AsksAsItGoes(
-            super::super::host::StillAsked,
-            std::sync::mpsc::Sender<bool>,
-        );
+        struct AsksAsItGoes(PhonePermission, std::sync::mpsc::Sender<bool>);
         impl Drop for AsksAsItGoes {
             fn drop(&mut self) {
                 let (asked, (answers, answer)) = (self.0.clone(), std::sync::mpsc::channel());
-                std::thread::spawn(move || answers.send(asked.says_so()));
+                std::thread::spawn(move || answers.send(asked.holds()));
                 let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
                 self.1.send(answer.is_ok()).unwrap();
             }
@@ -2749,12 +2398,100 @@ mod tests {
         };
         let ((_one, ends), (_two, other)) = (dial(), dial());
         let (answered, was_answered) = std::sync::mpsc::channel();
-        let held = AsksAsItGoes(other.still_asked(), answered);
+        let held = AsksAsItGoes(other.permission(), answered);
         ends.ends_with(move || {
             let _ = &held;
         });
         drop(ends);
         assert!(was_answered.recv().unwrap(), "it waited for the list");
+    }
+
+    /// A watch sleeps where its socket can't wake it. It is woken as its phone is
+    /// removed and as the hub closes all connections, also when it begins to
+    /// wait only then. Another phone's goes on.
+    #[test]
+    fn a_watch_is_woken_whenever_the_hub_ends_its_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            let registration = connections.register(&accepted, minute).unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let woken = || {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&times);
+            let wake: Ender = Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            (times, wake)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let ((of_removed, wake), (of_left, wake_left)) = (woken(), woken());
+        removed.wakes_with(wake);
+        left.wakes_with(wake_left);
+
+        connections.close_device("device-1");
+        assert_eq!(of_removed.load(Ordering::SeqCst), 1);
+        assert_eq!(of_left.load(Ordering::SeqCst), 0);
+        let (again, wake) = woken();
+        removed.wakes_with(wake);
+        assert_eq!(again.load(Ordering::SeqCst), 1);
+
+        let (_three, late) = dial("device-3");
+        connections.close_all();
+        assert_eq!(of_left.load(Ordering::SeqCst), 1);
+        let (of_late, wake) = woken();
+        late.wakes_with(wake);
+        assert_eq!(of_late.load(Ordering::SeqCst), 1);
+    }
+
+    /// What a connection has open elsewhere, such as a terminal on a quiet box,
+    /// ends as its phone is removed and as the hub closes all connections, also
+    /// when it opens only then. Otherwise a stopped link would wait for that
+    /// terminal's thread until the box says something. Another phone's goes on.
+    #[test]
+    fn what_a_connection_has_open_elsewhere_ends_whenever_the_hub_ends_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            let registration = connections.register(&accepted, minute).unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let ended = || {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&times);
+            let end = move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            };
+            (times, end)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let ((of_removed, end), (of_left, end_left)) = (ended(), ended());
+        removed.ends_with(end);
+        left.ends_with(end_left);
+
+        connections.close_device("device-1");
+        assert_eq!(of_removed.load(Ordering::SeqCst), 1);
+        assert_eq!(of_left.load(Ordering::SeqCst), 0);
+
+        let (_three, late) = dial("device-3");
+        connections.close_all();
+        assert_eq!(of_left.load(Ordering::SeqCst), 1, "closing all ends it");
+        let (of_late, end) = ended();
+        late.ends_with(end);
+        assert_eq!(
+            of_late.load(Ordering::SeqCst),
+            1,
+            "opened after, it ends at once"
+        );
     }
 
     /// The connections of a team link, without the link.
@@ -2966,51 +2703,5 @@ mod tests {
         let mut byte = [0_u8; 1];
         assert!(is_closed(&peer_a.read(&mut byte)));
         assert!(!is_closed(&peer_b.read(&mut byte)));
-    }
-
-    /// 두 리스너가 같은 인증서로 다른 포트를 듣고 있으면 페어링 QR 이 어느 쪽을
-    /// 가리키는지 알 수 없다.
-    #[test]
-    fn starting_twice_replaces_rather_than_stacking() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let server = HubServer::default();
-
-        let first = server
-            .start(
-                "127.0.0.1",
-                0,
-                &certificate,
-                registry.clone(),
-                empty_catalog(),
-            )
-            .unwrap();
-        let second = server
-            .start("127.0.0.1", 0, &certificate, registry, empty_catalog())
-            .unwrap();
-
-        assert_ne!(first.port, second.port);
-        // 상태는 하나만 말한다.
-        assert_eq!(server.status().port, second.port);
-        server.stop();
-    }
-
-    #[test]
-    fn a_port_already_taken_is_reported_rather_than_swallowed() {
-        let _network = network_test_guard();
-        let root = tempfile::tempdir().unwrap();
-        let certificate = crate::identity::load_or_create_certificate(root.path()).unwrap();
-        let registry = Arc::new(DeviceRegistry::new(root.path()));
-        let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = taken.local_addr().unwrap().port();
-        let server = HubServer::default();
-
-        let error = server
-            .start("127.0.0.1", port, &certificate, registry, empty_catalog())
-            .expect_err("이미 쓰는 포트는 실패해야 한다");
-
-        assert!(error.contains(&port.to_string()), "{error}");
     }
 }

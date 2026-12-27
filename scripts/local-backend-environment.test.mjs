@@ -1,9 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { localBackendServiceEnvironment } from "../cli/lib/local-backend-environment.mjs";
+import {
+  localBackendServiceEnvironment,
+  localBackendServiceWorkingDirectory,
+} from "../cli/lib/local-backend-environment.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -52,6 +55,23 @@ describe.skipIf(process.platform === "win32")("local backend provider environmen
     expect(environment.PATH).toContain("/npm:");
   });
 
+  it("finds a provider that is installed while the backend runs, after the person's own PATH", () => {
+    const { root, environment } = fixture();
+    const { PATH } = localBackendServiceEnvironment(environment);
+    const run = (program) =>
+      spawnSync("/usr/bin/env", [program], { env: { ...environment, PATH }, encoding: "utf8" });
+    const install = (folder, program) => {
+      mkdirSync(join(root, "home", folder), { recursive: true });
+      writeFileSync(join(root, "home", folder, program), "#!/bin/sh\nprintf 'installed\\n'\n", { mode: 0o700 });
+    };
+    expect(run("kimi").status).toBe(127);
+    install(".kimi-code/bin", "kimi");
+    expect(run("kimi").stdout.trim()).toBe("installed");
+    install(".local/bin", "codex");
+    expect(run("codex").stdout.trim()).toBe("standalone");
+    expect(localBackendServiceEnvironment({ ...environment, LOGIN_PROVIDER_PATH: PATH }).PATH).toBe(PATH);
+  });
+
   it("refuses a failed login-shell probe without choosing the inherited provider", () => {
     const { environment } = fixture();
     writeFileSync(environment.SHELL, "#!/bin/sh\nexit 7\n");
@@ -72,5 +92,38 @@ describe.skipIf(process.platform === "win32")("local backend provider environmen
     const { environment } = fixture();
     writeFileSync(environment.SHELL, "#!/bin/sh\nexit 7\n");
     expect(localBackendServiceEnvironment(environment, "win32").PATH).toBe(environment.PATH);
+  });
+
+  it("moves a detached backend out of an AppImage mount to OWD, then HOME", () => {
+    const root = mkdtempSync(join(tmpdir(), "backend-appimage-cwd-"));
+    roots.push(root);
+    const image = join(root, "image");
+    const imageUsr = join(image, "usr");
+    const owd = join(root, "launch-dir");
+    const home = join(root, "home");
+    const outside = join(root, "outside");
+    for (const dir of [imageUsr, owd, home, outside]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(image, "AppRun"), "");
+    const linkToImage = join(root, "link-to-image");
+    symlinkSync(imageUsr, linkToImage);
+
+    expect(
+      localBackendServiceWorkingDirectory({ APPDIR: image, OWD: owd, HOME: home }, imageUsr),
+    ).toBe(owd);
+    expect(
+      localBackendServiceWorkingDirectory(
+        { APPDIR: image, OWD: join(root, "gone"), HOME: home },
+        imageUsr,
+      ),
+    ).toBe(home);
+    expect(
+      localBackendServiceWorkingDirectory({ APPDIR: image, OWD: linkToImage, HOME: home }, imageUsr),
+    ).toBe(home);
+    expect(
+      localBackendServiceWorkingDirectory({ APPDIR: image, OWD: owd, HOME: home }, outside),
+    ).toBeUndefined();
+    expect(
+      localBackendServiceWorkingDirectory({ OWD: owd, HOME: home }, imageUsr),
+    ).toBeUndefined();
   });
 });

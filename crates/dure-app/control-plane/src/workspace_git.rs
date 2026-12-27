@@ -24,7 +24,11 @@ pub(crate) use existing_checkout::{
     capture_existing_checkout, capture_existing_checkout_at, frozen_checkout_reference,
     frozen_checkout_root_is,
 };
-use process::{git_output, git_output_bound};
+#[cfg(test)]
+use process::checkout_limit;
+#[cfg(test)]
+pub(crate) use process::slow_reads;
+use process::{GitRead, git_output, git_output_bound, git_read};
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorkspaceAcquireRequest {
@@ -263,7 +267,8 @@ pub(crate) async fn validate_preview_policy(
             branch_mode,
             ..
         } => (base_commit_sha, branch, branch_mode),
-        AgentSpawnWorktreePolicyV1::ProjectRoot
+        AgentSpawnWorktreePolicyV1::Cloud { .. }
+        | AgentSpawnWorktreePolicyV1::ProjectRoot
         | AgentSpawnWorktreePolicyV1::ExistingCheckout { .. }
         | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. } => return Ok(()),
     };
@@ -341,10 +346,11 @@ async fn read_ref(
     reference: &str,
 ) -> Result<Option<String>, WorkspaceFailure> {
     let object = format!("{reference}^{{commit}}");
-    let output = git_output(
+    let output = git_read(
         project_root,
-        ["rev-parse", "--verify", "--quiet", object.as_str()],
-        None,
+        GitRead::Reference {
+            object: object.as_str(),
+        },
     )
     .await?;
     if output.status.success() {
@@ -389,12 +395,7 @@ async fn create_ownership_refs(
 }
 
 async fn list_worktrees(project_root: &Path) -> Result<Vec<WorktreeEntry>, WorkspaceFailure> {
-    let output = git_output(
-        project_root,
-        ["worktree", "list", "--porcelain", "-z"],
-        None,
-    )
-    .await?;
+    let output = git_read(project_root, GitRead::WorktreeList).await?;
     if !output.status.success() {
         return Err(WorkspaceFailure::new("workspace_repository_unavailable"));
     }
@@ -482,6 +483,7 @@ pub(crate) mod tests {
     mod lifecycle_tests;
     mod membership_tests;
     mod process_lifetime_tests;
+    mod slow_read_tests;
 
     pub(crate) async fn repository() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();

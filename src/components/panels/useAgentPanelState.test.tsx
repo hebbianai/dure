@@ -57,16 +57,20 @@ vi.mock(
 	}),
 );
 
-vi.mock("@/lib/ipc/dureAgentRuntime", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/ipc/dureAgentRuntime")>()),
-	createDureAgentRuntimeClient: () => ({
-		inspect: mocks.inspect,
-		inspectExact: mocks.inspectExact,
-		inspectTransitionIntent: mocks.inspectTransitionIntent,
-		transition: mocks.transition,
-		repair: mocks.repair,
-	}),
-}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (importOriginal) => {
+	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
+	return {
+		...(await importOriginal<typeof import("@/lib/ipc/dureAgentRuntime")>()),
+		createDureAgentRuntimeClient: () => ({
+			inspect: mocks.inspect,
+			inspectExact: mocks.inspectExact,
+			inspectChange: inspectChangeOver(mocks.inspectExact),
+			inspectTransitionIntent: mocks.inspectTransitionIntent,
+			transition: mocks.transition,
+			repair: mocks.repair,
+		}),
+	};
+});
 
 vi.mock("@/lib/sessions/managed/managedAgentCheckpointBinding", () => ({
 	adoptCurrentManagedAgentCheckpoint: mocks.adoptCheckpoint,
@@ -1046,8 +1050,16 @@ describe("useAgentPanelState", () => {
 		);
 	});
 
-	it("keeps an explicit launch action busy when hydration resolves first", async () => {
-		const agent = structuredAgent("agent-launch-hydration-race");
+	it.each([
+		{ kind: "restart", options: undefined, inFlight: {} },
+		// A pick the runtime takes from its next turn says so while it is sent (#2718).
+		{ kind: "in-place", options: { inPlace: true }, inFlight: { switchingInPlace: true } },
+	])("keeps an explicit $kind launch action busy when hydration resolves first", async ({
+		kind,
+		options,
+		inFlight,
+	}) => {
+		const agent = structuredAgent(`agent-launch-hydration-race-${kind}`);
 		const source = structuredReceipt(agent.id);
 		const targetLaunchSelection = {
 			model: "gpt-5.6-sol",
@@ -1080,6 +1092,8 @@ describe("useAgentPanelState", () => {
 		act(() => {
 			panel.result.current.launchSelection.switchSelection(
 				() => targetLaunchSelection,
+				undefined,
+				options,
 			);
 		});
 		await waitFor(() => expect(mocks.transition).toHaveBeenCalledOnce());
@@ -1088,7 +1102,13 @@ describe("useAgentPanelState", () => {
 		expect(panel.result.current.launchSelection).toMatchObject({
 			loaded: true,
 			switching: true,
+			...inFlight,
 		});
+		if (!options) {
+			expect(panel.result.current.launchSelection).not.toHaveProperty(
+				"switchingInPlace",
+			);
+		}
 
 		await act(async () =>
 			resolveTransition({
@@ -1103,6 +1123,9 @@ describe("useAgentPanelState", () => {
 				switching: false,
 			});
 		});
+		expect(panel.result.current.launchSelection).not.toHaveProperty(
+			"switchingInPlace",
+		);
 	});
 
 	it("ignores a stale Chat hydration response after Terminal commits", async () => {
@@ -2886,7 +2909,11 @@ describe("useAgentPanelState", () => {
 		});
 
 		expect(mocks.inspect).not.toHaveBeenCalled();
-		expect(mocks.inspectSelectedProjection).toHaveBeenCalledWith(id);
+		// Its binding records the backend, so that one is read (#4225).
+		expect(mocks.inspectSelectedProjection).toHaveBeenCalledWith(id, {
+			backendProfileId: "local",
+			expectedRouteAuthority: undefined,
+		});
 		expect(mocks.transition).toHaveBeenCalledWith(
 			expect.objectContaining({
 				agentId: id,

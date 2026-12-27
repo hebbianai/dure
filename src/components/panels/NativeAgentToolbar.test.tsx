@@ -15,7 +15,12 @@ import {
 } from "@/lib/workspace/pane/agentToolbarControls";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import { managedAgentFixture } from "@/test/agentFixtures";
+import {
+	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 
 vi.mock("@/components/scm/useGitAvailability", () => ({
 	useGitAvailability: () => ({ state: { status: "available" } }),
@@ -36,6 +41,12 @@ vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
 		}),
 	};
 });
+
+const signIn = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock("@/lib/agents/backendSignIn", async (original) => ({
+	...(await original<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: signIn.run,
+}));
 
 const agent = managedAgentFixture({ runtimeBinding: hmuxManagedBinding("session-1", "workspace-1") });
 const binding = hmuxManagedBinding("session-1", "workspace-1");
@@ -75,7 +86,7 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 		},
 		view: {
 			setView: vi.fn(async () => {}),
-			requestChat: vi.fn(async () => {}),
+			requestChat: vi.fn(async () => "completed" as const),
 			applyChatNow: vi.fn(async () => {}),
 			cancelChat: vi.fn(async () => {}),
 		},
@@ -84,7 +95,7 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 		history: {
 			actionLease: {
 				busy: false,
-				run: async (action: () => Promise<void>) => {
+				run: async (_target: unknown, action: () => Promise<void>) => {
 					await action();
 					return true;
 				},
@@ -105,9 +116,13 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 	};
 }
 
-function renderedControls(runtime: NativeAgentToolbarRuntime) {
+function renderedControls(
+	runtime: NativeAgentToolbarRuntime,
+	shown = agent,
+	shownBinding = binding,
+) {
 	const { container } = render(
-		<NativeAgentToolbar agent={agent} binding={binding} runtime={runtime} />,
+		<NativeAgentToolbar agent={shown} binding={shownBinding} runtime={runtime} />,
 	);
 	const ids = [...container.querySelectorAll("[data-agent-toolbar-control]")]
 		.map((node) => node.getAttribute("data-agent-toolbar-control"))
@@ -142,8 +157,6 @@ beforeEach(() => {
 		accounts: [
 			{ id: "account-1", provider: "codex", name: "Work", dir: "/a/work" },
 		],
-		gitStatuses: {},
-		gitStatusErrors: {},
 		sessionAgentRuntimeState: {},
 	}));
 });
@@ -188,6 +201,80 @@ describe("NativeAgentToolbar surfaces", () => {
 		expect(item?.getAttribute("aria-disabled")).not.toBe("true");
 	});
 
+	it("names the account of a login that goes by its folder's name, and marks it in the menu (#3901)", async () => {
+		// A login registered from the CLI is recorded under its folder's name;
+		// the app's account for that folder has its own ID.
+		const onFolder = {
+			...agent,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-work",
+				credential_generation: null,
+			},
+		};
+		useStore.setState({
+			agents: [onFolder],
+			accounts: [
+				{ id: "account-1", provider: "codex", name: "Work", dir: "/a/codex-work" },
+			],
+		});
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={onFolder}
+				binding={binding}
+				runtime={completeRuntime("large_window")}
+			/>,
+		);
+		const control = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		expect(control.textContent).toContain("Work");
+		expect(control.textContent).not.toContain(t("common.default"));
+		fireEvent.pointerDown(control, { button: 0 });
+		await screen.findByRole("menu");
+		// The menu's check is on that account, and on no other row: before, it
+		// was on none, and the control read "Default".
+		const checked = screen
+			.getAllByRole("menuitem")
+			.filter((item) => item.querySelector("svg.text-status-run"));
+		expect(checked.map((item) => item.textContent)).toEqual([
+			expect.stringContaining("Work"),
+		]);
+	});
+
+	it("names a login no account here lists by its registration, never as Default, and checks no row (#3901)", async () => {
+		const unlisted = {
+			...agent,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-team",
+				credential_generation: null,
+			},
+		};
+		useStore.setState({ agents: [unlisted] });
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={unlisted}
+				binding={binding}
+				runtime={completeRuntime("large_window")}
+			/>,
+		);
+		const control = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		expect(control.textContent).toContain("team");
+		expect(control.textContent).not.toContain(t("common.default"));
+		fireEvent.pointerDown(control, { button: 0 });
+		await screen.findByRole("menu");
+		// Unknown is not the default: no row is the one in use, so every pick
+		// is a real switch.
+		expect(
+			screen
+				.getAllByRole("menuitem")
+				.filter((item) => item.querySelector("svg.text-status-run")),
+		).toEqual([]);
+	});
+
 	it("disables every source-pane control while the source pane is unknown", async () => {
 		const { container } = render(
 			<NativeAgentToolbar
@@ -205,9 +292,10 @@ describe("NativeAgentToolbar surfaces", () => {
 		expect(view?.disabled).toBe(true);
 		const projectMove = container.querySelector(
 			'[data-agent-toolbar-control="project-move"] button',
-		) as HTMLButtonElement | null;
-		expect(projectMove?.disabled).toBe(true);
-		expect(projectMove?.title).toBe("source pane missing");
+		) as HTMLButtonElement;
+		expect(projectMove.getAttribute("aria-disabled")).toBe("true");
+		focusByKeyboard(projectMove);
+		expect(screen.getByRole("tooltip").textContent).toBe("source pane missing");
 		// The account menu still opens for account management; only the
 		// switch itself, which runs in the source pane, is unavailable.
 		const account = container.querySelector(
@@ -218,6 +306,67 @@ describe("NativeAgentToolbar surfaces", () => {
 			'[role="menuitemradio"], [role="menuitem"]',
 		);
 		expect(item?.getAttribute("aria-disabled")).toBe("true");
+	});
+});
+
+describe("NativeAgentToolbar beside the Conversation (#2718)", () => {
+	const conversationBinding = managedBindingFixture({
+		sessionId: "session-1",
+		workspaceId: "workspace-1",
+		conversationIdentity: {
+			...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+			schemaVersion: 1,
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			providerId: "codex",
+			conversationId: "conversation-1",
+		},
+	});
+	const launchControls = (nativeView: "terminal" | "conversation") => {
+		const shown = managedAgentFixture({
+			provider: "codex",
+			runtimeBinding: conversationBinding,
+			nativeView,
+		});
+		return renderedControls(completeRuntime("pane"), shown, conversationBinding)
+			.filter((id) => id?.startsWith("launch-"));
+	};
+
+	beforeEach(() => {
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+				},
+			},
+		});
+	});
+
+	it("leaves the launch pills to the composer while the Conversation is shown", () => {
+		expect(launchControls("terminal")).toEqual([
+			"launch-effort",
+			"launch-model",
+			"launch-permissions",
+		]);
+		expect(launchControls("conversation")).toEqual([]);
+	});
+
+	it("keeps them while the Conversation cannot be shown, which shows the terminal", () => {
+		useStore.setState({ sessionAgentRuntimeState: {} });
+		expect(launchControls("conversation")).toEqual([
+			"launch-effort",
+			"launch-model",
+			"launch-permissions",
+		]);
 	});
 });
 
@@ -305,16 +454,50 @@ describe("NativeAgentToolbar on a remote backend (#1432)", () => {
 			observeLogins: true,
 		});
 		expect(home.textContent).toContain(t("agents.status.signedOut"));
-		// This computer's account and the actions that put one on the host
-		// are not offered: the backend's logins stay on its host.
+		// This computer's account and the action that copies one to the host
+		// are not offered: the backend's logins stay on its host, where an
+		// account is added or signed in again (#2298).
 		expect(screen.queryByText("Work")).toBeNull();
-		expect(screen.queryByText(t("agents.account.add"))).toBeNull();
+		expect(screen.getByText(t("agents.account.add"))).toBeTruthy();
 		expect(screen.queryByText(t("agents.account.copyLocalToHost"))).toBeNull();
 
 		fireEvent.click(home);
 		await vi.waitFor(() =>
 			expect(runtime.account.switch).toHaveBeenCalledWith("codex-home"),
 		);
+	});
+
+	it("signs a signed-out login in again on that backend, until its dialog closes (#2298)", async () => {
+		const cancel = vi.fn();
+		signIn.run.mockReturnValue({ answer: vi.fn(), cancel });
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={remoteAgent}
+				binding={remoteBinding}
+				runtime={completeRuntime("pane")}
+			/>,
+		);
+		const trigger = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		await vi.waitFor(() => expect(trigger.textContent).toBe("work"));
+		fireEvent.pointerDown(trigger, { button: 0 });
+		fireEvent.click(
+			await screen.findByRole("menuitem", {
+				name: t("agents.chat.recovery.signInTo", { account: "home" }),
+			}),
+		);
+		await screen.findByRole("dialog");
+		expect(signIn.run.mock.calls[0][0]).toEqual({
+			profileId: "build-box",
+			provider: "codex",
+			directory: "codex-home",
+			again: true,
+		});
+		expect(cancel).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
+		await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });
 

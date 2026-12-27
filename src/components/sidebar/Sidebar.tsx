@@ -10,8 +10,13 @@ import { SidebarTitleBar } from "@/components/workspace/WindowTitleBar";
 import { SpacesPane } from "@/components/spaces/SpacesPane";
 import { TeamChannelsSidebar } from "@/components/team/flows/TeamFlowsEntry";
 import { WorkPane } from "@/components/work/WorkPane";
+import { FirstStartGuidance } from "@/components/work/FirstStartGuidance";
 import type { PageId } from "@/components/settings/settingsNav";
-import { onOpenSettings } from "@/lib/settings/settingsBus";
+import {
+  onCloseSettings,
+  onOpenSettings,
+  type OpenSettingsTarget,
+} from "@/lib/settings/settingsBus";
 import {
   pluginSidebarContainerKey,
   selectPluginSidebarContainer,
@@ -20,9 +25,6 @@ import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
-const LazyDureTagPane = lazy(() =>
-  import("@/components/tag/DureTagPane").then((module) => ({ default: module.DureTagPane })),
-);
 const LazySessionsPane = lazy(() =>
   import("@/components/sessions/SessionsPane").then((module) => ({
     default: module.SessionsPane,
@@ -90,6 +92,7 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
     return () => window.clearTimeout(timer);
   }, []);
   const [settingsPage, setSettingsPage] = useState<PageId | undefined>();
+  const [settingsTarget, setSettingsTarget] = useState<OpenSettingsTarget | undefined>();
   const {
     containers: pluginViewContainers,
     loadState: pluginCatalogLoadState,
@@ -114,13 +117,16 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   // 다른 컴포넌트(사용량 배지 등)의 '설정 열기' 요청 — 지정 페이지로 연다.
   useEffect(
     () =>
-      onOpenSettings((page) => {
+      onOpenSettings((page, target) => {
         setSettingsPage(page as PageId | undefined);
+        setSettingsTarget(target);
         setSettingsOpen(true);
       }),
     [],
   );
+  useEffect(() => onCloseSettings(() => setSettingsOpen(false)), []);
   const sidebarWidth = useWindowSidebarStore((state) => state.width);
+  const guidanceContainer = useRef<HTMLDivElement>(null);
   const setSidebarWidth = useWindowSidebarStore((state) => state.setWidth);
   const dragging = useRef(false);
   const [resizing, setResizing] = useState(false);
@@ -202,18 +208,16 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
       <div className="flex min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-hidden">
       <ActivityRail
         pluginContainers={pluginViewContainers}
-        activePluginContainerKey={effectiveActivePluginContainerKey}
-        onOpenPluginContainer={(containerKey) => selectPluginView({ containerKey, viewId: null })}
         onOpenSettings={() => {
           setSettingsPage(undefined);
           setSettingsOpen(true);
         }}
       />
+      <div ref={guidanceContainer} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <Suspense fallback={<SidebarSurfaceFallback />}>
         {sidebarOpen && sidebarTab === "work" && <WorkPane />}
         {sidebarOpen && sidebarTab === "spaces" && <SpacesPane />}
         {sidebarOpen && sidebarTab === "channels" && <TeamChannelsSidebar />}
-        {sidebarOpen && sidebarTab === "tag" && <LazyDureTagPane />}
         {/* tab id "recovery"는 영속 상태라 유지한다 — 패널만 “세션”으로 승격
             (복구 가능 + 외부 세션 + 최근 세션, 2026-08-01). */}
         {sidebarOpen && sidebarTab === "recovery" && <LazySessionsPane />}
@@ -231,6 +235,8 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         {sidebarOpen && sidebarTab === "github" && <LazySourceControlPane />}
         {sidebarOpen && sidebarTab === "automations" && <LazyAutomationsPane />}
       </Suspense>
+      {sidebarOpen && <FirstStartGuidance container={guidanceContainer} blocked={settingsOpen} />}
+      </div>
       </div>
 
       {/* 설정은 모달이라 사이드바 안에 fallback 상자를 그리면 안 된다 —
@@ -240,7 +246,12 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         <Suspense fallback={null}>
           <LazySettingsDialog
             initialPage={settingsPage}
-            onClose={() => setSettingsOpen(false)}
+            initialServer={settingsTarget?.server}
+            initialProvider={settingsTarget?.provider}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsTarget(undefined);
+            }}
           />
         </Suspense>
       )}

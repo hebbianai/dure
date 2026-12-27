@@ -14,7 +14,7 @@ import { LINGERING_STATE } from "./host-lingering.mjs";
 import { staysWithoutBackend } from "./installed-releases.mjs";
 import { SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
-import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { CONTROL_EXTENSION_LOCATIONS, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 
 /** What the Dure app calls its data folder. */
 export const APP_DATA_FOLDER = "io.hebbian.ade";
@@ -30,8 +30,9 @@ const SETTINGS = [
 ];
 /** The same files in an account's own folder, which holds them by name. */
 const ACCOUNT_SETTINGS = [...new Set(SETTINGS.map((path) => path.split("/").at(-1)))];
-/** The folders in providers' homes that hold only Dure's files. */
-const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders), ...LIFECYCLE_EXTENSION_LOCATIONS];
+/** The folders in the home that hold only Dure's provider integration files. */
+const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders), ...LIFECYCLE_EXTENSION_LOCATIONS,
+  ...CONTROL_EXTENSION_LOCATIONS.map((location) => `.dure/${location}`)];
 
 /** Goes on only with a `$name` that ends in a dot and eight hexadecimal digits,
  * as a release that was taken out of use has. */

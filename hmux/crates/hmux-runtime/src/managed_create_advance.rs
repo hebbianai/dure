@@ -112,10 +112,13 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                     ManagedCreateAdvanceBrokerResponse::Advanced(Box::new(receipt))
                 };
             }
+            // A change of private input or transport cannot authorize replacing
+            // a live session under the same create key.
             // At a successor this is only a terminal one passed through below;
             // reconciliation decides.
             Err(error)
-                if super::managed_create_failure::canonical_source_changed(error.as_ref()) =>
+                if current_request.private_input().is_none()
+                    && super::managed_create_failure::canonical_source_changed(error.as_ref()) =>
             {
                 canonical_source_changed = true;
             }
@@ -134,7 +137,9 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                     );
                 }
                 Some(MANAGED_CREATE_RETIRED_EXACT_CODE) => {}
-                Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE) => {
+                Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
+                    if current_request.private_input().is_none() =>
+                {
                     writer_conflict = Some(error.to_string());
                 }
                 Some(code) => {
@@ -487,11 +492,11 @@ fn pause_after_successor_persist_for_test() {
 #[cfg(not(debug_assertions))]
 fn pause_after_successor_persist_for_test() {}
 
-/// A successor created for another launch policy that already became
-/// terminal, abandoned before completion or retired, never runs again, so it
-/// is passed through: the advance continues from it under the current policy.
-/// This only reads the ledger. A successor that may still run, including one
-/// prepared but not launched yet, keeps the policy it was created with.
+/// A successor created for another launch policy that never runs again is
+/// passed through: the advance continues from it under the current policy. It
+/// was abandoned before completion or retired, or its provider is gone, which
+/// is settled here first. A successor that may still run, including one prepared
+/// but not launched yet, keeps the policy it was created with.
 fn terminal_successor(
     discovery_root: &std::path::Path,
     current_request: &ManagedCreateRequest,
@@ -506,12 +511,55 @@ fn terminal_successor(
         target.workspace_id(),
     )
     .ok()?;
-    matches!(
-        managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()?,
-        managed_create_ledger::ManagedCreateReconcileLedgerState::AbandonedBeforeCompletion
-            | managed_create_ledger::ManagedCreateReconcileLedgerState::Retired
-    )
-    .then_some(target)
+    use managed_create_ledger::ManagedCreateReconcileLedgerState as State;
+    let over = match managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()? {
+        State::NotFound
+        | State::Pending
+        | State::PreSpawnAbsenceUnverified(_)
+        | State::PreSpawnAbsenceCheckpointed(_) => false,
+        State::Completed(receipt) => ended_generation_stop(discovery_root, &identity, receipt)
+            .is_some_and(|stop| super::stop_managed_provider(&stop).is_ok()),
+        // Launched, or already settling: reconciliation finishes only one that
+        // is proven gone.
+        launched => {
+            drop(launched);
+            matches!(
+                super::managed_create_reconcile::reconcile(discovery_root, &identity),
+                ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
+                    | ManagedCreateReconcileBrokerResponse::Retired
+            )
+        }
+    };
+    over.then_some(target)
+}
+
+/// The stop that retires a completed generation whose provider is gone. Its
+/// Host publishes that exit, but one that was killed never does, and one that
+/// still shuts down has not yet.
+fn ended_generation_stop(
+    discovery_root: &std::path::Path,
+    identity: &ManagedCreateReconcileRequest,
+    receipt: hmux_runtime_contract::ManagedCreateReceipt,
+) -> Option<ManagedStopRequest> {
+    // The stop carries the fence of the receipt, so a manifest of another
+    // generation ends in a refusal. No conversation gates it: its provider may
+    // have continued into another one, and nothing of it runs any more.
+    let evidence = completed_source_evidence(discovery_root, identity, &receipt).ok()?;
+    let stop = super::managed_create_failure::exact_generation_stop_request(&evidence).ok()?;
+    #[cfg(unix)]
+    if let Ok(hmux_host::local_discovery::DiscoveryManifest::Ready(ready)) =
+        hmux_host::local_discovery::DiscoveryRoot::open(discovery_root)
+            .and_then(|root| {
+                root.find_manifest_by_session(identity.workspace_id(), identity.session_id())
+            })
+            .map(|found| found.manifest)
+        && super::managed_abandonment::require_provider_gone(&ready).is_ok()
+    {
+        return Some(stop);
+    }
+    let error =
+        super::managed_create_intent::replay_completed_receipt(discovery_root, receipt).err()?;
+    super::managed_create_failure::exact_exited_generation(error.as_ref()).map(|_| stop)
 }
 
 fn allocate_successor(
@@ -724,7 +772,7 @@ mod tests {
             "workspace-source",
             "fixture",
             PermissionMode::Default,
-            "/tmp",
+            std::env::temp_dir(),
             vec![command.to_string()],
             24,
             80,

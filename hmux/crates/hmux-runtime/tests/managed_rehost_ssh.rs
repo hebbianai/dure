@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "terminal-state-stream"))]
+#![cfg(unix)]
 
 //! One composed managed-rehost recovery across a real SSH exec channel.
 //!
@@ -16,7 +16,7 @@ use hmux_client::{
     ManagedRehostReplacement, ManagedRehostRequest, ManagedSessionCreator, ManagedSessionStopper,
     ManagedStopConversationFence, ManagedStopQuiescenceFence, ManagedStopRequest,
     ObserverAttachOptions, PermissionMode, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, SessionDescriptor, SessionLifecycle, SessionSelector,
+    ProviderStateEnvironment, ReportWait, SessionDescriptor, SessionLifecycle, SessionSelector,
     TerminalEnvironment, TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceEvent,
     probe_local_process_generation,
 };
@@ -1236,7 +1236,7 @@ fn remote_waiting_fence(
     discovery_root: &Path,
     descriptor: &SessionDescriptor,
 ) -> ManagedStopQuiescenceFence {
-    ManagedAgentStateReporter::new(runtime, cwd)
+    ManagedAgentStateReporter::new(runtime, cwd, ReportWait::Patient)
         .with_discovery_root(discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),

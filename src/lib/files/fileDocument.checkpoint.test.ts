@@ -3,6 +3,7 @@ import {
 	createFileDocument,
 	type FileDocumentIO,
 } from "@/lib/files/fileDocument";
+import type { FileDraft } from "@/lib/ipc/fileDrafts";
 import { checkpointWindowWork } from "@/lib/persistence/windowWorkCheckpoint";
 
 const disposals: (() => Promise<void>)[] = [];
@@ -12,7 +13,7 @@ afterEach(async () => {
 });
 
 async function openDocument() {
-	const drafts = new Map<string, string>();
+	const drafts = new Map<string, FileDraft>();
 	const io: FileDocumentIO = {
 		read: vi.fn(async () => ({
 			path: "/draft.txt",
@@ -24,10 +25,12 @@ async function openDocument() {
 		})),
 		write: vi.fn(async () => 5),
 		findCandidates: vi.fn(async () => []),
-		readDraft: (key) => drafts.get(key),
-		writeDraft: (key, value) => {
-			if (value === null) drafts.delete(key);
-			else drafts.set(key, value);
+		readDraft: async (key) => drafts.get(key) ?? null,
+		writeDraft: async (key, draft) => {
+			drafts.set(key, draft);
+		},
+		removeDraft: async (key) => {
+			drafts.delete(key);
 		},
 		notify: vi.fn(),
 	};
@@ -46,7 +49,7 @@ it("retains a still-mounted unsaved draft before restart without saving it to th
 	document.change("unsaved workspace draft");
 	const resume = await checkpointWindowWork();
 	try {
-		expect(drafts.get("local::/draft.txt")).toBe("unsaved workspace draft");
+		expect(drafts.get("local::/draft.txt")?.content).toBe("unsaved workspace draft");
 		expect(io.write).not.toHaveBeenCalled();
 		expect(document.getSnapshot().draft).toBe("unsaved workspace draft");
 	} finally {
@@ -77,7 +80,7 @@ it("waits for an in-flight save and preserves a newer draft while autosave is su
 	await saving;
 	const resume = await checkpoint;
 	try {
-		expect(drafts.get("local::/draft.txt")).toBe("newer draft");
+		expect(drafts.get("local::/draft.txt")?.content).toBe("newer draft");
 		await document.save();
 		expect(io.write).toHaveBeenCalledOnce();
 	} finally {
@@ -89,12 +92,12 @@ it("does not accept a checkpoint when retaining the draft fails and permits a la
 	const { io, document, drafts } = await openDocument();
 	document.change("retained after retry");
 	const write = io.writeDraft;
-	io.writeDraft = () => {
+	io.writeDraft = async () => {
 		throw new Error("storage full");
 	};
 	await expect(checkpointWindowWork()).rejects.toThrow("storage full");
 	io.writeDraft = write;
 	const resume = await checkpointWindowWork();
-	expect(drafts.get("local::/draft.txt")).toBe("retained after retry");
+	expect(drafts.get("local::/draft.txt")?.content).toBe("retained after retry");
 	resume();
 });

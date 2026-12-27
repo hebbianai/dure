@@ -90,7 +90,7 @@ pub(super) struct ListedWorktree {
     pub(super) path: PathBuf,
     head: Option<String>,
     branch: Option<String>,
-    locked: bool,
+    pub(super) locked: bool,
     prunable: bool,
     bare: bool,
 }

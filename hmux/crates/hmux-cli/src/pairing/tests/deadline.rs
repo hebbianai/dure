@@ -1,9 +1,27 @@
 use super::*;
 
-#[derive(Default)]
+use std::cell::Cell;
+
+impl PairingDeadline for Cell<Instant> {
+    fn instant(&self) -> Instant {
+        self.get()
+    }
+}
+
 struct SlowFleet {
+    deadline: Cell<Instant>,
     started: Mutex<Vec<String>>,
     mutated: Mutex<Vec<String>>,
+}
+
+impl SlowFleet {
+    fn new() -> Self {
+        Self {
+            deadline: Cell::new(Instant::now() + PAIRING_EXCHANGE_BUDGET),
+            started: Mutex::default(),
+            mutated: Mutex::default(),
+        }
+    }
 }
 
 impl AuthorizedKeyInstaller for SlowFleet {
@@ -14,29 +32,27 @@ impl AuthorizedKeyInstaller for SlowFleet {
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String> {
+        assert_eq!(
+            deadline,
+            Some(self.deadline.get()),
+            "fresh budget for {}",
+            host.id
+        );
         self.started.lock().unwrap().push(host.id.clone());
         if host.id == "slow" {
-            std::thread::sleep(deadline.unwrap().saturating_duration_since(Instant::now()));
+            // Expire the exchange after authentication, before the real mutation guard.
+            self.deadline.set(Instant::now());
         }
         before_mutation("SHA256:fixture-endpoint")?;
         self.mutated.lock().unwrap().push(host.id.clone());
         Ok(true)
-    }
-
-    fn revoke(
-        &self,
-        _host: &InventoryHost,
-        _entry: &str,
-        _expected_host_key_fingerprint: Option<&str>,
-    ) -> Result<bool, String> {
-        panic!("pairing does not start an implicit revocation");
     }
 }
 
 fn complete_with_deadline(
     hosts: &[InventoryHost],
     installer: &impl AuthorizedKeyInstaller,
-    deadline: Instant,
+    deadline: &dyn PairingDeadline,
 ) -> (PairingResponse, DeviceRegistryLease, tempfile::TempDir) {
     let now = SystemTime::now();
     let mut session = PairingSession::new(PairingToken::generate(), now, Duration::from_secs(120));
@@ -63,11 +79,11 @@ fn complete_with_deadline(
 
 #[test]
 fn an_expired_exchange_cannot_begin_even_while_its_qr_remains_valid() {
-    let installer = SlowFleet::default();
+    let installer = SlowFleet::new();
     let (response, registry, _directory) = complete_with_deadline(
         &[remote_host("later", "later server")],
         &installer,
-        Instant::now(),
+        &Instant::now(),
     );
     assert!(
         installer.mutated.lock().unwrap().is_empty(),
@@ -79,14 +95,14 @@ fn an_expired_exchange_cannot_begin_even_while_its_qr_remains_valid() {
 
 #[test]
 fn one_slow_host_cannot_reset_the_remaining_fleet_budget() {
-    let installer = SlowFleet::default();
+    let installer = SlowFleet::new();
     let hosts = [
         remote_host("ready", "ready server"),
         remote_host("slow", "slow server"),
         remote_host("later", "later server"),
     ];
     let (response, registry, _directory) =
-        complete_with_deadline(&hosts, &installer, Instant::now() + Duration::from_secs(1));
+        complete_with_deadline(&hosts, &installer, &installer.deadline);
     assert_eq!(
         *installer.mutated.lock().unwrap(),
         ["ready"],
@@ -111,44 +127,32 @@ fn the_phone_and_laptop_observe_timeout_after_a_partial_fleet_install() {
     let mut session = PairingSession::new(PairingToken::generate(), now, Duration::from_secs(120));
     let mut request = signed_request(session.token(), "phone", &phone_public_key());
     request.push(b'\n');
-    let installer = SlowFleet::default();
-    std::thread::scope(|scope| {
-        let laptop = scope.spawn(|| {
-            let (stream, _) = listener.accept().unwrap();
-            connection::handle_connection(
-                stream,
-                &mut session,
-                &[
-                    remote_host("ready", "ready"),
-                    remote_host("slow", "slow"),
-                    remote_host("later", "later"),
-                ],
-                PairingTerms {
-                    forced_command: entry::DEFAULT_FORCED_COMMAND,
-                    device_id: None,
-                },
-                &installer,
-                &path,
-                Instant::now() + Duration::from_secs(1),
-            )
-        });
-        let mut phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        phone
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        phone.write_all(&request).unwrap();
-        let mut raw = Vec::new();
-        BufReader::new(phone).read_until(b'\n', &mut raw).unwrap();
-        let response: PairingResponse = serde_json::from_slice(&raw).unwrap();
-        assert_eq!(refusal(&response).reason, PAIRING_DEADLINE_ELAPSED);
-        assert!(
-            laptop
-                .join()
-                .unwrap()
-                .unwrap_err()
-                .contains(PAIRING_DEADLINE_ELAPSED)
-        );
-    });
+    let installer = SlowFleet::new();
+    // Queue the small request before starting the laptop's socket read.
+    let mut phone = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    phone.write_all(&request).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let laptop = connection::handle_connection(
+        stream,
+        &mut session,
+        &[
+            remote_host("ready", "ready"),
+            remote_host("slow", "slow"),
+            remote_host("later", "later"),
+        ],
+        PairingTerms {
+            forced_command: entry::DEFAULT_FORCED_COMMAND,
+            device_id: None,
+        },
+        &installer,
+        &path,
+        &installer.deadline,
+    );
+    let mut raw = Vec::new();
+    BufReader::new(phone).read_until(b'\n', &mut raw).unwrap();
+    let response: PairingResponse = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(refusal(&response).reason, PAIRING_DEADLINE_ELAPSED);
+    assert!(laptop.unwrap_err().contains(PAIRING_DEADLINE_ELAPSED));
     assert_eq!(*installer.mutated.lock().unwrap(), ["ready"]);
     assert_eq!(*installer.started.lock().unwrap(), ["ready", "slow"]);
     let registry = DeviceRegistry::load(path).unwrap();
@@ -166,19 +170,18 @@ fn the_phone_and_laptop_observe_timeout_after_a_partial_fleet_install() {
 fn the_registry_lease_wait_consumes_the_same_exchange_budget() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("devices.json");
-    let lease = DeviceRegistry::acquire(path.clone(), None).unwrap();
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
-        drop(lease);
+    let mut lease = Some(DeviceRegistry::acquire(path.clone(), None).unwrap());
+    let deadline = Cell::new(Instant::now() + PAIRING_EXCHANGE_BUDGET);
+    let result = DeviceRegistry::acquire_with_wait(path.clone(), Some(&deadline), |_| {
+        // The first attempt found the lock held. A retry past the deadline would succeed.
+        deadline.set(Instant::now());
+        drop(lease.take().unwrap());
     });
-    let started = Instant::now();
-    let result = DeviceRegistry::acquire(path.clone(), Some(started + Duration::from_millis(100)));
-    let elapsed = started.elapsed();
-    release.join().unwrap();
-    assert_eq!(result.unwrap_err().0, PAIRING_DEADLINE_ELAPSED);
-    assert!(
-        elapsed < Duration::from_millis(800),
-        "the registry reset the exchange budget: {elapsed:?}"
+    assert!(lease.is_none(), "the waiter never contended for the lease");
+    assert_eq!(
+        result.map(drop).unwrap_err().0,
+        PAIRING_DEADLINE_ELAPSED,
+        "the registry lease wait outlived the exchange's deadline"
     );
     assert!(
         DeviceRegistry::acquire(path, None)

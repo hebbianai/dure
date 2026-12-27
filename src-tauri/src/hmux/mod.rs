@@ -85,18 +85,18 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateChainStopReceiptV2,
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt,
     ManagedRehostSource, ManagedSessionStopper, ManagedStopReceipt,
-    ManagedStopRequest,
+    ManagedStopRequest, ReportWait,
     ObserverAttachOptions, ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
     PermissionMode,
     RecoveryDecision, RecoveryPolicyInput,
     ProviderConversationIdentityDescriptor, ProviderStateEnvironment,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
     RecoveredPresentationDescriptor, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor,
-    SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus,
+    SessionClass, SessionDescriptor, SessionLifecycle, SessionProbeStatus,
     SessionSelector, StandaloneCreateRequest, StandaloneResurrectionRecipe,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     TerminalEnvironment,
-    inspect_local_sessions_exact_isolated, list_local_sessions_isolated,
+    inspect_local_sessions_exact_isolated_default, list_local_sessions_isolated,
     resolve_local_session_name_isolated,
 };
 
@@ -133,10 +133,9 @@ use tauri::AppHandle;
 use observer_webview_lifecycle::ObserverWebviewLifecycle;
 pub(crate) use product_catalog::product_catalog;
 
-const MAX_CENSUS_WORKERS: usize = 4;
+const MAX_CENSUS_WORKERS: usize = 8;
 const CENSUS_TOTAL_BUDGET: Duration = Duration::from_millis(1_500);
 const CENSUS_PROBE_QUANTUM: Duration = Duration::from_millis(500);
-const MAX_EXACT_DISCOVERY_WORKERS: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -447,18 +446,6 @@ pub struct StandaloneUpgradeReceipt {
     pub replacement_session: Option<SessionSummary>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportedSessionFence {
-    pub session_id: String,
-    pub workspace_id: String,
-    pub runner_principal: String,
-    pub runner_instance: String,
-    pub channel_epoch: String,
-    pub host_instance_id: String,
-    pub terminal_epoch: String,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ObserverExecutionLocationValue {
@@ -560,25 +547,16 @@ impl HmuxManager {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let batch_count = selectors.len().div_ceil(MAX_EXACT_DISCOVERY_WORKERS);
-        let total_budget = CENSUS_PROBE_QUANTUM * u32::try_from(batch_count).unwrap_or(u32::MAX)
-            + Duration::from_secs(1);
         let catalog = product_catalog().map_err(|error| error.to_string())?;
         let worker = exact_discovery_worker()?;
-        inspect_local_sessions_exact_isolated(
-            &catalog,
-            &worker,
-            selectors,
-            MAX_EXACT_DISCOVERY_WORKERS,
-            total_budget,
-        )
-        .map(|results| {
-            results
-                .into_iter()
-                .map(project_exact_session_inspection)
-                .collect()
-        })
-        .map_err(|error| error.to_string())
+        inspect_local_sessions_exact_isolated_default(&catalog, &worker, selectors)
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(project_exact_session_inspection)
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
     }
 
     /// Run the hmux local-state GC with its default retention policy.
@@ -1030,7 +1008,14 @@ impl HmuxManager {
             .runtime
             .parent()
             .ok_or_else(|| "managed Hmux runtime has no parent directory".to_string())?;
-        let outcome = ManagedAgentStateReporter::new(&current.runtime, working_directory)
+        // A person waits for this inspection. It read the identity from the
+        // provider, and the next one reads and reports it again.
+        let reporter = ManagedAgentStateReporter::new(
+            &current.runtime,
+            working_directory,
+            ReportWait::OneTry,
+        );
+        let outcome = reporter
             .establish_conversation_identity(descriptor, conversation_id)
             .map_err(|error| format!("conversation_identity_host_projection_failed: {}", error))?;
         match outcome {
@@ -1492,36 +1477,6 @@ fn encode_bytes(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-impl ReportedSessionFence {
-    pub(crate) fn into_session_fence(self) -> Result<SessionFence, String> {
-        for (name, value) in [
-            ("workspace id", self.workspace_id.as_str()),
-            ("session id", self.session_id.as_str()),
-            ("runner principal", self.runner_principal.as_str()),
-            ("runner instance", self.runner_instance.as_str()),
-            ("host instance id", self.host_instance_id.as_str()),
-            ("terminal epoch", self.terminal_epoch.as_str()),
-        ] {
-            validate_identifier(name, value)?;
-        }
-        let channel_epoch = self
-            .channel_epoch
-            .parse::<u64>()
-            .ok()
-            .filter(|epoch| *epoch > 0)
-            .ok_or_else(|| "channel epoch must be a non-zero decimal u64".to_string())?;
-        Ok(SessionFence {
-            workspace_id: self.workspace_id,
-            session_id: self.session_id,
-            runner_principal: self.runner_principal,
-            runner_instance: self.runner_instance,
-            channel_epoch,
-            host_instance_id: self.host_instance_id,
-            terminal_epoch: self.terminal_epoch,
-        })
-    }
-}
-
 /// Read the complete product catalog inside a reclaimable runtime helper.
 ///
 /// A missing or timed-out helper is an explicit census failure. Returning an
@@ -1667,28 +1622,6 @@ mod tests {
         assert!(
             error.starts_with("hmux_state_gc_invalid_mode:"),
             "unknown modes must fail closed with a typed code: {error}"
-        );
-    }
-
-    #[test]
-    fn reported_fence_requires_a_complete_nonzero_generation() {
-        let valid = ReportedSessionFence {
-            session_id: "session-1".into(),
-            workspace_id: "workspace-1".into(),
-            runner_principal: "local-user".into(),
-            runner_instance: "runner-1".into(),
-            channel_epoch: "1".into(),
-            host_instance_id: "host-1".into(),
-            terminal_epoch: "terminal-1".into(),
-        };
-        assert!(valid.clone().into_session_fence().is_ok());
-        assert!(
-            ReportedSessionFence {
-                channel_epoch: "0".into(),
-                ..valid
-            }
-            .into_session_fence()
-            .is_err()
         );
     }
 

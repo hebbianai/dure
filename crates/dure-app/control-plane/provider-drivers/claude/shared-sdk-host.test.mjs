@@ -384,6 +384,47 @@ test("memory directory survives host binding and is fenced by the query identity
 	client.detach();
 });
 
+test("launch feature settings survive host binding and are fenced by the query identity", async () => {
+	const received = [];
+	const factory = fakeQueryFactory();
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-launch-settings-1",
+		createQuery: async (options) => {
+			received.push(options.binding.launchSettings);
+			return factory(options);
+		},
+		readHistory: async () => ({ items: [], status: "complete" }),
+	});
+	const client = attach(host, "client-launch-settings-1");
+	const codeMode = { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } };
+	await client.bind({ ...binding(1), launchSettings: codeMode });
+	assert.deepEqual(
+		received.map((settings) => ({ env: { ...settings.env } })),
+		[codeMode],
+	);
+	await client.bind({ ...binding(1), launchSettings: codeMode });
+	await assert.rejects(
+		client.bind({ ...binding(1), launchSettings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0" } } }),
+		/runtime_generation_conflict/u,
+	);
+	for (const launchSettings of [
+		"invalid",
+		[],
+		{ other: true },
+		{ env: "invalid" },
+		{ env: { "1BAD": "1" } },
+		{ env: { GOOD: "bad\0val" } },
+		{ env: { CLAUDE_CODE_ENTRYPOINT: "cli" } },
+		{ env: { DISABLE_AUTOUPDATER: "0" } },
+	]) {
+		await assert.rejects(
+			client.bind({ ...binding(2), launchSettings }),
+			/launch_settings_invalid/u,
+		);
+	}
+	client.detach();
+});
+
 test("private history pages never advance live replay and release idempotently", async () => {
 	const items = Array.from({ length: 70 }, (_, index) => ({
 		body: { markdown: `history ${index}`, role: "assistant", type: "message" },
@@ -2127,4 +2168,394 @@ test("a failed turn forwards the driver's classified reason and Claude's bounded
 		});
 		client.detach();
 	}
+});
+
+// hebbianai/dure#2836: Claude begins a turn by itself when a background task
+// it started reports back or a wakeup it scheduled fires. That turn runs as
+// a prompt's turn does: the Query reads running, a steer joins it, an
+// interrupt stops it, and its end is recorded under its own ID.
+async function ownTurnFixture(index) {
+	const calls = { interrupt: [], start: [], steer: [] };
+	const prompts = new Map();
+	let hostSide;
+	let running;
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: `host-own-turn-${index}`,
+		createQuery: async ({ ownTurn, terminal }) => {
+			hostSide = ownTurn;
+			return {
+				...passiveInteractionControls(),
+				// Like the driver, a prompt that reaches a turn Claude began by
+				// itself goes on in that turn. The turn settles a few ticks
+				// after the provider ended it, as a driver's turn may.
+				async startTurn({ clientMessageId }) {
+					calls.start.push(clientMessageId);
+					if (running) return await running.promise;
+					const turn = Promise.withResolvers();
+					prompts.set(clientMessageId, turn);
+					return await turn.promise;
+				},
+				steerTurn({ clientMessageId }) {
+					calls.steer.push(clientMessageId);
+				},
+				async interruptTurn({ clientMessageId }) {
+					calls.interrupt.push(clientMessageId);
+					return { cancelledMessageIds: [], receiptAvailable: true, stillQueuedMessageIds: [] };
+				},
+				async close() {
+					terminal({ code: 0, signal: null });
+				},
+				async invalidate(reason) {
+					terminal({ reason });
+				},
+			};
+		},
+	});
+	const client = attach(host, `client-own-turn-${index}`);
+	const prepared = binding(300 + index);
+	await client.bind(prepared);
+	return {
+		calls,
+		client,
+		prepared,
+		prompts,
+		// Claude begins a turn by itself; `heard` settles once the host has.
+		begin(clientMessageId) {
+			running = Promise.withResolvers();
+			const end = running;
+			const heard = hostSide({ clientMessageId, completion: end.promise });
+			end.promise.then(
+				() => {
+					if (running === end) running = undefined;
+				},
+				() => {
+					if (running === end) running = undefined;
+				},
+			);
+			return { end, heard };
+		},
+		turnEvents() {
+			return client
+				.replay(prepared.identity, 0)
+				.events.filter(({ payload }) => typeof payload?.clientMessageId === "string")
+				.map(({ kind, payload }) => [kind, payload.clientMessageId]);
+		},
+		state: () => client.snapshot().queries[0].state,
+	};
+}
+
+test("a turn Claude begins by itself after a prompt's turn runs as a turn of its own", async () => {
+	const fixture = await ownTurnFixture(1);
+	const { calls, client, prepared } = fixture;
+	client.startTurn(prepared.identity, {
+		clientMessageId: "own-prompt-1",
+		input: "start a background shell",
+	});
+	// The task reports back the moment the prompt's turn ended, before the
+	// host recorded that end.
+	fixture.prompts.get("own-prompt-1").resolve({ stopReason: "end_turn" });
+	const own = fixture.begin("provider-turn-1");
+	await own.heard;
+	assert.equal(fixture.state(), "running", "the Query works on what the task returned");
+	await assert.rejects(client.closeQueryIfIdle(prepared.identity), /query_busy/u);
+
+	client.steerTurn(prepared.identity, { clientMessageId: "own-steer-1", input: "and this" });
+	assert.deepEqual(calls.steer, ["own-steer-1"], "the person's message steers Claude's turn");
+	await client.interruptTurn(prepared.identity, {
+		clientMessageId: "provider-turn-1",
+		interruptRequestId: "own-interrupt-1",
+	});
+	assert.deepEqual(calls.interrupt, ["provider-turn-1"], "Stop reaches Claude's turn by its ID");
+
+	own.end.resolve({ stopReason: "end_turn" });
+	await waitForReplay(
+		client,
+		prepared.identity,
+		({ events }) => events.filter(({ kind }) => kind === "turn_completed").length === 2,
+	);
+	assert.equal(fixture.state(), "waiting_for_input");
+	assert.deepEqual(fixture.turnEvents(), [
+		["user_message_accepted", "own-prompt-1"],
+		["turn_completed", "own-prompt-1"],
+		["turn_started", "provider-turn-1"],
+		["user_message_accepted", "own-steer-1"],
+		["turn_completed", "provider-turn-1"],
+	]);
+	assert.deepEqual(calls.start, ["own-prompt-1"]);
+	client.detach();
+});
+
+test("a turn Claude begins by itself that fails is recorded as a failed turn", async () => {
+	const fixture = await ownTurnFixture(2);
+	const { client, prepared } = fixture;
+	const own = fixture.begin("provider-turn-2");
+	await own.heard;
+	const resetsAtMs = Date.now() + 3_600_000;
+	own.end.reject(
+		Object.assign(new Error("dure_claude_agent_sdk_turn_failed"), {
+			providerCause: { error: "rate_limit", message: "You've hit your limit", status: 429 },
+			reason: "rate_limit",
+			resetsAtMs,
+		}),
+	);
+	const replay = await waitForReplay(client, prepared.identity, ({ events }) =>
+		events.some(({ kind }) => kind === "turn_failed"),
+	);
+	assert.deepEqual(replay.events.find(({ kind }) => kind === "turn_failed").payload, {
+		cause: { error: "rate_limit", message: "You've hit your limit", requiredRuntimeVersion: null, status: 429 },
+		clientMessageId: "provider-turn-2",
+		reason: "rate_limit",
+		resetsAtMs,
+	});
+	assert.equal(fixture.state(), "waiting_for_input");
+	client.detach();
+});
+
+test("a prompt that reaches the host as Claude begins a turn by itself goes on in that turn", async () => {
+	const fixture = await ownTurnFixture(3);
+	const { calls, client, prepared } = fixture;
+	const own = fixture.begin("provider-turn-3");
+	await own.heard;
+	// The backend had not recorded Claude's turn yet, so it started a turn
+	// for the prompt.
+	client.startTurn(prepared.identity, { clientMessageId: "joined-prompt-1", input: "hello" });
+	assert.deepEqual(calls.start, ["joined-prompt-1"], "the prompt reached Claude");
+	assert.equal(fixture.state(), "running");
+	await assert.rejects(
+		client.interruptTurn(prepared.identity, {
+			clientMessageId: "provider-turn-3",
+			interruptRequestId: "own-interrupt-3",
+		}),
+		/stale_turn_identity/u,
+		"the running turn is the prompt's now",
+	);
+	assert.throws(
+		() =>
+			client.startTurn(prepared.identity, { clientMessageId: "joined-prompt-2", input: "again" }),
+		/query_busy/u,
+		"only a turn Claude began by itself takes a prompt in",
+	);
+
+	own.end.resolve({ stopReason: "end_turn" });
+	await waitForReplay(client, prepared.identity, ({ events }) =>
+		events.some(({ kind }) => kind === "turn_completed"),
+	);
+	assert.deepEqual(fixture.turnEvents(), [
+		["turn_started", "provider-turn-3"],
+		["user_message_accepted", "joined-prompt-1"],
+		["turn_completed", "joined-prompt-1"],
+	]);
+	assert.equal(fixture.state(), "waiting_for_input");
+	client.detach();
+});
+
+function pickingQueryFactory(taken, takes = () => true, answered = () => undefined) {
+	return async ({ terminal }) => ({
+		...passiveInteractionControls(),
+		async startTurn() {
+			return { stopReason: "end_turn" };
+		},
+		async takeTurnSettings(pick) {
+			if (pick.model === "claude-refused-1") throw agentSdkError("query_closed");
+			taken.push(pick);
+			await answered(pick);
+		},
+		takesTurnSettings: takes,
+		async close() {
+			terminal({ code: 0, signal: null });
+		},
+		async invalidate(reason) {
+			terminal({ reason });
+		},
+	});
+}
+
+test("a live Query takes a pick of its model and effort and is bound as its selection says", async () => {
+	const taken = [];
+	let takes = true;
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-1",
+		createQuery: pickingQueryFactory(taken, () => takes),
+	});
+	const client = attach(host, "client-turn-settings-1");
+	const prepared = { ...binding(700), effort: "high", model: "claude-sonnet-4-6" };
+	const picked = { effort: "max", model: "claude-opus-4-6" };
+	await client.bind(prepared);
+	assert.equal(client.snapshot().queries[0].takesTurnSettings, true);
+
+	assert.deepEqual(await client.takeTurnSettings(prepared.identity, picked), picked);
+	assert.deepEqual(taken, [picked]);
+	// A bind of this Query is compared with its selection now.
+	await client.bind({ ...prepared, ...picked });
+	await assert.rejects(client.bind(prepared), /runtime_generation_conflict/u);
+	// The same pick again is handed to the session's controller too, which
+	// knows whether the session has answered for it.
+	await client.takeTurnSettings(prepared.identity, picked);
+	assert.deepEqual(taken, [picked, picked]);
+
+	// Leaving the model or the effort for the provider's default is no pick
+	// that a running session takes.
+	await assert.rejects(
+		client.takeTurnSettings(prepared.identity, { effort: "max" }),
+		/dure_claude_sdk_host_turn_settings_unsupported/u,
+	);
+	await assert.rejects(
+		client.takeTurnSettings(prepared.identity, { model: "claude-opus-4-6" }),
+		/turn_settings_unsupported/u,
+	);
+	await assert.rejects(
+		client.takeTurnSettings(prepared.identity, { effort: "max", model: "not a model" }),
+		/model_invalid/u,
+	);
+	await assert.rejects(client.takeTurnSettings(prepared.identity, null), /turn_settings_invalid/u);
+	await assert.rejects(
+		client.takeTurnSettings(identity(701), picked),
+		/stale_query_identity/u,
+	);
+	assert.equal(taken.length, 2);
+	await client.bind({ ...prepared, ...picked });
+
+	// A pick the session does not take is the Query's selection all the
+	// same: its controller tells the session again, and a bind is compared
+	// with the selection.
+	const refused = { effort: "max", model: "claude-refused-1" };
+	await assert.rejects(client.takeTurnSettings(prepared.identity, refused), /query_closed/u);
+	await client.bind({ ...prepared, ...refused });
+	await assert.rejects(client.bind({ ...prepared, ...picked }), /runtime_generation_conflict/u);
+	await client.takeTurnSettings(prepared.identity, { effort: "low", model: "claude-opus-4-6" });
+	assert.deepEqual(taken.at(-1), { effort: "low", model: "claude-opus-4-6" });
+
+	takes = false;
+	assert.equal(client.snapshot().queries[0].takesTurnSettings, false);
+	client.detach();
+});
+
+test("a Query that started without a model or effort takes one, and one whose controller knows no pick takes none", async () => {
+	const taken = [];
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-2",
+		createQuery: async (options) =>
+			options.binding.cwd === "/workspace/711"
+				? fakeQueryFactory()(options)
+				: pickingQueryFactory(taken)(options),
+	});
+	const client = attach(host, "client-turn-settings-2");
+	const plain = binding(710);
+	await client.bind(plain);
+	assert.deepEqual(await client.takeTurnSettings(plain.identity, {}), { effort: null, model: null });
+	await client.bind(plain);
+	await client.takeTurnSettings(plain.identity, { model: "claude-opus-4-6" });
+	assert.deepEqual(taken.at(-1), { effort: null, model: "claude-opus-4-6" });
+	await client.bind({ ...plain, model: "claude-opus-4-6" });
+
+	const older = binding(711);
+	await client.bind(older);
+	const listed = client
+		.snapshot()
+		.queries.find((query) => query.identity.runtimeGeneration === older.identity.runtimeGeneration);
+	assert.equal(listed.takesTurnSettings, false);
+	await assert.rejects(
+		client.takeTurnSettings(older.identity, { model: "claude-opus-4-6" }),
+		/turn_settings_unsupported/u,
+	);
+	await client.bind(older);
+	client.detach();
+});
+
+test("two picks of one Query are taken one after the other, and the later one is what it runs", async () => {
+	const taken = [];
+	let answerFirst;
+	const firstAnswered = new Promise((resolve) => {
+		answerFirst = resolve;
+	});
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-3",
+		createQuery: pickingQueryFactory(
+			taken,
+			() => true,
+			(pick) => (pick.model === "claude-opus-4-6" ? firstAnswered : undefined),
+		),
+	});
+	const client = attach(host, "client-turn-settings-3");
+	const prepared = binding(720);
+	await client.bind(prepared);
+
+	const first = client.takeTurnSettings(prepared.identity, { model: "claude-opus-4-6" });
+	const second = client.takeTurnSettings(prepared.identity, { model: "claude-sonnet-4-6" });
+	await new Promise((resolve) => setImmediate(resolve));
+	// The session has not answered the first: the second is not sent yet.
+	assert.deepEqual(taken, [{ effort: null, model: "claude-opus-4-6" }]);
+	answerFirst();
+	await Promise.all([first, second]);
+	assert.deepEqual(
+		taken.map(({ model }) => model),
+		["claude-opus-4-6", "claude-sonnet-4-6"],
+	);
+	await client.bind({ ...prepared, model: "claude-sonnet-4-6" });
+	client.detach();
+});
+
+test("a Query that replaced another takes a pick and stays the exact target of the one it replaced", async () => {
+	const emitters = new Map();
+	const createPicking = pickingQueryFactory([]);
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-4",
+		createQuery: async (context) => {
+			emitters.set(context.binding.identity.runtimeGeneration, context.emit);
+			return createPicking(context);
+		},
+	});
+	const client = attach(host, "client-turn-settings-4");
+	const picked = { effort: "max", model: "claude-opus-4-6" };
+
+	// A bind whose answer was lost is sent again with the selection the
+	// Query has now, and the replacement still commits for it.
+	const source = binding(730);
+	await client.bind(source);
+	const target = { ...binding(730, 2), effort: "high", model: "claude-sonnet-4-6" };
+	const authority = await retireAndAck(client, source, target.identity);
+	const bound = await client.bind(target, { authority });
+	await client.takeTurnSettings(target.identity, picked);
+	assert.deepEqual(await client.bind({ ...target, ...picked }, { authority }), bound);
+	releaseAndConfirm(client, client.commitQueryReplacement(authority, target.identity).authority);
+
+	// Once the replacement is over, Claude reporting its session still finds
+	// the Query as its selection says.
+	const laterSource = binding(731);
+	await client.bind(laterSource);
+	const laterTarget = { ...binding(731, 2), model: "claude-sonnet-4-6" };
+	const laterAuthority = await retireAndAck(client, laterSource, laterTarget.identity);
+	await client.bind(laterTarget, { authority: laterAuthority });
+	releaseAndConfirm(
+		client,
+		client.commitQueryReplacement(laterAuthority, laterTarget.identity).authority,
+	);
+	await client.takeTurnSettings(laterTarget.identity, { model: "claude-opus-4-6" });
+	emitters.get(laterTarget.identity.runtimeGeneration)("provider_session_initialized", {
+		providerSessionId: "session-later-731",
+	});
+	await client.bind({
+		...laterTarget,
+		model: "claude-opus-4-6",
+		providerSessionId: "session-later-731",
+	});
+	client.detach();
+});
+
+test("a pick for a Query that ended is refused and kept as its selection", async () => {
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-turn-settings-5",
+		createQuery: pickingQueryFactory([]),
+	});
+	const client = attach(host, "client-turn-settings-5");
+	const prepared = { ...binding(740), model: "claude-sonnet-4-6" };
+	await client.bind(prepared);
+	await client.closeQuery(prepared.identity);
+
+	const picked = { model: "claude-opus-4-6" };
+	await assert.rejects(client.takeTurnSettings(prepared.identity, picked), /query_exited/u);
+	// Its next start names the selection, and is told that the Query ended.
+	await assert.rejects(client.bind({ ...prepared, ...picked }), /query_exited/u);
+	await assert.rejects(client.bind(prepared), /runtime_generation_conflict/u);
+	client.detach();
 });

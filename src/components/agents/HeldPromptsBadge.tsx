@@ -11,7 +11,10 @@ import {
 	heldSendersLine,
 } from "@/lib/agents/heldPrompts";
 import { messageLang, t } from "@/lib/i18n";
-import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import type {
+	HmuxAgentRuntimeState,
+	HmuxHeldPrompts,
+} from "@/lib/ipc/hmuxContracts";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import {
@@ -24,7 +27,9 @@ import {
 
 /** Messages the Host could not hand to this agent because unsent text stands
  * at its prompt, from the Host's own count of distinct messages, and who
- * sent the most of them; the popover names every sender. The badge opens
+ * sent the most of them; the popover names every sender. What the person's
+ * Enter opened holds messages too: the popover then says to close it, as
+ * there is no text to decide about. Otherwise the badge opens
  * the text itself and the person's two choices about it, Send and Clear,
  * each confirmed in place (#1036). Dure never decides for the person: both
  * are the person's keys, written only on the draft they saw. A row that says
@@ -89,17 +94,65 @@ export function HeldPromptsBadge({
 					// surface, never glass over a pane's output (SOUL §4).
 					className="z-50 flex w-80 max-w-[calc(100vw-16px)] origin-(--radix-popover-content-transform-origin) flex-col gap-2 rounded-lg bg-popover p-3 text-popover-foreground shadow-menu inset-ring-1 inset-ring-border outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0"
 				>
-					<HeldDraftDecision
-						count={held.count}
+					<HeldSummary
+						held={held}
 						age={formatRelativeAge(held.sinceUnixMs, now)}
 						from={heldSendersLine(held, agentName)}
-						draft={draft}
-						resolve={resolve}
-						onWritten={() => setOpen(false)}
 					/>
+					{held.openedByEnter ? null : (
+						<HeldDraftDecision
+							draft={draft}
+							resolve={resolve}
+							onWritten={() => setOpen(false)}
+						/>
+					)}
 				</Popover.Content>
 			</Popover.Portal>
 		</Popover.Root>
+	);
+}
+
+/** What holds the messages, who sent them, and what lets the agent read
+ * them. */
+function HeldSummary({
+	held,
+	age,
+	from,
+}: {
+	held: HmuxHeldPrompts;
+	age: string;
+	/** Who sent the held messages, when the Host named them. */
+	from: string | undefined;
+}) {
+	const { count, openedByEnter } = held;
+	const [one, other, description] = openedByEnter
+		? ([
+				"agents.heldPrompts.opened.one",
+				"agents.heldPrompts.opened.other",
+				"agents.heldPrompts.opened.description",
+			] as const)
+		: ([
+				"agents.row.heldPrompts.one",
+				"agents.row.heldPrompts.other",
+				"agents.heldPrompts.description",
+			] as const);
+	return (
+		<div className="flex flex-col gap-0.5">
+			<p className="text-[13px] leading-[18px] font-medium">
+				{count === 1 ? t(one) : t(other, { n: count })}
+			</p>
+			{from ? (
+				<p
+					data-slot="held-prompts-from"
+					className="text-meta text-muted-foreground"
+				>
+					{from}
+				</p>
+			) : null}
+			<p className="text-meta text-muted-foreground">
+				{t(description, { age })}
+			</p>
+		</div>
 	);
 }
 
@@ -111,17 +164,10 @@ const PROBLEM_TEXT: Record<Problem, string> = {
 };
 
 function HeldDraftDecision({
-	count,
-	age,
-	from,
 	draft,
 	resolve,
 	onWritten,
 }: {
-	count: number;
-	age: string;
-	/** Who sent the held messages, when the Host named them. */
-	from: string | undefined;
 	draft: HeldDraft | undefined;
 	resolve: HeldDraftResolver | undefined;
 	onWritten: () => void;
@@ -147,24 +193,6 @@ function HeldDraftDecision({
 	};
 	return (
 		<>
-			<div className="flex flex-col gap-0.5">
-				<p className="text-[13px] leading-[18px] font-medium">
-					{count === 1
-						? t("agents.row.heldPrompts.one")
-						: t("agents.row.heldPrompts.other", { n: count })}
-				</p>
-				{from ? (
-					<p
-						data-slot="held-prompts-from"
-						className="text-meta text-muted-foreground"
-					>
-						{from}
-					</p>
-				) : null}
-				<p className="text-meta text-muted-foreground">
-					{t("agents.heldPrompts.description", { age })}
-				</p>
-			</div>
 			{draft ? (
 				<blockquote
 					data-slot="held-draft-preview"

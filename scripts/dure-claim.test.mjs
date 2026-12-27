@@ -49,8 +49,11 @@ const record = (claim, updatedAtMs = 1_000) => ({
   updatedAtMs,
 });
 
+/** `result` is the backend's answer, or a function of the operation and body. */
 function harness(result, { environment = {}, cwd = worktree, now = 61_000 } = {}) {
-  const requestBackend = vi.fn(async () => ({ result }));
+  const requestBackend = vi.fn(async (_profile, { operation, body }) => ({
+    result: typeof result === "function" ? result(operation, body) : result,
+  }));
   const resolveBackend = vi.fn(async () => ({
     profile: { id: "local" },
     transportOptions: { deadlineMs: 2_500 },
@@ -74,6 +77,7 @@ function harness(result, { environment = {}, cwd = worktree, now = 61_000 } = {}
       }),
     text: () => output.mock.calls.map(([line]) => line).join("\n"),
     body: () => requestBackend.mock.calls[0][1],
+    requests: () => requestBackend.mock.calls.map(([, { operation, body }]) => [operation, body]),
   };
 }
 
@@ -112,6 +116,8 @@ describe("dure claim parsing", () => {
     ["claim", ["--issue"]],
     ["claim", ["--issue", "1", "--issue", "2"]],
     ["claim", ["a", "b", "--issue", "1"]],
+    ["claim", ["", "--issue", "1"]],
+    ["claim", ["--release", " "]],
     ["claim", ["--release", "--paths", "src"]],
     ["claim", ["--all"]],
     ["claim", ["--frobnicate"]],
@@ -232,6 +238,17 @@ describe("dure claim", () => {
     expect(run.text()).toContain("No overlap with other claims.");
   });
 
+  it("records a named worktree as Git names its checkout, as the default is", async () => {
+    const run = harness(
+      { schemaVersion: 1, claim: record({ holder: "engine-2" }), recorded: true, overlaps: [] },
+      { cwd: main },
+    );
+    const absent = join(root, "absent");
+    await run.run("claim", ["engine-2", "--worktree", join(worktree, "Sources")]);
+    await run.run("claim", ["engine-2", "--worktree", absent]);
+    expect(run.requests().map(([, body]) => body.claim.worktree)).toEqual([worktree, absent]);
+  });
+
   it("refuses before contacting the backend when nothing identifies the claim", async () => {
     const outside = harness(null, { cwd: root, environment: { HMUX_SESSION_ID: "session-a" } });
     expect(await outside.run("claim", ["--issue", "2"])).toBe(2);
@@ -260,6 +277,74 @@ describe("dure claim", () => {
       body: { schemaVersion: 1, repository, holder: "session-a" },
     });
     expect(run.text()).toBe(`Released the claim of session-a in ${main}.`);
+    expect(run.requestBackend).toHaveBeenCalledOnce();
+  });
+
+  describe("after the agent's session changed", () => {
+    // Built in each test: the checkouts exist only once beforeAll has run.
+    const held = () => ({
+      earlier: record({
+        holder: "session-old",
+        sessionId: "session-old",
+        issue: "2",
+        branch: "agent/engine-2",
+        worktree,
+      }),
+      helper: record({ holder: "engine helper", paths: ["Sources/**"], worktree }),
+      elsewhere: record({ holder: "engine-1", worktree: main }),
+    });
+    const backend = (claims) => (operation, body) =>
+      operation === "work_claim.list"
+        ? { schemaVersion: 1, claims, complete: true }
+        : { schemaVersion: 1, released: claims.find((held) => held.claim.holder === body.holder) ?? null };
+    const release = (holder) => ["work_claim.release", { schemaVersion: 1, repository, holder }];
+    const list = () => ["work_claim.list", { schemaVersion: 1, repository }];
+
+    it("releases the one claim recorded for this checkout when the session holds none", async () => {
+      const { earlier, elsewhere } = held();
+      const run = harness(backend([earlier, elsewhere]), { environment: { HMUX_SESSION_ID: "native-7" } });
+      expect(await run.run("claim", ["--release"])).toBe(0);
+      expect(run.requests()).toEqual([release("native-7"), list(), release("session-old")]);
+      expect(run.text()).toBe(`Released the claim of session-old for this checkout in ${main}.`);
+
+      const outside = harness(backend([earlier, elsewhere]), { cwd: join(worktree, "Sources") });
+      expect(await outside.run("claim", ["--release", "--json"])).toBe(0);
+      expect(outside.requests()).toEqual([list(), release("session-old")]);
+      expect(JSON.parse(outside.text())).toEqual({ schemaVersion: 1, released: earlier });
+    });
+
+    it("names the claims for this checkout with their commands instead of choosing one", async () => {
+      const { earlier, helper, elsewhere } = held();
+      const several = harness(backend([earlier, helper, elsewhere]), {
+        environment: { HMUX_SESSION_ID: "native-7" },
+      });
+      expect(await several.run("claim", ["--release"])).toBe(0);
+      expect(several.requests()).toEqual([release("native-7"), list()]);
+      expect(several.text()).toBe(
+        [
+          `native-7 holds no claim in ${main}.`,
+          "Claims recorded for this checkout:",
+          "  session-old (#2, branch agent/engine-2): dure claim --release session-old",
+          "  engine helper: dure claim --release 'engine helper'",
+        ].join("\n"),
+      );
+
+      const outside = harness(backend([earlier, helper]));
+      expect(await outside.run("claim", ["--release"])).toBe(0);
+      expect(outside.requests()).toEqual([list()]);
+      expect(outside.text().split("\n")[0]).toBe(
+        `Several claims in ${main} are recorded for this checkout; release one by its holder:`,
+      );
+
+      const named = harness(backend([earlier]), { environment: { HMUX_SESSION_ID: "native-7" } });
+      expect(await named.run("claim", ["--release", "engine-9", "--json"])).toBe(0);
+      expect(named.requests()).toEqual([release("engine-9"), list()]);
+      expect(JSON.parse(named.text())).toEqual({ schemaVersion: 1, released: null, checkoutClaims: [earlier] });
+
+      const none = harness(backend([elsewhere]));
+      expect(await none.run("claim", ["--release"])).toBe(0);
+      expect(none.text()).toBe(`No claim in ${main} is recorded for this checkout.`);
+    });
   });
 
   it("names a backend that predates claims instead of a generic failure", async () => {

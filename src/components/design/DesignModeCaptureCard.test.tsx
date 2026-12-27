@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DesignModeCaptureCard } from "@/components/design/DesignModeCaptureCard";
+import { t } from "@/lib/i18n";
 import type { AgentTargetChoice } from "@/lib/design/designModeTarget";
 
 const agent = (id: string, name = id) => ({ id, name, provider: "claude" });
@@ -108,8 +109,10 @@ it("prevents repeated send, copy and dismissal while image delivery is pending",
 	expect(screen.getByRole("img").getAttribute("src")).toBe(
 		"data:image/png;base64,cG5n",
 	);
+	const redesign = screen.getByRole("button", { name: t("design.capture.redesignAsMockup") });
 	for (const button of screen.getAllByRole("button")) {
-		expect(button.hasAttribute("disabled")).toBe(true);
+		if (button === redesign) expect(button.getAttribute("aria-disabled")).toBe("true");
+		else expect(button.hasAttribute("disabled")).toBe(true);
 		fireEvent.click(button);
 	}
 	expect(screen.getByRole("combobox").hasAttribute("disabled")).toBe(true);

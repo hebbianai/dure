@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { NativeAgentChatView } from "@/components/agents/NativeAgentChatView";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
@@ -6,6 +7,7 @@ import { useNativeAgentChatState } from "@/components/agents/useNativeAgentChatS
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { Button } from "@/components/ui/button";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
@@ -26,6 +28,7 @@ export function NativeAgentResponseView({
 	disabled = false,
 	shown,
 	paneId,
+	launchSelection,
 	setView,
 	children,
 }: {
@@ -36,6 +39,9 @@ export function NativeAgentResponseView({
 	/** The pane this view presents the agent in, when it is one in this
 	 * window. */
 	paneId?: string;
+	/** The launch pills the toolbar shows over the terminal; the
+	 * Conversation's composer shows them instead while it is presented. */
+	launchSelection?: AgentLaunchSelectionSurface;
 	setView: NativeAgentViewPort["setView"];
 	children: ReactNode;
 }) {
@@ -133,19 +139,22 @@ export function NativeAgentResponseView({
 					{children}
 				</div>
 				{conversation && (
-					<NativeAgentChatView
-						agent={agent}
-						record={conversation}
-						state={state}
-						chat={chat}
-						shown={shown}
-						paneId={paneId}
-						onContinueInTerminal={() => {
-							void setView("terminal").catch((error) =>
-								console.warn("[native-view] could not show the terminal", error),
-							);
-						}}
-					/>
+					<ChatFileLinks agent={agent}>
+						<NativeAgentChatView
+							agent={agent}
+							record={conversation}
+							state={state}
+							chat={chat}
+							shown={shown}
+							paneId={paneId}
+							launchSelection={launchSelection}
+							onContinueInTerminal={() => {
+								void setView("terminal").catch((error) =>
+									console.warn("[native-view] could not show the terminal", error),
+								);
+							}}
+						/>
+					</ChatFileLinks>
 				)}
 				{responseCovered && (
 					<section
@@ -166,7 +175,9 @@ export function NativeAgentResponseView({
 									{t("common.loading")}
 								</p>
 							) : (
-								<ChatMarkdown markdown={response ?? ""} />
+								<ChatFileLinks agent={agent}>
+									<ChatMarkdown markdown={response ?? ""} />
+								</ChatFileLinks>
 							)}
 						</div>
 						<Button

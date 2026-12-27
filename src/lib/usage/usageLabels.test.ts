@@ -1,175 +1,136 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { currentLang, setLang, t } from "@/lib/i18n";
-import type { CodexPolledRateLimit, CodexUsageSnapshot } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import type { AccountUsageMeter } from "./accountUsageMeter";
+import type { AccountUsageCheck } from "./accountUsageSnapshots";
+import type { LoginCredits } from "./registeredLoginUsage";
 import {
 	accountLimitLines,
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	uncheckedUsageNote,
+	withInlineReset,
 } from "./usageLabels";
 
-function snapshot(
-	credits: CodexPolledRateLimit["credits"],
-): CodexUsageSnapshot {
-	return {
-		credentialId: "a",
+describe("Codex credit labels", () => {
+	// The account's check, as its served login says.
+	const check: AccountUsageCheck = {
 		capturedAt: 100,
 		attemptedAt: 100,
 		error: null,
-		rateLimits: [
-			{
-				limitId: "codex",
-				limitName: null,
-				usedPercent: null,
-				usedPercentWeekly: null,
-				resetsAt: null,
-				weeklyResetsAt: null,
-				credits,
-			},
-		],
 	};
-}
-
-describe("Codex credit labels", () => {
 	it("keeps reset counts separate, including zero, unknown and stale readings", () => {
-		const value = {
-			...snapshot({ hasCredits: false, unlimited: false, balance: "0" }),
-			rateLimitResetsAvailable: 3,
-		};
-		expect(codexResetCreditsLabel(value, 110)).toBe(
+		expect(codexResetCreditsLabel(check, 3, 110)).toBe(
 			t("usage.resetCredits.available", { count: "3" }),
 		);
-		const zero = { ...value, rateLimitResetsAvailable: 0 };
-		expect(codexResetCreditsLabel(zero, 110)).toBe(
+		expect(codexResetCreditsLabel(check, 0, 110)).toBe(
 			t("usage.resetCredits.available", { count: "0" }),
 		);
-		for (const count of [undefined, null, -1, 1.5, Number.NaN, Infinity]) {
-			expect(
-				codexResetCreditsLabel(
-					{ ...value, rateLimitResetsAvailable: count },
-					110,
-				),
-			).toBe(t("usage.resetCredits.unavailable"));
-		}
-		expect(codexResetCreditsLabel({ ...value, capturedAt: null }, 110)).toBe(
+		expect(codexResetCreditsLabel(check, null, 110)).toBe(
 			t("usage.resetCredits.unavailable"),
 		);
-		for (const stale of [value, { ...value, error: "failed" }]) {
-			expect(codexResetCreditsLabel(stale, stale.error ? 110 : 2000)).toBe(
+		// No reading of the check's own: the limits shown are another's.
+		expect(codexResetCreditsLabel({ ...check, capturedAt: null }, 3, 110)).toBe(
+			t("usage.resetCredits.unavailable"),
+		);
+		for (const stale of [check, { ...check, error: "failed" }]) {
+			expect(codexResetCreditsLabel(stale, 3, stale.error ? 110 : 2000)).toBe(
 				t("usage.credits.lastKnown", {
 					credits: t("usage.resetCredits.available", { count: "3" }),
 				}),
 			);
 		}
 	});
-	it("retains zero and fractional balances without inferring a count from hasCredits", () => {
-		for (const balance of ["0", "1250.5", "0.001"]) {
-			expect(
-				codexCreditsLabel(
-					snapshot({ hasCredits: true, unlimited: false, balance }),
-					110,
-				),
-			).toBe(
+	// The backend's reader parses the balance (`codex_credits`): the label
+	// gets a number, or none for a balance that is not one.
+	const credits = (balance: number | null, unlimited = false): LoginCredits => ({
+		unlimited,
+		balance,
+	});
+	it("retains zero and fractional balances, and says none is known without one", () => {
+		for (const balance of [0, 1250.5, 0.001]) {
+			expect(codexCreditsLabel(check, credits(balance), 110)).toBe(
 				t("usage.credits.remaining", {
-					balance: Number(balance).toLocaleString(undefined, {
+					balance: balance.toLocaleString(undefined, {
 						maximumFractionDigits: 20,
 					}),
 				}),
 			);
 		}
-		for (const balance of [
-			null,
-			"",
-			" ",
-			"NaN",
-			"Infinity",
-			"-1",
-			"not a number",
-		]) {
-			expect(
-				codexCreditsLabel(
-					snapshot({ hasCredits: true, unlimited: false, balance }),
-					110,
-				),
-			).toBe(t("usage.credits.unavailable"));
-		}
+		expect(codexCreditsLabel(check, credits(null), 110)).toBe(
+			t("usage.credits.unavailable"),
+		);
 	});
 	it("says a used-up limit keeps running on workspace credits", () => {
-		const funded = snapshot({
-			hasCredits: true,
-			unlimited: false,
-			balance: "39425.507414",
-		});
+		const funded = credits(39425.507414);
 		const balance = (39425.507414).toLocaleString(undefined, {
 			maximumFractionDigits: 20,
 		});
-		expect(codexCreditsLabel(funded, 110, true)).toBe(
+		expect(codexCreditsLabel(check, funded, 110, true)).toBe(
 			t("usage.credits.inUse", { balance }),
 		);
-		expect(
-			codexCreditsLabel(
-				snapshot({ hasCredits: true, unlimited: true, balance: null }),
-				110,
-				true,
-			),
-		).toBe(t("usage.credits.inUseUnlimited"));
+		expect(codexCreditsLabel(check, credits(null, true), 110, true)).toBe(
+			t("usage.credits.inUseUnlimited"),
+		);
 		// With nothing left, the limit does stop the account.
-		expect(
-			codexCreditsLabel(
-				snapshot({ hasCredits: false, unlimited: false, balance: "0" }),
-				110,
-				true,
-			),
-		).toBe(t("usage.credits.remaining", { balance: "0" }));
-		expect(codexCreditsLabel(funded, 110, false)).toBe(
+		expect(codexCreditsLabel(check, credits(0), 110, true)).toBe(
+			t("usage.credits.remaining", { balance: "0" }),
+		);
+		expect(codexCreditsLabel(check, funded, 110, false)).toBe(
 			t("usage.credits.remaining", { balance }),
 		);
-		expect(codexCreditsLabel(funded, 2000, true)).toBe(
+		expect(codexCreditsLabel(check, funded, 2000, true)).toBe(
 			t("usage.credits.lastKnown", {
 				credits: t("usage.credits.inUse", { balance }),
 			}),
 		);
 	});
-	it("distinguishes unlimited from an absent or model-scoped balance", () => {
-		expect(
-			codexCreditsLabel(
-				snapshot({ hasCredits: true, unlimited: true, balance: null }),
-				110,
-			),
-		).toBe(t("usage.credits.unlimited"));
-		for (const value of [
-			undefined,
-			snapshot(null),
-			snapshot(undefined),
-			{ ...snapshot(null), capturedAt: null },
-		]) {
-			expect(codexCreditsLabel(value, 110)).toBe(
+	it("distinguishes unlimited from an absent balance", () => {
+		expect(codexCreditsLabel(check, credits(null, true), 110)).toBe(
+			t("usage.credits.unlimited"),
+		);
+		for (const value of [undefined, check]) {
+			expect(codexCreditsLabel(value, null, 110)).toBe(
 				t("usage.credits.unavailable"),
 			);
 		}
-		const model = snapshot({
-			hasCredits: true,
-			unlimited: false,
-			balance: "999",
-		});
-		model.rateLimits[0].limitId = "model-only";
-		expect(codexCreditsLabel(model, 110)).toBe(t("usage.credits.unavailable"));
 	});
 	it("identifies failed or old observations as last known instead of current balances", () => {
-		const value = snapshot({
-			hasCredits: true,
-			unlimited: false,
-			balance: "12",
-		});
 		const label = t("usage.credits.remaining", { balance: "12" });
-		expect(codexCreditsLabel(value, 2000)).toBe(
+		expect(codexCreditsLabel(check, credits(12), 2000)).toBe(
 			t("usage.credits.lastKnown", { credits: label }),
 		);
 		expect(
-			codexCreditsLabel({ ...value, attemptedAt: 110, error: "failed" }, 110),
+			codexCreditsLabel(
+				{ ...check, attemptedAt: 110, error: "failed" },
+				credits(12),
+				110,
+			),
 		).toBe(t("usage.credits.lastKnown", { credits: label }));
+	});
+});
+
+describe("a reset said after a line", () => {
+	it("says the time until the reset in the reader's language", () => {
+		// Each test leaves the language as it found it: the suites around this
+		// one set theirs once, when the file is read.
+		const shown = currentLang();
+		try {
+			setLang("ko");
+			expect(withInlineReset("x", "1d 2h")).toBe(
+				`x ${t("usage.reset.inlineDotted", { reset: "1일 2시간" })}`,
+			);
+			setLang("en");
+			expect(withInlineReset("x", "1d 2h")).toBe(
+				`x ${t("usage.reset.inlineDotted", { reset: "1 day 2 hr" })}`,
+			);
+		} finally {
+			setLang(shown);
+		}
+	});
+
+	it("leaves the line as it is with no reset", () => {
+		expect(withInlineReset("x", null)).toBe("x");
 	});
 });
 
@@ -222,7 +183,7 @@ describe("account limit lines after a reset", () => {
 				pct: null,
 			},
 			separate: [
-				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2d", pct: 30 },
+				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30 },
 				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
 			],
 		});
@@ -250,7 +211,7 @@ describe("account limit lines after a reset", () => {
 			],
 		});
 		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
-			{ id: "seven_day_lantern", label: "Another limit · resets in 2d", pct: 30 },
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30 },
 		]);
 		// One window alone keeps its own name.
 		const alone = meter({

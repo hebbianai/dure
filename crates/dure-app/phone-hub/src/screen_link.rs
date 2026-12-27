@@ -12,6 +12,7 @@
 //!   halves of each.
 //! - [`key_asks`]: a phone's answer to a server key that waits on the person,
 //!   both halves.
+//! - [`folder_questions`]: the same for whether a folder may be trusted.
 //!
 //! The hub answers a phone within the phone's own wait, whatever the screen
 //! does: every question has a deadline, and a screen that leaves answers every
@@ -19,12 +20,15 @@
 
 pub mod chats;
 pub mod desktop;
+pub mod folder_questions;
 pub mod hub;
 pub mod key_asks;
 pub mod remote_boxes;
 pub mod screen;
+pub mod server_messages;
 pub mod wire;
 
+use crate::permission::PhonePermission;
 use crate::roundtrip::RoundTrip;
 use dure_hub_protocol::frame::FrameError;
 use std::io::{self, Read, Write};
@@ -66,12 +70,54 @@ impl UntilStream {
         }
     }
 
+    /// What the screen may do for the phone behind the question on this stream: for as
+    /// long as the hub keeps the question open.
+    #[must_use]
+    pub fn permission(&self) -> PhonePermission {
+        let question = self.stream.try_clone();
+        PhonePermission::given_while(move || {
+            question
+                .as_ref()
+                .is_ok_and(|question| !closed_by_its_peer(question))
+        })
+    }
+
+    /// One read that waits no longer than `step`, nor past the deadline.
+    fn read_within(&self, buffer: &mut [u8], step: Duration) -> io::Result<usize> {
+        unless_gone(self.stream.set_read_timeout(Some(self.left()?.min(step))))?;
+        (&self.stream).read(buffer)
+    }
+
     /// The stream without a deadline, for what stays open.
     pub fn into_unbounded(self) -> io::Result<UnixStream> {
         unless_gone(self.stream.set_read_timeout(None))?;
         unless_gone(self.stream.set_write_timeout(None))?;
         Ok(self.stream)
     }
+}
+
+/// Whether the other end closed the stream. What it still wrote before that counts as
+/// open, and nothing is read off.
+fn closed_by_its_peer(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd as _;
+    let mut byte = 0_u8;
+    // SAFETY: the descriptor is open for as long as `stream` is borrowed, and one byte
+    // is written into `byte` at most.
+    let read = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            std::ptr::from_mut(&mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    let waits = || {
+        matches!(
+            io::Error::last_os_error().kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        )
+    };
+    read == 0 || (read < 0 && !waits())
 }
 
 /// macOS takes no more options on a socket whose peer closed it, also while

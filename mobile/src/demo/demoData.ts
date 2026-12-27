@@ -17,7 +17,6 @@ import type {
   HubLayout,
   HubProbeSession,
   HubRow,
-  LaunchOffer,
   ServerRow,
   SourceControlBranch,
   SourceControlCommit,
@@ -45,7 +44,8 @@ export interface DemoSession {
   readonly detail?: string;
   readonly agoMinutes: number;
   readonly cwd: string;
-  readonly git?: { ahead: number; behind: number; committed: number; worktree: number };
+  /** Commits ahead of and behind its base, for the source control screen. */
+  readonly git?: { ahead: number; behind: number };
   /** Muted from the phone's row menu; the demo computer remembers it. */
   readonly notificationsMuted?: true;
   /** Kept on its account from the phone's row menu, likewise. */
@@ -76,7 +76,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     detail: "git commit 승인 대기",
     agoMinutes: 2,
     cwd: "/Users/seung/Dev/Payments",
-    git: { ahead: 2, behind: 0, committed: 0, worktree: 14 },
+    git: { ahead: 2, behind: 0 },
   },
   {
     id: "s-card-tokens",
@@ -91,7 +91,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     detail: "src/components/card 를 읽는 중",
     agoMinutes: 0,
     cwd: "/Users/seung/Dev/HebbianIDE",
-    git: { ahead: 0, behind: 6, committed: 3, worktree: 5 },
+    git: { ahead: 0, behind: 6 },
   },
   {
     id: "s-term",
@@ -120,7 +120,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     detail: "folderBrowserView.ts 수정 중",
     agoMinutes: 1,
     cwd: "/Users/seung/Dev/Dure",
-    git: { ahead: 1, behind: 0, committed: 1, worktree: 3 },
+    git: { ahead: 1, behind: 0 },
   },
   {
     id: "s-toast",
@@ -135,7 +135,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     detail: "다음 지시를 기다리는 중",
     agoMinutes: 18,
     cwd: "/Users/seung/Dev/Dure",
-    git: { ahead: 0, behind: 0, committed: 0, worktree: 0 },
+    git: { ahead: 0, behind: 0 },
   },
   {
     id: "s-landing",
@@ -149,7 +149,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     display: "exited",
     agoMinutes: 190,
     cwd: "/Users/seung/Dev/Website",
-    git: { ahead: 0, behind: 0, committed: 2, worktree: 0 },
+    git: { ahead: 0, behind: 0 },
   },
   {
     id: "s-onboarding",
@@ -164,7 +164,7 @@ const STUDIO_SESSIONS: readonly DemoSession[] = [
     detail: "네트워크 오류로 멈춤",
     agoMinutes: 65,
     cwd: "/Users/seung/Notes",
-    git: { ahead: 0, behind: 0, committed: 0, worktree: 1 },
+    git: { ahead: 0, behind: 0 },
   },
   {
     id: "s-ssh-sdd",
@@ -195,7 +195,7 @@ const MACBOOK_SESSIONS: readonly DemoSession[] = [
     detail: "다음 지시를 기다리는 중",
     agoMinutes: 35,
     cwd: "/Users/seung/Dev/Slides",
-    git: { ahead: 0, behind: 0, committed: 0, worktree: 2 },
+    git: { ahead: 0, behind: 0 },
   },
   {
     id: "m-browser-cli",
@@ -209,7 +209,7 @@ const MACBOOK_SESSIONS: readonly DemoSession[] = [
     display: "working",
     agoMinutes: 4,
     cwd: "/Users/seung/Dev/Playground",
-    git: { ahead: 0, behind: 0, committed: 0, worktree: 9 },
+    git: { ahead: 0, behind: 0 },
   },
 ];
 
@@ -261,7 +261,7 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
     terminal_epoch: `epoch-${session.id}`,
     capabilities: ready ? ["terminal_viewport_wheel_v1"] : [],
     ready,
-    box_id: hub.box.id,
+    box_id: "this-laptop",
     box_label: hub.box.label,
     presentation: {
       projectId: session.project.toLowerCase(),
@@ -269,17 +269,14 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       kind: session.kind,
       provider: session.provider,
       cwd: session.cwd,
-      hostId: hub.box.id,
-      hostLabel: hub.box.label,
       detail: session.detail,
       detailSource: "activity",
       activityAt: now - session.agoMinutes * MINUTE,
       displayState: session.display,
-      ...(session.git ? { git: session.git } : {}),
-      // An agent row names its agent and the settings a computer applies, so
-      // the row menu offers each one as a real computer's would.
+      // An agent row names its agent and the settings a computer applies, and
+      // may be removed, so the row menu offers each one as a real computer's would.
       ...(session.kind === "agent"
-        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS }
+        ? { agentId: session.id, agentSettings: HUB_AGENT_SETTING_KINDS, removable: true }
         : {}),
       ...(session.notificationsMuted ? { notificationsMuted: true } : {}),
       ...(session.recoveryPinned ? { recoveryPinned: true } : {}),
@@ -358,64 +355,6 @@ export function censusReport(server: ServerRow): ServerReport {
     outcome: { state: "listed", sessions: sshSessions(server.id) },
   };
 }
-
-// ── New agent ──────────────────────────────────────────────────────────────
-
-export const LAUNCH_OFFER: LaunchOffer = {
-  published: true,
-  targets: [
-    {
-      id: "main hebbian",
-      space_label: "Main",
-      folder_label: "HebbianIDE",
-      box_label: "",
-      path_hint: "~/Dev/HebbianIDE",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "main payments",
-      space_label: "Main",
-      folder_label: "Payments",
-      box_label: "",
-      path_hint: "~/Dev/Payments",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "main dure",
-      space_label: "Main",
-      folder_label: "Dure",
-      box_label: "",
-      path_hint: "~/Dev/Dure",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "main website",
-      space_label: "Main",
-      folder_label: "Website",
-      box_label: "",
-      path_hint: "~/Dev/Website",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "personal notes",
-      space_label: "Personal",
-      folder_label: "Notes",
-      box_label: "",
-      path_hint: "~/Notes",
-      startable: true,
-      worktree_supported: false,
-    },
-  ],
-  kinds: [
-    { id: "claude", label: "Claude Code", installed: true },
-    { id: "codex", label: "Codex", installed: true },
-    { id: "gemini", label: "Gemini", installed: false },
-  ],
-};
 
 export const FOLDER_ROOT = "/Users/seung";
 

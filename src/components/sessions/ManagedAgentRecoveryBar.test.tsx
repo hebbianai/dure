@@ -29,6 +29,7 @@ import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { ManagedCreateRejectedError } from "@/lib/hmux/managed/managedCreateResolution";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import { ManagedConversationAlreadyActiveError } from "@/lib/sessions/managed/managedConversationLaunch";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -36,12 +37,17 @@ const mocks = vi.hoisted(() => ({
 	inspectDisconnectedManagedAgentRecovery: vi.fn(),
 	listConversations: vi.fn(),
 	recoverExitedManagedConversationPane: vi.fn(),
+	reveal: vi.fn(),
 	startFreshManagedAgentPane: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	listConversations: mocks.listConversations,
+}));
+vi.mock("@/lib/agents/nextUpNavigation", async (original) => ({
+	...(await original<typeof import("@/lib/agents/nextUpNavigation")>()),
+	revealAgent: mocks.reveal,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRehost", () => ({
 	inspectDisconnectedManagedAgentRecovery:
@@ -51,6 +57,11 @@ vi.mock("@/lib/sessions/managed/managedAgentFreshStart", () => ({
 	startFreshManagedAgentPane: mocks.startFreshManagedAgentPane,
 }));
 vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
+	ManagedConversationAlreadyActiveError: class extends Error {
+		constructor(readonly agentId: string) {
+			super();
+		}
+	},
 	recoverExitedManagedConversationPane:
 		mocks.recoverExitedManagedConversationPane,
 }));
@@ -288,7 +299,7 @@ describe("ManagedAgentRecoveryBar", () => {
 			rendered.container.querySelector("[data-agent-exited-session-bar]"),
 		).toBeNull();
 		expect(
-			rendered.getByRole("button", { name: "세션 이어서 재개" }),
+			rendered.getByRole("button", { name: "세션 재개" }),
 		).toBeTruthy();
 	});
 
@@ -1158,6 +1169,23 @@ describe("ManagedAgentRecoveryBar", () => {
 		expect(
 			mocks.inspectDisconnectedManagedAgentRecovery,
 		).not.toHaveBeenCalled();
+	});
+
+	it("shows the Agent that holds the chosen conversation, with no failure (#4193)", async () => {
+		mocks.recoverExitedManagedConversationPane.mockRejectedValue(
+			new ManagedConversationAlreadyActiveError("holder"),
+		);
+		render(
+			<ManagedAgentRecoveryBar
+				agentId={agent.id}
+				panelId="agent:agent-1"
+				binding={binding}
+				onAvailabilityChange={vi.fn()}
+			/>,
+		);
+		fireEvent.click(await screen.findByRole("button", { name: "정확한 대화 재개" }));
+		await waitFor(() => expect(mocks.reveal).toHaveBeenCalledExactlyOnceWith("holder"));
+		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
 	it("keeps fresh start available while listing optional exact conversations", async () => {

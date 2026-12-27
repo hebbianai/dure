@@ -23,6 +23,8 @@ fn direct(id: &str, last_seq: u64) -> Conversation {
 fn messages_on(messages: Vec<Message>, more: bool) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
+        receipts: Vec::new(),
+        progress: None,
         more,
         following: None,
     }))
@@ -71,6 +73,8 @@ fn said(at: &Conversation, client: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(client).unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -263,7 +267,7 @@ fn what_the_person_opens_creates_or_joins_is_held_as_they_made_it() {
     // Opened with Ada: the host gave only the id.
     let open = Command::OpenDm {
         with: ada.clone(),
-        via: general.id.clone(),
+        via: Some(general.id.clone()),
     };
     let id = ResourceId::new("dm-ada").unwrap();
     script.then(reply(Reply::Conversation { id: id.clone() }));

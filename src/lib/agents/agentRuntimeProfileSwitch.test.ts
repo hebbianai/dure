@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentRuntimeTransitionBackendProfileId,
+	agentRuntimeTransitionRoute,
+	assertAgentRuntimeProjectionContext,
 	projectNativeCliTransition,
 	projectRuntimeTransition,
 	projectStructuredChatTransition,
@@ -410,6 +412,32 @@ describe("agent runtime profile switch", () => {
 		).toThrow("client_agent_runtime_transition_conflict");
 	});
 
+	it("routes a Run without a project only on its recorded backend and in the same folder", () => {
+		const source = nativeClaude();
+		const agent = {
+			...source,
+			projectId: source.id,
+			runParent: { agentId: "lead" },
+			canonicalSpawn: { schemaVersion: 1 as const, operationId: "spawn-1", backendProfileId: "local" },
+		};
+		expect(agentRuntimeTransitionBackendProfileId(agent, undefined)).toBe("local");
+		// Its binding still names the backend (#4225), but without the matching
+		// Run the Agent's own ID is no route to a folder.
+		expect(agentRuntimeTransitionRoute(agent, undefined)?.backendProfileId).toBe("local");
+		for (const changed of [
+			{ ...agent, canonicalSpawn: undefined },
+			{ ...agent, projectId: "deleted" },
+			{ ...agent, canonicalSpawn: { ...agent.canonicalSpawn, backendProfileId: "elsewhere" } },
+		])
+			expect(agentRuntimeTransitionRoute(changed, undefined)).toBeUndefined();
+		const { projectionContext, routeAuthority } = localRecoveryOptions();
+		expect(resolveAgentRuntimeProjectionProject(agent, [], projectionContext, routeAuthority))
+			.toMatchObject({ id: agent.id, path: "/workspace", kind: "local" });
+		expect(resolveAgentRuntimeProjectionProject(agent, [], {
+			...projectionContext, workspace: { ...projectionContext.workspace, rootPath: "/elsewhere" },
+		}, routeAuthority)).toBeUndefined();
+	});
+
 	it("discovers the managed route without trusting stale credential projections", () => {
 		const agent = nativeClaude();
 		expect(agentRuntimeTransitionBackendProfileId(agent, project)).toBe(
@@ -617,6 +645,77 @@ describe("agent runtime profile switch", () => {
 		});
 		expect(replaced.credentialId).toBe("account-b");
 		expect(replaced.accountId).toBe("account-b");
+	});
+
+	it("follows a Chat agent to the provider the backend moved it to, and never a Terminal agent", () => {
+		const chat = projectStructuredChatTransition(
+			nativeClaude(),
+			{
+				agentId: "agent-1",
+				providerId: "claude",
+				interactionProfile: "structured_protocol",
+				launchSelection: defaultLaunchSelection,
+				executionProfile: { kind: "provider_default" },
+				interactionSessionId: "interaction-1",
+				providerConversationRef: "conversation-1",
+			},
+			"local",
+		);
+		// The same agent and Chat, now on Codex's own conversation (#2857).
+		const onCodex = {
+			agentId: "agent-1",
+			providerId: "codex" as const,
+			interactionProfile: "structured_protocol" as const,
+			launchSelection: defaultLaunchSelection,
+			executionProfile: {
+				kind: "credential_reference" as const,
+				reference_id: "codex-login",
+				credential_generation: "codex-login-1",
+			},
+			interactionSessionId: "interaction-1",
+			providerConversationRef: "codex-thread",
+		};
+		const moved = projectStructuredChatTransition(chat, onCodex, "local");
+		expect(moved.provider).toBe("codex");
+		expect(moved.id).toBe(chat.id);
+		expect(moved.interactionProfile).toEqual(chat.interactionProfile);
+		expect(moved.conversationId).toBe("codex-thread");
+		expect(moved.credentialId).toBe("codex-login");
+
+		// The receipt of the app's own move, read against what it saw before.
+		const onCodexOptions = {
+			...localRecoveryOptions(),
+			projectionContext: {
+				...localProjectionContext,
+				agent: { ...localProjectionContext.agent, providerId: "codex" as const },
+			},
+		};
+		const answered = projectRuntimeTransition(
+			chat,
+			onCodex,
+			"local",
+			project,
+			onCodexOptions,
+		);
+		expect(answered.provider).toBe("codex");
+		expect(answered.conversationId).toBe("codex-thread");
+
+		// Only what takes the backend's state into the store follows the move;
+		// nothing starts from a store that has not heard of it yet.
+		expect(() =>
+			assertAgentRuntimeProjectionContext(chat, project, onCodexOptions),
+		).toThrow("client_agent_runtime_transition_conflict");
+		expect(() =>
+			assertAgentRuntimeProjectionContext(chat, project, {
+				...onCodexOptions,
+				followsProviderMove: true,
+			}),
+		).not.toThrow();
+
+		// A Terminal agent never changes provider, into Chat or not.
+		expect(() =>
+			projectStructuredChatTransition(nativeClaude(), onCodex, "local"),
+		).toThrow("client_agent_runtime_transition_conflict");
 	});
 
 	it("projects the backend-learned conversation onto the same Terminal pane", () => {

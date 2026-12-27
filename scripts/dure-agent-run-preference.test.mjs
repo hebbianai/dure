@@ -79,7 +79,7 @@ describe("Agent Run pane preference", () => {
   });
 
   // #1376: an agent in a pane keeps starting Runs after the app quits.
-  it.each(["client_request_failed", "unauthorized"])("starts a pane's Run as a background one when the app is gone (%s)", async (code) => {
+  it.each(["client_request_failed", "unauthorized", "frontend_timeout"])("starts a pane's Run as a background one when the app does not answer (%s)", async (code) => {
     const closed = { ...descriptor, capabilities: ["agent.launch_preference_v1", "agent.run_background_v1"] };
     const gone = async () => { throw new AppControlClientError(code, "gone"); };
     const resolve = (client) => resolveAgentRunInterface({ descriptor: closed, presenting: true, ...client }, gone);
@@ -152,6 +152,24 @@ describe("Agent Run interface selection", () => {
     });
     return { ...result, requestClient, previews: requestBackend.mock.calls.filter(([, envelope]) => envelope.operation === "agent_spawn.preview") };
   }
+
+  it("announces the wait once across a timeout, a terminal refusal and the chat fallback", async () => {
+    vi.useFakeTimers();
+    try {
+      const chat = chatOnlyBackend();
+      const warn = vi.fn();
+      const requestBackend = vi.fn(async (...args) => {
+        vi.advanceTimersByTime(4_000);
+        if (requestBackend.mock.calls.length === 1) throw new BackendTransportError("backend_transport_timeout");
+        return chat(...args);
+      });
+      const result = await run({ descriptor, presenting: true }, requestBackend, { warn });
+      expect(result.previews).toHaveLength(3);
+      expect(result.report.receipt.state).toBe("succeeded");
+      expect(warn).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
 
   it("starts a pane's Terminal default in chat when the host has no terminal integration", async () => {
     const requestBackend = chatOnlyBackend();

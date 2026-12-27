@@ -144,7 +144,7 @@ impl Host<'_> {
                     };
                     (posts, within(conversation), Kept::OthersOnce)
                 }
-                Command::Edit { conversation, .. } => (
+                Command::Edit { conversation, .. } | Command::SetAsk { conversation, .. } => (
                     action::MESSAGE_EDIT_OWN,
                     within(conversation),
                     Kept::OthersOnce,
@@ -175,9 +175,17 @@ impl Host<'_> {
                 Command::SetNotifications {
                     conversation: None, ..
                 }
-                | Command::MutePerson { .. } => {
+                | Command::MutePerson { .. }
+                | Command::RemoveDecision { .. } => {
                     (action::ORGANIZATION_READ, organization(), Kept::Denied)
                 }
+                // What the person keeps is their own answer, read where
+                // they were asked.
+                Command::KeepDecision { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::Denied,
+                ),
                 // What a joiner shows the owner, and nothing of anyone here.
                 Command::RevealJoin { .. } | Command::Settle { .. } | Command::Unsupported => {
                     return None;
@@ -208,7 +216,10 @@ impl Host<'_> {
                 // together.
                 Query::Search {
                     conversation: None, ..
-                } => (action::CONVERSATION_READ, organization(), Kept::OthersOnce),
+                }
+                | Query::Recent { .. } => {
+                    (action::CONVERSATION_READ, organization(), Kept::OthersOnce)
+                }
                 // Reading the audit is recorded for everyone who does.
                 Query::Audit { .. } => (action::AUDIT_READ, organization(), Kept::Once),
                 Query::Notifications | Query::Hello | Query::Members { .. } => {
@@ -223,7 +234,11 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Denied,
                 ),
-                Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
+                // What the person decided, which each of their agents reads.
+                Query::Conversations { .. }
+                | Query::Granted { .. }
+                | Query::Decisions { .. }
+                | Query::Unsupported => {
                     return None;
                 }
             },
@@ -541,13 +556,12 @@ mod tests {
                 | "refuse_join" | "remove_member" | "leave_organization" | "extend_log"
                 | "settle" | "something_newer" => Ceiling::None,
                 "moderate" | "set_limit" | "set_retention" => Ceiling::Managing,
-                "mark_read" | "set_notifications" | "mute_person" | "follow_thread" => {
-                    Ceiling::Marks
-                }
-                "leave" | "unseat_agent" | "delete" => Ceiling::Own,
+                "mark_read" | "set_notifications" | "mute_person" | "follow_thread"
+                | "keep_decision" => Ceiling::Marks,
+                "leave" | "unseat_agent" | "delete" | "remove_decision" => Ceiling::Own,
                 "create_channel" | "open_dm" | "join" | "add_member" | "invite"
                 | "keep_superseded" | "register_agent" | "set_managers" | "seat_agent" | "post"
-                | "upload" | "edit" | "react" => Ceiling::Everyones,
+                | "upload" | "edit" | "react" | "set_ask" => Ceiling::Everyones,
                 other => panic!("{other} is not written here"),
             };
             assert_eq!(Ceiling::of(command), ceiling, "{document}");
@@ -556,15 +570,27 @@ mod tests {
                     vec!["conversations.manage.v1"]
                 }
                 "post" | "edit" | "delete" => {
+                    let asks = document["ask"].is_object() || document["answers"].is_object();
                     let more = [
-                        ("thread", "threads.v1"),
-                        ("mentions", "mentions.people.v1"),
-                        ("signature", "signatures.v1"),
+                        ("thread", "threads.v1", !document["thread"].is_null()),
+                        (
+                            "mentions",
+                            "mentions.people.v1",
+                            !document["mentions"].is_null(),
+                        ),
+                        ("ask", "conversations.ask.v1", asks),
+                        (
+                            "signature",
+                            "signatures.v1",
+                            !document["signature"].is_null(),
+                        ),
                     ];
-                    let more = more.iter().filter(|(field, _)| !document[field].is_null());
+                    let more = more.iter().filter(|(_, _, used)| *used);
                     let posts = std::iter::once("messages.post.v1");
-                    posts.chain(more.map(|(_, feature)| *feature)).collect()
+                    posts.chain(more.map(|(_, feature, _)| *feature)).collect()
                 }
+                "set_ask" => vec!["conversations.ask.v1"],
+                "keep_decision" | "remove_decision" => vec!["conversations.decisions.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
                 "upload" => vec!["files.v1"],
@@ -595,6 +621,7 @@ mod tests {
                 "search" => Some("search.v1"),
                 "notifications" => Some("notifications.v1"),
                 "audit" => Some("audit.v1"),
+                "decisions" => Some("conversations.decisions.v1"),
                 "hello" | "something_newer" => None,
                 other => panic!("{other} is not written here"),
             };
@@ -673,6 +700,22 @@ mod tests {
                 recorded("message.post", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "post", "conversation": there, "body": "x", "clientId": "c",
+                       "ask": {"response": {"kind": "fields",
+                                            "fields": [{"id": "f", "label": "When?"}]}}}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "", "clientId": "c",
+                       "answers": {"seq": 1, "value": {"kind": "select", "optionIds": ["o"]}}}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "set_ask", "conversation": there, "seq": 1,
+                       "to": {"state": "answered", "by": 2}}),
+                recorded("message.edit_own", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
                 recorded("message.edit_own", "plans", Kept::OthersOnce),
             ),
@@ -712,6 +755,14 @@ mod tests {
             ),
             (
                 json!({"do": "mute_person", "person": "prn-theo", "on": true}),
+                recorded("organization.read", org, Kept::Denied),
+            ),
+            (
+                json!({"do": "keep_decision", "conversation": there, "seq": 1}),
+                recorded("conversation.read", "plans", Kept::Denied),
+            ),
+            (
+                json!({"do": "remove_decision", "number": 1}),
                 recorded("organization.read", org, Kept::Denied),
             ),
             (
@@ -783,6 +834,10 @@ mod tests {
             (
                 json!({"read": "notifications"}),
                 recorded("organization.read", org, Kept::Denied),
+            ),
+            (
+                json!({"read": "decisions", "project": "/work/site/.git"}),
+                None,
             ),
             (json!({"read": "conversations", "limit": 1}), None),
             (

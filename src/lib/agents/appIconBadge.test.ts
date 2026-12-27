@@ -38,7 +38,7 @@ function install() {
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
-	useTeamUnread.setState({ count: 0 });
+	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 	mocks.store.setState({
 		agents: ["a", "b", "c"].map((id) => ({ id })),
 		notifyPrefs: { ...DEFAULT_NOTIFY_PREFS },
@@ -75,14 +75,25 @@ describe("installAppIconBadge", () => {
 		stop();
 	});
 
-	it("adds the team space's unread direct messages and mentions", () => {
+	it("adds the team space's unread direct messages and mentions, Channels' and Work's", () => {
 		const { setBadge, stop } = install();
 		setDisplayStates({ a: "blocked" });
-		useTeamUnread.setState({ count: 3 });
-		useTeamUnread.setState({ count: 0 });
+		useTeamUnread.setState({ channels: 3, agents: 0 });
+		useTeamUnread.setState({ channels: 0, agents: 0 });
 		setDisplayStates({ a: "working" });
-		useTeamUnread.setState({ count: 2 });
-		expect(setBadge.mock.calls).toEqual([[undefined], [1], [4], [1], [undefined], [2]]);
+		useTeamUnread.setState({ channels: 2, agents: 0 });
+		useTeamUnread.setState({ channels: 2, agents: 4 });
+		expect(setBadge.mock.calls).toEqual([[undefined], [1], [4], [1], [undefined], [2], [6]]);
+		stop();
+	});
+
+	it("counts an agent that waits for the person with its words unread once, as unread (#2970)", () => {
+		const { setBadge, stop } = install();
+		setDisplayStates({ a: "blocked", b: "input" });
+		useTeamUnread.setState({ channels: 0, agents: 1, unreadFrom: ["a"] });
+		expect(setBadge.mock.lastCall).toEqual([2]);
+		useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		expect(setBadge.mock.lastCall).toEqual([2]);
 		stop();
 	});
 
@@ -132,7 +143,7 @@ describe("installAppIconBadge", () => {
 		setDisplayStates({ a: "blocked" });
 		stop();
 		setDisplayStates({ a: "blocked", b: "input" });
-		useTeamUnread.setState({ count: 3 });
+		useTeamUnread.setState({ channels: 3, agents: 0 });
 		expect(setBadge.mock.calls).toEqual([[undefined], [1]]);
 		// The next keeper's first write lands whatever the badge shows.
 		const next = install();

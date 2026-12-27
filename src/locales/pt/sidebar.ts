@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "(vazio)",
 	"sidebar.fileTree.loadFailedRetry": "Falha ao carregar — tentar novamente",
 	"sidebar.fileTree.noFiles": "Nenhum arquivo",
-	"sidebar.fileTree.revealInFinder": "Mostrar no Finder",
 	"sidebar.fileTree.search": "Pesquisar arquivos",
 	"sidebar.fileTree.searchResults": "Resultados da busca de arquivos",
 	"sidebar.files.allFiles": "Todos os arquivos",
@@ -46,5 +45,9 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "{count} atualizações exigem ação",
 	"sidebar.rail.hideSidebar": "Ocultar barra lateral",
 	"sidebar.rail.showSidebar": "Mostrar barra lateral",
+	"sidebar.rail.more": "Mais",
+	"sidebar.rail.moreEmpty": "Todas as visualizações estão visíveis. Clique com o botão direito em um ícone para ocultá-lo.",
+	"sidebar.rail.hide": "Ocultar",
+	"sidebar.rail.hideWhenNothingWaits": "Ocultar quando nada estiver aguardando",
 	"sidebar.recentFiles.title": "Arquivo recente",
 };

@@ -2,10 +2,14 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GeneralPage } from "@/components/settings/GeneralPage";
+import { InterfaceSettings, AgentSettings, EditorSettings } from "@/components/settings/GeneralPage";
 import { t } from "@/lib/i18n";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import { normalizePersistedState, persistedSlice } from "@/lib/persistence/persistedAppState";
+
+function GeneralSettings() {
+  return <><InterfaceSettings /><AgentSettings /><EditorSettings /></>;
+}
 
 afterEach(() => {
   cleanup();
@@ -26,7 +30,7 @@ describe("GeneralPage", () => {
     vi.stubEnv("PROD", true);
     useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
     const agents = useStore.getState().agents;
-    const view = render(<GeneralPage />);
+    const view = render(<GeneralSettings />);
     const basic = () => screen.getByRole("radio", { name: t("settings.general.interfaceMode.basic") });
     const beta = () => screen.getByRole("radio", { name: t("settings.general.interfaceMode.pro") });
     expect(basic().getAttribute("aria-checked")).toBe("true");
@@ -37,7 +41,7 @@ describe("GeneralPage", () => {
     expect(roundTrip.uiPrefs.interfaceMode).toBe("pro");
     view.unmount();
     useStore.setState({ uiPrefs: roundTrip.uiPrefs });
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
     expect(beta().getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: t("settings.general.defaultAgentPane.chat") })).toBeTruthy();
     fireEvent.click(basic());
@@ -53,7 +57,7 @@ describe("GeneralPage", () => {
     vi.stubEnv("PROD", production);
     useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode } }));
     const agents = useStore.getState().agents;
-    const view = render(<GeneralPage />);
+    const view = render(<GeneralSettings />);
     const chat = () => screen.getByRole("radio", { name: t("settings.general.defaultAgentPane.chat") });
     const terminal = () => screen.getByRole("radio", { name: t("common.terminal") });
     expect(chat().getAttribute("aria-checked")).toBe("true");
@@ -63,7 +67,7 @@ describe("GeneralPage", () => {
     expect(roundTrip.uiPrefs.defaultAgentPane).toBe("terminal");
     expect(useStore.getState().agents).toBe(agents);
     view.unmount();
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
     expect(terminal().getAttribute("aria-checked")).toBe("true");
     fireEvent.click(chat());
     expect(useStore.getState().uiPrefs.defaultAgentPane).toBe("chat");
@@ -72,13 +76,13 @@ describe("GeneralPage", () => {
   it("keeps the pane choice in a Basic-only build", () => {
     vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "basic-only");
     useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "pro", defaultAgentPane: "terminal" } }));
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
     expect(screen.queryByRole("radio", { name: t("settings.general.interfaceMode.pro") })).toBeNull();
     expect(screen.getByRole("radio", { name: t("common.terminal") }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("offers every language under its own name and stores the one chosen", () => {
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
     fireEvent.click(
       screen.getAllByRole("combobox").find((field) => field.textContent === t("settings.language.defaultEnglish"))!,
     );
@@ -91,7 +95,7 @@ describe("GeneralPage", () => {
   });
 
   it("세그먼트를 누르면 그 설정이 스토어에 반영된다", () => {
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
 
     fireEvent.click(screen.getByRole("radio", { name: "나란히" }));
     expect(useStore.getState().uiPrefs.defaultDiffView).toBe("split");
@@ -101,7 +105,7 @@ describe("GeneralPage", () => {
   });
 
   it("스위치는 두 줄짜리 행에서도 해당 설정만 바꾼다", () => {
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
     const before = useStore.getState().uiPrefs.minimap;
 
     fireEvent.click(screen.getByRole("switch", { name: "미니맵" }));
@@ -118,7 +122,7 @@ describe("GeneralPage", () => {
         hiddenToolbarControls: ["launch-model"],
       },
     }));
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
 
     expect(screen.queryByText(t("settings.general.interfaceMode.title"))).toBeNull();
     expect(screen.getByText(t("settings.general.hiddenControls.title"))).toBeTruthy();
@@ -134,7 +138,7 @@ describe("GeneralPage", () => {
       providerLaunchDefaults: null,
       providerLaunchDefaultsError: "provider_launch_defaults_malformed",
     });
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
 
     expect(screen.getByRole("alert").textContent).toContain(
       t("settings.general.providerDefaults.failed"),
@@ -147,7 +151,7 @@ describe("GeneralPage", () => {
   });
 
   it("기본 에이전트 칩을 고르면 uiPrefs.defaultProvider에 반영되고 Auto는 지운다", () => {
-    render(<GeneralPage />);
+    render(<GeneralSettings />);
 
     fireEvent.click(screen.getByRole("radio", { name: /Codex/ }));
     expect(useStore.getState().uiPrefs.defaultProvider).toBe("codex");

@@ -27,6 +27,8 @@
 //!   (`dure-phone-hub`'s `prompt_images`, #1749) or pastes into a session's
 //!   terminal there (`dure-hub-conversation`'s `paste`, #1779), and to read
 //!   the file that names another push service ([`read_owned_file`], #660).
+//! - The backend and its browser engine, for the folders and files they keep
+//!   to this account ([`ensure_owner_subdirectory`]).
 //! - `hmux mobile-gateway`, for a picture pasted into a terminal on a server
 //!   the phone reaches over SSH (#1779).
 //!
@@ -45,6 +47,8 @@ pub mod names;
 mod open_under;
 #[cfg(unix)]
 mod owned_read;
+#[cfg(unix)]
+mod owner_only;
 mod space;
 #[cfg(unix)]
 mod tighten;
@@ -67,6 +71,11 @@ pub use names::{
 pub use open_under::open_owned_file_under;
 #[cfg(unix)]
 pub use owned_read::read_owned_file;
+#[cfg(unix)]
+pub use owner_only::{
+    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
+    owner_only,
+};
 pub use space::{FREE_SPACE_FLOOR, free_space, has_room_for, leaves_the_floor};
 #[cfg(unix)]
 pub use tighten::{Tightened, tighten};

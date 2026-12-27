@@ -54,10 +54,11 @@ export function assertPaneToolbarSnapshot(snapshot) {
     `toolbar overflowed horizontally at ${snapshot.paneWidth}px`,
   );
 
-  assertVisibleInside(snapshot.diff, snapshot.toolbar.rect, "C/W diff summary");
-  assertVisibleInside(snapshot.branch, snapshot.toolbar.rect, "branch divergence summary");
-  assert.equal(snapshot.diff.text, "C2W3");
-  assert.equal(snapshot.branch.text, "↑1↓10");
+  assertVisibleInside(snapshot.diff, snapshot.toolbar.rect, "diff launcher");
+  assertVisibleInside(snapshot.branch, snapshot.toolbar.rect, "Source control launcher");
+  // The launchers carry no change counts (#2906).
+  assert.equal(snapshot.diff.text, "");
+  assert.equal(snapshot.branch.text, "");
 
   assert.deepEqual(snapshot.selectors.map((selector) => selector.name),
     ["Model", "Reasoning effort", "View"], "all launch selectors must be measured");

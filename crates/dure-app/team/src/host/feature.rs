@@ -24,6 +24,7 @@ features! {
     CONVERSATIONS_READ = "conversations.read.v1",
     CONVERSATIONS_MANAGE = "conversations.manage.v1",
     CONVERSATIONS_MEMBERS = "conversations.members.v1",
+    CONVERSATIONS_RECENT = "conversations.recent.v1",
     MESSAGES_POST = "messages.post.v1",
     THREADS = "threads.v1",
     REACTIONS = "reactions.v1",
@@ -42,6 +43,8 @@ features! {
     RETENTION = "retention.v1",
     SEARCH = "search.v1",
     MESSAGES_READ = "messages.read.v1",
+    CONVERSATIONS_ASK = "conversations.ask.v1",
+    CONVERSATIONS_DECISIONS = "conversations.decisions.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -68,7 +71,9 @@ pub const FEATURES: &[&str] = &[
 /// talks with their own agents there. Nobody joins and nobody signs, so there
 /// is no membership log, no invite and no signature; agents come nowhere
 /// else yet, since in a team workspace another person's app would need to
-/// tell an agent's message from one its host made up (#1486).
+/// tell an agent's message from one its host made up (#1486). Files go
+/// between the person and their agents there, and nowhere else yet: no
+/// store of a team workspace keeps their bytes.
 pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_READ,
     CONVERSATIONS_MANAGE,
@@ -83,6 +88,10 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     CONVERSATIONS_MEMBERS,
     MESSAGES_READ,
     AGENTS,
+    CONVERSATIONS_RECENT,
+    FILES,
+    CONVERSATIONS_ASK,
+    CONVERSATIONS_DECISIONS,
 ];
 
 fn offered<'r>(
@@ -137,6 +146,8 @@ impl Command {
                 thread,
                 mentions,
                 attachments,
+                ask,
+                answers,
                 signed,
                 ..
             } => {
@@ -144,6 +155,7 @@ impl Command {
                     (thread.is_some(), THREADS),
                     (!mentions.is_empty(), MENTIONS_PEOPLE),
                     (!attachments.is_empty(), FILES),
+                    (ask.is_some() || answers.is_some(), CONVERSATIONS_ASK),
                     (signed.is_some(), SIGNATURES),
                 ];
                 let more = more.into_iter().filter(|(relies, _)| *relies);
@@ -157,6 +169,10 @@ impl Command {
             Self::React { .. } => vec![REACTIONS],
             Self::MarkRead { .. } => vec![READ_STATE],
             Self::Moderate { .. } => vec![MODERATION],
+            Self::SetAsk { .. } => vec![CONVERSATIONS_ASK],
+            Self::KeepDecision { .. } | Self::RemoveDecision { .. } => {
+                vec![CONVERSATIONS_DECISIONS]
+            }
             Self::SetLimit { limit, .. } => {
                 let counts = counted_by(limit);
                 std::iter::once(LIMITS).chain(counts).collect()
@@ -193,6 +209,7 @@ impl Query {
                 Some(CONVERSATIONS_READ)
             }
             Self::ChannelMembers { .. } => Some(CONVERSATIONS_MEMBERS),
+            Self::Recent { .. } => Some(CONVERSATIONS_RECENT),
             Self::Thread { .. } => Some(THREADS),
             Self::Messages { .. } => Some(MESSAGES_READ),
             Self::Members { .. } => Some(MEMBERS),
@@ -202,6 +219,7 @@ impl Query {
             Self::Search { .. } => Some(SEARCH),
             Self::Notifications => Some(NOTIFICATIONS),
             Self::Audit { .. } => Some(AUDIT),
+            Self::Decisions { .. } => Some(CONVERSATIONS_DECISIONS),
             Self::Hello | Self::Unsupported => None,
         }
     }

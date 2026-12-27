@@ -24,7 +24,6 @@ const PROCESS_CENSUS_ATTEMPTS: usize = 4;
 const FREEZE_ROUNDS: usize = 4;
 const REQUIRED_STABLE_SNAPSHOTS: usize = 2;
 const REQUIRED_EMPTY_SNAPSHOTS: usize = 2;
-const REQUIRED_ABSENT_SESSION_CENSUSES: usize = 2;
 const PROCESS_STATE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FREEZE_VERIFICATION_TIMEOUT: Duration = Duration::from_millis(100);
 const KILL_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(1);
@@ -42,12 +41,6 @@ pub(crate) struct OwnedProcessSession {
 pub(crate) struct SessionTermination {
     pub(crate) complete: bool,
     pub(crate) failed_stages: BTreeSet<ProcessSessionCleanupStage>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProcessSessionPresence {
-    Absent,
-    Live,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -576,7 +569,7 @@ impl OwnedProcessSession {
             // If that never reaps it, it stays a member that cannot act, and
             // must not keep the provider from ever being reaped.
             let has_descendants = self.session_members()?.into_iter().any(|process| {
-                process != self.leader && member_can_act(process, process_exit_finished)
+                process != self.leader && !process_exit_finished(process).unwrap_or(false)
             });
             if has_descendants {
                 empty_snapshots = 0;
@@ -691,70 +684,10 @@ impl OwnedProcessSession {
     }
 }
 
-/// Performs two fresh, complete process-table censuses for one numeric POSIX
-/// session id. This is valid only after the caller has separately proved the
-/// exact session-leader generation absent. Any member in either census is
-/// live unless it finished exiting and only waits to be reaped; a member
-/// whose exit state cannot be read stays live. Any session observation other
-/// than ESRCH is an error, never absence.
-pub(crate) fn observe_process_session_presence(
-    session_leader: u32,
-) -> io::Result<ProcessSessionPresence> {
-    let session_leader = libc::pid_t::try_from(session_leader)
-        .map_err(|_| io::Error::other("provider session id is out of range"))?;
-    observe_process_session_presence_with(
-        session_leader,
-        process_ids,
-        process_session,
-        process_exit_finished,
-    )
-}
-
-/// Whether a session member can still act. A member that finished its exit
-/// only waits for its parent, or for whatever adopted it, to reap it: it cannot
-/// run or fork, and its files are closed. A member whose exit state cannot be
-/// read can still act.
-fn member_can_act(
-    process: libc::pid_t,
-    exit_finished: impl FnOnce(libc::pid_t) -> io::Result<bool>,
-) -> bool {
-    !exit_finished(process).unwrap_or(false)
-}
-
 fn process_exit_finished(process: libc::pid_t) -> io::Result<bool> {
     u32::try_from(process)
         .map_err(|_| io::Error::other("process id is out of range"))
         .and_then(hmux_client::local_process_exit_finished)
-}
-
-fn observe_process_session_presence_with(
-    session_leader: libc::pid_t,
-    mut census: impl FnMut() -> io::Result<Vec<libc::pid_t>>,
-    mut session_of: impl FnMut(libc::pid_t) -> io::Result<libc::pid_t>,
-    mut exit_finished: impl FnMut(libc::pid_t) -> io::Result<bool>,
-) -> io::Result<ProcessSessionPresence> {
-    if session_leader <= 1 {
-        return Err(io::Error::other("provider session id is invalid"));
-    }
-    for _ in 0..REQUIRED_ABSENT_SESSION_CENSUSES {
-        for process in census()? {
-            if process <= 1 {
-                continue;
-            }
-            match session_of(process) {
-                Ok(session)
-                    if session == session_leader
-                        && member_can_act(process, &mut exit_finished) =>
-                {
-                    return Ok(ProcessSessionPresence::Live);
-                }
-                Ok(_) => {}
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    Ok(ProcessSessionPresence::Absent)
 }
 
 fn process_belongs_to_session(
@@ -966,10 +899,14 @@ fn process_ids() -> io::Result<Vec<libc::pid_t>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Stdio};
+
+    const BACKGROUND_JOB_FIXTURE_ENV: &str = "HMUX_TEST_BACKGROUND_JOB";
+    const GROUP_CHURN_FIXTURE_ENV: &str = "HMUX_TEST_GROUP_CHURN";
+    const DESCENDANT_PID_PREFIX: &str = "HMUX_DESCENDANT_PID=";
+    const GROUP_CHURN_READY_MARKER: &str = "HMUX_GROUP_CHURN_READY";
 
     struct TestProvider {
         child: Child,
@@ -987,43 +924,88 @@ mod tests {
             Self::with_background_job("sleep 30")
         }
 
-        /// A provider shell that runs `job` in the background, in its own
-        /// process group, and the job's process id.
+        /// A provider leader that runs `job` in the background, in its own
+        /// process group without relying on interactive shell job control, and
+        /// the job's process id.
         fn with_background_job(job: &str) -> (Self, libc::pid_t) {
-            let mut command = std::process::Command::new("/bin/sh");
+            let mut command = std::process::Command::new(
+                std::env::current_exe().expect("test executable path must be available"),
+            );
             command
                 .args([
-                    "-c",
-                    &format!("set -m; {job} & child=$!; echo \"$child\"; wait \"$child\""),
+                    "--ignored",
+                    "--exact",
+                    "process_session::tests::background_job_leader_fixture",
+                    "--nocapture",
+                    "--test-threads=1",
                 ])
-                .stdout(Stdio::piped());
+                .env(BACKGROUND_JOB_FIXTURE_ENV, job)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
             let mut child = Self::spawn_child(command);
-            let mut line = String::new();
-            BufReader::new(
+            let mut reader = BufReader::new(
                 child
                     .stdout
                     .take()
                     .expect("descendant fixture must expose stdout"),
-            )
-            .read_line(&mut line)
-            .expect("descendant fixture must report its child");
-            let descendant = line
-                .trim()
-                .parse()
-                .expect("descendant fixture must report a process id");
+            );
+            let mut line = String::new();
+            let descendant = loop {
+                line.clear();
+                let read = reader
+                    .read_line(&mut line)
+                    .expect("descendant fixture must report its child");
+                assert!(read > 0, "descendant fixture exited before reporting child");
+                if let Some((_, pid)) = line.trim().split_once(DESCENDANT_PID_PREFIX) {
+                    break pid
+                        .parse()
+                        .expect("descendant fixture must report a valid process id");
+                }
+            };
             let leader = libc::pid_t::try_from(child.id()).expect("test process id must fit");
             (Self { child, leader }, descendant)
         }
 
         fn with_group_churn() -> Self {
-            let mut command = std::process::Command::new("/bin/sh");
+            let mut command = std::process::Command::new(
+                std::env::current_exe().expect("test executable path must be available"),
+            );
             command
                 .args([
-                    "-c",
-                    "set -m; trap '' HUP TERM; while :; do (sleep 0.01) & wait $!; done",
+                    "--ignored",
+                    "--exact",
+                    "process_session::tests::group_churn_leader_fixture",
+                    "--nocapture",
+                    "--test-threads=1",
                 ])
+                .env(GROUP_CHURN_FIXTURE_ENV, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-            Self::spawn(command)
+            let mut child = Self::spawn_child(command);
+            let mut reader = BufReader::new(
+                child
+                    .stdout
+                    .take()
+                    .expect("group churn fixture must expose stdout"),
+            );
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let read = reader
+                    .read_line(&mut line)
+                    .expect("group churn fixture must report readiness");
+                assert!(
+                    read > 0,
+                    "group churn fixture exited before reporting readiness"
+                );
+                if line.contains(GROUP_CHURN_READY_MARKER) {
+                    break;
+                }
+            }
+            let leader = libc::pid_t::try_from(child.id()).expect("test process id must fit");
+            Self { child, leader }
         }
 
         fn spawn(command: std::process::Command) -> Self {
@@ -1189,16 +1171,106 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run in its own session by TestProvider::with_background_job"]
+    fn background_job_leader_fixture() {
+        use std::io::Write as _;
+
+        let Some(job) = std::env::var_os(BACKGROUND_JOB_FIXTURE_ENV) else {
+            return;
+        };
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", &format!("exec {}", job.to_string_lossy())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: pre_exec performs only the async-signal-safe setpgid syscall
+        // before execing the background job.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let mut child = command.spawn().expect("background job must spawn");
+        let child_pid = libc::pid_t::try_from(child.id()).expect("child process id must fit");
+        // SAFETY: child_pid is our direct unreaped child; setting its process
+        // group from the parent as well removes any race before reporting it.
+        unsafe {
+            let _ = libc::setpgid(child_pid, child_pid);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "\n{DESCENDANT_PID_PREFIX}{child_pid}")
+            .expect("background job fixture must write child pid");
+        stdout.flush().expect("background job fixture must flush");
+        drop(stdout);
+        let _ = child.wait();
+        loop {
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    #[ignore = "run in its own session by TestProvider::with_group_churn"]
+    fn group_churn_leader_fixture() {
+        use std::io::Write as _;
+
+        if std::env::var_os(GROUP_CHURN_FIXTURE_ENV).is_none() {
+            return;
+        }
+        // SAFETY: ignoring SIGHUP and SIGTERM in this isolated child fixture
+        // mirrors a resilient provider leader during group-churn termination.
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "\n{GROUP_CHURN_READY_MARKER}")
+            .expect("group churn fixture must write readiness");
+        stdout.flush().expect("group churn fixture must flush");
+        drop(stdout);
+        loop {
+            let mut command = std::process::Command::new("/bin/sleep");
+            command
+                .arg("0.01")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: pre_exec performs only the async-signal-safe setpgid
+            // syscall before execing sleep.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setpgid(0, 0) < 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+            if let Ok(mut child) = command.spawn() {
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[test]
     fn descendant_preserves_session_and_resumes_newly_stopped_groups() {
         let (provider, descendant) = TestProvider::with_descendant();
         let session = provider.session();
         assert_eq!(
-            process_session(descendant).expect("descendant session must be inspectable"),
-            provider.leader
+            process_session(descendant)
+                .expect("fixture precondition: descendant session must be inspectable"),
+            provider.leader,
+            "fixture precondition: descendant must stay in the provider's session"
         );
         assert_eq!(
-            process_group(descendant).expect("descendant group must be inspectable"),
-            descendant
+            process_group(descendant)
+                .expect("fixture precondition: descendant group must be inspectable"),
+            descendant,
+            "fixture precondition: descendant must run in its own process group"
         );
 
         let guard = freeze_on_a_busy_host(&session, 43, &[provider.leader, descendant], || {
@@ -1382,146 +1454,6 @@ mod tests {
             live_without_generation
                 .to_string()
                 .contains("generation could not be observed")
-        );
-    }
-
-    #[test]
-    fn process_session_absence_requires_two_complete_strict_censuses() {
-        let session_leader = 41;
-        let census_calls = Cell::new(0);
-        let presence = observe_process_session_presence_with(
-            session_leader,
-            || {
-                let call = census_calls.get();
-                census_calls.set(call + 1);
-                Ok(vec![if call == 0 { 51 } else { 52 }])
-            },
-            |process| Ok(if process == 52 { session_leader } else { 7 }),
-            |_| Ok(false),
-        )
-        .expect("both complete censuses must be observable");
-        assert_eq!(presence, ProcessSessionPresence::Live);
-        assert_eq!(census_calls.get(), 2);
-
-        let census_calls = Cell::new(0);
-        let presence = observe_process_session_presence_with(
-            session_leader,
-            || {
-                census_calls.set(census_calls.get() + 1);
-                Ok(vec![51])
-            },
-            |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
-            |_| Ok(false),
-        )
-        .expect("ESRCH members are exact absence");
-        assert_eq!(presence, ProcessSessionPresence::Absent);
-        assert_eq!(census_calls.get(), 2);
-
-        let census_calls = Cell::new(0);
-        let census_error = observe_process_session_presence_with(
-            session_leader,
-            || {
-                let call = census_calls.get();
-                census_calls.set(call + 1);
-                if call == 0 {
-                    Ok(Vec::new())
-                } else {
-                    Err(io::Error::other("fault-injected truncated census"))
-                }
-            },
-            |_| Ok(7),
-            |_| Ok(false),
-        )
-        .expect_err("an incomplete second census must fail closed");
-        assert!(census_error.to_string().contains("truncated census"));
-        assert_eq!(census_calls.get(), 2);
-
-        for error_code in [libc::EPERM, libc::EIO] {
-            let observation_error = observe_process_session_presence_with(
-                session_leader,
-                || Ok(vec![51]),
-                |_| Err(io::Error::from_raw_os_error(error_code)),
-                |_| Ok(false),
-            )
-            .expect_err("non-ESRCH getsid failure must stay unknown");
-            assert_eq!(observation_error.raw_os_error(), Some(error_code));
-        }
-    }
-
-    #[test]
-    fn a_session_member_counts_until_its_exit_is_proven_finished() {
-        let session_leader = 41;
-        let presence = |exit_finished: io::Result<bool>| {
-            let exit_finished = Cell::new(Some(exit_finished));
-            observe_process_session_presence_with(
-                session_leader,
-                || Ok(vec![51]),
-                |_| Ok(session_leader),
-                |_| {
-                    exit_finished
-                        .take()
-                        .unwrap_or_else(|| Err(io::Error::other("asked twice")))
-                },
-            )
-            .unwrap()
-        };
-
-        assert_eq!(presence(Ok(false)), ProcessSessionPresence::Live);
-        assert_eq!(
-            presence(Err(io::Error::from_raw_os_error(libc::EACCES))),
-            ProcessSessionPresence::Live,
-            "an unreadable exit state is not absence"
-        );
-        let finished = Cell::new(0);
-        assert_eq!(
-            observe_process_session_presence_with(
-                session_leader,
-                || Ok(vec![51]),
-                |_| Ok(session_leader),
-                |_| {
-                    finished.set(finished.get() + 1);
-                    Ok(true)
-                },
-            )
-            .unwrap(),
-            ProcessSessionPresence::Absent,
-            "a member that only waits to be reaped cannot act"
-        );
-        assert_eq!(finished.get(), 2, "both censuses check the member");
-    }
-
-    /// Nothing reaps a killed session leader until its parent waits for it.
-    /// Until then it is still a member of its session, but it cannot act
-    /// (#1556).
-    #[test]
-    fn a_session_whose_only_member_exited_unreaped_is_absent() {
-        let provider = TestProvider::idle();
-        let leader = u32::try_from(provider.leader).unwrap();
-        assert_eq!(
-            observe_process_session_presence(leader).unwrap(),
-            ProcessSessionPresence::Live
-        );
-
-        // SAFETY: the direct child is unreaped, so its id still names it.
-        assert_eq!(unsafe { libc::kill(provider.leader, libc::SIGKILL) }, 0);
-        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
-        // waits for this child's exit and leaves it unreaped.
-        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
-        assert_eq!(
-            unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    leader,
-                    &mut exit,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            },
-            0
-        );
-
-        assert_eq!(
-            observe_process_session_presence(leader).unwrap(),
-            ProcessSessionPresence::Absent
         );
     }
 

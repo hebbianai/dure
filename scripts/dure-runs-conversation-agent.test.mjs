@@ -22,8 +22,12 @@ function fakeClock() {
  * Hmux says the lead's session runs or ran: `this` conversation, `another` or
  * `unknown`. `sessions` adds other sessions, each with the Agent bound to it. */
 function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions = [], removed = [],
-  capabilities = [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
-  transport = { kind: "local" }, replayed = false, held, lookupError, switchErrors = [], listed = [], current } = {}) {
+  // As a current backend, which also keeps a change for its Agent's rest (#3902).
+  capabilities = [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1",
+    "agent_runtime.transition.at_rest.v1"],
+  transport = { kind: "local" }, replayed = false, held, lookupError, switchErrors = [], listed = [], current,
+  // How many reads of the runtime find the session at work: a switch that asks to wait is kept for that long.
+  works = 0, signal } = {}) {
   const receipt = succeededNativeReceipt();
   const session = receipt.completed.find((entry) => entry.stage === "runtime_launch").evidence.session;
   const runtime = { schemaVersion: 1, state: "stable", receipt: { schemaVersion: 1, agentId: "lead", selectionRevision: 1,
@@ -37,6 +41,11 @@ function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions
       project: { projectId: "project-1", rootPath: "/repo" } } };
   const observed = () => structuredClone(current?.(runtime) ?? runtime);
   let switched = false;
+  let kept;
+  const switchTo = (target) => {
+    switched = true;
+    Object.assign(runtime.receipt, { selectionRevision: runtime.receipt.selectionRevision + 1, executionProfile: target });
+  };
   const sent = [];
   const native = [];
   const requestBackend = vi.fn(async (_profile, request) => {
@@ -62,6 +71,12 @@ function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions
           source: { selectionRevision: 1, interactionProfile: "native_cli" }, projectionContext: runtime.projectionContext } };
         const { agentId } = request.body;
         const bound = sessions.find((session) => session.agentId === agentId)?.sessionId ?? "session-1";
+        // The session rests, and its backend makes the switch it kept.
+        if (kept && agentId === "lead" && (works -= 1) <= 0) {
+          switchTo(kept.target);
+          kept = undefined;
+        }
+        if (kept && agentId === "lead") return { result: { ...observed(), atRest: kept.change } };
         return { result: agentId === "lead" ? observed() : JSON.parse(JSON.stringify(observed())
           .replaceAll('"lead"', JSON.stringify(agentId)).replaceAll('"session-1"', JSON.stringify(bound))) };
       }
@@ -75,9 +90,14 @@ function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions
       case "agent_runtime.transition": {
         const code = switchErrors.shift();
         if (code) throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
-        switched = true;
-        Object.assign(runtime.receipt, { selectionRevision: runtime.receipt.selectionRevision + 1,
-          executionProfile: request.body.targetExecutionProfile });
+        const { atRest, targetExecutionProfile: target } = request.body;
+        // One request takes back the change that waits, and a session at work keeps one that asks to wait (#3902).
+        if (kept && atRest?.replaces === kept.change.changeId && !target) kept = undefined;
+        else if (atRest && works > 0) {
+          kept = { target, change: { changeId: "change-1", askedRevision: request.body.expectedSourceRevision,
+            choice: { account: { id: target.reference_id } }, askedAtMs: 0, deadlineMs: atRest.withinMs } };
+          return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: "agent_working" } };
+        } else switchTo(target);
         return { result: { schemaVersion: 1, receipt: structuredClone(runtime.receipt) } };
       }
       default: throw new Error(`Unexpected operation: ${request.operation}`);
@@ -118,7 +138,7 @@ function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions
   const clock = fakeClock();
   const resume = (...args) => collectRunsCommand({ requestBackend, resolveBackend: async () => backend, command: "hmux", run,
     settle: { now: clock.now, sleep: clock.pause }, now: clock.now, pause: clock.pause, currentDirectory: () => "/elsewhere",
-    loadRegistry: () => ({ state: "available", agents: listed }),
+    loadRegistry: () => ({ state: "available", agents: listed }), signal,
     errorOutput: () => {}, opts: parseRunsOptions(["resume", "--conversation", CONVERSATION, "--provider", "claude", ...args]) });
   const operations = () => sent.map(({ operation }) => operation);
   return { resume, sent, native, operations, runtime,
@@ -441,6 +461,49 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(switches[1].body.expectedSourceRevision).toBe(2);
     });
 
+    it("has the backend keep the move while the restored session works, and reports it once it is made (#3902)", async () => {
+      const f = fixture({ health: "stale_transport", works: 3 });
+      const report = await f.resume("--account", "acc-2", "--confirm-restart");
+      expect(result(report)).toMatchObject({ ok: true, state: "completed", account: "Second" });
+      // One request: the backend makes the move when the session rests, within the two minutes this command waits.
+      const switches = f.sent.filter(({ operation }) => operation === "agent_runtime.transition");
+      expect(switches).toHaveLength(1);
+      expect(switches[0].body).toMatchObject({ expectedSourceRevision: 2, atRest: { withinMs: 120_000 },
+        targetExecutionProfile: { reference_id: "acc-2" } });
+      expect(f.runtime.receipt.executionProfile).toMatchObject({ reference_id: "acc-2" });
+    });
+
+    it.each([
+      ["runs out after two minutes", 124],
+      ["is interrupted", 130],
+    ])("takes the move back when the wait for the restored session %s, so it is not made later (#3902)", async (_case, exitCode) => {
+      const stop = new AbortController();
+      // Ctrl-C comes while the command reads the runtime, after the backend kept the move.
+      const asked = () => f.sent.some(({ body }) => body?.atRest);
+      const f = fixture({ health: "stale_transport", works: Infinity, ...(exitCode === 130
+        ? { signal: stop.signal, current: () => { if (asked()) stop.abort(); } } : {}) });
+      const report = await f.resume("--account", "acc-2", "--confirm-restart");
+      expect(result(report)).toMatchObject({ ok: false, state: "restored" });
+      expect(runsCommandExitCode(report)).toBe(exitCode);
+      const switches = f.sent.filter(({ operation }) => operation === "agent_runtime.transition");
+      expect(switches).toHaveLength(2);
+      expect(switches[1].body.atRest).toEqual({ replaces: "change-1" });
+      expect(switches[1].body).not.toHaveProperty("targetExecutionProfile");
+      expect(f.runtime.receipt.executionProfile).toEqual({ kind: "provider_default" });
+      expect(formatRunsCommand(report)).toContain("It runs again on its own account. It did not move to account Second.");
+    });
+
+    it("sends no switch once the command was interrupted during the restart, also where the switch would not wait (#3902)", async () => {
+      const stop = new AbortController();
+      // Hmux already held this restart, so the move is asked only for an ended session, without a wait.
+      const f = fixture({ health: "stale_transport", held: true, signal: stop.signal });
+      stop.abort();
+      const report = await f.resume("--account", "acc-2", "--confirm-restart");
+      expect(result(report)).toMatchObject({ ok: false, state: "restored" });
+      expect(runsCommandExitCode(report)).toBe(130);
+      expect(f.sent.filter(({ operation }) => operation === "agent_runtime.transition")).toHaveLength(0);
+    });
+
     it.each([["that Hmux already held", { held: true }], ["that someone else started", { replayed: true }]])(
       "never stops a session from a restart %s", async (_case, options) => {
         const f = fixture({ health: "stale_transport", ...options, switchErrors: ["agent_runtime_source_not_ended"] });
@@ -457,7 +520,12 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(result(report)).toMatchObject({ ok: false, state: "restored" });
       const text = formatRunsCommand(report);
       expect(text).toContain("It runs again on its own account. It did not move to account Second.");
-      expect(text).toContain("Retry: dure runtime switch lead terminal --account acc-2");
+      // Its runtime, read after that refusal, is as it was: nothing changed,
+      // and the switch is named again (#2662, #2877).
+      expect(text).toContain("agent_runtime_provider_preflight_failed: the backend rejected the request. " +
+        "Nothing was stopped or switched.");
+      expect(text).toContain("Retry once the session is idle: dure runs switch-account lead --account Second --confirm-restart");
+      expect(text).not.toContain("may have happened");
     });
 
     it("says that the move waits, not that it did not happen, when Hmux cannot confirm the restored session stopped", async () => {

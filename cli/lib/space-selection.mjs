@@ -137,3 +137,19 @@ export function resolveClientSpaceTarget({
     referencePanelId: matches[0].panelId,
   };
 }
+
+/** Space resolution for `dure run`: an agent starting another agent without
+ * naming `--space` skips the client layout lookup and runs without a pane,
+ * appearing in Work under its lead (#2999). Explicit `--space` and non-agent
+ * callers use `resolveClientSpaceTarget` unchanged. */
+export function resolveRunSpaceTarget({
+  spaceSelector,
+  agentCaller = false,
+  environment = process.env,
+  registry,
+} = {}) {
+  if (spaceSelector === undefined && agentCaller) {
+    return { state: "headless", reason: "agent_caller" };
+  }
+  return resolveClientSpaceTarget({ spaceSelector, environment, registry });
+}

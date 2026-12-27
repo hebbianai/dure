@@ -30,6 +30,14 @@ export const LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
   ".qwen/extensions/dure-lifecycle-v1",
 ]);
 
+/** Launch-local plugins live in Dure's control directory, either beside the
+ * app's hooks or inside the backend's own set. They never enter a provider's
+ * configuration or an account's provider home. */
+export const CONTROL_EXTENSION_LOCATIONS = Object.freeze([
+  "cursor-plugins",
+  "managed-backend-hooks/cursor-plugins",
+]);
+
 /** Whether `location` is `kind`; one Dure cannot read counts as absent, so a
  * provider home in an odd state never stops the doctor. */
 function exists(location, kind) {

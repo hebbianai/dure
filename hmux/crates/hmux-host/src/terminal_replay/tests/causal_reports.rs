@@ -1105,6 +1105,201 @@ fn stale_causal_report_cannot_change_conversation_identity() {
 }
 
 #[test]
+fn in_place_resume_session_start_updates_conversation_identity_after_completed_turn() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    let identity = |id: &str, previous: Option<&str>| {
+        let mut observation = ProviderConversationIdentityObservation::new(
+            "claude",
+            id,
+            ProviderConversationIdentitySource::ProviderEvent,
+        );
+        observation.previous_conversation_id = previous.map(str::to_string);
+        observation
+    };
+    let idle_session_start = |sequence: u64| {
+        let mut report = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        report.causality = Some(AgentStateReportCausality {
+            sequence,
+            work_id: None,
+        });
+        report
+    };
+
+    // Complete a turn in conversation A.
+    replay
+        .apply_agent_state_report_with_identity_at(
+            causal(10, "turn-1", false),
+            Some(identity("conversation-a", None)),
+            now,
+        )
+        .unwrap();
+    replay
+        .apply_agent_state_report_with_identity_at(
+            causal(20, "turn-1", true),
+            Some(identity("conversation-a", None)),
+            now,
+        )
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+    let runtime_before = replay.agent_runtime_state().cloned();
+    let causality_before = replay.report_causality.clone();
+
+    // An unannounced idle SessionStart for another conversation is still refused.
+    assert_eq!(
+        replay.apply_agent_state_report_with_identity_at(
+            idle_session_start(25),
+            Some(identity("unrelated-copy", None)),
+            now,
+        ),
+        Err(TerminalReplayError::ProviderConversationIdentityConflict)
+    );
+    assert_eq!(
+        replay
+            .provider_conversation_identity()
+            .unwrap()
+            .conversation_id,
+        "conversation-a"
+    );
+
+    // Claude's in-place `/resume C` fires SessionStart:resume as an idle
+    // report with a newer source sequence and no work id.
+    let (fold, projection, changed) = replay
+        .apply_agent_state_report_with_identity_at(
+            idle_session_start(30),
+            Some(identity("conversation-c", Some("conversation-a"))),
+            now,
+        )
+        .unwrap();
+    assert_eq!(fold, AgentStateReportFold::NoOp);
+    assert!(changed);
+    assert_eq!(projection.unwrap().conversation_id, "conversation-c");
+    assert_eq!(
+        replay
+            .provider_conversation_identity()
+            .unwrap()
+            .conversation_id,
+        "conversation-c"
+    );
+    assert_eq!(replay.agent_runtime_state(), runtime_before.as_ref());
+    assert_eq!(replay.report_causality, causality_before);
+
+    // A later SessionStart:resume advances again, and an out-of-order earlier
+    // one cannot roll conversation identity back.
+    let (_, projection, changed) = replay
+        .apply_agent_state_report_with_identity_at(
+            idle_session_start(40),
+            Some(identity("conversation-d", Some("conversation-c"))),
+            now,
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(projection.unwrap().conversation_id, "conversation-d");
+    let (stale_fold, stale_projection, stale_changed) = replay
+        .apply_agent_state_report_with_identity_at(
+            idle_session_start(35),
+            Some(identity("conversation-c", Some("conversation-d"))),
+            now,
+        )
+        .unwrap();
+    assert_eq!(stale_fold, AgentStateReportFold::NoOp);
+    assert!(!stale_changed);
+    assert_eq!(stale_projection.unwrap().conversation_id, "conversation-d");
+    assert_eq!(
+        replay
+            .provider_conversation_identity()
+            .unwrap()
+            .conversation_id,
+        "conversation-d"
+    );
+}
+
+#[test]
+fn in_place_resume_session_start_sets_first_identity_without_acknowledging_input_or_ending_work() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let now = Instant::now();
+    let idle_session_start = |sequence: u64| {
+        let mut report = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        report.causality = Some(AgentStateReportCausality {
+            sequence,
+            work_id: None,
+        });
+        report
+    };
+    let identity = |id: &str, previous: Option<&str>| {
+        let mut observation = ProviderConversationIdentityObservation::new(
+            "claude",
+            id,
+            ProviderConversationIdentitySource::ProviderEvent,
+        );
+        observation.previous_conversation_id = previous.map(str::to_string);
+        observation
+    };
+
+    // Initial SessionStart:startup has no transcript yet (no identity) and
+    // sets ordered causality.
+    replay
+        .apply_agent_state_report_with_identity_at(idle_session_start(10), None, now)
+        .unwrap();
+    assert!(replay.provider_conversation_identity().is_none());
+
+    // Typing `/resume C` leaves pending controller input.
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+
+    let (fold, projection, changed) = replay
+        .apply_agent_state_report_with_identity_at(
+            idle_session_start(20),
+            Some(identity("conversation-c", None)),
+            now,
+        )
+        .unwrap();
+    assert_eq!(fold, AgentStateReportFold::NoOp);
+    assert!(changed);
+    assert_eq!(projection.unwrap().conversation_id, "conversation-c");
+    assert!(
+        replay.has_pending_controller_input(),
+        "an idle identity announcement must not acknowledge submitted input"
+    );
+
+    // While a turn is working, an idle identity announcement updates
+    // conversation identity without ending the working turn.
+    replay
+        .apply_agent_state_report_with_identity_at(
+            causal(30, "active-turn", false),
+            Some(identity("conversation-c", None)),
+            now,
+        )
+        .unwrap();
+    let (fold, projection, changed) = replay
+        .apply_agent_state_report_with_identity_at(
+            idle_session_start(40),
+            Some(identity("conversation-d", Some("conversation-c"))),
+            now,
+        )
+        .unwrap();
+    assert_eq!(fold, AgentStateReportFold::NoOp);
+    assert!(changed);
+    assert_eq!(projection.unwrap().conversation_id, "conversation-d");
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().activity,
+        AgentRuntimeActivity::Working
+    );
+}
+
+#[test]
 fn causal_settlement_is_not_readmitted_and_duplicates_do_not_extend_it() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     let now = Instant::now();

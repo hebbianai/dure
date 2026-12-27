@@ -1,4 +1,4 @@
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg(any(target_os = "macos", test))]
 #[path = "quit_confirmation.rs"]
@@ -7,6 +7,19 @@ mod quit_confirmation;
 #[cfg(target_os = "macos")]
 #[path = "quit_request.rs"]
 pub(crate) mod quit_request;
+
+/// The label of the quick message box, which `quick_message.rs` builds. It
+/// is named here because the Quit prompt never hangs on that window and the
+/// Dock does not count it as the app's window, and because this file names
+/// no other module of the app: the quit-confirmation example builds it on
+/// its own.
+pub(crate) const QUICK_MESSAGE_LABEL: &str = "quick-message";
+
+/// Told to every window before a quit asks it to close. A window that would
+/// stay open for the person, such as a pane window whose panes could not go
+/// back, then closes all the same (`useDurableWindowClose.ts`): a window
+/// never holds up quitting.
+const APP_QUITTING_EVENT: &str = "dure://app/quitting";
 
 /// Why the app process is ending.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -90,11 +103,18 @@ pub(crate) fn macos_menu_event<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::menu::MenuEvent,
 ) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-
     if event.id() != MACOS_QUIT_MENU_ID {
         return;
     }
+    confirm_quit(app);
+}
+
+/// The app menu's Quit, which the menu bar item's Quit asks for too: one
+/// prompt, then the durable exit.
+#[cfg(target_os = "macos")]
+pub(crate) fn confirm_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
     let state = app.state::<NativeQuitState>();
     let copy = state.copy.lock()
         .unwrap_or_else(|error| error.into_inner()).clone();
@@ -106,7 +126,10 @@ pub(crate) fn macos_menu_event<R: tauri::Runtime>(
                 .title(copy.title)
                 .buttons(MessageDialogButtons::OkCancelCustom(copy.confirm, copy.cancel));
             let windows = app.webview_windows();
+            // Never the quick message box: a prompt hung on it would be lost
+            // when it hides.
             if let Some(parent) = windows.values()
+                .filter(|window| window.label() != QUICK_MESSAGE_LABEL)
                 .find(|window| window.is_focused().unwrap_or(false))
             {
                 dialog = dialog.parent(parent);
@@ -137,8 +160,7 @@ enum ExitDecision {
     Reissue(i32),
 }
 
-#[cfg(target_os = "macos")]
-fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+pub(crate) fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     for (action, result) in [
         ("unminimize", window.unminimize()),
         ("show", window.show()),
@@ -146,7 +168,7 @@ fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     ] {
         if let Err(error) = result {
             eprintln!(
-                "[durable-window-exit] reopen action failed: label={} action={action} error={error}",
+                "[durable-window-exit] reveal action failed: label={} action={action} error={error}",
                 window.label()
             );
         }
@@ -186,7 +208,9 @@ impl DurableWindowExitCoordinator {
         }
     }
 
-    /// Why the process is ending, once `RunEvent::Exit` arrives.
+    /// Why the process is ending, once `RunEvent::Exit` arrives, for the
+    /// record of the app's runs. The Windows shell keeps no such record.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn exit_cause(&mut self) -> ExitCause {
         self.allowed
             .take()
@@ -216,6 +240,7 @@ impl DurableWindowExitCoordinator {
             ExitDecision::Allow => {}
             ExitDecision::CloseWindows => {
                 api.prevent_exit();
+                tell_windows_of_quit(app);
                 for window in windows.into_values() {
                     if let Err(error) = window.close() {
                         eprintln!(
@@ -238,26 +263,65 @@ impl DurableWindowExitCoordinator {
         app: &tauri::AppHandle<R>,
         has_visible_windows: bool,
     ) {
-        if has_visible_windows {
+        // The quick message box floats over other apps: while it is the only
+        // window on screen, the Dock still brings the app's window back.
+        let windows = app.webview_windows();
+        let box_alone = shown_alone(
+            windows
+                .iter()
+                .map(|(label, window)| (label.as_str(), window.is_visible().unwrap_or(false))),
+        );
+        if has_visible_windows && !box_alone {
             return;
         }
-        let Some(config) = app.config().app.windows.iter().find(|window| window.create) else {
-            eprintln!("[durable-window-exit] reopen failed: primary window config is missing");
-            return;
-        };
-        if let Some(window) = app.get_webview_window(&config.label) {
-            reveal_window(&window);
-            return;
+        reopen_main(app);
+    }
+}
+
+/// Says that the app is quitting, before its windows are asked to close.
+fn tell_windows_of_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Err(error) = app.emit(APP_QUITTING_EVENT, ()) {
+        eprintln!("[durable-window-exit] windows not told of the quit: error={error}");
+    }
+}
+
+/// Whether the quick message box is the only one of `windows` on screen,
+/// each a label and whether it shows.
+#[cfg(any(target_os = "macos", test))]
+fn shown_alone<'a>(windows: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
+    let mut quick = false;
+    for (label, visible) in windows {
+        if !visible {
+            continue;
         }
-        match tauri::WebviewWindowBuilder::from_config(app, config)
-            .and_then(tauri::WebviewWindowBuilder::build)
-        {
-            Ok(window) => reveal_window(&window),
-            Err(error) => eprintln!(
-                "[durable-window-exit] reopen failed: label={} error={error}",
-                config.label
-            ),
+        if label != QUICK_MESSAGE_LABEL {
+            return false;
         }
+        quick = true;
+    }
+    quick
+}
+
+/// Brings the app's window back as a click on the macOS Dock icon does: the
+/// configured window, revealed, or built from the configuration when it is
+/// gone.
+pub(crate) fn reopen_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(config) = app.config().app.windows.iter().find(|window| window.create) else {
+        eprintln!("[durable-window-exit] reopen failed: primary window config is missing");
+        return;
+    };
+    if let Some(window) = app.get_webview_window(&config.label) {
+        reveal_window(&window);
+        return;
+    }
+    match tauri::WebviewWindowBuilder::from_config(app, config)
+        .and_then(tauri::WebviewWindowBuilder::build)
+    {
+        Ok(window) => reveal_window(&window),
+        Err(error) => eprintln!(
+            "[durable-window-exit] reopen failed: label={} error={error}",
+            config.label
+        ),
     }
 }
 
@@ -308,6 +372,34 @@ fn macos_default_menu_error(detail: &str) -> tauri::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_brings_main_back_while_the_box_alone_shows() {
+        assert!(shown_alone([(QUICK_MESSAGE_LABEL, true)]));
+        assert!(shown_alone([(QUICK_MESSAGE_LABEL, true), ("main", false)]));
+        assert!(!shown_alone([(QUICK_MESSAGE_LABEL, true), ("main", true)]));
+        assert!(!shown_alone([(QUICK_MESSAGE_LABEL, false)]));
+        assert!(!shown_alone([("main", true)]));
+        assert!(!shown_alone([]));
+    }
+
+    #[test]
+    fn a_quit_is_told_to_the_windows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&told);
+        app.listen(APP_QUITTING_EVENT, move |_| {
+            heard.fetch_add(1, Ordering::SeqCst);
+        });
+
+        tell_windows_of_quit(app.handle());
+
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn app_exit_closes_state_owning_windows_before_it_is_allowed() {

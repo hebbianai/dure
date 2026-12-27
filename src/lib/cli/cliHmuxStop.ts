@@ -7,7 +7,14 @@ import {
 	prepareCanonicalAgentStopV1,
 } from "@/lib/agents/canonicalAgentStopRuntime";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
-import { resolveAgentByName } from "@/lib/hmux/identity/hmuxAgentTarget";
+import {
+	resolveAgentByName,
+	resolveExactAgent,
+} from "@/lib/hmux/identity/hmuxAgentTarget";
+import {
+	isDureDomainIdV1,
+	isDureBackendProfileIdV1,
+} from "@/lib/ipc/dureProtocolIdentity";
 import { cleanupExitedManagedAgentRegistration } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupRuntime";
 import {
 	finalizeManagedAgentRemoval,
@@ -43,13 +50,16 @@ export interface CliHmuxStopRuntime {
 
 /** Capture presentation separately from the runtime stop authority. */
 export function resolveCliHmuxStopTarget(
-	name: string,
+	selector: string | { agentId: string; backendProfileId?: string },
 	targetPanelId?: string,
 ): { selection: OptionalAgentPaneSelection } & (
 	| { target: ManagedAgentStopTarget }
 	| { canonical: Agent & { canonicalSpawn: AgentCanonicalSpawnV1 } }
 ) {
-	const agent = resolveAgentByName(name);
+	const agent =
+		typeof selector === "string"
+			? resolveAgentByName(selector)
+			: resolveExactAgent(selector.agentId, selector.backendProfileId);
 	const selection: OptionalAgentPaneSelection = targetPanelId
 		? resolveOptionalAgentPaneSelection(targetPanelId)
 		: { kind: "agent", agentId: agent.id };
@@ -107,6 +117,24 @@ function agentReceipt(selected: ReturnType<typeof resolveCliHmuxStopTarget>) {
 	};
 }
 
+function stopSelector(params: Record<string, unknown>) {
+	const { agentId, backendProfileId } = params;
+	if (agentId === undefined) return String(params.name ?? "").trim();
+	if (
+		!isDureDomainIdV1(agentId) ||
+		(backendProfileId !== undefined &&
+			!isDureBackendProfileIdV1(backendProfileId)) ||
+		params.name !== undefined ||
+		params.targetPanelId !== undefined
+	) {
+		throw new PaneCommandError(
+			"invalid_request",
+			"Expected an exact Agent ID and optional backend profile ID.",
+		);
+	}
+	return { agentId, backendProfileId };
+}
+
 export async function handleCliHmuxStop(
 	params: Record<string, unknown>,
 	reqId: string,
@@ -125,10 +153,10 @@ export async function handleCliHmuxStop(
 	>;
 	let dispatchStop: CanonicalAgentStopReceiptV1 | undefined;
 	try {
-		const name = String(params.name ?? "").trim();
+		const selector = stopSelector(params);
 		const targetPanelId =
 			String(params.targetPanelId ?? "").trim() || undefined;
-		selected = deps.resolve(name, targetPanelId);
+		selected = deps.resolve(selector, targetPanelId);
 		const { selection } = selected;
 		if (!(await claim())) return null;
 		if ("canonical" in selected) {

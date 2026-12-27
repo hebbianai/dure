@@ -433,20 +433,6 @@ const workspaceOverview = {
         untracked: 0,
       },
     },
-    diffBadges: {
-      "agent-session-recovery": {
-        added: 318,
-        deleted: 7,
-        binary: 0,
-        files: 3,
-      },
-      "agent-docs-polish": {
-        added: 48,
-        deleted: 3,
-        binary: 0,
-        files: 4,
-      },
-    },
     diffReviews: {
       "agent-session-recovery": {
         baseRef: "origin/main",

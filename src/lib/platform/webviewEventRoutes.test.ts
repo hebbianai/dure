@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { WebviewEventRoutes } from "./webviewEventRoutes";
 
 interface Envelope {
@@ -16,6 +17,7 @@ function deferred<T>() {
 
 describe("WebviewEventRoutes", () => {
 	it("shares one native subscription and releases exact local registrations", async () => {
+		const { webviewSubscriptions, liveListeners } = pageWork.current;
 		const pending = deferred<() => void>();
 		let dispatch: ((envelope: Envelope) => void) | undefined;
 		const subscribeNative = vi.fn((handler: (envelope: Envelope) => void) => {
@@ -37,6 +39,8 @@ describe("WebviewEventRoutes", () => {
 		pending.resolve(nativeUnlisten);
 		const stopFirst = await first;
 		const stopSecond = await second;
+		expect(pageWork.current.webviewSubscriptions).toBe(webviewSubscriptions + 1);
+		expect(pageWork.current.liveListeners).toBe(liveListeners + 2);
 		dispatch?.({ route: "a", value: "both" });
 		expect(handler).toHaveBeenCalledTimes(2);
 
@@ -44,6 +48,8 @@ describe("WebviewEventRoutes", () => {
 		dispatch?.({ route: "a", value: "second" });
 		expect(handler).toHaveBeenCalledTimes(3);
 		stopSecond();
+		expect(pageWork.current.liveListeners).toBe(liveListeners);
+		expect(pageWork.current.webviewSubscriptions).toBe(webviewSubscriptions + 1);
 		dispatch?.({ route: "a", value: "retired" });
 		expect(handler).toHaveBeenCalledTimes(3);
 		expect(nativeUnlisten).not.toHaveBeenCalled();

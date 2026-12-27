@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{BackendDispatchError, BrowserService, ManagedBrowser};
-use crate::browser_engine::runtime::{BrowserProfileAction, BrowserProfileSource};
+use dure_browser_engine::runtime::{BrowserProfileAction, BrowserProfileSource};
 use hmux_session_protocol::browser_resource::{
     BrowserActionAuthority, BrowserControllerId, BrowserResourceId,
 };

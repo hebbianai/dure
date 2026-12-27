@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { askable, askByRecord, createImageReads, MAX_CHAT_IMAGE_BYTES, presentImages } from "./chatImages";
+import {
+  askable,
+  askByRecord,
+  createImageCache,
+  createImageReads,
+  MAX_CHAT_IMAGE_BYTES,
+  presentImages,
+} from "./chatImages";
 import type { ConversationImage } from "./conversationEntryWire";
 import type { ConversationImageAnswer } from "./ipc";
 
@@ -164,9 +171,49 @@ describe("createImageReads", () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
+  it("counts a picture two chats read at once only once", async () => {
+    const cache = createImageCache(10);
+    cache.keep("a", "12345");
+    cache.keep("a", "12345");
+    cache.keep("b", "12345");
+    expect([cache.get("a"), cache.get("b")]).toEqual(["12345", "12345"]);
+    // Over the limit: the one used longest ago goes.
+    cache.keep("c", "12345");
+    expect([cache.get("a"), cache.get("b"), cache.get("c")]).toEqual([undefined, "12345", "12345"]);
+  });
+
+  it("asks again in the next chat for what this one found unavailable", async () => {
+    const cache = createImageCache();
+    const ask = vi.fn(async (): Promise<ConversationImageAnswer> => ({ outcome: "unavailable" }));
+    const first = createImageReads(ask, { cache });
+    await first.read("cnv-1", image(0));
+    expect(await first.read("cnv-1", image(0))).toEqual({ kind: "unavailable" });
+    expect(ask).toHaveBeenCalledTimes(1);
+
+    const second = createImageReads(ask, { cache });
+    expect(second.known("cnv-1", image(0))).toBeUndefined();
+    await second.read("cnv-1", image(0));
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("draws what an earlier chat read from the cache they share", async () => {
+    const cache = createImageCache();
+    const ask = vi.fn(async () => PNG);
+    const first = createImageReads(ask, { cache });
+    const read = await first.read("cnv-1", image(0));
+    first.dispose();
+
+    const second = createImageReads(ask, { cache });
+    expect(second.known("cnv-1", image(0))).toEqual(read);
+    expect(await second.read("cnv-1", image(0))).toEqual(read);
+    expect(second.known("cnv-2", image(0))).toBeUndefined();
+    expect(second.known("cnv-1", image(0, { file: "att-1" }))).toBeUndefined();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
   it("lets the least recently used images go past what it keeps", async () => {
     const url = "data:image/png;base64,iVBORw0KGgo=";
-    const reads = createImageReads(async () => PNG, { keptChars: url.length * 2 });
+    const reads = createImageReads(async () => PNG, { cache: createImageCache(url.length * 2) });
     await reads.read("c", image(0));
     await reads.read("c", image(1));
     // Using the first again makes the second the oldest.

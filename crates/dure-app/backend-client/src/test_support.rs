@@ -11,16 +11,20 @@ use serde_json::{Value, json};
 use crate::{
     BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendProfile, ExpectedBackend, FileIdentity,
     PERSISTENT_CAPABILITY, ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust,
-    ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences, now_ms,
-    ssh_references,
+    ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences,
+    fixture_executable::write_fixture_executable, now_ms, ssh_references,
 };
 
 /// Writes `source` as a new owner-only file, executable when asked.
 pub fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
+    if executable {
+        assert!(!path.exists(), "{} already exists", path.display());
+        return write_fixture_executable(path, source);
+    }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(if executable { 0o700 } else { 0o600 })
+        .mode(0o600)
         .open(path)
         .unwrap();
     file.write_all(source).unwrap();
@@ -191,6 +195,7 @@ pub fn response_for(request: &Value, backend_id: &str, generation: &str) -> Vec<
 pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
     SelectedProfile {
         profile: BackendProfile {
+            ssh: None,
             id: "remote-build".into(),
             default: true,
             transport: ProfileTransport::Ssh {
@@ -235,4 +240,34 @@ pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
         app_host_id: None,
         catalog_profile_ids: BTreeSet::from(["remote-build".into()]),
     }
+}
+
+/// Whether this kernel names a socket's peer exactly. A Linux kernel
+/// before 6.5 gives no pidfd of it, so there a backend proves nothing.
+pub fn exact_peers() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let (left, _right) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut pidfd: libc::c_int = -1;
+        let mut length = libc::socklen_t::try_from(std::mem::size_of_val(&pidfd)).unwrap();
+        // SAFETY: pidfd is writable storage of the advertised size, and
+        // left is a live socket.
+        let result = unsafe {
+            libc::getsockopt(
+                left.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERPIDFD,
+                std::ptr::addr_of_mut!(pidfd).cast(),
+                &mut length,
+            )
+        };
+        if result == 0 {
+            // SAFETY: the kernel created this descriptor for this call.
+            unsafe { libc::close(pidfd) };
+        }
+        result == 0
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
 }

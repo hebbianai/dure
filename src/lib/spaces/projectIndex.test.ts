@@ -37,6 +37,38 @@ describe("projectIndexFor", () => {
 		expect(index.byId.get("second")?.path).toBe("/bbbb");
 	});
 
+	it("takes projects with one repository key as its copies, and a shared name as nothing", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const index = projectIndexFor([
+			{ id: "here", name: "app", path: "/app", repositoryKey },
+			{ id: "namesake", name: "app", path: "/other/app" },
+			{ id: "there", name: "app", path: "/app", sshHostId: "h1", repositoryKey },
+		]);
+		const copies = (id: string) => index.copiesOf(id).map((copy) => copy.id);
+		expect(copies("there")).toEqual(["here", "there"]);
+		expect(index.repositoryId("there")).toBe("here");
+		expect(index.onSeveralComputers("there")).toBe(true);
+		expect(index.besideAnotherCopy("there")).toBe(false);
+		expect(copies("namesake")).toEqual(["namesake"]);
+		expect(index.onSeveralComputers("namesake")).toBe(false);
+		// An unregistered project stands for itself.
+		expect(copies("gone")).toEqual([]);
+		expect(index.repositoryId("gone")).toBe("gone");
+	});
+
+	it("tells two copies on one computer from copies on several", () => {
+		const repositoryKey = "git.example.com/owner/app";
+		const index = projectIndexFor([
+			{ id: "one", path: "/one", sshHostId: "h1", repositoryKey },
+			{ id: "two", path: "/two", sshHostId: "h1", repositoryKey },
+			{ id: "apart", path: "/three", sshHostId: "h1" },
+		]);
+		expect(index.copiesOf("two")).toHaveLength(2);
+		expect(index.onSeveralComputers("two")).toBe(false);
+		expect(index.besideAnotherCopy("two")).toBe(true);
+		expect(index.besideAnotherCopy("apart")).toBe(false);
+	});
+
 	it("returns the same index instance for the same array identity", () => {
 		expect(projectIndexFor(projects)).toBe(projectIndexFor(projects));
 		expect(projectIndexFor([...projects])).not.toBe(projectIndexFor(projects));

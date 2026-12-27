@@ -75,6 +75,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ResumingChatRunt
                         target_execution_profile: request.execution_profile,
                         provider_conversation_ref: request.provider_conversation_ref,
                         replaced_at_ms: 30,
+                        target_provider_id: None,
                     })
                     .await
                     .map_err(|_| unavailable());
@@ -123,16 +124,9 @@ impl structured_provider_runtime::StructuredProviderRuntime for ResumingChatRunt
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
-}
-
-fn framed(value: &impl serde::Serialize) -> Vec<u8> {
-    let payload = serde_json::to_vec(value).unwrap();
-    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(&payload);
-    frame
 }
 
 struct ClearedTerminal {
@@ -322,10 +316,13 @@ async fn move_into_chat(
             target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
             expected_source_revision: Some(1),
             expected_operation_id: None,
+            expected_journal_revision: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await

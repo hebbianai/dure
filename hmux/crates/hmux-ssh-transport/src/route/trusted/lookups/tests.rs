@@ -51,18 +51,10 @@ fn known_host(file: &Path) -> KnownHost {
     }
 }
 
-/// An executable stand-in for `ssh-keygen` at `path`. Another process writes
-/// it: a write handle open here could leak into a sibling test's child and
-/// make running it fail with ETXTBSY on Linux.
+/// An executable stand-in for `ssh-keygen` at `path`.
 #[cfg(unix)]
 fn stand_in(path: &Path, script: &str) -> PathBuf {
-    let written = Command::new("/bin/sh")
-        .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "sh"])
-        .arg(script)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(written.success());
+    crate::fixture_executable::write_fixture_executable(path, script);
     path.to_path_buf()
 }
 

@@ -178,7 +178,19 @@ describe("fresh credential switch eligibility", () => {
 				candidate,
 				new Error("no pane owns session session-1"),
 			),
-		).toBe("Error: no pane owns session session-1");
+		).toBe("no pane owns session session-1");
+	});
+
+	it("says what a refusal says, never the name of its error class (#2662)", () => {
+		const refusal = Object.assign(new Error("Settings unchanged."), {
+			name: "DureAgentRuntimeSourceActiveError",
+		});
+		expect(managedCredentialSwitchFailureMessage(undefined, refusal)).toBe(
+			"Settings unchanged.",
+		);
+		expect(managedCredentialSwitchFailureMessage(undefined, "boom")).toBe(
+			"boom",
+		);
 	});
 
 	it.each([

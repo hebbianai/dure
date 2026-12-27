@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import {
   createAgentChatDraftStoreSlice,
@@ -9,6 +10,7 @@ import { reorderDesktopItems } from "@/lib/workspace/desktop/desktopOrder";
 import { recordDesktopVisit } from "@/lib/workspace/desktop/desktopTabOrder";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { dropPinnedPanesForDesktop, togglePinnedPane } from "@/lib/workspace/pane/panePin";
+import { isAgentPinned, withAgentPanePinsMoved, withAgentPinned } from "@/lib/agents/agentPin";
 import { capFileTreeRoots } from "@/lib/persistence/storeCollections";
 import {
   migratePersistedState,
@@ -18,11 +20,16 @@ import {
 } from "@/lib/persistence/persistedAppState";
 import { nanoid } from "nanoid";
 import type { Space } from "@/types";
-import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import {
+  createReferenceAwareLocalStorage,
+  rehydrateFromDurableStorage,
+} from "@/lib/persistence/persistStorage";
 import { convergePersistedAppState } from "@/lib/persistence/persistedAppStateConvergence";
 import { publishDurableStoreChanged } from "@/lib/workspace/window/durableStoreBroadcast";
+import { requestSpaceWindow, thisWindowShows } from "@/lib/workspace/window/spaceWindow";
 import {
   DEFAULT_SPACE,
+  hasRegularSpace,
   nextSpaceName,
 } from "@/lib/workspace/desktop/desktopNames";
 import { withDesktopStateCompatibility } from "@/lib/workspace/desktop/desktopStateCompatibility";
@@ -101,6 +108,9 @@ export interface AppState
   /** 고정된 pane (panePinKey → true) — 닫기 전 확인 (lib/panePin) */
   pinnedPanes: Record<string, boolean>;
   togglePanePin: (paneId: string) => void;
+  /** Pins an agent, or unpins it (lib/agents/agentPin): by the backend that
+   *  runs it and its id there, as its row in the Work list is named. */
+  setAgentPinned: (profile: string, agentId: string, pinned: boolean) => void;
   layouts: Record<string, unknown>;
   /** 현재 포커스한 패널의 작업 폴더 컨텍스트 (오른쪽 파일 트리 루트) */
   focusCtx: FocusContext | null;
@@ -109,16 +119,10 @@ export interface AppState
   fileTreeSelected: Record<string, string>;
   // runtime (not persisted) — 세션 런타임 캐시·액션은 SessionRuntimeStoreSlice
   // (lib/sessions/runtime/sessionRuntimeStoreSlice)가 소유한다.
-  /** 저장하지 않은 파일 편집 내용. 키는 `source:hostId:path`.
-   *  dockview에 탭 닫기를 막는 훅이 없어서, 닫아도 초안을 여기 남겨두고
-   *  같은 파일을 다시 열면 복구한다. persist 제외(앱 재시작하면 사라짐). */
-  fileDrafts: Record<string, string>;
 
   setFocusCtx: (c: AppState["focusCtx"]) => void;
   /** 파일 트리에서 연 파일 기억 — 트리 키별. */
   setFileTreeSelected: (rootKey: string, path: string) => void;
-  /** null이면 초안을 버린다(저장 완료·되돌리기). */
-  setFileDraft: (key: string, content: string | null) => void;
 }
 
 // 4: tabOrder 기본값 recent -> manual. 기존 설치는 uiPrefs를 통째로 저장하고
@@ -134,6 +138,25 @@ export const durableAppStorage =
     convergeState: convergePersistedAppState,
     onCommitted: (name) => void publishDurableStoreChanged(name),
   });
+
+/** What was kept, as this app reads pins: a pin on an agent's pane is the
+ *  agent's (#2651). The same step at every load, so a pin an app from before
+ *  agent pins made moves too, and nothing waits on a version step. */
+function withAgentPinsLoaded<Kept extends Pick<PersistedAppState, "pinnedPanes" | "layouts" | "agents">>(
+  kept: Kept,
+): Kept {
+  return {
+    ...kept,
+    pinnedPanes: withAgentPanePinsMoved(kept.pinnedPanes, kept.layouts, kept.agents),
+  };
+}
+
+/** The Space a window goes to when the one it shows is removed: the last one
+ *  it can show. Removal keeps a regular Space, which every window can show. */
+function lastSpaceShownHere(spaces: Space[]): Space {
+  const shown = spaces.filter(thisWindowShows);
+  return shown[shown.length - 1];
+}
 
 const INITIAL_SPACES: Space[] = [DEFAULT_SPACE];
 const INITIAL_SPACE_VISITS: Record<string, number> = {};
@@ -185,7 +208,6 @@ export const useStore = create<AppState>()(
       ...createSessionRuntimeStoreSlice(set),
       ...createScmReviewStoreSlice(set),
       ...createSshHostsStoreSlice(set, get),
-      fileDrafts: {},
 
       setFocusCtx: (c) =>
         set((state) =>
@@ -205,13 +227,15 @@ export const useStore = create<AppState>()(
         if (opts?.kind) space.kind = opts.kind;
         if (opts?.originSpaceId) space.originSpaceId = opts.originSpaceId;
         if (opts?.returnLayout !== undefined) space.returnLayout = opts.returnLayout;
-        // Making the new Space active is a reveal, like setActiveSpace's.
-        if (opts?.activate !== false) useWindowSidebarStore.getState().showSpaces();
+        // Making the new Space active is a reveal, like setActiveSpace's, and
+        // like it never of a Space this window cannot show.
+        const activate = opts?.activate !== false && thisWindowShows(space);
+        if (activate) useWindowSidebarStore.getState().showSpaces();
         // Space creation can carry one atomic set of initial layout updates.
         // Popout stages an empty Space; its move commits after native creation.
         set((s) => ({
           spaces: [...s.spaces, space],
-          ...(opts?.activate === false ? {} : { activeSpaceId: space.id }),
+          ...(activate ? { activeSpaceId: space.id } : {}),
           ...(opts?.initialLayout !== undefined || opts?.layoutUpdates
             ? {
                 layouts: {
@@ -231,7 +255,9 @@ export const useStore = create<AppState>()(
       removeSpace: (id) => {
         set((s) => {
           const spaces = s.spaces.filter((d) => d.id !== id);
-          if (spaces.length === 0) {
+          // The main window needs a Space it can show, and a popout Space
+          // is not one.
+          if (!hasRegularSpace(spaces)) {
             spaces.push({ ...DEFAULT_SPACE, id: `desk-${nanoid(6)}` });
           }
           const layouts = { ...s.layouts };
@@ -243,7 +269,7 @@ export const useStore = create<AppState>()(
             pinnedPanes: dropPinnedPanesForDesktop(s.pinnedPanes, id),
             activeSpaceId:
 							s.activeSpaceId === id
-								? spaces[spaces.length - 1].id
+								? lastSpaceShownHere(spaces).id
 								: s.activeSpaceId,
           };
         });
@@ -267,12 +293,25 @@ export const useStore = create<AppState>()(
 
       togglePanePin: (paneId) =>
         set((s) => ({ pinnedPanes: togglePinnedPane(s.pinnedPanes, paneId) })),
+      setAgentPinned: (profile, agentId, pinned) =>
+        set((s) =>
+          isAgentPinned(s.pinnedPanes, profile, agentId) === pinned
+            ? {}
+            : { pinnedPanes: withAgentPinned(s.pinnedPanes, profile, agentId, pinned) },
+        ),
 
       // 최근순 정렬일 때만 기록한다 — 수동에서도 쓰면 전환마다 영속 슬라이스 전체가 직렬화된다.
       // A reveal is a person going to the Space, so it also brings the Spaces
       // deck forward from Work, even for the Space already active; a mount
       // only makes the Space's Dockview exist and leaves the view alone.
+      // A Space that only another window shows (thisWindowShows) stays there:
+      // a person who goes to it from this window is taken to that window.
       setActiveSpace: (id, intent) => {
+        const space = get().spaces.find((candidate) => candidate.id === id);
+        if (space && !thisWindowShows(space)) {
+          if (intent === "reveal") requestSpaceWindow(id);
+          return;
+        }
         if (intent === "reveal") useWindowSidebarStore.getState().showSpaces();
         set((s) =>
           (s.uiPrefs?.tabOrder ?? DEFAULT_UI_PREFS.tabOrder) !== "recent"
@@ -304,18 +343,6 @@ export const useStore = create<AppState>()(
       reorderDesktop: (sourceId, targetId, position) =>
         get().reorderSpace(sourceId, targetId, position),
       setActiveDesktop: (id, intent) => get().setActiveSpace(id, intent),
-
-      setFileDraft: (key, content) =>
-        set((st) => {
-          if (content === null) {
-            if (!(key in st.fileDrafts)) return st;
-            const next = { ...st.fileDrafts };
-            delete next[key];
-            return { fileDrafts: next };
-          }
-          if (st.fileDrafts[key] === content) return st;
-          return { fileDrafts: { ...st.fileDrafts, [key]: content } };
-        }),
     }),
     {
       name: DURABLE_APP_STORE_NAME,
@@ -328,7 +355,7 @@ export const useStore = create<AppState>()(
         migratePersistedState(persistedState, fromVersion),
       merge: (persistedState, currentState) => ({
         ...currentState,
-        ...normalizePersistedState(persistedState),
+        ...withAgentPinsLoaded(normalizePersistedState(persistedState)),
         // Rehydration restores client data, not the backend-owned launch policy.
         // SSH registration rehydrates before consuming this projection.
         ...(currentState.providerLaunchDefaults === null
@@ -364,9 +391,16 @@ export const useStore = create<AppState>()(
 
 /** Reconcile this realm's dirty projection before replacing it from storage. */
 export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
-	await durableAppStorage.reconcile(DURABLE_APP_STORE_NAME);
 	const persistence = useStore as unknown as {
 		persist: { rehydrate: () => Promise<void> | void };
 	};
-	await Promise.resolve(persistence.persist.rehydrate());
+	await rehydrateFromDurableStorage(
+		durableAppStorage,
+		DURABLE_APP_STORE_NAME,
+		() => persistence.persist.rehydrate(),
+	);
 }
+
+useStore.subscribe(() => {
+	pageWork.counts["write.app"]++;
+});

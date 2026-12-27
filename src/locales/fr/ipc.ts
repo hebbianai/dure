@@ -1,6 +1,6 @@
 export const ipc: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"L’exécutable du fournisseur est introuvable sur l’hôte d’exécution. Installez-y le fournisseur sélectionné ou corrigez PATH, puis réessayez cette requête.",
+		"Le CLI de cet agent n’est pas installé là où il s’exécuterait, ou n’est pas dans le PATH. Installez-le, puis réessayez.",
 	"ipc.dureRun.providerNotExecutable":
 		"L’exécutable du fournisseur ne peut pas s’exécuter. Vérifiez son chemin et ses droits d’exécution sur l’hôte, puis réessayez cette requête.",
 	"ipc.dureRun.providerLookupFailed":
@@ -26,7 +26,9 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "La transmission du message n’a pas pu être confirmée. Vérifiez la conversation avant de le renvoyer.",
 	"ipc.dureBackend.generationChanged": "La génération du backend Dure a changé. Réessayez avec la même requête.",
 	"ipc.dureBackend.operationNotListed": "Cette version de Dure ne peut pas faire cela. Mettez Dure à jour, puis réessayez.",
-	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → Backends indique pourquoi.",
+	"ipc.dureBackend.projectRootUnsafe": "Le dossier du projet doit être un répertoire qui vous appartient, désigné par son chemin réel sans liens symboliques, et dans lequel d’autres utilisateurs ne peuvent pas écrire. Corrigez le dossier ou choisissez-en un autre, puis réessayez.",
+	"ipc.dureBackend.projectRootWritableByOthers": "D’autres utilisateurs peuvent écrire dans le dossier du projet, Dure n’y exécutera donc pas d’agents. Retirez leur accès en écriture avec chmod go-w <project-folder>, puis réessayez. L’écriture par le groupe n’est acceptée que lorsque le groupe du dossier est votre groupe privé.",
+	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → Serveurs indique pourquoi.",
 	"ipc.dureCoordinator.bindingMismatch": "La réponse de liaison du coordinateur ne correspond pas au volet actuel.",
 	"ipc.dureDelegation.invalidResponse": "Le backend Dure a renvoyé une réponse de délégation invalide.",
 	"ipc.dureDelegation.receiptMismatch": "Le backend Dure a renvoyé un reçu de délégation qui ne correspond pas à la requête.",
@@ -40,8 +42,7 @@ export const ipc: Record<string, string> = {
 	"ipc.dureOrchestration.requestFailed": "La requête d’orchestration Dure a échoué.",
 	"ipc.dureOrchestration.responseMismatch": "La réponse d’orchestration Dure ne correspond pas à la requête.",
 	"ipc.dureRun.invalidResponse": "Le backend Dure a renvoyé une réponse Run invalide.",
-	"ipc.dureRun.stageFailed": "Impossible de démarrer l’agent — l’étape {stage} a échoué ({code}). Réessayez.",
-	"ipc.dureRun.promptUncertain": "L’agent a démarré mais n’a jamais confirmé l’invite ({code}). Vérifiez son terminal avant de renvoyer la demande.",
+	"ipc.dureRun.promptUncertain": "L’agent a démarré mais n’a jamais confirmé l’invite. Vérifiez son terminal avant de renvoyer la demande.",
 	"ipc.dureRun.receiptMismatch": "Le backend Dure a renvoyé un reçu de Run qui ne correspond pas à la requête.",
 	"ipc.dureRun.requestFailed": "La requête Run au backend Dure a échoué.",
 	"ipc.browser.installationFailed": "L’installation du navigateur n’a pas abouti. Vérifiez la connexion, puis réessayez.",

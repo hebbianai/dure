@@ -8,6 +8,7 @@
 // else needs a person.
 
 import { readBackendHostLinks } from "./backend-host-links.mjs";
+import { profileHostLink } from "./backend-profiles.mjs";
 import { changeBackendHostLinks } from "./backend-profile-files.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isBackendRelease, observeBackendRelease } from "./backend-release.mjs";
@@ -58,15 +59,15 @@ export async function observeBackendInstance({
   return { instanceId, release: release.state === "reported" ? release.version : null };
 }
 
-/** What the pin of `generation`, the one profile `profileId` pins now,
+/** What the current generation of `profile`
  * recorded on its Host link in Dure home `root`: `{ instanceId, release }`,
  * or null when there is no such record. A record of another generation is
  * none: a pin since then, by a Dure before these records or one whose record
  * could not be written, left it stale. */
-export function pinnedInstance(root, profileId, generation) {
+export function pinnedInstance(root, profile) {
   try {
-    const link = readBackendHostLinks(root).get(profileId);
-    return link?.generation === generation
+    const link = profileHostLink(profile, (id) => readBackendHostLinks(root).get(id));
+    return link?.generation === profile.expected.generation
       ? { instanceId: link.instanceId, release: link.release }
       : null;
   } catch {

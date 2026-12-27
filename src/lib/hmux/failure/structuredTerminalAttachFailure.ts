@@ -21,6 +21,10 @@ export class HmuxStructuredTerminalAttachError extends Error {
 	}
 }
 
+/** The Host lists the session as ready and says that its Host process is gone.
+ * That doesn't say whether the agent still runs. */
+export const REMOTE_HMUX_HOST_ABSENT = "remote_hmux_host_absent";
+
 /** The attachment's presentation generation retired before its attach
  * finished. The attempt is dropped rather than reported as a failure. */
 export class StructuredTerminalAttachRetiredError extends Error {

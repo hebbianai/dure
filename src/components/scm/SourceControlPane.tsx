@@ -54,6 +54,7 @@ import { PanelStatus } from "@/components/common/PanelStatus";
 import { GitAvailabilityNotice } from "./GitAvailabilityNotice";
 import { GitFailureNote, GitFailureScreen } from "./GitFailureNote";
 import { useGitAvailability } from "./useGitAvailability";
+import { useUnsentText } from "@/lib/ui/unsentText";
 
 /** 프로젝트별 소스 제어 카드 — 브랜치·메시지·커밋/동기화 */
 function RepoCard({
@@ -77,6 +78,7 @@ function RepoCard({
 }) {
   const [info, setInfo] = useState<GitInfo | null>(null);
   const [msg, setMsg] = useState("");
+  useUnsentText(msg.trim() !== "");
   const [busy, setBusy] = useState<GitAction | null>(null);
   const [err, setErr] = useState<GitActionFailure | null>(null);
   /** Why the last read of the card's status failed, such as a Host that
@@ -377,7 +379,7 @@ function RepoCard({
           })}
         </div>
       )}
-      {note && <GitFailureNote failure={note} className="px-4 pb-1" />}
+      {note && <GitFailureNote failure={note} hostId={project.sshHostId} className="px-4 pb-1" />}
       </>
       )}
     </div>
@@ -612,7 +614,7 @@ export function SourceControlPane({
         // Once the card shows, a refresh that can't reach the Host says so
         // under it instead, so the commit draft stays.
         rootErr ? (
-          <GitFailureScreen failure={rootErr} onRefresh={() => setReloadKey((k) => k + 1)} />
+          <GitFailureScreen failure={rootErr} hostId={focus.hostId} onRefresh={() => setReloadKey((k) => k + 1)} />
         ) : (
           <PanelStatus size="xs" className="min-h-0 flex-1 px-4 pt-8 pb-24 text-center">
             {t("common.loading")}

@@ -4,6 +4,7 @@ import { withoutLocalGitOverrides } from "./git-environment.mjs";
 // Every pull request is checked against the main branch of this repository.
 // A fork clone's `origin` is the fork, whose main can trail it.
 const UPSTREAM_REPOSITORY = "hebbianai/dure";
+const NO_UPSTREAM_MAIN = `no fetched main of a ${UPSTREAM_REPOSITORY} remote or of origin`;
 // GitHub's HTTPS and SSH forms, including SSH over port 443 at ssh.github.com.
 // A host alias from the person's SSH config can't be told apart here; such a
 // clone compares with origin, and the check prints the ref it used.
@@ -81,14 +82,23 @@ export function upstreamForkPoint(
   { environment = process.env, run = spawnSync } = {},
 ) {
   const ref = upstreamMainRef(root, { environment, run });
-  if (!ref) {
-    return {
-      sha: null,
-      reason: `no fetched main of a ${UPSTREAM_REPOSITORY} remote or of origin`,
-    };
-  }
+  if (!ref) return { sha: null, reason: NO_UPSTREAM_MAIN };
   const sha = gitReader(root, environment, run)(["merge-base", "HEAD", ref]);
   return sha
     ? { ref, sha }
     : { sha: null, reason: `HEAD shares no fetched history with ${ref}` };
+}
+
+/**
+ * The upstream main's newest fetched commit: `{ ref, sha }`, or `{ sha: null,
+ * reason }` when the clone has none. A check that a change follows main, such
+ * as the numbering of store steps, compares with the tip.
+ */
+export function upstreamMainTip(
+  root,
+  { environment = process.env, run = spawnSync } = {},
+) {
+  const ref = upstreamMainRef(root, { environment, run });
+  if (!ref) return { sha: null, reason: NO_UPSTREAM_MAIN };
+  return { ref, sha: gitReader(root, environment, run)(["rev-parse", "--verify", `${ref}^{commit}`]) };
 }

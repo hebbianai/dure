@@ -286,7 +286,7 @@ fn sweep_all_ready_standalone_sessions(
     catalog: &LocalSessionCatalog,
     apply: bool,
 ) -> Result<RetirementSweepSummary, Box<dyn std::error::Error>> {
-    let worker = CatalogCensusWorker::new(std::env::current_exe()?);
+    let worker = CatalogCensusWorker::new(crate::current_hmux_executable()?);
     let sessions = list_local_sessions_isolated(catalog, &worker, CATALOG_CENSUS_BUDGET)?;
     let selection = select_retirement_sweep_candidates(sessions);
     let mut summary =

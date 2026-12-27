@@ -42,7 +42,6 @@ import { handleCliHmuxRehost } from "@/lib/cli/cliHmuxRehost";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { resetFrameBudgetSchedulerForTest } from "@/lib/scheduling/frameBudgetScheduler";
 import { commitManagedAgentRehostReceipt } from "@/lib/sessions/managed/managedAgentRehostSynchronization";
-import { rehostManagedBuild } from "@/lib/sessions/managed/managedBuildRehostWorkflow";
 import { durableAppStorage, useStore } from "@/store";
 import { createNativeRehostBackendFixture } from "@/test/managedNativeRehostFixtures";
 import { managedRehostAgentFixture } from "@/test/managedRehostFixtures";
@@ -50,7 +49,7 @@ import { managedRehostTransactionFixture } from "@/test/managedRehostTransaction
 
 const first = managedRehostTransactionFixture(1);
 const key = hmuxSessionMetadataKey("workspace-1", "session-1");
-type Consumer = "ui" | "cli" | "operation replay";
+type Consumer = "cli" | "operation replay";
 let backend: ReturnType<typeof createNativeRehostBackendFixture>;
 let presentations: Array<() => void>;
 let operations: Array<Promise<unknown>>;
@@ -114,20 +113,17 @@ afterEach(async () => {
 });
 
 function start(consumer: Consumer) {
-	const operation =
-		consumer === "ui"
-			? rehostManagedBuild("agent-1", "agent:agent-1")
-			: handleCliHmuxRehost(
-					{
-						name: "agent-1",
-						targetPanelId: "agent:agent-1",
-						confirmRestart: consumer === "cli",
-						...(consumer === "operation replay"
-							? { operationId: first.payload.operationId }
-							: {}),
-					},
-					"request-1",
-				);
+	const operation = handleCliHmuxRehost(
+		{
+			name: "agent-1",
+			targetPanelId: "agent:agent-1",
+			confirmRestart: consumer === "cli",
+			...(consumer === "operation replay"
+				? { operationId: first.payload.operationId }
+				: {}),
+		},
+		"request-1",
+	);
 	operations.push(operation);
 	void operation.catch(() => undefined);
 	return operation;
@@ -150,17 +146,14 @@ async function finish(
 	completion: ReturnType<typeof start>,
 ) {
 	presentations[0]();
-	const result = await completion;
-	if (consumer !== "ui") {
-		expect(result).toMatchObject({
-			ok: true,
-			rehost: {
-				outcome: "rehosted",
-				replayed: consumer === "operation replay",
-				replacementSession: { sessionId: "session-1" },
-			},
-		});
-	}
+	expect(await completion).toMatchObject({
+		ok: true,
+		rehost: {
+			outcome: "rehosted",
+			replayed: consumer === "operation replay",
+			replacementSession: { sessionId: "session-1" },
+		},
+	});
 	expect(mocks.execute).toHaveBeenCalledTimes(
 		consumer === "operation replay" ? 0 : 1,
 	);
@@ -185,7 +178,7 @@ function observe(activity: "working" | "waiting" | "exited", generation = 1) {
 	});
 }
 
-describe.each(["ui", "cli", "operation replay"] as const)(
+describe.each(["cli", "operation replay"] as const)(
 	"shared rehost completion through %s",
 	(consumer) => {
 		it("initializes activity once and completes without a mounted pane", async () => {
@@ -261,13 +254,7 @@ describe.each(["ui", "cli", "operation replay"] as const)(
 			expect(backend.pending).toHaveLength(1);
 			backend.pending[0].lose();
 			await flush();
-			if (consumer === "ui") {
-				await expect(completion).rejects.toThrow(
-					"Fixture response lost after commit",
-				);
-			} else {
-				expect(await completion).toMatchObject({ ok: false });
-			}
+			expect(await completion).toMatchObject({ ok: false });
 			expect(useStore.getState().agents[0].sessionId).toBe("session-0");
 			const replay = start("operation replay");
 			await flush();

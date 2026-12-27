@@ -209,7 +209,8 @@ describe("ProviderCliUpdateRow", () => {
 			/>,
 		);
 		expect(await screen.findByText(/2\.1\.258/)).toBeTruthy();
-		expect(screen.queryByRole("button")).toBeNull();
+		// Nothing to run: the only button is the link to the docs.
+		expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([update().docsUrl]);
 	});
 
 	it("refreshes the page and aggregate notice after a successful update", async () => {

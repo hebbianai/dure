@@ -104,6 +104,8 @@ message ViewportIntent {
   // Strictly monotonic within one attached connection. The Host may fold
   // consecutive deltas and acknowledges the highest applied value in a frame.
   uint64 intent_seq = 2;
+  reserved 14;
+  reserved "terminal_default_colors";
   oneof intent {
     ScrollRows scroll_rows = 10;
     FollowTail follow_tail = 11;
@@ -111,9 +113,6 @@ message ViewportIntent {
     // One surface interaction. The Host-owned terminal actor selects its
     // available PTY or connection-local viewport sink from current modes.
     terminal.state.input.v1.PointerInputIntent wheel = 13;
-    // Opaque embedder defaults used only by the terminal core when a program
-    // queries OSC 10/11. This does not create terminal-origin color overrides.
-    TerminalDefaultColors terminal_default_colors = 14;
     // Search this connection's retained history and reveal one match. An
     // empty query ends the find. Never changes PTY state or other viewports.
     FindInHistory find_in_history = 15;
@@ -166,11 +165,6 @@ message FindHighlight {
   uint32 start_column = 2;
   uint32 end_column = 3;
   bool current = 4;
-}
-
-message TerminalDefaultColors {
-  uint32 foreground_rgb = 1;
-  uint32 background_rgb = 2;
 }
 
 message ScrollRows {

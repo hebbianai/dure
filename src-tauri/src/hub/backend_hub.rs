@@ -8,11 +8,12 @@
 //! of its own, so a caller that stops waiting never leaves an answer unread on
 //! the connection the desktop's own requests share.
 
-use dure_phone_hub::app_host::{BackendStatus, Home};
+use dure_phone_hub::app_host::{BackendStatus, CannotHost, Home};
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::pairing_codes::Withdrawal;
+use dure_phone_hub::permission::PhonePermission;
 use dure_phone_hub::push::{PushEvent, ServiceInUse};
 use dure_phone_hub::relay_dial::RelayStatus;
 use serde::de::DeserializeOwned;
@@ -20,6 +21,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::PathBuf;
+
+use crate::dure_backend_transport::Wanted;
 
 /// The one capability the backend's phone hub takes.
 const CAPABILITY: &str = "phone_hub.v1";
@@ -40,6 +43,8 @@ pub enum BackendHubError {
     /// The backend has the capability but does not host the hub (yet): it
     /// hosts once it is the mutation authority and holds the host lock.
     NotHosted,
+    /// The same, and the backend said what keeps it from hosting.
+    CannotHost(CannotHost),
     /// Anything else, as the transport or the backend said it. It is logged,
     /// so of a route to a server only that it failed.
     Failed { code: String, message: String },
@@ -60,7 +65,11 @@ impl BackendHubError {
     ) -> Self {
         match error.code() {
             _ if error.missing_capability() == Some(CAPABILITY) => Self::Unsupported,
-            "phone_hub_not_hosted" => Self::NotHosted,
+            "phone_hub_not_hosted" => error
+                .details
+                .as_ref()
+                .and_then(CannotHost::from_details)
+                .map_or(Self::NotHosted, Self::CannotHost),
             code => Self::failed(code, error.message_without_route()),
         }
     }
@@ -76,7 +85,7 @@ impl BackendHubError {
     pub(crate) fn wire_code(&self) -> &str {
         match self {
             Self::Unsupported => "phone_hub_unsupported",
-            Self::NotHosted => "phone_hub_not_hosted",
+            Self::NotHosted | Self::CannotHost(_) => "phone_hub_not_hosted",
             Self::Failed { code, .. } => code,
         }
     }
@@ -88,7 +97,7 @@ impl std::fmt::Display for BackendHubError {
             Self::Unsupported => {
                 formatter.write_str("The running Dure backend does not host phone connections")
             }
-            Self::NotHosted => formatter.write_str(
+            Self::NotHosted | Self::CannotHost(_) => formatter.write_str(
                 "The Dure backend is not hosting the phone connection yet. Try again in a moment",
             ),
             Self::Failed { message, .. } => formatter.write_str(message),
@@ -112,7 +121,7 @@ pub trait PhoneHubRequests: Send + Sync {
 }
 
 /// Ask `operation` of the hub `requests` reaches, and read its answer.
-pub(super) async fn ask<T: DeserializeOwned>(
+pub(crate) async fn ask<T: DeserializeOwned>(
     requests: &impl PhoneHubRequests,
     operation: &'static str,
     mut body: Value,
@@ -185,6 +194,8 @@ pub(super) async fn revoke(
 pub struct ProfileBackend {
     app: tauri::AppHandle,
     profile_id: String,
+    /// What a phone asks to have written needs its permission until it is.
+    permission: Option<PhonePermission>,
 }
 
 impl ProfileBackend {
@@ -192,7 +203,13 @@ impl ProfileBackend {
         Self {
             app: app.clone(),
             profile_id: profile_id.to_owned(),
+            permission: None,
         }
+    }
+
+    /// The same, for as long as `permission` holds. None: always.
+    pub(super) fn permitted_by(self, permission: Option<PhonePermission>) -> Self {
+        Self { permission, ..self }
     }
 }
 
@@ -203,10 +220,19 @@ impl PhoneHubRequests for ProfileBackend {
         body: Value,
     ) -> Result<Value, BackendHubError> {
         let (app, profile_id) = (self.app.clone(), self.profile_id.clone());
+        let mut guarded = dure_backend_client::Wiped::request(operation, body);
+        let wanted = self.permission.clone();
+        let wanted = wanted.map(|permission| move || permission.holds());
         tauri::async_runtime::spawn(async move {
             use tauri::Manager as _;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(&profile_id, operation, body, None)
+                .request_result_while(
+                    &profile_id,
+                    operation,
+                    guarded.take(),
+                    None,
+                    wanted.as_ref().map(|wanted| wanted as &Wanted),
+                )
                 .await
         })
         .await
@@ -594,9 +620,13 @@ pub(super) mod script {
         ) -> Result<Value, BackendHubError> {
             // The app's transport sends only what it lists: one it does not
             // would be answered here, and never in the app.
+            let listed = match operation {
+                "backend.scope" => "backend.scope.v1",
+                _ => super::CAPABILITY,
+            };
             assert_eq!(
                 crate::dure_backend_transport::operation_capability(operation),
-                Some(super::CAPABILITY),
+                Some(listed),
                 "the app's transport does not send {operation}"
             );
             self.asked.lock().unwrap().push((operation, body));
@@ -692,6 +722,29 @@ mod tests {
                 ScriptedBackend::default().then("phone_hub.status", Ok(at(home, fingerprint)));
             let read = hub(&script).certificate().await.map_err(drop);
             assert_eq!(read, named.map(|name| name.map(str::to_owned)), "{home}");
+        }
+    }
+
+    /// A backend that can't host says why in the refusal's details. One from
+    /// before that gives the code alone.
+    #[test]
+    fn a_refusal_that_names_what_keeps_the_hub_from_hosting_keeps_it() {
+        use crate::dure_backend_transport::DureBackendTransportError;
+        let refused = |details| {
+            BackendHubError::from_transport(&DureBackendTransportError::with_details(
+                "phone_hub_not_hosted",
+                "phone_hub_not_hosted",
+                details,
+            ))
+        };
+        let why = CannotHost::ReadMutes {
+            reason: "busy".into(),
+        };
+        let said = refused(Some(json!({ "cannotHost": why, "disposition": "failed" })));
+        assert_eq!(said, BackendHubError::CannotHost(why));
+        assert_eq!(said.wire_code(), "phone_hub_not_hosted");
+        for silent in [None, Some(json!({ "disposition": "failed" }))] {
+            assert_eq!(refused(silent), BackendHubError::NotHosted);
         }
     }
 
@@ -848,6 +901,9 @@ mod tests {
                 alerts: None,
                 known_as: None,
                 held_hosts: Vec::new(),
+                paired_at_ms: None,
+                answers_allowed: None,
+                answers_declined: false,
             }])
         );
     }
