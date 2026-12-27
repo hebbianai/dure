@@ -11,21 +11,21 @@
  *
  * In the same place it says that the agent goes on by itself after a fault
  * that passes (#4529), and offers the desktop's two choices where the
- * computer takes them from the phone (`faultChoices.ts`).
+ * computer takes them from the phone (`goesOn.ts`).
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
-import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
-import type { FaultChoiceState, FaultChoices } from "./faultChoices";
+import type { FaultChoices } from "./faultChoices";
+import { choiceButtons, goesOn } from "./goesOn";
 import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
-import { currentLanguage, t } from "./i18n";
+import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
@@ -178,72 +178,33 @@ export function renderTalkAsk(
 	return item;
 }
 
-const FAULT_CAUSE: ReadonlyMap<string | undefined, string> = new Map([
-	["connection_lost", "agents.recovery.fault.connectionLost"],
-	["overloaded", "agents.recovery.fault.overloaded"],
-	["server_error", "agents.recovery.fault.serverError"],
-]);
-
-/** The desktop's sentence for an agent that goes on by itself after a fault
- * that passes (`AgentContinuesLine`): why it was cut off, where its computer
- * says a cause this phone knows, and when it goes on. */
-function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
-	const goesOn = view && goesOnAfterFault(view, now);
-	if (!goesOn) return undefined;
-	const when = goesOn.atMs === undefined
-		? t("agents.recovery.goesOnOnceReached")
-		: t("agents.recovery.goesOnAt", { time: clockTimeLabel(goesOn.atMs, currentLanguage(), now) });
-	const cause = FAULT_CAUSE.get(goesOn.cause);
-	const words = element("p", undefined, cause ? t("agents.recovery.afterCause", { cause: t(cause), when }) : when);
-	words.setAttribute("role", "status");
-	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
-	item.append(words);
-	const { source } = view.row;
-	// Only the computer that named the wait can settle it: another way to the
-	// same agent may lead the row.
-	const attemptId = source.kind === "hub" ? source.session.presentation?.recoveryFault?.attemptId : undefined;
-	if (choices && source.kind === "hub" && attemptId && attemptId === goesOn.attemptId) {
-		appendFaultChoice(item, choices, source.hubId, attemptId);
-	}
-	return item;
-}
-
-/** What a press that did not go through says. */
-const CHOICE_FAILED: Partial<Record<FaultChoiceState, string>> = {
-	unavailable: "agentChat.refused.unavailable",
-	not_reached: "agentChat.notReached",
-};
-
-/** The presses on those choices: a card that just came takes none yet. */
+/** The presses on a wait's two choices: a card that just came takes none yet. */
 const goesOnPresses = createRequestPresses();
 
-/** The two choices under the line, for the wait `attemptId`, or why the last
- * press did not go through. */
-function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: string, attemptId: string): void {
-	const state = choices.of(attemptId);
-	// Another wait, or another way to it, is another card, also where it reads
-	// the same.
-	const key = JSON.stringify([hubId, attemptId]);
-	item.dataset.request = key;
-	goesOnPresses.place([key]);
-	const failure = state && CHOICE_FAILED[state];
-	if (failure) {
-		const problem = element("p", "needs-you__problem", t(failure));
+/** The line of an agent that goes on by itself after a fault that passes, with
+ * the two choices or why the last press did not go through. */
+function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
+	const wait = view && goesOnAfterFault(view, now);
+	if (!wait) return undefined;
+	const { source } = view.row;
+	// Another way to the same agent may lead the row.
+	const named = source.kind === "hub" && source.session.presentation?.recoveryFault?.attemptId === wait.attemptId;
+	const { words, choice } = goesOn(wait, now, named ? source.hubId : undefined, choices);
+	const line = element("p", undefined, words);
+	line.setAttribute("role", "status");
+	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
+	item.append(line);
+	if (!choice) return item;
+	item.dataset.request = choice.key;
+	if (choice.problem) {
+		const problem = element("p", "needs-you__problem", choice.problem);
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
-	const choice = (label: string, goOn: boolean, off: boolean) => {
-		const button = element("button", `needs-you__action${goOn ? " needs-you__action--primary" : ""}`, label);
-		button.type = "button";
-		goesOnPresses.wire(button, key, () => off, () => void choices.choose(hubId, attemptId, goOn));
-		return button;
-	};
 	const buttons = element("div", "needs-you__actions");
-	buttons.append(
-		choice(t("agents.recovery.goOnNow"), true, state !== undefined && !failure),
-		choice(t("agents.recovery.leaveStopped"), false, state === "sending" || state === "over"),
-	);
+	buttons.append(...choiceButtons(choice, goesOnPresses, (goOn) => `needs-you__action${goOn ? " needs-you__action--primary" : ""}`));
 	item.append(buttons);
+	return item;
 }
 
 /** The card above the box of `talk`, as home lists its agent now, or none. */

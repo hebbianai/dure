@@ -15,6 +15,8 @@ import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
+import { goesOn } from "./goesOn";
+import { faultWait } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
@@ -52,7 +54,7 @@ type ChatOnlyScreen = SessionChat | TalkChat;
 interface ChatOnlyController {
   /** Follows what home lists: a resting transcript whether its computer is there, a
    * conversation what its agent asks, whether it works and what its last turn failed on,
-   * a Chat agent's chat when the limit that stopped it resets. */
+   * a Chat agent's chat when the limit that stopped it resets, or when it goes on by itself. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -186,6 +188,13 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       limitResetsAtMs: () => {
         const now = presentationNow(screen, deps);
         return now?.displayState === "error" ? now.limitResetsAtMs : undefined;
+      },
+      repairs: () => {
+        const now = presentationNow(screen, deps);
+        if (now?.displayState !== "waiting") return undefined;
+        const nowMs = Date.now();
+        const wait = faultWait(now, nowMs);
+        return wait ? { goesOn: goesOn(wait, nowMs, source.id, deps.asks?.faultChoices?.()) } : {};
       },
       ...(chatForReading(session)
         ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
