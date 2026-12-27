@@ -933,12 +933,12 @@ impl PhoneHubService {
                             | dure_phone_hub::alerts::Occasion::Failure
                     )
                     && let Some(backend) = self.alerting().and_then(|a| a.backend.upgrade())
-                    && watch::owns_limit_for_session(
+                    && Box::pin(watch::owns_limit_for_session(
                         &backend,
                         subject.key.as_str(),
                         &alert.event_id,
                         crate::now_ms().unwrap_or(0),
-                    )
+                    ))
                     .await
                 {
                     return Ok(json!({ "schemaVersion": 1 }));
