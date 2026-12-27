@@ -19,6 +19,7 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
@@ -36,6 +37,11 @@ const mocks = vi.hoisted(() => ({
 	terminal: vi.fn(),
 	open: vi.fn(),
 	revealAgent: vi.fn(),
+	writeText: vi.fn<(text: string) => Promise<void>>(async () => {}),
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+	writeText: (text: string) => mocks.writeText(text),
 }));
 
 vi.mock("@/lib/ipc/conversations", () => ({
@@ -170,18 +176,21 @@ beforeEach(() => {
 	});
 	useWindowSidebarStore.getState().setTab("work");
 	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
+	useWorkNewStore.setState({ started: null });
 	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
 	mocks.terminal.mockReset();
 	mocks.open.mockReset();
 	mocks.revealAgent.mockReset();
+	mocks.writeText.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
+	useWorkNewStore.setState({ started: null });
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 
@@ -1037,5 +1046,97 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(leftBox.getAttribute("aria-label")).not.toBe(
 			rightBox.getAttribute("aria-label"),
 		);
+	});
+});
+
+describe("N12: post-start worktree path visibility and copy", () => {
+	it("shows a separate-copy note with a copyable worktree path button when started in a worktree", async () => {
+		const worktreePath = "/app/.worktrees/agent-solo";
+		const app = agent("solo", { worktreePath });
+		const row = directRow(app);
+		useWorkNewStore.setState({
+			started: {
+				requestId: "req-1",
+				agentId: app.id,
+				name: "Agent solo",
+				profile: "local",
+				conversation: "dm",
+				seq: 1,
+				place: "/app",
+				worktreePath,
+			},
+		});
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+
+		const startedBanner = document.querySelector('[data-slot="work-new-started"]');
+		expect(startedBanner?.textContent).toContain(
+			t("work.new.started", { name: "Agent solo", place: "/app" }),
+		);
+		const worktreeRow = document.querySelector('[data-slot="work-new-started-worktree"]');
+		expect(worktreeRow?.textContent).toContain(t("work.new.startedWorktreeNote"));
+		const copyButton = screen.getByRole("button", {
+			name: t("work.new.copyWorktreePath"),
+		});
+		expect(copyButton.textContent).toContain(worktreePath);
+
+		await act(async () => {
+			fireEvent.click(copyButton);
+		});
+		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(worktreePath);
+		expect(
+			screen.getByRole("button", { name: t("common.copiedToClipboard") }),
+		).toBe(copyButton);
+	});
+
+	it("omits the separate-copy note when started in the project's own checkout or cloud", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const row = directRow(app);
+		useWorkNewStore.setState({
+			started: {
+				requestId: "req-2",
+				agentId: app.id,
+				name: "Agent solo",
+				profile: "local",
+				conversation: "dm",
+				seq: 1,
+				place: "/app",
+			},
+		});
+		const view = render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="work-new-started"]')).not.toBeNull();
+		expect(
+			document.querySelector('[data-slot="work-new-started-worktree"]'),
+		).toBeNull();
+
+		act(() =>
+			useWorkNewStore.setState({
+				started: {
+					requestId: "req-3",
+					agentId: app.id,
+					name: "Agent solo",
+					profile: "local",
+					conversation: "dm",
+					seq: 1,
+					place: "Claude Cloud",
+					cloud: true,
+				},
+			}),
+		);
+		view.rerender(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		expect(
+			document.querySelector('[data-slot="work-new-started-worktree"]'),
+		).toBeNull();
 	});
 });
