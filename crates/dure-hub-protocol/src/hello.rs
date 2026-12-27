@@ -694,8 +694,10 @@ pub enum HubRequest {
     ///
     /// A write, so a variant of its own. Answered with an
     /// `agent_remove::HubAgentRemoveResult`. The phone sends it only for rows
-    /// where `presentation.removable` is true; an older computer never sets it
-    /// and reads this request as [`Self::Unsupported`].
+    /// where `presentation.removable` is true, and for a conversation whose
+    /// agent's start failed (`personal::FailedStart`), whose time the
+    /// `action_id` then carries (`agent_remove::RemovePress`). An older
+    /// computer sets neither and reads this request as [`Self::Unsupported`].
     RemoveAgentV1 {
         agent_id: String,
         /// Per-press idempotency key so retries converge on the same removal.

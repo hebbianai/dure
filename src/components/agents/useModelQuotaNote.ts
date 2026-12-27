@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { type UsageRecentReport, usageRecent } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { usageDurationLabel } from "@/lib/usage/usageLabels";
@@ -10,7 +11,7 @@ import {
 } from "@/lib/usage/quotaGroup";
 import type { AccountProfile, Provider } from "@/types";
 
-/** How often an open pane reads the shared usage snapshot again, as the
+/** How often a pane on screen reads the shared usage snapshot again, as the
  * usage view does; the app's account check renews the readings behind it. */
 const QUOTA_NOTE_REFRESH_MS = 2 * 60_000;
 
@@ -27,9 +28,10 @@ export function useModelQuotaNote(
 	const enabled =
 		reportsQuotaGroups(provider) && account !== undefined && model !== null;
 	const [report, setReport] = useState<UsageRecentReport | null>(null);
+	const visible = useWorkspaceVisible();
 	useEffect(() => {
-		setReport(null);
-		if (!enabled) return;
+		if (!enabled) setReport(null);
+		if (!enabled || !visible) return;
 		let current = true;
 		// Usage is advisory: a failed read leaves the pills as they are.
 		const read = () =>
@@ -45,7 +47,7 @@ export function useModelQuotaNote(
 			current = false;
 			clearInterval(timer);
 		};
-	}, [enabled]);
+	}, [enabled, visible]);
 	if (!enabled || !report || !account) return undefined;
 	const nowSec = Date.now() / 1000;
 	const limit = exhaustedQuotaGroup(

@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 /// A provider that first starts a child in a POSIX session of its own, as a
 /// background shell's detached watch loop is, and publishes the child's pid
-/// once it is there. The child holds no terminal and sleeps for ten minutes,
-/// far longer than any stop takes, so only the test ends it.
-pub fn detaching_provider(published: &std::path::Path) -> Vec<String> {
+/// once it is there. The child holds no terminal. Both run while `hold` exists,
+/// a file or the test's state folder, so no stop outlasts them and neither
+/// outlives the test, even one that fails before it knows the child.
+pub fn detaching_provider(published: &std::path::Path, hold: &std::path::Path) -> Vec<String> {
     const SCRIPT: &str = "import os, sys, time\n\
         if os.fork() == 0:\n    \
             os.setsid()\n    \
@@ -20,15 +21,16 @@ pub fn detaching_provider(published: &std::path::Path) -> Vec<String> {
             for descriptor in (0, 1, 2):\n        \
                 os.dup2(null, descriptor)\n    \
             with open(sys.argv[1], 'w') as out:\n        \
-                out.write(str(os.getpid()) + '\\n')\n    \
-            os.execv('/bin/sleep', ['sleep', '600'])\n\
-        time.sleep(30)\n";
+                out.write(str(os.getpid()) + '\\n')\n\
+        while os.path.exists(sys.argv[2]):\n    \
+            time.sleep(0.02)\n";
     vec![
         python3(),
         "-I".into(),
         "-c".into(),
         SCRIPT.into(),
         published.to_string_lossy().into_owned(),
+        hold.to_string_lossy().into_owned(),
     ]
 }
 

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { holdingClaudeSharedState } from "./account-overlay-lock.mjs";
+import { holdingClaudeFile, holdingClaudeSharedState } from "./account-overlay-lock.mjs";
 import { hasCodexBlock, renderCodexBlock, withCodexBlock } from "./codex-dure-server.mjs";
 import { keepSettingsCopy } from "./kept-settings-copy.mjs";
 import {
@@ -775,8 +775,9 @@ export function lifecycleRuntimeExecutable(runtimeExecutable) {
 // Rewrites the provider's native config from its contents at commit time, then
 // runs the rest of the commit. A global Claude config is a source of the
 // desktop Claude shared-state sync, so the read, the write and any rollback of
-// it happen under the sync's lock: a sync write that lands while the payload is
-// staged is kept, and a rollback puts back exactly the file it replaced.
+// it happen under the sync's lock and then Claude's own: a write of either that
+// lands while the payload is staged is kept, and a rollback puts back exactly
+// the file it replaced.
 function commitNativeConfig(target, options, prepare, rest) {
   const nativeConfigPath = path.resolve(target.nativeConfigPath);
   const commit = () => {
@@ -797,7 +798,9 @@ function commitNativeConfig(target, options, prepare, rest) {
     }
   };
   if (target.staged || target.adapter.nativeConfig !== "claude-json" || !options.global) return commit();
-  return holdingClaudeSharedState({ dureHome: dureHomeOf(options), timeoutMs: options.sharedStateLockTimeoutMs }, commit);
+  const timeoutMs = options.sharedStateLockTimeoutMs;
+  return holdingClaudeSharedState({ dureHome: dureHomeOf(options), timeoutMs }, () =>
+    holdingClaudeFile({ file: nativeConfigPath, timeoutMs }, commit));
 }
 
 function readJsonObject(filePath, label) {

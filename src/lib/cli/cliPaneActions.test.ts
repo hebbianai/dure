@@ -10,6 +10,9 @@ vi.mock("./cliPaneDiagnostics", () => ({
 	readCliPaneDiagnostics: (paneId: string) => ({ inspectedPaneId: paneId }),
 }));
 
+const wakePaneSpace = vi.hoisted(() => vi.fn((_paneId: string) => false));
+vi.mock("@/lib/workspace/desktop/wakePaneSpace", () => ({ wakePaneSpace }));
+
 function dependencies(
 	overrides: Partial<CliPaneActionDependencies> = {},
 ): CliPaneActionDependencies & {
@@ -69,6 +72,46 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(deps.complete).toHaveBeenCalledWith("parameter-request", { ok: true, pane: {
 			paneId: "agent:parameterized", invoked: "settings.effort", status: "attached", result: applied,
 		} }, "pane.act");
+	});
+	it.each(["pane.state", "pane.act"])("wakes a pane whose Space rests before %s", async (action) => {
+		const reconnect = vi.fn(async () => {});
+		const rested = registerPaneActions({ owner: {}, paneId: "term:rests", status: "detached", actions: {} });
+		let attached: (() => void) | undefined;
+		let waits = 0;
+		wakePaneSpace.mockReturnValueOnce(true);
+		const deps = dependencies({
+			delay: async () => {
+				// The first wait leaves the request to another window.
+				if (++waits === 3) {
+					attached = registerPaneActions({ owner: {}, paneId: "term:rests", status: "attached", actions: { reconnect } });
+				}
+			},
+		});
+		await dispatchCliPaneActionRequest(
+			{ reqId: "wake", action, params: { targetPanelId: "term:rests", actionId: "reconnect" } },
+			deps,
+		);
+		rested();
+		attached?.();
+		expect(wakePaneSpace).toHaveBeenLastCalledWith("term:rests");
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { status: "attached" } });
+		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);
+	});
+	it("answers within the server's two seconds when a woken terminal doesn't attach", async () => {
+		unregister = registerPaneActions({ owner: {}, paneId: "term:slow", status: "detached", actions: {} });
+		wakePaneSpace.mockReturnValueOnce(true);
+		let afterClaimMs = 0;
+		let claimed = false;
+		const deps = dependencies({
+			claim: async () => { claimed = true; return true; },
+			delay: async (milliseconds) => { if (claimed) afterClaimMs += milliseconds; },
+		});
+		await dispatchCliPaneActionRequest(
+			{ reqId: "slow", action: "pane.state", params: { targetPanelId: "term:slow" } },
+			deps,
+		);
+		expect(afterClaimMs).toBeLessThan(2_000);
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { status: "detached" } });
 	});
 	it("ignores unrelated actions", async () => {
 		const deps = dependencies();
