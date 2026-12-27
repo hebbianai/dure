@@ -6,7 +6,7 @@ mod launch_selection;
 mod refused;
 mod worktree;
 pub use launch_selection::{AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1};
-pub use refused::refused_cloud_start_v1;
+pub use refused::{RefusedCloudStartV1, refused_cloud_start_v1};
 use worktree::validate_worktree;
 pub use worktree::{AgentSpawnBranchModeV1, AgentSpawnWorktreePolicyV1, worktree_directory_name};
 
