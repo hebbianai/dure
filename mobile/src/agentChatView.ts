@@ -48,6 +48,9 @@ import {
   timelineFailure,
   toolRunCall,
   turnFailures,
+  unconfirmedKey,
+  unconfirmedMessage,
+  unconfirmedMessages,
 } from "./agentChat";
 import { openedDiffs } from "./agentChatFiles";
 import {
@@ -63,8 +66,9 @@ import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentatio
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
+import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow, queuedLook } from "./chatMessageRow";
+import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
@@ -86,6 +90,8 @@ import { createRequestPresses } from "./requestPress";
 import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 
 export interface AgentChatViewOptions {
+  readonly agentName?: string;
+  readonly works?: () => true | LiveTurn | undefined;
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
   /** `undefined`: the approval sheet did not pass, so nothing was sent. */
@@ -113,6 +119,7 @@ export interface AgentChatViewOptions {
 }
 
 export interface AgentChatController {
+  listed(): void;
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
   setVisible(visible: boolean): void;
@@ -133,6 +140,12 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
 
 function detailText(detail: TurnFailureDetail): string {
   return typeof detail === "string" ? detail : t(detail.key, detail.vars);
+}
+
+/** The line of a delivery that could not be confirmed, from what the backend wrote. */
+function unconfirmedText(written: string): string {
+  const key = unconfirmedKey(written);
+  return key ? t(key) : written;
 }
 
 /** What each recovery a failed turn offers is called. */
@@ -175,11 +188,15 @@ function failureRow(
   return block;
 }
 
-/** How one item draws. `failure`: the turn it ends failed, and the computer said why. */
+/** How one item draws. `failure`: the turn it ends failed, and the computer
+ * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
+ * what the computer wrote about that. */
 interface ItemRowContext {
+  readonly compacting?: string;
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
+  readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
 }
@@ -193,8 +210,9 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, recover, onRemove } = context;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
+  const { copyText, opened, failure, unconfirmed, recover, onRemove } = context;
+  const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed, heldCaption]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -213,8 +231,11 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
           : item.role === "user"
             ? personRow(item.text, item.truncated === true, copyText)
             : messageRow(item.role, item.text, item.truncated === true, copyText);
+        if (unconfirmed !== undefined) {
+          return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
+        }
         // The agent has it but has not taken it up: it keeps its place.
-        return item.held ? queuedLook(message, t("agentChat.held")) : message;
+        return heldCaption ? queuedLook(message, heldCaption) : message;
       });
     }
     case "status":
@@ -222,7 +243,12 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
         failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
-      return row(() => element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))));
+      return row(() =>
+        // Here only while its message is not (`shownItems`).
+        unconfirmedMessage(item) !== undefined
+          ? element("p", "agent-chat__status-row", unconfirmedText(item.message))
+          : element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))),
+      );
     case "conversation_summary":
       return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
     case "skipped_hooks": {
@@ -315,7 +341,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
   // The rows the person opened (a summary, a run of tools), by key.
   const openedRows = new Set<string>();
-  const paintRows = (queuedHint: string) => {
+  const paintRows = (queuedHint: string, compacting?: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
     const drawn = JSON.stringify([
@@ -325,12 +351,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.latest_failure,
       timeline?.queued,
       queuedHint,
+      compacting,
       sending,
       retried,
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
+    const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
     frame.keepPlace(() =>
       frame.showRows(
         gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
@@ -341,9 +369,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           // sent again from this failure.
           const quiet = sending !== undefined || sequence === retried;
           const row = itemRow(item, {
+            compacting,
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
+            unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },
@@ -367,7 +397,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
             : personRow(queued.preview, false, options.copyText),
-          t(queuedHint),
+          compacting ?? t(queuedHint),
         ),
       );
     }
@@ -382,7 +412,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   };
 
-  const paintStatus = () => {
+  const followStatus = chatStatusClock(status);
+  const paintStatus = (turn: true | LiveTurn | undefined) => {
     const parts: Node[] = [];
     if (fallback) {
       parts.push(element("span", undefined, t(AGENT_CHAT_FALLBACK_TEXT[fallback])));
@@ -400,17 +431,18 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t(WAIT_TEXT[wait])));
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
+    } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
+      parts.push(loader(12), workingWords(turn));
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
-      if (agentChatResponding(timeline)) {
-        parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-      }
+      if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
     } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
       // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
     status.hidden = parts.length === 0;
+    followStatus(visible && !disposed);
   };
 
   const answer = async (
@@ -609,28 +641,40 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   };
 
+  let drawnCaption: string | undefined;
   const paintComposer = () => {
     fitInput();
     send.disabled = !canSend(input.value);
     stop.hidden = !timeline?.turn || timeline.turn.cannot_stop === true || fallback !== undefined;
     stop.disabled = interrupting;
     composerNote.hidden = notice === undefined;
-    composerNote.textContent = notice ? noticeText(notice) : "";
+    // The send receipt can arrive before the queued row.
+    composerNote.textContent = notice?.key === "agentChat.sent.queued" && drawnCaption
+      ? drawnCaption : notice ? noticeText(notice) : "";
   };
 
-  function paint(): void {
+  function paintMessages(listingOnly = false): void {
+    const turn = options.works?.();
+    paintStatus(turn);
+    const caption = typeof turn === "object" && turn.compactingSinceMs !== undefined
+      ? compactionCaption(options.agentName) : undefined;
+    if (listingOnly && caption === drawnCaption) return;
+    drawnCaption = caption;
     const waitsForSession = queuedUntilRunning({
       runtimeRepair: false,
       providerExit: !!timeline && agentChatProviderExited(timeline),
-      queuedWithoutTurn,
+      queuedWithoutTurn: queuedWithoutTurn && caption === undefined,
     });
-    // Once the queue waits for the session, its send receipt still promises
-    // delivery at the end of the turn. Leave the updated hint on the row.
-    if (waitsForSession && timeline?.queued.length && notice?.key === "agentChat.sent.queued") {
-      notice = undefined;
+    // A receipt promising delivery at turn end would contradict the row.
+    if (notice?.key === "agentChat.sent.queued") {
+      if ((waitsForSession || caption) && timeline?.queued.length) notice = undefined;
+      if (listingOnly) paintComposer();
     }
-    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued");
-    paintStatus();
+    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued", waitsForSession ? undefined : caption);
+  }
+
+  function paint(): void {
+    paintMessages();
     paintCards();
     paintComposer();
     followEnd();
@@ -784,12 +828,14 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    listed: () => paintMessages(true),
     mount(container) {
       frame.mount(container);
     },
     setVisible(next) {
       if (visible === next) return;
       visible = next;
+      followStatus(visible);
       if (visible) {
         void refresh();
       } else {
@@ -802,6 +848,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     },
     dispose() {
       disposed = true;
+      followStatus(false);
       resetQueueWait();
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;

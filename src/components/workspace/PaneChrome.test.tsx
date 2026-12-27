@@ -791,6 +791,24 @@ describe("PaneChrome", () => {
     expect(container.querySelector('[data-agent-tone="live"]')).toBeNull();
   });
 
+  it("shows a working mark for manual compaction without changing the waiting state", () => {
+    const agent = makeAgent({ id: "manual" });
+    useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });
+    const { container } = renderAgentPane(agent);
+    const mark = () => container.querySelector(WORKING_MARK);
+    expect(mark()).toBeNull();
+    const show = (since?: number) => act(() => useStore.setState({
+      sessionAgentRuntimeState: {
+        [agent.sessionId]: { ...terminalRuntime("waiting"), compactingSinceUnixMs: since },
+      },
+    }));
+    show(Date.now());
+    expect(mark()).toBeTruthy();
+    expect(useStore.getState().agentActivity[agent.id]).toBe("waiting");
+    show();
+    expect(mark()).toBeNull();
+  });
+
   it("keeps an exact managed Host working state across hydration and a stale exit", () => {
     const sessionId = "managed-live-session";
     const workspaceId = "managed-live-workspace";

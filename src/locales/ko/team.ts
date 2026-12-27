@@ -59,6 +59,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.writeFailed": "{agent}에게 전달되지 않았습니다: Dure가 터미널에 입력하지 못했습니다. 다시 보내세요.",
 	"team.notDelivered.sendAgain": "다시 보내기",
 	"team.notDelivered.unconfirmed": "이 메시지가 {agent}에게 전해졌는지 확인할 수 없습니다. 필요하면 다시 보내세요.",
+	"team.notDelivered.compacting": "압축이 끝나면 {agent}에게 전달됩니다.",
 	"team.notDelivered.agentStep": "전달 대기 · {agent} 작업 중",
 	"team.notDelivered.agentApproval": "전달 대기 · {agent}의 승인 요청에 답해 주세요",
 	"team.notDelivered.agentQuestion": "전달 대기 · {agent}의 질문에 답해 주세요",

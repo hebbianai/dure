@@ -360,6 +360,15 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub working_since_ms: Option<u64>,
+    /// Start on the computer running the agent, independent of the turn.
+    /// Omitted after 45 minutes even if compaction continues. Readers show
+    /// no negative elapsed time and never use this timestamp for ordering.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub compacting_since_ms: Option<u64>,
     /// The Host can no longer confirm progress on this turn.
     #[serde(
         default,
@@ -664,6 +673,11 @@ pub struct HubCatalog {
     /// ignores the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
+    /// The same on the servers this computer has as backends, each naming its
+    /// own (#4448). Apart from the computer's: an older phone, which doesn't
+    /// know of servers, ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
     /// Whether this hub takes [`crate::hello::HubRequest::FolderAnswerV1`]:
     /// the desktop app that writes the trust is there to answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1322,6 +1336,7 @@ mod tests {
         assert_eq!(serde_json::to_value(row).unwrap(), old);
 
         let wire = serde_json::json!({
+            "compactingSinceMs":1_700_000_001_000_u64,
             "displayState":"working", "workingSinceMs":1_700_000_000_000_u64,
             "progressUnconfirmed":true, "programReport":"Running tests"
         });
@@ -1646,6 +1661,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,

@@ -13,7 +13,7 @@ use dure_app::{
     AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
     AgentRuntimeLaunchSelectionV1,
 };
-use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
+use hmux_client::{AgentCompaction, AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
 pub(super) const SLEEPS: &str = "#!/bin/sh\nexec sleep 300\n";
 pub(super) const MODEL: &str = "gpt-6-astra";
@@ -222,6 +222,11 @@ async fn a_busy_agent_keeps_the_change_and_takes_it_once_at_rest() {
     assert_eq!(hmux.requests().len(), 1);
 
     rests(&hmux, &source);
+    // A manual /compact between turns still holds off --when-idle.
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Started);
+    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+    assert!(hmux.session(&source).same_generation(&original));
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Ended);
     assert_eq!(look(&state, &agent_id).await, Tried::Applied);
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");
@@ -518,6 +523,15 @@ async fn an_agent_whose_provider_exited_is_not_started() {
         waits["atRest"]
     );
     assert_eq!(selection(&state, &agent_id).await.revision, 1);
+
+    // The command that waits for it asks in its place, which is a person
+    // asking now: that starts the Agent, and nothing waits any more (#2961).
+    let replaces = json!({"replaces": waits["atRest"]["changeId"]});
+    let started = ask(&state, "exited-asked", &body, replaces).await.unwrap();
+    assert_eq!(started["receipt"]["selectionRevision"], 2, "{started}");
+    assert_eq!(hmux.requests().len(), 2);
+    assert_eq!(held(&state, &agent_id).await, None);
+    stop(&state, &agent_id, "exited-close").await;
 }
 
 #[tokio::test]

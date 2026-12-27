@@ -34,7 +34,6 @@ mod pty_input;
 mod pty_io;
 mod pty_output;
 mod recovery;
-mod resubmit;
 mod retirement_timer;
 mod runtime_diagnostics;
 mod runtime_identity;
@@ -314,6 +313,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+    hmux_host::local_protocol::AGENT_STATE_REPORT_COMPACTION_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
     "screen_snapshot",
     "live_output",
@@ -6609,6 +6609,7 @@ mod tests {
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
@@ -6665,6 +6666,7 @@ mod tests {
                 activity: AgentRuntimeActivity::Working,
                 attention: AgentRuntimeAttention::None,
                 attention_since_unix_ms: None,
+                compacting_since_unix_ms: None,
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 0,

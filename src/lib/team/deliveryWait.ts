@@ -12,6 +12,7 @@ const SEND_AGAIN: ReadonlySet<string> = new Set([
 	"delivery.person_prompt",
 	"delivery.agent_exited",
 	"delivery.write_failed",
+	"delivery.failed",
 ]);
 
 export const canSendAgain = (reason: string): boolean => SEND_AGAIN.has(reason);
@@ -20,8 +21,10 @@ export const canSendAgain = (reason: string): boolean => SEND_AGAIN.has(reason);
  * however often it is sent again, its words stand there once more only. */
 export const sentAgainAs = (message: TeamMessage, agent: PrincipalId): string => `again-${message.id}-${agent}`;
 
+export const AGENT_STEP = "agent.step";
+
 const WAITING = new Set([
-	"agent.step",
+	AGENT_STEP,
 	"agent.approval",
 	"agent.question",
 	DELIVERY_WAITING,

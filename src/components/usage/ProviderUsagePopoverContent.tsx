@@ -105,7 +105,7 @@ export function ProviderUsagePopoverContent({
 					<UsageAccountMenu
 						provider={provider}
 						title={title}
-						activeLabel={identity?.email ?? active?.name ?? t("common.default")}
+						activeLabel={identity?.email ?? active?.name ?? t("agents.account.defaultCli")}
 						accountLimit={accountLimit}
 						menuBoundary={menuBoundary}
 					/>
@@ -154,7 +154,7 @@ export function ProviderUsagePopoverContent({
 									className="size-3 text-muted-foreground"
 								/>
 							}
-							onClick={() => openSettingsPage("accounts")}
+							onClick={() => openSettingsPage("accounts", { provider })}
 						/>
 					</Popover.Close>
 				</>

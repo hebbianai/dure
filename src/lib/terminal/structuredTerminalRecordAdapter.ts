@@ -635,6 +635,9 @@ export function validateAgentRuntimeState(
 						: {}),
 				}
 			: {}),
+		...(value.lifecycle === "running" && Number.isSafeInteger(value.compactingSinceUnixMs)
+			? { compactingSinceUnixMs: value.compactingSinceUnixMs as number }
+			: {}),
 		source: value.source,
 		...(progress ? { progress } : {}),
 		...(programStatus ? { programStatus } : {}),

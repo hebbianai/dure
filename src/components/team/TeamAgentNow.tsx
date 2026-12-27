@@ -246,14 +246,16 @@ export function TeamAgentNow({
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
 	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
 	// A move to another account began after the message its work counts from.
-	const worked = useWorkedFor(now?.kind === "responding" && !now.switchingAccount ? now.sinceMs : undefined);
+	const worked = useWorkedFor(
+		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
+	);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
 	const nowMs = useQuietProgressNowMs(
 		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
 	);
-	const quiet = quietProgressDetail({
+	const quiet = now?.kind === "responding" && now.compactingSinceMs !== undefined ? undefined : quietProgressDetail({
 		now,
 		sideOpen,
 		progress,
@@ -277,6 +279,12 @@ export function TeamAgentNow({
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const state = now.kind === "away" && (
 		<span className="shrink-0">
+			{now.restsAfterFailure && !crashed && (
+				<>
+					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					{" · "}
+				</>
+			)}
 			{resting && !crashed
 				? resting
 				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
@@ -309,7 +317,9 @@ export function TeamAgentNow({
 				<TextShimmer className="shrink-0">
 					{now.switchingAccount
 						? t("agents.row.switchingAccount")
-						: t(AGENT_STATUS_MARK[now.display].labelKey)}
+						: now.compactingSinceMs !== undefined
+							? t("common.compactingConversation")
+							: t(AGENT_STATUS_MARK[now.display].labelKey)}
 				</TextShimmer>
 			)}
 			{worked && (

@@ -11,32 +11,49 @@ export interface LiveTurn extends WorkingTurn {
 }
 
 /** Older computers only say that the agent works. */
-export function workingTurn({ workingSinceMs, progressUnconfirmed, programReport, turnClock }: LiveTurn): true | LiveTurn {
-	return workingSinceMs === undefined && !progressUnconfirmed && !programReport
+export function workingTurn({ workingSinceMs, compactingSinceMs, progressUnconfirmed, programReport, turnClock }: LiveTurn): true | LiveTurn {
+	return workingSinceMs === undefined && compactingSinceMs === undefined && !progressUnconfirmed && !programReport
 		? true
-		: { workingSinceMs, progressUnconfirmed, programReport, turnClock };
+		: { workingSinceMs, compactingSinceMs, progressUnconfirmed, programReport, turnClock };
 }
 
 export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string {
+	if ((state === "working" || state === "waiting") && turn.compactingSinceMs !== undefined) return t("common.compacting");
 	return t(state === "working" && turn.progressUnconfirmed
 		? "agents.progress.unconfirmed"
 		: AGENT_STATUS_MARK[state].labelKey);
 }
 
+export function compactionCaption(agent?: string): string {
+	return agent ? t("talk.delivery.compacting", { agent }) : t("chat.sentWhileCompacting");
+}
+
 type Time = HTMLElement & { clock: TurnClock };
 
-export function workingWords(turn: LiveTurn): HTMLElement {
-	const words = element("span", "working-turn", stateWords("working", turn));
+export function workingWords(turn: LiveTurn, surface: "list" | "conversation" = "conversation"): HTMLElement {
+	const words = element("span", "working-turn", surface === "conversation" && turn.compactingSinceMs !== undefined
+		? t("common.compactingConversation") : stateWords("working", turn));
 	setWorkingTime(words, turn);
 	return words;
+}
+
+/** The existing status line in both kinds of chat. Only a visible
+ * compaction needs a clock here. */
+export function chatStatusClock(status: HTMLElement) {
+	let stop: (() => void) | undefined;
+	return (visible: boolean) => {
+		stop?.();
+		stop = visible && status.querySelector("[data-working-since]") ? followWorkingMinutes(status) : undefined;
+	};
 }
 
 /** A clock can be replaced without replacing or announcing the line. */
 export function setWorkingTime(words: HTMLElement, turn: LiveTurn) {
 	const previous = words.querySelector<Time>("[data-working-since]");
-	if (turn.workingSinceMs === undefined || !turn.turnClock) return previous?.remove();
+	const since = turn.compactingSinceMs ?? turn.workingSinceMs;
+	if (since === undefined || !turn.turnClock) return previous?.remove();
 	const time = Object.assign(previous ?? element("span"), { clock: turn.turnClock });
-	time.dataset.workingSince = String(turn.workingSinceMs);
+	time.dataset.workingSince = String(since);
 	showTime(time);
 	if (!previous) words.append(time);
 }

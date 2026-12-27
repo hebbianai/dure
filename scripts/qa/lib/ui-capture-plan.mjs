@@ -17,6 +17,11 @@ const agentUpdate = {
   scenes: ["large-update-en", "large-update-ko"],
 };
 
+const agentUpdateProgress = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"],
+};
+
 const markdownSvg = {
   page: "scripts/qa/markdown-svg.fixture.html",
   scenes: ["picture", "source", "wide", "tall"],
@@ -110,8 +115,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
-    about: "Codex Cloud turn failures with Dure's explanation below the reason",
+    scenes: ["cloud_sign_in", "cloud_sign_in-ko", "cloud_sign_in-narrow", "cloud_sign_in-narrow-ko", "cloud_environment_unavailable", "cloud_environment_unavailable-ko", "cloud_environment_unavailable-narrow", "cloud_environment_unavailable-narrow-ko", "cloud_environment_unavailable-later", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
+    about: "Codex Cloud turn failures with Dure's explanation below the reason, and the question for a step only the person can do, before and after Not now",
   },
   "chat-cloud-result": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -167,6 +172,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...agentUpdate,
     viewport: { width: 720, height: 760 },
     about: "The same large-window update offer at 720px",
+  },
+  "agent-update-progress": {
+    ...agentUpdateProgress,
+    viewport: { width: 1100, height: 760 },
+    about: "The corner's agent update progress with the hint on its × open, while the update runs and once it stopped, in English and Korean",
+  },
+  "agent-update-progress-narrow": {
+    ...agentUpdateProgress,
+    viewport: { width: 380, height: 760 },
+    about: "The same agent update progress and hint in a narrow window",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",

@@ -17,6 +17,7 @@ import {
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
+import { useChatCompaction } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -188,15 +189,14 @@ export function ChatComposer({
 		!session.activeTurn && session.queuedMessages.length > 0,
 		QUEUED_WITHOUT_TURN_MS,
 	);
-	const queuedHint = t(
-		queuedUntilRunning({
-			runtimeRepair: !!runtimeRepair,
-			providerExit: !!providerExit,
-			queuedWithoutTurn,
-		})
-			? "agents.chat.queuedUntilRunning"
-			: "agents.chat.queuedHint",
-	);
+	const compaction = useChatCompaction(session.draftIdentity);
+	const queuedHint = queuedUntilRunning({
+		runtimeRepair: !!runtimeRepair,
+		providerExit: !!providerExit,
+		queuedWithoutTurn: queuedWithoutTurn && !compaction,
+	})
+		? t("agents.chat.queuedUntilRunning")
+		: compaction?.caption ?? t("agents.chat.queuedHint");
 	const pendingQueueEdits = session.pendingQueueEdits ?? [];
 	const queueRows: readonly Pick<
 		AgentQueuedInputV1,
@@ -410,7 +410,7 @@ export function ChatComposer({
 							{session.queuedMessages.length > 0 && (
 								<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
 									<Titled title={queuedHint}>
-										<span className="min-w-0 flex-1 truncate">
+										<span className={compaction ? "min-w-0 flex-1 break-words" : "min-w-0 flex-1 truncate"}>
 											{queuedHint}
 										</span>
 									</Titled>

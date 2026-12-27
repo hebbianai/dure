@@ -276,6 +276,22 @@ impl AgentConversationRuntimeRegistry {
         Ok(())
     }
 
+    /// Settle inputs left open by an earlier backend before a new command
+    /// can observe them. Pi tracks start replies even though it cannot steer.
+    pub(crate) async fn register_attached<S: AgentTimelineStore + 'static>(
+        &self,
+        service: &AgentConversationService<S>,
+        binding: &AgentInteractionBindingV1,
+        commands: Arc<dyn AgentProviderCommands>,
+    ) -> Result<(), AgentConversationApiErrorV1> {
+        if commands.turn_replies().is_some() || commands.steers() {
+            service
+                .recover_turn_effects(binding, commands.queues_steers())
+                .await?;
+        }
+        self.register(binding.clone(), commands)
+    }
+
     pub fn register(
         &self,
         binding: AgentInteractionBindingV1,
@@ -548,6 +564,8 @@ pub struct AgentConversationApi<S> {
 /// Where input for an agent stands ([`AgentConversationApi::steer_input`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputState {
+    /// A direct steer whose original reply is still outstanding.
+    Awaiting,
     Undelivered,
     /// Waiting in the queue for the next turn.
     Queued,
@@ -931,15 +949,13 @@ where
         &self,
         intent: &AgentStartTurnIntentV1,
         notice: Option<&dure_app::AgentNoticeV1>,
-    ) -> Result<(), AgentConversationApiErrorV1>
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let steered = self.steer_background_input_from(intent, notice).await?;
         let route = AgentQueuedInputRouteV1::Backend(notice);
-        self.queue_unsteered(intent, steered, None, route)
-            .await
-            .map(|_| ())
+        self.queue_unsteered(intent, steered, None, route).await
     }
 
     /// Steers background/non-person input into a running turn unless that turn
@@ -995,16 +1011,19 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        self.steer_input_from(intent, origin, None).await
+        self.steer_input_from(
+            intent,
+            origin,
+            crate::agent_conversation::SteerPolicy::Direct,
+        )
+        .await
     }
 
-    /// [`Self::steer_input`], with the turn's row kept as Dure's `notice`
-    /// when the input is one.
-    async fn steer_input_from(
+    pub(crate) async fn steer_input_from(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        policy: crate::agent_conversation::SteerPolicy,
     ) -> Result<InputState, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -1022,7 +1041,7 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn_from(commands.as_ref(), &steer, origin, notice)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, policy)
                     .await;
             }
         }
@@ -1120,6 +1139,11 @@ where
                     && !deliver_input::unconfirmed(&receipt) =>
             {
                 InputState::SteerRefused
+            }
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Prepared =>
+            {
+                InputState::Awaiting
             }
             Some(dure_app::AgentInputReceiptV1::Turn { .. }) => InputState::Taken,
             Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
@@ -1331,10 +1355,13 @@ where
                 self.service.keep_stop_asked(&request).await;
             }
         }
-        let receipt = self
-            .service
-            .interrupt_turn(commands?.as_ref(), &request)
-            .await?;
+        // A phone can stop listening before the provider's deadline.
+        let service = self.service.clone();
+        let commands = commands?;
+        let receipt =
+            tokio::spawn(async move { service.interrupt_turn(commands.as_ref(), &request).await })
+                .await
+                .map_err(|_| AgentConversationApiErrorV1::RuntimeUnavailable)??;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 

@@ -337,6 +337,30 @@ describe("a Work row whose agent works (#2651)", () => {
 		});
 	}
 
+	it("shows a working dot during manual compaction without starting a turn", () => {
+		runsHere(["manual"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-manual"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-manual": { ...runtime, activity: "waiting", compactingSinceUnixMs: Date.now() },
+		} });
+		listed.rows = [agentRow("manual", 0, "waiting")];
+		render(<WorkConversationList />);
+		expect(words("manual")).toBe(t("common.compacting"));
+		expect(screen.getByText("manual").closest("button")?.querySelector("[data-agent-tone]")?.getAttribute("data-agent-tone")).toBe("live");
+		expect(useAgentAttention.getState().displayStates.manual).toBe("waiting");
+	});
+
+	it("dates the working row from this compaction", () => {
+		runsHere(["busy"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-busy"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-busy": { ...runtime, compactingSinceUnixMs: Date.now() - 2 * MINUTE },
+		} });
+		listed.rows = [agentRow("busy", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(`${t("common.compacting")} · ${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says so in place of its newest words, with how long the person's message waits", () => {
 		runsHere(["busy"], 3 * MINUTE);
 		listed.rows = [{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(12 * MINUTE + 5_000) } as DirectConversation }];
@@ -475,6 +499,18 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("rests")).toBe(t("work.conversations.restingMessageWaits"));
 		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
+	});
+
+	it("says that the turn failed for one put to rest after it, and still offers Resume (#4550)", () => {
+		rows([["failed", "exited", 0, {}], ["rests", "exited", 0, {}]]);
+		useAgentAttention.setState({ restingSince: { failed: 5, rests: 5 }, restingAfterFailure: { failed: true } });
+		render(<WorkConversationList />);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("rests")).toBe("rests says");
+		const failedRow = screen.getByText("failed").closest("li");
+		expect(failedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		expect(dotTone("rests")).toBeUndefined();
+		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(2);
 	});
 
 	it("says only that it isn't running once its agent received the message (#4436)", () => {
@@ -767,6 +803,22 @@ describe("memoized Work row day rollover and language changes", () => {
 			vi.useRealTimers();
 			setLang(previousLang);
 			useStore.setState({ language: previousStoreLang });
+		}
+	});
+});
+
+describe("WorkConversationList empty state", () => {
+	it("shows clear empty-list copy that does not assume the user already has a project", () => {
+		const previousLang = currentLang();
+		setLang("en");
+		listed.rows = [];
+		try {
+			render(<WorkConversationList />);
+			const empty = screen.getByText("No agents yet. Agents you start appear here.");
+			expect(empty).toBeTruthy();
+			expect(empty.textContent).not.toContain("in any project");
+		} finally {
+			setLang(previousLang);
 		}
 	});
 });

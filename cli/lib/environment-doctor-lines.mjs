@@ -1,4 +1,19 @@
+import { appRootDependency, requireClosedHome } from "./app-control-location.mjs";
 import { providerLifecycleExtensionLines } from "./provider-lifecycle-extensions.mjs";
+
+/** `dure doctor`: what `readDependencies` finds. That reads the Dure home, so
+ * of one that others can change this is all there is to say. */
+export async function reportEnvironment(readDependencies, { json }) {
+  let refused;
+  try {
+    requireClosedHome();
+  } catch {
+    refused = [appRootDependency()];
+  }
+  const report = { schemaVersion: 1, cli: { path: process.argv[1] ?? null }, dependencies: refused ?? await readDependencies() };
+  const lines = json ? [JSON.stringify(report, null, 2)] : environmentDoctorLines(report);
+  for (const line of lines) process.stdout.write(`${line}\n`);
+}
 
 /** `dure doctor`'s text report: one line per dependency with its mark, and
  * the details a person acts on below it. */

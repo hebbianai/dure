@@ -6,6 +6,7 @@ import {
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { TERMINAL_ONLY_REFUSALS } from "./refusal-records.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -23,6 +24,7 @@ import { readHostWarnings } from "./run-host-check.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
@@ -133,11 +135,6 @@ export async function resolveAgentRunInterface(
       (!presenting || descriptor?.capabilities?.includes("agent.launch_preference_v1") === true),
   };
 }
-
-/** Refusals of a terminal plan that the provider's chat runtime does not
- * share: the host's managed terminal integration, and the provider CLI the
- * terminal runs, which the chat runtime does not use. */
-const TERMINAL_ONLY_REFUSALS = new Set(["provider_runtime_integration_unavailable", "provider_executable_unavailable"]);
 
 /** What `dure run` says when a Terminal default started in chat instead. */
 export function interactionFallbackNotice(fallback, providerId) {
@@ -499,7 +496,14 @@ async function startAgentRun({
   return { report, presentationProject: presentationProject ?? null, interactionFallback };
 }
 
-export const agentRunExitCode = agentSpawnQueryExitCode;
+/** `dure run` exits 4 when the start was made but waits, mostly for a person.
+ * A caller must not take it for a start that failed and make another. */
+const RUN_WAITS_EXIT_CODE = 4;
+
+export function agentRunExitCode(report) {
+  const exitCode = agentSpawnQueryExitCode(report);
+  return exitCode === 1 && startWaits(report.receipt) ? RUN_WAITS_EXIT_CODE : exitCode;
+}
 
 /** A Run's report as `dure run` prints it: its receipt, what to do about a
  * login or first-run question that stopped it, then where its pane opened

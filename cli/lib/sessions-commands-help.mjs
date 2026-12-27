@@ -116,9 +116,13 @@ backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
 reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
-backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
+backgroundWork, compactingSinceMs, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
+During compaction ACTIVITY shows compacting and its age. In --json activity stays
+working during a turn or waiting between turns. The optional field
+runtime.agentRuntimeState.compactingSinceMs (chatRuntime.compactingSinceMs
+for Chat) gives the start of this compaction in Unix milliseconds when known.
 After a turn, ACTIVITY shows waiting+background, activity working and
 backgroundWork true while work its provider started, such as a shell or a
 subagent, still runs, as on a terminal row. backgroundWork is false when the
@@ -140,7 +144,8 @@ predate it.`,
       about: ["list", "show"],
       text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
-since when. They wait until that text is sent or cleared in the terminal; Dure
+since when. A sent message that no Enter submitted is such text, and counts as
+one of them. They wait until that text is sent or cleared in the terminal; Dure
 never sends it. With openedByEnter: true, what a person's Enter opened there,
 such as a /status panel, holds them instead, until it is closed. After 5
 minutes or 5 messages the row needs input, with inputReason held_prompts for

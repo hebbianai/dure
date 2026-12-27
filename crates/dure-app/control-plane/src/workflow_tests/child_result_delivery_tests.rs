@@ -1,4 +1,5 @@
 mod compaction;
+mod late_inputs;
 mod login_wait;
 mod stops;
 
@@ -2214,7 +2215,7 @@ async fn spawn_child_with_failed_prompt(
 }
 
 /// What the Host of a Claude child shows.
-fn report_claude_child(
+pub(super) fn report_claude_child(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     revision: &str,

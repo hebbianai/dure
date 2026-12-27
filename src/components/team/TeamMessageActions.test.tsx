@@ -149,6 +149,7 @@ describe("a message an agent never got", () => {
 		["delivery.person_prompt", "team.notDelivered.personPrompt"],
 		["delivery.agent_exited", "team.notDelivered.agentExited"],
 		["delivery.write_failed", "team.notDelivered.writeFailed"],
+		["delivery.failed", "team.notDelivered.other"],
 		["delivery.unconfirmed", "team.notDelivered.unconfirmed"],
 	])("says why and sends it again on a press: %s", async (reason, key) => {
 		let answer = (_: { taken: true }) => {};

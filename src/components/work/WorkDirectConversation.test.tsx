@@ -23,6 +23,7 @@ import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalSto
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 	stopFenceFixture,
@@ -380,6 +381,24 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.getByRole("button", openShell).textContent).toBe(t("work.side.terminal.open"));
 		titleMenu();
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
+	});
+
+	it("says when the compacting agent will read a message waiting on its step", async () => {
+		useAgentAttention.setState({ displayStates: { solo: "working" } });
+		const app = agent("solo");
+		useStore.setState({
+			agents: [app],
+			sessionAgentRuntimeState: { "s-solo": {
+				terminalEpoch: "epoch", revision: "1", observedThroughOutputSeq: "1", lifecycle: "running",
+				activity: "working", attention: "none", source: "provider_event", compactingSinceUnixMs: Date.now(),
+			} },
+			sessionAgentRuntimeObservers: { "s-solo": { stream: "epoch" } },
+		});
+		const source = directSource(app, "dm", { author: "prn-me", notDelivered: [{ agent: "prn-d", reason: "agent.step" }] });
+		render(<TeamChannelsProvider source={source}><WorkDirectConversation row={directRow(app)} /></TeamChannelsProvider>);
+		expect(await screen.findByText(t("team.notDelivered.compacting", { agent: "Agent solo" }))).toBeTruthy();
+		act(() => useStore.setState({ agents: [{ ...app, displayName: "Release walkthrough" }] }));
+		expect(screen.getByText(t("team.notDelivered.compacting", { agent: "Release walkthrough" }))).toBeTruthy();
 	});
 
 	it("opens for a resting agent's untaken message and stays off a message waiting on a step", async () => {
@@ -760,6 +779,21 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
 		const line = screen.getByText(t("work.conversation.resting", { time: momentLabel(since, Date.now()) }));
 		const box = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent d" }));
+		act(() => useAgentAttention.setState({ restingAfterFailure: { d: true } }));
+		expect(line.textContent?.startsWith(t("agents.chat.lifecycle.turn_failed"))).toBe(true);
+		// One whose provider then exited on its own says no failed turn.
+		act(() => useStore.setState({
+			hmuxSessionMetadata: hmuxSessionMetadataFixture({
+				sessionId: "s-d",
+				failure: {
+					correlationId: "f", sessionId: "s-d", workspaceId: "workspace-1", terminalEpoch: "terminal-1",
+					code: "provider_exited", phase: "provider_runtime", summary: "", exitKind: "provider_error",
+					exitCode: 1, occurredUnixMs: "5", retryPosture: "never",
+				},
+			}),
+		}));
+		expect(line.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+		act(() => useStore.setState({ hmuxSessionMetadata: {} }));
 		expect(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
 		fireEvent.change(box, { target: { value: "Continue" } });

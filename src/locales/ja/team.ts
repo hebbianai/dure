@@ -59,6 +59,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.writeFailed": "{agent} には届いていません: Dure がターミナルに入力できませんでした。もう一度送信してください。",
 	"team.notDelivered.sendAgain": "もう一度送信",
 	"team.notDelivered.unconfirmed": "{agent} に届いていない可能性があります。必要ならもう一度送信してください。",
+	"team.notDelivered.compacting": "{agent} は圧縮が終わるとこのメッセージを読みます。",
 	"team.notDelivered.agentStep": "送信待ち · {agent} は作業中です",
 	"team.notDelivered.agentApproval": "送信待ち · {agent} が承認を求めています",
 	"team.notDelivered.agentQuestion": "送信待ち · {agent} が回答を待っています",

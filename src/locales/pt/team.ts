@@ -59,6 +59,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.writeFailed": "{agent} não recebeu: o Dure não conseguiu digitar no terminal dele. Envie novamente.",
 	"team.notDelivered.sendAgain": "Enviar novamente",
 	"team.notDelivered.unconfirmed": "{agent} pode não ter recebido esta mensagem. Você pode enviá-la novamente.",
+	"team.notDelivered.compacting": "{agent} lerá a mensagem assim que terminar de compactar.",
 	"team.notDelivered.agentStep": "Envio pendente · {agent} está trabalhando",
 	"team.notDelivered.agentApproval": "Envio pendente · {agent} precisa de aprovação",
 	"team.notDelivered.agentQuestion": "Envio pendente · {agent} aguarda uma resposta",

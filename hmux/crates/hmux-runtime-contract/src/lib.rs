@@ -28,9 +28,9 @@ pub use standalone_create::{
     StandaloneCreateRequest,
 };
 
-pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
-#[cfg(unix)]
-pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
+pub use provider_exit_diagnostic::{
+    HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV, leave_provider_exit_diagnostic,
+};
 
 pub use question_answers::{
     AttentionResponseInput, MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND, ManagedQuestionWaitRequest,
@@ -6527,6 +6527,7 @@ mod tests {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compaction: None,
             },
         )
         .unwrap();
@@ -6649,6 +6650,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         let plain = ManagedAgentStateReportRequest::new(fence.clone(), report.clone()).unwrap();
         assert!(

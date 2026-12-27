@@ -148,6 +148,8 @@ pub struct AgentStateReportObservation {
     /// The startup gate the provider moved past without a turn; see
     /// `AgentStateReport::resolved_startup_gate`.
     pub resolved_startup_gate: Option<AgentStartupGate>,
+    /// An optional compaction signal, independent of turn completion.
+    pub compaction: Option<crate::local_protocol::AgentCompaction>,
 }
 
 impl AgentStateReportObservation {
@@ -228,6 +230,24 @@ pub enum AgentStateReportFold {
     DroppedExited,
 }
 
+/// The edge belongs to the same provider as the turn, but can arrive at rest.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Compaction {
+    began: Instant,
+    since_ms: Option<u64>,
+    line: CompactionLine,
+    checked: Option<u64>,
+    holds_submit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CompactionLine {
+    Unseen,
+    Visible,
+    MissingOnce,
+    Escaped,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PendingControllerInput {
     None,
@@ -259,6 +279,9 @@ pub enum SubmitWrite {
     /// may be lost as a brief's while the program still starts
     /// (`brief_submit`).
     Admitted,
+    /// Input admitted for a sender whose write put no text into the line
+    /// before its Enter, as `dure enter` does.
+    AdmittedEnter,
     /// A targeted prompt for a provider that queues successive messages
     /// during a single step without reporting each submit.
     Queueable,
@@ -628,6 +651,9 @@ impl TerminalReplay {
         {
             return Ok(None);
         }
+        if observation.lifecycle == AgentRuntimeLifecycle::Exited {
+            self.compaction = None;
+        }
         let working_observation = observation.activity == AgentRuntimeActivity::Working;
         let controller_submit =
             observation.source == AgentRuntimeStateSource::ControllerInput && working_observation;
@@ -926,6 +952,7 @@ impl TerminalReplay {
         if current.program_status == program_status
             && current.held_prompts == held_prompts
             && current.fresh_prompt == fresh_prompt
+            && !self.compaction_changed()
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -958,17 +985,179 @@ impl TerminalReplay {
             pending.state_revision = Some(revision);
         }
         self.agent_runtime_state = Some(projection);
-        if wait_changes {
+        if wait_changes || self.compaction_changed() {
             self.agent_runtime_changed_at = Some(now);
         }
         Ok(self.publish_agent_runtime_state(now))
     }
 
+    pub(super) fn compacting_since(&self) -> Option<u64> {
+        self.compaction?.since_ms
+    }
+
+    pub(super) fn observe_compaction(
+        &mut self,
+        report: &AgentStateReportObservation,
+        now: Instant,
+    ) {
+        use crate::local_protocol::AgentCompaction;
+        match report.compaction {
+            Some(AgentCompaction::Pending | AgentCompaction::Started) => {
+                let active = self.compaction.get_or_insert(Compaction {
+                    began: now,
+                    since_ms: None,
+                    line: CompactionLine::Unseen,
+                    checked: None,
+                    holds_submit: false,
+                });
+                if report.compaction == Some(AgentCompaction::Started) && active.since_ms.is_none()
+                {
+                    active.began = now;
+                    active.since_ms = Some(super::unix_ms_now());
+                    active.holds_submit = report.activity == AgentRuntimeActivity::Waiting
+                        && self
+                            .pending_controller_input
+                            .unacknowledged_submit()
+                            .is_some();
+                }
+            }
+            Some(AgentCompaction::Ended) => self.finish_compaction(),
+            // Preparation spans tool calls. A new turn, its end or a provider
+            // wait supersedes it. A child tool speaks only for the child.
+            None if report.reports_only_background_work() && !report.ends_foreground_turn() => {}
+            None if report.reports_own_turn_work()
+                && !self.begins_turn(report)
+                && self.compacting_since().is_none() => {}
+            None => self.finish_compaction(),
+        }
+    }
+
+    pub(super) fn finish_compaction(&mut self) {
+        if self
+            .compaction
+            .take()
+            .is_some_and(|active| active.holds_submit)
+        {
+            self.acknowledge_provider_report(false, true);
+        }
+    }
+
+    pub(super) fn advance_compaction(&mut self, now: Instant) {
+        use CompactionLine::*;
+        let Some(mut active) = self.compaction else {
+            return;
+        };
+        if now.saturating_duration_since(active.began) >= Duration::from_secs(45 * 60) {
+            self.finish_compaction();
+            return;
+        }
+        if active.checked == Some(self.output_seq) && active.line != MissingOnce {
+            return;
+        }
+        if self.synchronized_update.is_open() {
+            return;
+        }
+        active.checked = Some(self.output_seq);
+        match self.claude_compaction_line() {
+            Some(true) => {
+                if active.since_ms.is_none() {
+                    active.began = now;
+                    active.since_ms = Some(super::unix_ms_now());
+                }
+                active.line = Visible;
+            }
+            // Claude may redraw the prompt before the spinner. Require
+            // two looks at a complete box after actually seeing the line.
+            Some(false) if active.line == Visible => active.line = MissingOnce,
+            Some(false) if matches!(active.line, MissingOnce | Escaped) => {
+                return self.finish_compaction();
+            }
+            None if active.line == MissingOnce => active.line = Visible,
+            _ => {}
+        }
+        self.compaction = Some(active);
+    }
+
+    /// Claude Code 2.1.358 draws a status block above its input box.
+    /// Stop at the first transcript entry. An incomplete view is inconclusive.
+    fn claude_compaction_line(&self) -> Option<bool> {
+        let mut rows = (0..self.terminal.size().0).rev().map(|row| {
+            self.terminal
+                .row_cells(row)
+                .ok()
+                .map(|cells| super::approval_dialog::text_of(&cells))
+        });
+        let rule =
+            |line: &str| line.starts_with("───") && line.trim_end().chars().all(|c| c == '─');
+        // Skip trailing space and up to two status rows below the box.
+        let mut footer = 0;
+        let mut prompt_below = false;
+        loop {
+            let row = rows.next()??;
+            if rule(&row) {
+                break;
+            }
+            prompt_below = row.starts_with('❯');
+            if !row.trim().is_empty() {
+                footer += 1;
+                if footer > 2 {
+                    return None;
+                }
+            }
+        }
+        // A screen may end at the prompt itself, before the lower rule.
+        // The prompt may also contain a hint about a queued message.
+        if !prompt_below && (!rows.next()??.starts_with('❯') || !rule(&rows.next()??)) {
+            return None;
+        }
+        for row in rows.take(20) {
+            let row = row?;
+            let text = row.trim_end();
+            if let Some(result) = text.trim_start().strip_prefix('⎿') {
+                let result = result.trim_start();
+                if result == "Compaction canceled." || result.starts_with("Compacted (") {
+                    return Some(false);
+                }
+                continue;
+            }
+            // Wrapped tips, notices and tasks can all intervene.
+            if text.is_empty() || text.starts_with(char::is_whitespace) {
+                continue;
+            }
+            return Some(
+                // On Linux Claude draws `*` where macOS shows `✳`.
+                text.strip_prefix(['·', '✢', '✳', '*', '✶', '✻', '✽'])
+                    .and_then(|s| s.strip_prefix(" Compacting conversation…"))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(" (")),
+            );
+        }
+        None
+    }
+
+    pub(super) fn compaction_changed(&self) -> bool {
+        self.compacting_since()
+            != self
+                .agent_runtime_state()
+                .and_then(|state| state.compacting_since_unix_ms)
+    }
+
+    pub(super) fn publish_compaction(
+        &mut self,
+        now: Instant,
+    ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        Ok(self
+            .republish_presentation(now)?
+            .map_or(AgentStateReportFold::NoOp, |state| {
+                AgentStateReportFold::Applied(Box::new(state))
+            }))
+    }
+
     /// Whether the terminal's input is its person's right now: they typed
-    /// text they have not submitted, a sender's message was left on the line
-    /// (`left_message`), or the keys are theirs (`keys_held_for_person_at`). Text and Enter written now would merge
-    /// into their draft, answer for them or go before their brief, so
-    /// draft-guarded input waits for this.
+    /// text they have not submitted, the program has not taken a sender's last
+    /// message (`left_message`), or the keys are theirs
+    /// (`keys_held_for_person_at`). Text and Enter written now would merge into
+    /// their draft or that message, answer for them or go before their brief,
+    /// so draft-guarded input waits for this.
     #[must_use]
     pub fn input_reserved_for_person(&self) -> bool {
         self.input_reserved_for_person_at(Instant::now())
@@ -976,7 +1165,7 @@ impl TerminalReplay {
 
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
         self.has_unsubmitted_controller_draft()
-            || self.message_left_on_line()
+            || self.sent_message_untaken(now)
             || self.keys_held_for_person_at(now)
     }
 
@@ -987,8 +1176,11 @@ impl TerminalReplay {
         let now = Instant::now();
         match scope {
             DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            // The key is for the last message itself, so it doesn't wait until
+            // the program has taken that.
             DraftGuardScope::QueuedPrompt => {
-                self.input_reserved_for_person_at(now)
+                self.has_unsubmitted_controller_draft()
+                    || self.keys_held_for_person_at(now)
                     || !self.queued_line_cleared(now)
                     || self.pending_controller_input
                         != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
@@ -1045,6 +1237,14 @@ impl TerminalReplay {
         }) {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
+        }
+        // Escape requests cancellation. Keep the submit and stop fence
+        // until the next clear look at the box confirms the line is gone.
+        if let Some(active) = self.compaction.as_mut().filter(|c| c.since_ms.is_some()) {
+            active.line = CompactionLine::Escaped;
+            active.checked = None;
+        } else {
+            self.finish_compaction();
         }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
         let now = Instant::now();
@@ -1375,6 +1575,7 @@ impl TerminalReplay {
         // whatever the provider reported, unless its sign-in took the text.
         match write {
             SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => {
@@ -1402,6 +1603,19 @@ impl TerminalReplay {
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
+    /// Whether the provider reports its turns, so that a submit waits for the
+    /// report of the turn it starts.
+    pub(super) fn provider_reports_turns(&self) -> bool {
+        self.pending_turn_completion.is_some()
+            || self.agent_runtime_state.as_ref().is_some_and(|state| {
+                matches!(
+                    state.source,
+                    AgentRuntimeStateSource::ProviderEvent
+                        | AgentRuntimeStateSource::OrchestrationEvent
+                )
+            })
+    }
+
     /// Folds input that answered a dialog or submitted the line, which
     /// started at `pressed_at` if the Host could tell, and the `write` that
     /// carried it, if a submit did.
@@ -1413,17 +1627,14 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
+        // A message sent meanwhile waits for its own acknowledgement.
+        if let Some(active) = self.compaction.as_mut() {
+            active.holds_submit = false;
+        }
         self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();
-        let provider_reports_turns = self.pending_turn_completion.is_some()
-            || self.agent_runtime_state.as_ref().is_some_and(|state| {
-                matches!(
-                    state.source,
-                    AgentRuntimeStateSource::ProviderEvent
-                        | AgentRuntimeStateSource::OrchestrationEvent
-                )
-            });
+        let provider_reports_turns = self.provider_reports_turns();
         // Nor does an Enter that answers a dialog, where the provider
         // reports any turn it does start (see
         // `acknowledge_provider_report`). Elsewhere the submit becomes the
@@ -1514,6 +1725,7 @@ impl TerminalReplay {
                 ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
             SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => false,

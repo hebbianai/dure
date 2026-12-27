@@ -126,6 +126,15 @@ afterEach(() => {
 });
 
 describe("TeamAgentNow", () => {
+	it("times compaction independently of the unanswered message", () => {
+		runsHere("working", { state: "working" });
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-helper": { ...runtime(undefined, false), compactingSinceUnixMs: Date.now() - 125_000 },
+		} });
+		shows();
+		expect(line()).toBe(`${t("common.compactingConversation")}·${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says the agent works, as its mark names it: how long the person's message waits, then its program's words", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();
@@ -320,6 +329,14 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		shows({ ...helper, state: "offline" });
 		expect(line()).toBe(t("work.conversations.notRunning"));
+	});
+
+	it("says that the turn failed before the rest its backend put it to, beside Resume (#4550)", () => {
+		runsHere("exited");
+		useAgentAttention.setState({ restingSince: { "agent-helper": Date.now() - 180_000 }, restingAfterFailure: { "agent-helper": true } });
+		shows();
+		expect(line()?.startsWith(t("agents.chat.lifecycle.turn_failed"))).toBe(true);
+		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
 	});
 
 	it("shows nothing while the agent rests, or for a person", () => {
