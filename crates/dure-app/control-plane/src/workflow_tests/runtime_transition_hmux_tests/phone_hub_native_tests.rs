@@ -569,6 +569,7 @@ async fn phone_resume_after_an_external_kill_with_the_desktop_closed() {
                 client_id: client("message"),
                 ask: None,
                 answers: None,
+                replaces: None,
                 signed: None,
             },
         )

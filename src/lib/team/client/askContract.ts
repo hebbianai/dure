@@ -10,6 +10,7 @@ import type {
 	TeamAskOption,
 	TeamAskResponse,
 	TeamHeldSecret,
+	TeamMessage,
 } from "@/lib/team/teamModel";
 
 const ASK_STATES: ReadonlySet<string> = new Set(["open", "answered", "withdrawn", "passed"]);
@@ -126,4 +127,14 @@ function readHeldSecret(value: unknown): TeamHeldSecret | undefined {
 export function readHeldSecrets(value: unknown): readonly TeamHeldSecret[] | undefined {
 	const cards = record(value)?.cards;
 	return Array.isArray(cards) ? each(cards, readHeldSecret) : undefined;
+}
+
+/** Which message it is a newer version of, and the one sent after it
+ * (#4573). */
+export function readVersion(doc: Record<string, unknown>): Pick<TeamMessage, "replaces" | "replacedBy"> {
+	const first = record(doc.replaces)?.first;
+	return {
+		...(count(first) ? { replaces: { first } } : {}),
+		...(count(doc.replacedBy) ? { replacedBy: doc.replacedBy } : {}),
+	};
 }

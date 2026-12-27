@@ -4,6 +4,7 @@
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { askWorkspace, personalCalls, workspaceCalls } from "@/lib/ipc/personalWorkspace";
 import { readTeamError, type TeamRefused } from "@/lib/team/client/contract";
+import { messageFeatures } from "@/lib/team/client/messageFeatures";
 import {
 	type PersonalCalls,
 	type PersonalWorkspaceFacts,
@@ -96,7 +97,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 	if (typeof organizationId === "string" && typeof person === "string")
 		return {
 			says: "open",
-			workspace: { organization: organizationId, person },
+			workspace: { organization: organizationId, person, ...messageFeatures(offered) },
 			...(offered.includes("conversations.direct_with.v1") ? { directWith: true as const } : {}),
 			files: offered.includes(KEEPS_FILES),
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
@@ -128,5 +129,5 @@ export const openBackendConversation = (profile: string, agentId: string): Promi
 export function backendCalls(profile: string, person: string): PersonalCalls & FileCalls {
 	if (profile === LOCAL_BACKEND_PROFILE) return personalCalls;
 	const calls = workspaceCalls({ profile, person });
-	return { ...calls, watch: (cursor, limit) => calls.watch(cursor, Math.min(limit, MOST_ITEMS)) };
+	return { ...calls, watch: (cursor, limit, reads) => calls.watch(cursor, Math.min(limit, MOST_ITEMS), reads) };
 }

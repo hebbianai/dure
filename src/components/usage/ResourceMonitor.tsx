@@ -5,7 +5,7 @@
 // 주기적인 표본 하나도 돌지 않아야 한다.
 //
 // 숫자는 곁눈으로 읽는 자리라 요약만 두고, 전체 값(메모리 총량·디스크 총량)은
-// 호버 title로 미룬다. 표시 규칙은 순수 모듈 systemResources가 소유한다.
+// 호버로 미룬다. 표시 규칙은 순수 모듈 systemResources가 소유한다.
 import { Cpu, HardDrive, Layers, MemoryStick } from "lucide-react";
 import { useEffect, useState } from "react";
 import { t } from "@/lib/i18n";
@@ -15,14 +15,15 @@ import {
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import {
-	describeResources,
 	formatDiskFree,
 	formatMemory,
 	formatPercent,
+	resourceFacts,
 	type SystemResources,
 } from "@/lib/usage/systemResources";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { Button } from "@/components/ui/button";
+import { HoverFacts } from "@/components/ui/hover-facts";
 import { AgentCleanupDiagnostics } from "./AgentCleanupDiagnostics";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
@@ -73,7 +74,7 @@ export function ResourceMonitor() {
 	if (!enabled || !sample) return null;
 
 	const diskFree = formatDiskFree(sample);
-	const description = describeResources(sample, sessions, {
+	const facts = resourceFacts(sample, sessions, {
 		cpu: t("CPU"),
 		memory: t("usage.resources.memory"),
 		sessions: t("common.session"),
@@ -98,14 +99,22 @@ export function ResourceMonitor() {
 				]),
 	];
 	return (
-		<AgentCleanupDiagnostics>
+		<AgentCleanupDiagnostics
+			title={
+				<HoverFacts
+					heading={[t("usage.cleanup.title")]}
+					groups={[{ facts }]}
+				/>
+			}
+		>
 			<Button
 				type="button"
 				variant="ghost"
 				size="sm"
 				aria-label={t("usage.cleanup.title")}
-				aria-description={description}
-				title={`${t("usage.cleanup.title")}\n${description}`}
+				aria-description={facts
+					.map(({ label, value }) => `${label} ${value}`)
+					.join(", ")}
 				className="gap-3 px-2 font-normal text-muted-foreground"
 			>
 				{metrics.map(({ label, icon: Icon, value }) => (

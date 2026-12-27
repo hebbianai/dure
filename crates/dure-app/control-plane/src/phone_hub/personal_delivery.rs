@@ -262,6 +262,45 @@ async fn settled(
     Ok(Some(received))
 }
 
+/// Where the route handed a message that it took.
+pub(super) enum HandedTo {
+    Chat {
+        taken: bool,
+    },
+    Inbox(Vec<OrchestrationMessageProgressV1>),
+    /// Typed into a terminal that has no inbox, which keeps no other record
+    /// than a notice where nobody knows whether it arrived.
+    Terminal,
+}
+
+pub(super) async fn handed_to(
+    state: &ServiceState,
+    opened: &Opened,
+    agent: &AgentIdV1,
+    delivery: &Delivery,
+) -> Result<HandedTo, BackendDispatchError> {
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+    if let Some(taken) = state
+        .store
+        .agent_input_taken(agent, &input)
+        .await
+        .map_err(unreadable)?
+    {
+        return Ok(HandedTo::Chat { taken });
+    }
+    let progress = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+        .map_err(unreadable)?;
+    Ok(if progress.is_empty() {
+        HandedTo::Terminal
+    } else {
+        HandedTo::Inbox(progress)
+    })
+}
+
 /// Whether the agent has the message, by the records that own its delivery,
 /// also once it runs no more: a start's by its journal, a Chat's by what its
 /// provider took, a terminal's by its inbox or what was typed into it.
@@ -284,30 +323,17 @@ async fn has(
     if delivery.state != DeliveryState::Taken {
         return Ok(false);
     }
-    let ids = mention_ids(&opened.organization, &delivery.id);
-    let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
-    if let Some(taken) = state
-        .store
-        .agent_input_taken(agent, &input)
-        .await
-        .map_err(unreadable)?
-    {
-        return Ok(taken);
-    }
-    let progress = state
-        .store
-        .orchestration_message_progress(&ids.interaction_id)
-        .await
-        .map_err(unreadable)?;
-    if progress.is_empty() {
-        // Typed into a terminal that has no inbox, which keeps no other
-        // record than a notice where nobody knows whether it arrived.
-        let (unconfirmed, _) = opened
-            .still_unconfirmed(vec![delivery.clone()])
-            .await
-            .map_err(personal_error)?;
-        return Ok(unconfirmed.is_empty());
-    }
+    let progress = match handed_to(state, opened, agent, delivery).await? {
+        HandedTo::Chat { taken } => return Ok(taken),
+        HandedTo::Terminal => {
+            let (unconfirmed, _) = opened
+                .still_unconfirmed(vec![delivery.clone()])
+                .await
+                .map_err(personal_error)?;
+            return Ok(unconfirmed.is_empty());
+        }
+        HandedTo::Inbox(progress) => progress,
+    };
     let queues = state
         .store
         .agent_runtime_selection(agent)

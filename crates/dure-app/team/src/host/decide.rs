@@ -360,6 +360,7 @@ impl<'a> Draft<'a> {
                 client_id,
                 ask,
                 answers,
+                replaces,
                 signed,
             } => {
                 let posting = Posting {
@@ -371,6 +372,7 @@ impl<'a> Draft<'a> {
                     client_id,
                     ask: ask.as_deref(),
                     answers: answers.as_deref(),
+                    replaces: *replaces,
                     signed: signed.as_ref(),
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)

@@ -21,6 +21,13 @@ export function callerClaim(environment = process.env) {
   return session ? { session } : null;
 }
 
+/** Whether nobody can be at this command to answer what it asks: none of its
+ * streams is a terminal, as in a cron job, a background script or `ssh` without
+ * -t. A person who pipes or redirects one of them still has another. */
+export function nobodyAtTerminal(streams = [process.stdin, process.stdout, process.stderr]) {
+  return streams.every((stream) => stream.isTTY !== true);
+}
+
 /** Only a person typing at a terminal gets the person mark. Unidentified
  * jobs and piped commands keep no origin, just as agent tool calls do. */
 export function personAtTerminal(environment = process.env, input = process.stdin, output = process.stdout) {

@@ -4618,10 +4618,11 @@ describe("Run preview deadlines", () => {
   afterEach(() => vi.useRealTimers());
 
   // Exercise the transport's profile cap as well as the command's deadline.
-  async function run(answers, { newAgent = true, listProjects = false, ...options } = {}) {
+  async function run(answers, { newAgent = true, listProjects = false, offers = [], ...options } = {}) {
     vi.useFakeTimers();
     const capabilities = newAgent ? ["agent_spawn.start.v1"] : ["agent_spawn.preview.v2", "agent_spawn.apply"];
     if (listProjects) capabilities.push("projects.list");
+    capabilities.push(...offers);
     const { profile } = managedLocalCatalog(temporaryRoot(), capabilities);
     profile.deadlineMs = 10_000;
     const calls = [];
@@ -4661,6 +4662,13 @@ describe("Run preview deadlines", () => {
     expect(profile.deadlineMs).toBe(10_000);
     return { calls, report, warnings };
   }
+
+  it("tells a backend that takes it that nobody attends a script's start", async () => {
+    const told = async (unattended, offers) => (await run([], { unattended, offers })).calls.map(({ body }) => body.unattended);
+    expect(await told(true, ["agent_spawn.unattended.v1"])).toEqual([true, true]);
+    expect(await told(true, [])).toEqual([undefined, undefined]);
+    expect(await told(false, ["agent_spawn.unattended.v1"])).toEqual([undefined, undefined]);
+  });
 
   const waiting = [{ line: "Waiting for the backend to preview the Run...\n", at: 3_000 }];
 
