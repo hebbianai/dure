@@ -31,7 +31,10 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
 	waitForDesktopDockview: mocks.waitForDesktopDockview,
 }));
 
-import { routeCliRequestToSpaceOwner } from "@/lib/cli/cliSpaceOwnerRouting";
+import {
+	openSpaceOwnWindow,
+	routeCliRequestToSpaceOwner,
+} from "@/lib/cli/cliSpaceOwnerRouting";
 import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
 
@@ -194,5 +197,15 @@ describe("a CLI request that reaches a Space's own window while it loads", () =>
 		show();
 		await routed;
 		expect(answer).toEqual({ kind: "local", spaceId: "held" });
+	});
+});
+
+describe("a Space that a request put a pane into", () => {
+	it("is shown by the same opener of its own window, which waits three seconds", async () => {
+		await expect(openSpaceOwnWindow("held")).resolves.toBe(home);
+		expect(mocks.openPopoutWindowQuietly).toHaveBeenCalledExactlyOnceWith(
+			"held",
+			3_000,
+		);
 	});
 });

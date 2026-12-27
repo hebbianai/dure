@@ -48,10 +48,16 @@ impl FolderAnswers for Answered {
 /// catalog: a folder it can't show as written is the computer's to answer.
 #[test]
 fn a_phone_is_served_only_what_it_can_show_as_written() {
-    assert_eq!(
-        serde_json::to_value(published().get()).unwrap(),
-        vector()["catalog"]["folder_questions"]
-    );
+    let (here, on_servers) = by_place(published().get());
+    for (served, field) in [
+        (here, "folder_questions"),
+        (on_servers, "server_folder_questions"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(served).unwrap(),
+            vector()["catalog"][field]
+        );
+    }
 
     let base: HubFolderQuestion = serde_json::from_value(vector()["published"][0].clone()).unwrap();
     let state = FolderQuestionState::default();
@@ -78,9 +84,67 @@ fn a_phone_is_served_only_what_it_can_show_as_written() {
         operation_id: format!("operation-{n}"),
         ..base.clone()
     });
-    state.set(many.collect());
+    let many: Vec<_> = many.collect();
+    state.set(many.clone());
     assert_eq!(state.get().len(), MAX_FOLDER_QUESTIONS);
     assert_eq!(state.get()[0].operation_id, "operation-0");
+
+    // Those of a server take none of the computer's room.
+    let on_server = on_the_server();
+    let servers = many.into_iter().map(|question| HubFolderQuestion {
+        server: on_server.server.clone(),
+        ..question
+    });
+    state.set(servers.chain([base.clone()]).collect());
+    let (here, on_servers) = by_place(state.get());
+    assert_eq!(here, [base]);
+    assert_eq!(on_servers.len(), MAX_FOLDER_QUESTIONS);
+}
+
+fn on_the_server() -> HubFolderQuestion {
+    let server = vector()["catalog"]["server_folder_questions"][0].clone();
+    serde_json::from_value(server).unwrap()
+}
+
+/// A server names its starts itself, so one can have the name of the computer's
+/// or of another server's. An answer goes where the phone said, or nowhere.
+#[test]
+fn an_answer_is_for_the_place_the_phone_showed() {
+    let state = Arc::new(FolderQuestionState::default());
+    let app = Arc::new(Answered::default());
+    let questions = FolderQuestions::new(Arc::clone(&state), app.clone());
+    let there = on_the_server();
+    let here = HubFolderQuestion {
+        server: None,
+        ..there.clone()
+    };
+    let to = |server: Option<&str>| FolderAnswer {
+        server: server.map(Into::into),
+        ..serde_json::from_value(vector()["server_request"].clone()).unwrap()
+    };
+    let answered = |server| {
+        questions
+            .answer(&to(server), &phone(), &PhonePermission::always())
+            .outcome
+    };
+    state.set(vec![there]);
+    assert_eq!(answered(None), FolderAnswerOutcome::Stale);
+    assert_eq!(answered(Some("ssh-other")), FolderAnswerOutcome::Stale);
+    assert_eq!(
+        answered(Some("ssh-build-box")),
+        FolderAnswerOutcome::Trusted
+    );
+    state.set(vec![here]);
+    assert_eq!(answered(Some("ssh-build-box")), FolderAnswerOutcome::Stale);
+    assert_eq!(answered(None), FolderAnswerOutcome::Trusted);
+    let given: Vec<_> = app
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(it, _)| it.server.clone())
+        .collect();
+    assert_eq!(given, [Some("ssh-build-box".into()), None]);
 }
 
 /// An answer that differs in anything the phone showed, or that trusts for an
@@ -101,6 +165,7 @@ fn only_the_question_that_is_served_can_be_answered() {
         folder: gone.folder.clone(),
         provider_id: gone.provider_id.clone(),
         account: gone.account.clone(),
+        server: None,
         trust: true,
     };
     for other in [
@@ -168,6 +233,7 @@ fn a_paired_phone_is_shown_the_questions_and_its_answer_reaches_the_app() {
         serde_json::to_value(&catalog.folder_questions).unwrap(),
         vector()["catalog"]["folder_questions"]
     );
+    assert_eq!(catalog.server_folder_questions, [on_the_server()]);
     assert!(catalog.folder_answer);
 
     let request: HubRequest = serde_json::from_value(vector()["request"].clone()).unwrap();
@@ -185,6 +251,7 @@ fn a_paired_phone_is_shown_the_questions_and_its_answer_reaches_the_app() {
     let mut stream = without.ask(HubRequest::Catalog);
     let catalog = dure_hub_protocol::catalog::read(&mut stream).unwrap();
     assert!(catalog.folder_questions.is_empty() && !catalog.folder_answer);
+    assert!(catalog.server_folder_questions.is_empty());
     let mut stream = without.ask(request);
     assert!(dure_hub_protocol::folder_question::read(&mut stream).is_err());
 }
