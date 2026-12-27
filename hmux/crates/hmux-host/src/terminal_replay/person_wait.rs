@@ -37,6 +37,8 @@ struct Offered {
     dialog_name: Option<String>,
     always: Option<AgentApprovalAlways>,
     reason: Option<String>,
+    /// The hook that reported the question waits for its answers.
+    takes_answers: bool,
 }
 
 impl Offered {
@@ -47,6 +49,10 @@ impl Offered {
             dialog_name: named_dialog(published).flatten().cloned(),
             always: request.and_then(|request| request.always.clone()),
             reason: request.and_then(|request| request.reason.clone()),
+            takes_answers: published
+                .question_request
+                .as_ref()
+                .is_some_and(|request| request.takes_answers),
         }
     }
 }
@@ -219,6 +225,7 @@ impl TerminalReplay {
             self.keys_since_raised = KeysSinceRaised::default();
         }
         self.follow_answerable_dialog(now, true);
+        self.follow_question_wait();
         let observed = self.agent_runtime_state.as_ref()?;
         let mut published = published;
         let offered = self.offered(observed, now);
@@ -228,6 +235,7 @@ impl TerminalReplay {
             request.reason = offered.reason;
         } else if let Some(request) = published.question_request.as_mut() {
             request.dialog_name = offered.dialog_name;
+            request.takes_answers = offered.takes_answers;
         }
         if published.lifecycle != AgentRuntimeLifecycle::Running
             || published.attention != AgentRuntimeAttention::None
@@ -257,13 +265,22 @@ impl TerminalReplay {
     }
 
     /// What publishing at `now` offers over the observed approval or
-    /// question, from one read of the screen: its dialog, only while that
+    /// question: what its dialog takes, and whether its hook takes answers.
+    fn offered(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> Offered {
+        Offered {
+            takes_answers: self.question_takes_answers(),
+            ..self.offered_by_dialog(observed, now)
+        }
+    }
+
+    /// What the dialog of the observed approval or question offers at `now`,
+    /// from one read of the screen: its dialog, only while that
     /// takes an answer from outside the terminal (`answerable`), what "Always
     /// allow" saves there (`always_of`), and why the program asks
     /// (`approval_dialog::reason_of`), when it can be published. While the
     /// program is in the middle of an update, they stay as they were
     /// published beside that dialog.
-    fn offered(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> Offered {
+    fn offered_by_dialog(&self, observed: &AgentRuntimeStateProjection, now: Instant) -> Offered {
         let Some(named) = named_dialog(observed).flatten() else {
             return Offered::default();
         };
@@ -292,6 +309,7 @@ impl TerminalReplay {
             dialog_name: Some(answerable.dialog().name.clone()),
             always: self.always_of(&answerable, now),
             reason,
+            takes_answers: false,
         }
     }
 

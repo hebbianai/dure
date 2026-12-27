@@ -67,8 +67,12 @@ use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
-pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
-use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
+pub use provider_prompt::{
+    ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY, QuestionAnswers, QuestionWait,
+};
+use provider_prompt::{
+    AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt, QuestionAnswering,
+};
 use reported_prompt::PromptRequest;
 use start_hold::StartHold;
 pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
@@ -727,6 +731,8 @@ pub struct TerminalReplay {
     // could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
+    // The hook that waits for the answers to that question.
+    question_answering: QuestionAnswering,
     // The provider's last reported turn end left background work, running
     // or scheduled (`work_left_by_turn`). Host-owned and not on the wire.
     // Unlike the projected `background_work` it outlives the turns after
@@ -1067,6 +1073,7 @@ impl TerminalReplay {
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
+            question_answering: QuestionAnswering::default(),
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -2147,30 +2154,22 @@ impl TerminalReplay {
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
-        let Some(deadline) = self.working_deadline else {
+        let Some(deadline) = self.working_deadline.filter(|due| now >= due.expires_at) else {
             return Ok(None);
         };
-        if now < deadline.expires_at {
-            return Ok(None);
-        }
         let Some(current) = self.agent_runtime_state.as_ref() else {
             self.working_deadline = None;
             return Ok(None);
         };
+        let source = current.source;
+        // Silence cannot complete a provider task or release its descendants.
+        // Retain the last confirmed state until a typed report or process exit.
         if current.revision != deadline.state_revision
             || current.lifecycle != AgentRuntimeLifecycle::Running
             || current.activity != AgentRuntimeActivity::Working
+            || source == AgentRuntimeStateSource::ProviderEvent
+            || source == AgentRuntimeStateSource::OrchestrationEvent
         {
-            self.working_deadline = None;
-            return Ok(None);
-        }
-        let source = current.source;
-        if matches!(
-            source,
-            AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
-        ) {
-            // Silence cannot complete a provider task or release its descendants.
-            // Retain the last confirmed state until a typed report or process exit.
             self.working_deadline = None;
             return Ok(None);
         }

@@ -1,3 +1,5 @@
+mod attention_response;
+
 use crate::connection::{
     AcceptedRecord, BufferedRecordRead, TerminalInputWriterCapability, TerminalProjectionHandle,
     TerminalSurfaceDetachHandle,
@@ -529,6 +531,9 @@ pub struct TerminalSurfaceAttachment {
     delivery_queue: VecDeque<TerminalSurfaceDelivery>,
     delivery_queue_bytes: usize,
     deferred_delivery_error: Option<ClientError>,
+    /// The newest frame that [`Self::read_delivery_record_without_frames`]
+    /// left out.
+    skipped_frame: Option<TerminalDeliveryBatch>,
     read_mode: Option<TerminalSurfaceReadMode>,
     next_record_id: u64,
     next_viewport_intent_seq: u64,
@@ -845,28 +850,6 @@ impl TerminalSurfaceAttachment {
         sent
     }
 
-    /// Opens one exact local managed generation to answer the attention it
-    /// is waiting on. An answer is the person's input, so it attaches as the
-    /// person's terminal surface does, without a managed authorization proof
-    /// (Hosts admit one only for a provider stop, a state report or an agent
-    /// prompt); the Host's attention fence decides whether it is written.
-    #[cfg(feature = "local-runtime")]
-    fn connect_local_attention_response(
-        catalog: &LocalSessionCatalog,
-        expected: &SessionFence,
-    ) -> Result<Self, ClientError> {
-        let session = open_exact_local_managed(
-            catalog,
-            expected,
-            "hmux_attention_response_requires_managed",
-            "an attention response requires a managed session",
-        )?;
-        let options = Self::connection_options(TerminalSurfaceAccess::ReadOnly, None)
-            .with_terminal_attention_response_input();
-        let connection = session.connect_with_options(options)?;
-        Self::from_connection(connection)
-    }
-
     /// Installs the complete viewport frame consumed during the real attach
     /// handshake. Dialing and relay identity remain outside this leaf.
     pub fn from_connection(connection: LocalConnection) -> Result<Self, ClientError> {
@@ -963,6 +946,7 @@ impl TerminalSurfaceAttachment {
             delivery_queue: VecDeque::new(),
             delivery_queue_bytes: 0,
             deferred_delivery_error: None,
+            skipped_frame: None,
             read_mode: None,
             next_record_id: 1,
             next_viewport_intent_seq,
@@ -1056,16 +1040,32 @@ impl TerminalSurfaceAttachment {
 
     /// As [`Self::read_delivery_record`], for a consumer that presents no
     /// screen: every record but the frames, in order. The frames are still
-    /// validated and applied to this surface.
+    /// validated and applied to this surface. The newest one left out comes
+    /// just before the exit: it is the session's last screen, and nobody can
+    /// ask for it afterwards.
     pub fn read_delivery_record_without_frames(&mut self) -> Result<ConnectionRecord, ClientError> {
         self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
         loop {
             while self.front_is_unemitted_replaceable_viewport() {
-                if let Some(frame) = self.delivery_queue.pop_front() {
+                if let Some(delivery) = self.delivery_queue.pop_front() {
                     self.delivery_queue_bytes = self
                         .delivery_queue_bytes
-                        .saturating_sub(frame.accounted_bytes());
+                        .saturating_sub(delivery.accounted_bytes());
+                    if let TerminalSurfaceDelivery::Terminal(mut frame) = delivery {
+                        frame.replaceable_viewport = false;
+                        self.skipped_frame = Some(frame);
+                    }
                 }
+            }
+            if self
+                .delivery_queue
+                .front()
+                .is_some_and(TerminalSurfaceDelivery::is_exit)
+                && let Some(frame) = self.skipped_frame.take()
+            {
+                let last_screen = TerminalSurfaceDelivery::Terminal(frame);
+                self.delivery_queue_bytes += last_screen.accounted_bytes();
+                self.delivery_queue.push_front(last_screen);
             }
             if let Some(record) = self.pop_staged_delivery_record() {
                 return Ok(record);
@@ -1752,64 +1752,6 @@ impl TerminalSurfaceAttachment {
                 Err(error) => return Err(error),
             }
         }
-    }
-
-    /// Answers the attention `expected_attention_id` names with these keys,
-    /// written as one Host transaction. The Host refuses with nothing written
-    /// (`hmux_attention_response_changed`) unless that attention is still
-    /// the current one and no key input reached the terminal since it was
-    /// raised, so a stale view can never type into a later prompt. A Host
-    /// that predates the operation refuses before anything is sent
-    /// (`hmux_attention_response_unavailable`). There is no retry.
-    fn send_attention_response_confirmed(
-        &mut self,
-        expected_attention_id: &str,
-        keys: &[(&str, &str)],
-        timeout: Duration,
-    ) -> Result<InputReceipt, ClientError> {
-        validate_timeout(timeout)?;
-        let keys = keys
-            .iter()
-            .map(|(key, code)| KeyInputIntent {
-                key: (*key).to_owned(),
-                code: (*code).to_owned(),
-                modifiers: 0,
-                repeat: false,
-            })
-            .collect();
-        if !self
-            .input_writer
-            .as_ref()
-            .is_some_and(TerminalInputWriterCapability::supports_attention_response_input)
-        {
-            return Err(ClientError::transport(
-                "hmux_attention_response_unavailable",
-                "this session's Host cannot answer an attention from here; nothing was written",
-            ));
-        }
-        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-            ClientError::transport(
-                "hmux_attention_response_deadline_invalid",
-                "attention response deadline overflowed",
-            )
-        })?;
-        let expected_attention_id = expected_attention_id.to_owned();
-        let receipt = self.send_intent_before(
-            move |_| InputIntent {
-                intent: Some(input_intent::Intent::AttentionResponse(
-                    AttentionResponseInputIntent {
-                        expected_attention_id,
-                        keys,
-                    },
-                )),
-            },
-            ReceiptKind::Input,
-            deadline,
-        )?;
-        let TerminalIntentReceipt::Input(input) = receipt else {
-            unreachable!("attention response always expects an input receipt")
-        };
-        require_written_attention_response(input)
     }
 
     /// Delivers a fresh managed-agent prompt as one capability-gated Host
@@ -2579,7 +2521,8 @@ fn require_written_input(receipt: InputReceipt) -> Result<InputReceipt, ClientEr
                 failed.reason
             ),
         )),
-        None => Err(ClientError::transport(
+        // Only answers are handed over, and those are not written.
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(ClientError::transport(
             "hmux_terminal_input_receipt_invalid",
             "Hmux Host returned a semantic input receipt without a final outcome",
         )),
@@ -2700,19 +2643,6 @@ fn attention_response_changed() -> ClientError {
 /// The caller's own rule turns the answer down: nothing was written.
 fn attention_response_not_admitted(message: &'static str) -> ClientError {
     ClientError::transport("hmux_attention_response_not_admitted", message)
-}
-
-/// An attention that moved on is a definite not-written outcome with its own
-/// stable code: the person may already have answered it in the terminal.
-fn require_written_attention_response(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
-    if matches!(
-        receipt.outcome.as_ref(),
-        Some(input_receipt::Outcome::Refused(refused))
-            if refused.reason == InputRefusalReason::AttentionChanged as i32
-    ) {
-        return Err(attention_response_changed());
-    }
-    require_written_input(receipt)
 }
 
 /// Guarded keys as the guarded write carries them: a plain Enter that ends
@@ -2893,7 +2823,7 @@ fn require_written_agent_prompt(
             "hmux_agent_prompt_failed",
             format!("Hmux Host failed the agent prompt ({})", failed.reason),
         )),
-        None => Err(ClientError::transport(
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(ClientError::transport(
             "hmux_agent_prompt_receipt_invalid",
             "Hmux Host returned an agent prompt receipt without a final outcome",
         )),
@@ -3078,9 +3008,8 @@ mod tests {
             approval_request: None,
             question_request: Some(Box::new(AgentQuestionRequest {
                 questions: vec![question.clone()],
-                dialog: None,
-                drawing: None,
                 dialog_name: Some("answer: Which database? (PostgreSQL · SQLite)".into()),
+                ..Default::default()
             })),
             held_prompts: None,
             turn_failure: None,

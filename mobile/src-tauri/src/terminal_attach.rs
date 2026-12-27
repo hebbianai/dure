@@ -597,9 +597,8 @@ mod tests {
                 multi_select: false,
                 other_answer: true,
             }],
-            dialog: None,
-            drawing: None,
             dialog_name: Some("answer: Which database? (SQLite)".into()),
+            ..Default::default()
         }));
         let waits = serde_json::json!({
             "attention": "input_required",

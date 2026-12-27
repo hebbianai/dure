@@ -278,7 +278,7 @@ pub struct ResizeInputIntent {
 pub struct InputReceipt {
     #[prost(uint64, tag = "1")]
     pub in_reply_to_record_id: u64,
-    #[prost(oneof = "input_receipt::Outcome", tags = "10, 11, 12")]
+    #[prost(oneof = "input_receipt::Outcome", tags = "10, 11, 12, 13")]
     pub outcome: ::core::option::Option<input_receipt::Outcome>,
 }
 /// Nested message and enum types in `InputReceipt`.
@@ -292,6 +292,10 @@ pub mod input_receipt {
         Refused(super::InputRefused),
         #[prost(message, tag = "12")]
         Failed(super::InputFailed),
+        /// The Host handed a person's answers to the hook that waits for them.
+        /// Nothing reached the PTY.
+        #[prost(message, tag = "13")]
+        AnswersHandedOver(super::InputAnswersHandedOver),
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -307,6 +311,11 @@ pub struct InputWrittenToPty {
     #[prost(uint64, optional, tag = "2")]
     pub agent_runtime_revision: ::core::option::Option<u64>,
 }
+/// The waiting hook has the answers. Whether its provider took them shows only
+/// as the question ends, so this makes no claim about that.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct InputAnswersHandedOver {}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct InputRefused {
@@ -404,13 +413,23 @@ pub struct DraftGuardedInputIntent {
     #[prost(bool, tag = "5")]
     pub over_draft: bool,
 }
-/// Keys that answer one pending agent attention, such as an approval prompt,
-/// written as one serialized PTY transaction. The Host admits them only while
-/// the attention `expected_attention_id` names is still the current one and
-/// no controller input reached the PTY since it was raised, so an answer
-/// prepared from a stale view can neither land on a later prompt nor follow
-/// an answer a person already gave in the terminal. Otherwise it refuses
-/// with INPUT_REFUSAL_REASON_ATTENTION_CHANGED and nothing written.
+/// What answers one pending agent attention: keys, or a person's answers to a
+/// question whose provider's hook waits for them. Never both.
+///
+/// Keys, such as those of an approval prompt, are written as one serialized
+/// PTY transaction. The Host admits them only while the attention
+/// `expected_attention_id` names is still the current one and no controller
+/// input reached the PTY since it was raised, so an answer prepared from a
+/// stale view can neither land on a later prompt nor follow an answer a person
+/// already gave in the terminal. Otherwise it refuses with
+/// INPUT_REFUSAL_REASON_ATTENTION_CHANGED and nothing written.
+///
+/// Answers reach no PTY. Under the same fence, the Host checks them against
+/// the questions it holds and hands them to the waiting hook, once; its
+/// receipt is then answers_handed_over. A surface sends them only while the
+/// question says takes_answers, on an attachment that selected
+/// terminal_attention_answers_input_v1: a Host that predates the field would
+/// read a response without keys and close the connection.
 #[derive(Clone, PartialEq, ::prost::Message)]
 #[prost(skip_debug)]
 pub struct AttentionResponseInputIntent {
@@ -418,6 +437,25 @@ pub struct AttentionResponseInputIntent {
     pub expected_attention_id: ::prost::alloc::string::String,
     #[prost(message, repeated, tag = "2")]
     pub keys: ::prost::alloc::vec::Vec<KeyInputIntent>,
+    /// One entry for each question that was asked, in any order.
+    #[prost(message, repeated, tag = "3")]
+    pub answers: ::prost::alloc::vec::Vec<QuestionAnswer>,
+}
+/// The person's answer to one question, as they gave it: the hook spells it
+/// for its provider.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct QuestionAnswer {
+    /// The question's full text, exactly as it was asked.
+    #[prost(string, tag = "1")]
+    pub question: ::prost::alloc::string::String,
+    /// The labels they chose, in the order they chose them.
+    #[prost(string, repeated, tag = "2")]
+    pub labels: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// What they wrote themselves, beside the labels where several choices may
+    /// be made, or instead of one.
+    #[prost(string, optional, tag = "3")]
+    pub own_words: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The person's decision about the unsent text the Host counted at the
 /// prompt (`held_prompts.draft` beside a running agent): submit it with one
@@ -511,6 +549,33 @@ pub enum InputRefusalReason {
     /// it is held gets this answer too. Only a prompt that declared the hold
     /// receives it.
     FreshPromptHeld = 11,
+    /// The rest refuse an attention response that carries answers, and only such
+    /// a response receives them. Nothing reached the waiting hook.
+    /// It carried keys as well.
+    AnswersWithKeys = 12,
+    /// No hook waits for answers to this question; it is answered by its keys or
+    /// in the terminal.
+    AnswersNotTaken = 13,
+    /// The Host already handed over answers to this question.
+    QuestionAlreadyAnswered = 14,
+    /// An answer names a question that was not asked in exactly these words.
+    AnswerQuestionUnknown = 15,
+    /// Two answers name the same question.
+    AnswerQuestionRepeated = 16,
+    /// A question that was asked has no answer.
+    AnswerQuestionMissing = 17,
+    /// A label is none the question offers.
+    AnswerLabelUnknown = 18,
+    /// A label is chosen twice.
+    AnswerLabelRepeated = 19,
+    /// More than one choice, own words counted as one, where one may be made.
+    AnswerTooManyChoices = 20,
+    /// An answer chooses nothing, or its own words are blank.
+    AnswerEmpty = 21,
+    /// The question takes no answer in the person's own words.
+    AnswerOwnWordsNotOffered = 22,
+    /// The person's own words are longer than the Host hands over.
+    AnswerTooLarge = 23,
 }
 impl InputRefusalReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -531,6 +596,18 @@ impl InputRefusalReason {
             Self::ProviderLimit => "INPUT_REFUSAL_REASON_PROVIDER_LIMIT",
             Self::DraftChanged => "INPUT_REFUSAL_REASON_DRAFT_CHANGED",
             Self::FreshPromptHeld => "INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD",
+            Self::AnswersWithKeys => "INPUT_REFUSAL_REASON_ANSWERS_WITH_KEYS",
+            Self::AnswersNotTaken => "INPUT_REFUSAL_REASON_ANSWERS_NOT_TAKEN",
+            Self::QuestionAlreadyAnswered => "INPUT_REFUSAL_REASON_QUESTION_ALREADY_ANSWERED",
+            Self::AnswerQuestionUnknown => "INPUT_REFUSAL_REASON_ANSWER_QUESTION_UNKNOWN",
+            Self::AnswerQuestionRepeated => "INPUT_REFUSAL_REASON_ANSWER_QUESTION_REPEATED",
+            Self::AnswerQuestionMissing => "INPUT_REFUSAL_REASON_ANSWER_QUESTION_MISSING",
+            Self::AnswerLabelUnknown => "INPUT_REFUSAL_REASON_ANSWER_LABEL_UNKNOWN",
+            Self::AnswerLabelRepeated => "INPUT_REFUSAL_REASON_ANSWER_LABEL_REPEATED",
+            Self::AnswerTooManyChoices => "INPUT_REFUSAL_REASON_ANSWER_TOO_MANY_CHOICES",
+            Self::AnswerEmpty => "INPUT_REFUSAL_REASON_ANSWER_EMPTY",
+            Self::AnswerOwnWordsNotOffered => "INPUT_REFUSAL_REASON_ANSWER_OWN_WORDS_NOT_OFFERED",
+            Self::AnswerTooLarge => "INPUT_REFUSAL_REASON_ANSWER_TOO_LARGE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -548,6 +625,20 @@ impl InputRefusalReason {
             "INPUT_REFUSAL_REASON_PROVIDER_LIMIT" => Some(Self::ProviderLimit),
             "INPUT_REFUSAL_REASON_DRAFT_CHANGED" => Some(Self::DraftChanged),
             "INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD" => Some(Self::FreshPromptHeld),
+            "INPUT_REFUSAL_REASON_ANSWERS_WITH_KEYS" => Some(Self::AnswersWithKeys),
+            "INPUT_REFUSAL_REASON_ANSWERS_NOT_TAKEN" => Some(Self::AnswersNotTaken),
+            "INPUT_REFUSAL_REASON_QUESTION_ALREADY_ANSWERED" => Some(Self::QuestionAlreadyAnswered),
+            "INPUT_REFUSAL_REASON_ANSWER_QUESTION_UNKNOWN" => Some(Self::AnswerQuestionUnknown),
+            "INPUT_REFUSAL_REASON_ANSWER_QUESTION_REPEATED" => Some(Self::AnswerQuestionRepeated),
+            "INPUT_REFUSAL_REASON_ANSWER_QUESTION_MISSING" => Some(Self::AnswerQuestionMissing),
+            "INPUT_REFUSAL_REASON_ANSWER_LABEL_UNKNOWN" => Some(Self::AnswerLabelUnknown),
+            "INPUT_REFUSAL_REASON_ANSWER_LABEL_REPEATED" => Some(Self::AnswerLabelRepeated),
+            "INPUT_REFUSAL_REASON_ANSWER_TOO_MANY_CHOICES" => Some(Self::AnswerTooManyChoices),
+            "INPUT_REFUSAL_REASON_ANSWER_EMPTY" => Some(Self::AnswerEmpty),
+            "INPUT_REFUSAL_REASON_ANSWER_OWN_WORDS_NOT_OFFERED" => {
+                Some(Self::AnswerOwnWordsNotOffered)
+            }
+            "INPUT_REFUSAL_REASON_ANSWER_TOO_LARGE" => Some(Self::AnswerTooLarge),
             _ => None,
         }
     }

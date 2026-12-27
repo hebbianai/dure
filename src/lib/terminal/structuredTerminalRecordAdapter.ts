@@ -14,6 +14,7 @@ import {
 	REMOTE_HMUX_HOST_ABSENT,
 	StructuredTerminalAttachRetiredError,
 } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
+import { HMUX_LOCAL_SHELL_WORKSPACE_ID } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import { requireRemoteHmuxAttachGeneration } from "@/lib/hmux/remote/remoteHmuxAttachGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
 import {
@@ -31,6 +32,10 @@ import {
 	type HmuxPaneBindingV1,
 	isRemoteHmuxPaneBinding,
 } from "@/lib/terminal/terminalBinding";
+import {
+	keepUnseenTerminalEnd,
+	unseenTerminalEnds,
+} from "@/lib/terminal/unseenTerminalEnds";
 import type { SshHostConfig } from "@/types";
 import { terminalInputLatency } from "./interaction/terminalInputLatency";
 import { readTimedTerminalRecord } from "./qa/terminalDeliveryTiming";
@@ -58,6 +63,12 @@ export interface StructuredTerminalRecordAttachRequest {
 	readonly requireInitialViewportFrame?: boolean;
 	readonly signal?: AbortSignal;
 	readonly isCurrent?: () => boolean;
+	/** Whether the person can see a writer's pane now. One that is scrolled up
+	 * stays a writer for a while after its Space left the screen. */
+	readonly onScreen?: () => boolean;
+	/** Whether the surface takes an exit. One that doesn't offers a fresh shell
+	 * once an attach is refused, so the refusal has to reach it. */
+	readonly takesExit?: boolean;
 }
 
 export const STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS = 10_000;
@@ -100,9 +111,52 @@ export async function attachStructuredTerminalRecords(
 	request: StructuredTerminalRecordAttachRequest,
 ): Promise<StructuredTerminalRecordAttachment> {
 	requireCurrentAttachment(request);
-	const decoder = createStructuredTerminalCarrierDecoder();
 	let deliveryStarted = false;
 	let receipt: HmuxStructuredTerminalAttachReceipt;
+	const { access, binding } = request;
+	// Nothing takes the place of a managed shell that ended, so its last lines
+	// stay for as often as its pane is shown. The fence names the generation
+	// that ended: it cannot come back.
+	const managedShell =
+		request.takesExit === true &&
+		binding.runtime === "hmux_managed_v1" &&
+		binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID &&
+		binding.stopFence !== undefined;
+	const unseen = () =>
+		managedShell || access !== "writer" || request.onScreen?.() === false;
+	const endKey =
+		(managedShell || binding.runtime === "hmux_standalone_v1") &&
+		(access === "hidden" || access === "alerts" || access === "writer")
+			? structuredTerminalAttachmentKey(binding)
+			: undefined;
+	const end = endKey && unseenTerminalEnds.get(endKey);
+	if (end) {
+		return {
+			...end.receipt,
+			startDelivery: () => {
+				if (deliveryStarted) return [];
+				requireCurrentAttachment(request);
+				deliveryStarted = true;
+				if (!unseen()) unseenTerminalEnds.delete(endKey);
+				return end.records;
+			},
+			readRecord: () =>
+				Promise.reject(new StructuredTerminalAttachRetiredError()),
+		};
+	}
+	const carrier = createStructuredTerminalCarrierDecoder();
+	// A view holds its latest picture itself, so following it keeps no second.
+	const keepEnd =
+		endKey &&
+		(access !== "writer" || request.onScreen) &&
+		keepUnseenTerminalEnd(endKey, unseen, () => receipt);
+	const decoder = {
+		push(raw: ArrayBuffer) {
+			const record = carrier.push(raw);
+			if (record && keepEnd) keepEnd(record);
+			return record;
+		},
+	};
 	if (!isRemoteHmuxPaneBinding(request.binding)) {
 		request.onNativeAttachStarted?.();
 		receipt = await hmux.attachStructuredTerminal({

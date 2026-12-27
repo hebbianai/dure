@@ -501,9 +501,7 @@ mod tests {
                 multi_select: false,
                 other_answer: true,
             }],
-            dialog: None,
-            drawing: None,
-            dialog_name: None,
+            ..Default::default()
         };
         let report = AgentStateReport {
             progress: None,

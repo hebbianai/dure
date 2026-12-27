@@ -49,6 +49,9 @@ mod choice_card;
 #[path = "managed_smoke/interrupt_request.rs"]
 mod interrupt_request;
 
+#[path = "managed_smoke/question_answers.rs"]
+mod question_answers;
+
 #[cfg(debug_assertions)]
 #[path = "managed_smoke/socket_owner.rs"]
 mod socket_owner;
@@ -5652,116 +5655,6 @@ fn an_answer_is_only_for_the_dialog_it_names() {
         );
         fixture.stop(&format!("approval-{over_it}"));
     }
-}
-
-/// A provider whose program asks which database once `$1.open` appears, in
-/// the question dialog Claude Code draws, named `QUESTION_DIALOG_NAME`, and
-/// writes the first key it gets to `$1`.
-const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
-     rule() { printf "$1%.0s" $(seq 80); }
-     while [ ! -e "$1.open" ]; do sleep 0.02; done
-     printf '\033[2J\033[H'; rule ─
-     printf '\r\n  Ask · Database\r\n\r\n  Which database?\r\n  ❯ 1. PostgreSQL\r\n       Relational\r\n'
-     printf '    2. SQLite\r\n    3. Type something else\r\n\r\n  ↑/↓ to navigate · enter to select · esc to cancel'
-     printf '\033[5;3H\033]7501;state=blocked:kind=question:msg=%s\007' \
-       YW5zd2VyOiBXaGljaCBkYXRhYmFzZT8gKFBvc3RncmVTUUwgwrcgU1FMaXRlKQ==
-     answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' "$answer" > "$1"
-     printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 120"#;
-
-/// The name of that dialog.
-const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";
-
-/// A managed agent that waits at the dialog of its question.
-fn awaiting_question(name: &str) -> (UnixAgentPromptFixture, String) {
-    let fixture = UnixAgentPromptFixture::with_provider_script(name, QUESTION_DIALOG_PROVIDER);
-    let conversation_id = "conversation-question";
-    fixture.report_waiting(conversation_id);
-    let event = |sequence| {
-        Some(hmux_host::local_protocol::AgentStateReportCausality {
-            sequence,
-            work_id: Some("turn-1".into()),
-        })
-    };
-    let working = AgentStateReport {
-        activity: hmux_client::AgentRuntimeActivity::Working,
-        causality: event(1),
-        ..fixture.waiting_report(Some(conversation_id))
-    };
-    assert_eq!(fixture.report(working), AgentStateReportOutcome::Applied);
-    fs::write(fixture.received_prompt.with_extension("open"), "").unwrap();
-    wait_for_screen_text(fixture.created.session(), &["Which database?"]);
-    let option = |label: &str, description: &str| hmux_client::AgentQuestionOption {
-        label: label.into(),
-        description: description.into(),
-    };
-    let attention_id = fixture.report_request(AgentStateReport {
-        attention: hmux_client::AgentRuntimeAttention::InputRequired,
-        question_request: Some(hmux_client::AgentQuestionRequest {
-            questions: vec![hmux_client::AgentQuestion {
-                header: "Database".into(),
-                question: "Which database?".into(),
-                options: vec![option("PostgreSQL", "Relational"), option("SQLite", "")],
-                multi_select: false,
-                other_answer: true,
-            }],
-            dialog: Some(hmux_client::AgentApprovalDialog {
-                name: QUESTION_DIALOG_NAME.into(),
-                drawing: None,
-                terminal_only: false,
-            }),
-            drawing: Some(Box::new(hmux_client::AgentQuestionDialogDrawing {
-                title: "Ask · Database".into(),
-                other_option: Some("Type something else".into()),
-                hint: "enter to select".into(),
-                keys: vec!["1".into(), "2".into()],
-            })),
-            dialog_name: None,
-        }),
-        causality: event(2),
-        ..fixture.waiting_report(Some(conversation_id))
-    });
-    (fixture, attention_id)
-}
-
-/// A card picks an option of a managed agent's pending question through the
-/// person's input authority: the provider receives that option's key once.
-/// An option the question does not offer is refused with nothing written,
-/// and a second answer is refused because key input has reached the PTY since
-/// the question was raised (#1730).
-#[test]
-fn a_pending_question_is_answered_once_from_outside_the_terminal() {
-    let (fixture, attention_id) = awaiting_question("question-answer");
-    let pick_if = |option: &str, admitted: bool| {
-        TerminalSurfaceAttachment::answer_local_question(
-            &LocalSessionCatalog::new(&fixture.discovery_root),
-            &fixture.expected_fence,
-            &attention_id,
-            "Which database?",
-            option,
-            &[("1", "Digit1"), ("2", "Digit2")],
-            Duration::from_secs(3),
-            || admitted,
-        )
-        .map(drop)
-        .map_err(|error| error.code().to_owned())
-    };
-    let pick = |option: &str| pick_if(option, true);
-
-    assert_eq!(
-        pick_if("SQLite", false),
-        Err("hmux_attention_response_not_admitted".into()),
-        "the caller's last look turns it down"
-    );
-    assert_eq!(pick("MySQL"), Err("hmux_attention_response_changed".into()));
-    pick("SQLite").expect("the card's answer must reach the pending question");
-    wait_for_screen_text(fixture.created.session(), &["QUESTION_ANSWER:2"]);
-    assert_eq!(fs::read_to_string(&fixture.received_prompt).unwrap(), "2");
-    assert_eq!(
-        pick("SQLite"),
-        Err("hmux_attention_response_changed".into()),
-        "a question is answered at most once"
-    );
-    fixture.stop("question-answer");
 }
 
 #[test]

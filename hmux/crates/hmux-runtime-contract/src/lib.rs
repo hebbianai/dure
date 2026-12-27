@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 mod client_session_environment;
 mod provider_exit_diagnostic;
+mod question_answers;
 mod standalone_create;
 mod standalone_create_operation;
 mod standalone_recipe;
@@ -30,6 +31,12 @@ pub use standalone_create::{
 pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
 #[cfg(unix)]
 pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
+
+pub use question_answers::{
+    AttentionResponseInput, MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND, ManagedQuestionWaitRequest,
+    ManagedQuestionWaitResponse, TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY,
+    read_managed_question_wait_request, write_managed_question_wait_response,
+};
 
 pub use client_session_environment::launching_client_session_env_keys;
 
@@ -378,11 +385,7 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || requested(TERMINAL_VIEWPORT_WHEEL_CAPABILITY)
         || requested(TERMINAL_VIEWPORT_MULTIPART_CAPABILITY)
         || requested(TERMINAL_PREFERRED_WIDTH_CAPABILITY)
-        || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
-        || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
-        || requested(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY)
-        || requested(TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
-        || requested(TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY)
+        || WRITABLE_SURFACE_CAPABILITIES.into_iter().any(requested)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
     binary == viewport
         && (!dependent || (binary && viewport))
@@ -444,11 +447,12 @@ pub fn terminal_viewport_wheel_permitted(selected_capabilities: &[String]) -> bo
 
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 5] = [
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 6] = [
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
     TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
+    TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
 ];
 
@@ -497,18 +501,7 @@ pub fn terminal_history_find_permitted(selected_capabilities: &[String]) -> bool
 /// General writer support never opts an attachment into this role.
 #[must_use]
 pub fn terminal_preferred_width_permitted(selected_capabilities: &[String]) -> bool {
-    [
-        TERMINAL_STATE_BINARY_CAPABILITY,
-        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-        TERMINAL_INPUT_INTENT_CAPABILITY,
-        TERMINAL_PREFERRED_WIDTH_CAPABILITY,
-    ]
-    .into_iter()
-    .all(|required| {
-        selected_capabilities
-            .iter()
-            .any(|selected| selected == required)
-    })
+    writable_surface_permits(selected_capabilities, TERMINAL_PREFERRED_WIDTH_CAPABILITY)
 }
 
 /// Draft-guarded input is a writable-surface operation; neither presentation
@@ -574,16 +567,6 @@ impl DraftGuardedInput {
             Self::Granted(_) => None,
         }
     }
-}
-
-/// An attention response is a writable-surface operation; neither
-/// presentation nor the capability alone grants it.
-#[must_use]
-pub fn terminal_attention_response_input_permitted(selected_capabilities: &[String]) -> bool {
-    writable_surface_permits(
-        selected_capabilities,
-        TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
-    )
 }
 
 /// A draft resolution is a writable-surface operation; neither presentation
@@ -6905,14 +6888,14 @@ mod tests {
         .map(str::to_string)
         .to_vec();
         assert!(terminal_capability_request_is_consistent(&complete));
-        assert!(terminal_attention_response_input_permitted(&complete));
+        assert!(AttentionResponseInput::selected(&complete).keys);
         for excluded in &complete {
             let incomplete = complete
                 .iter()
                 .filter(|value| *value != excluded)
                 .cloned()
                 .collect::<Vec<_>>();
-            assert!(!terminal_attention_response_input_permitted(&incomplete));
+            assert!(!AttentionResponseInput::selected(&incomplete).keys);
         }
         assert!(!terminal_capability_request_is_consistent(&[
             TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string(),
