@@ -142,6 +142,7 @@
     "test:codex-turn-settings": "node scripts/qa/codex-turn-settings.mjs",
     "test:hmux-claude-approval-dialogs": "python3 scripts/qa/claude-approval-dialogs.py",
     "test:hmux-claude-account-move": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-account-move-smoke.mjs",
+    "test:hmux-claude-unattended-start": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-unattended-start-smoke.mjs",
     "test:account-switch-acceptance": "node scripts/qa/account-switch-acceptance.mjs",
     "test:chat-restart": "node scripts/qa/chat-restart-smoke.mjs",
     "test:account-switch-records": "node scripts/qa/account-switch-records.mjs",
