@@ -5,6 +5,7 @@
 //! compares the recorded files by path, inode, size, modification time and
 //! digest. A running service keeps its exact identity.
 
+use crate::held_process::LocalFileIdentity;
 use crate::{
     HmuxToolchainIdentity, LocalExecutableIdentity, ServiceDescriptor, descriptor_hmux_identity,
 };
@@ -27,8 +28,8 @@ pub(crate) fn descriptor_records_installation(
 
 impl LocalExecutableIdentity {
     /// The running program must still be the very file recorded at startup.
-    pub(crate) fn file_identity(&self) -> Option<hmux_client::LocalFileIdentity> {
-        Some(hmux_client::LocalFileIdentity {
+    pub(crate) fn file_identity(&self) -> Option<LocalFileIdentity> {
+        Some(LocalFileIdentity {
             device: self.executable_device.parse().ok()?,
             inode: self.executable_inode.parse().ok()?,
         })

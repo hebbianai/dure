@@ -48,8 +48,8 @@ pub(super) fn accept_host(path: &Path) -> Result<(HostReader, HostWriter), Relay
         .enable_all()
         .build()?;
     let stream = runtime.block_on(async {
-        let listener = LocalListener::bind(path)
-            .map_err(|_| RelayError::contract("endpoint_bind_failed"))?;
+        let listener =
+            LocalListener::bind(path).map_err(|_| RelayError::contract("endpoint_bind_failed"))?;
         loop {
             let client = listener
                 .accept()

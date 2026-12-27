@@ -74,6 +74,21 @@ impl std::fmt::Display for PeerRefused {
 
 impl std::error::Error for PeerRefused {}
 
+/// Connects to a program of this account at `address`. Other accounts are kept
+/// out of the folder a socket is in; a pipe has none, so there the server is
+/// checked before anything is written to it.
+///
+/// # Errors
+/// As [`LocalStream::connect`], and `PermissionDenied` when another account
+/// serves the pipe.
+pub async fn connect_to_own(address: impl AsRef<std::path::Path>) -> std::io::Result<LocalStream> {
+    let stream = LocalStream::connect(address).await?;
+    #[cfg(windows)]
+    serves_this_account(&stream)
+        .map_err(|refused| std::io::Error::new(std::io::ErrorKind::PermissionDenied, refused))?;
+    Ok(stream)
+}
+
 /// The server a client connected to belongs to this account. Asked before
 /// anything is written to it.
 ///

@@ -1,6 +1,4 @@
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use dure_app::AgentInteractionBindingV1;
@@ -13,8 +11,11 @@ use hmux_client::{
 };
 use tokio::time::{Duration, Instant};
 
+use crate::backend_runtime_root::endpoint_in;
+use crate::exact_path;
 use crate::managed_launch_left::{LaunchLeft, left_by};
 use crate::managed_stop::stop_until_known;
+use crate::private_driver_socket::{Unfit, cleanup_socket, own_listener};
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
     SourceDriver, StructuredProviderRuntimeErrorKindV1 as ErrorKind,
@@ -99,14 +100,6 @@ pub(super) fn cleanup_runtime_files(files: &RuntimeFiles) {
     let _ = fs::remove_dir(&files.directory);
 }
 
-fn cleanup_socket(socket: &Path) {
-    if fs::symlink_metadata(socket).is_ok_and(|metadata| {
-        metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::geteuid() }
-    }) {
-        let _ = fs::remove_file(socket);
-    }
-}
-
 pub(super) fn runtime_files(
     configuration: &ManagedStructuredRuntimeConfiguration,
     binding: &AgentInteractionBindingV1,
@@ -123,11 +116,9 @@ pub(super) fn runtime_files(
     ));
     let identity = &identity[..24];
     let directory = configuration.state_root.join(format!("r.{identity}"));
-    let address_directory = configuration.address_root.join(format!("r.{identity}"));
-    let endpoint = address_directory.join("app.sock");
-    let upstream = address_directory.join("provider.sock");
-    if endpoint.as_os_str().as_bytes().len() >= 100 || upstream.as_os_str().as_bytes().len() >= 100
-    {
+    let address = |name| endpoint_in(&configuration.address_root, &format!("r.{identity}"), name);
+    let (endpoint, upstream) = (address("app.sock"), address("provider.sock"));
+    if endpoint.as_os_str().len() >= 100 || upstream.as_os_str().len() >= 100 {
         return Err(error(
             ErrorKind::RuntimeUnavailable,
             "managed_provider_socket_path_unavailable",
@@ -313,18 +304,11 @@ pub(super) async fn create_managed_connection_driver(
 pub(super) async fn wait_for_socket(path: &Path) -> Result<(), Error> {
     let deadline = Instant::now() + SOCKET_READY_TIMEOUT;
     loop {
-        match fs::symlink_metadata(path) {
-            Ok(metadata)
-                if metadata.file_type().is_socket()
-                    && metadata.uid() == unsafe { libc::geteuid() } =>
-            {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                    .map_err(|_| launch_failed())?;
-                return Ok(());
-            }
-            Ok(_) => return Err(conflict()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(launch_failed()),
+        match own_listener(path) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(Unfit::Taken) => return Err(conflict()),
+            Err(Unfit::Unusable) => return Err(launch_failed()),
         }
         if Instant::now() >= deadline {
             return Err(error(
@@ -559,10 +543,8 @@ pub(super) async fn claim_managed_connection_driver_for_stop(
 }
 
 pub(super) fn ensure_runtime_directory(path: &Path) -> Result<(), Error> {
-    match fs::create_dir(path) {
-        Ok(()) => {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|_| unavailable())
-        }
+    match dure_private_files::create_private_directory(path) {
+        Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             exact_owner_directory(path).map(|_| ())
         }
@@ -571,34 +553,17 @@ pub(super) fn ensure_runtime_directory(path: &Path) -> Result<(), Error> {
 }
 
 pub(super) fn exact_executable(path: &Path) -> Result<PathBuf, Error> {
-    let canonical = path.canonicalize().map_err(|_| unavailable())?;
-    let metadata = fs::symlink_metadata(&canonical).map_err(|_| unavailable())?;
-    if !canonical.is_absolute()
-        || !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.permissions().mode() & 0o111 == 0
-        || metadata.permissions().mode() & 0o022 != 0
-    {
-        return Err(unavailable());
-    }
+    let canonical = dunce::canonicalize(path).map_err(|_| unavailable())?;
+    exact_path::program(&canonical).ok_or_else(unavailable)?;
     Ok(canonical)
 }
 
 pub(super) fn exact_owner_directory(path: &Path) -> Result<PathBuf, Error> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| unavailable())?;
-    if !path.is_absolute()
-        || !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
-        return Err(unavailable());
-    }
-    path.canonicalize().map_err(|_| unavailable())
+    exact_path::owner_directory(path).ok_or_else(unavailable)
 }
 
 pub(super) fn exact_directory(path: &Path) -> Result<PathBuf, Error> {
-    let canonical = path.canonicalize().map_err(|error| {
+    let canonical = dunce::canonicalize(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             // The Chat's folder is gone, so nothing can start there (#2639).
             super::error(

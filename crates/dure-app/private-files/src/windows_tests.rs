@@ -140,6 +140,29 @@ fn a_file_others_may_open_is_refused() {
 
 /// A moved file keeps its old list, so the check has to come after the move.
 #[test]
+fn only_what_lets_others_change_a_file_counts_as_writing() {
+    let base = tempfile::tempdir().unwrap();
+    let folder = private_folder(base.path());
+    let path = folder.join("program.exe");
+    fs::write(&path, "program").unwrap();
+    let others_may_write = || Entry::at(&path).unwrap().others_may_write();
+    assert!(!others_may_write());
+    icacls(&path, &["/grant", &format!("{EVERYONE}:RX")]);
+    assert!(!others_may_write());
+    for right in ["W", "M", "F", "(AD)", "(DE)", "(WDAC)", "(WO)"] {
+        icacls(&path, &["/grant:r", &format!("{EVERYONE}:{right}")]);
+        assert!(others_may_write(), "{right}");
+    }
+    icacls(&path, &["/remove", EVERYONE]);
+    assert!(!others_may_write());
+    // One for what is made inside alone.
+    icacls(&folder, &["/grant", &format!("{EVERYONE}:(OI)(CI)(IO)F")]);
+    assert!(!Entry::at(&folder).unwrap().others_may_write());
+    let program = Path::new(r"C:\Windows\System32\cmd.exe");
+    assert!(!Entry::at(program).unwrap().others_may_write());
+}
+
+#[test]
 fn a_file_moved_in_shows_the_list_it_came_with() {
     let base = tempfile::tempdir().unwrap();
     let folder = private_folder(base.path());

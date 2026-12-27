@@ -14,16 +14,17 @@
 //! were read from, never to a PID, a name or a process group.
 
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dure_backend_client::local_stream::LocalStream;
-use hmux_client::{HeldLocalProcess, LocalFileIdentity};
+use dure_backend_client::FileState;
+use dure_backend_client::local_stream::connect_to_own;
+use dure_private_files::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::held_process::{self, HeldLocalProcess, LocalFileIdentity, SIGKILL, SIGTERM};
 use crate::{
     ControlPlaneError, PERSISTENT_IDLE_TIMEOUT, ServiceDescriptor, ensure_backend_root,
     generation_lock, hub_run_record, now_ms, private_record, read_descriptor, replacement,
@@ -299,7 +300,7 @@ impl Previous {
         let listens = || process.map(|process| process.listens_at(&descriptor.socket_path));
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let (listening, full) = match LocalStream::connect(&descriptor.socket_path).await {
+            let (listening, full) = match connect_to_own(&descriptor.socket_path).await {
                 Ok(mut stream) => {
                     let asked = async {
                         stream.write_all(request.as_bytes()).await?;
@@ -370,7 +371,7 @@ impl Previous {
         );
         let (held, record, descriptor) = (held?, record?, descriptor?);
 
-        let user = unsafe { libc::geteuid() };
+        let user = held_process::user();
         let owner = held.owner();
         checks.add(
             Check::Owner,
@@ -528,9 +529,10 @@ fn removal_waits(root: &Path, generation: &str) -> bool {
         generation: String,
         descriptor: String,
     }
-    let Ok(descriptor) = std::fs::symlink_metadata(root.join("control-plane.json")) else {
+    let Ok(descriptor) = Entry::at(&root.join("control-plane.json")) else {
         return false;
     };
+    let descriptor = FileState::of(&descriptor);
     private_record::read(&root.join("removal.json"))
         .ok()
         .flatten()
@@ -538,7 +540,8 @@ fn removal_waits(root: &Path, generation: &str) -> bool {
         .is_some_and(|removal| {
             removal.schema_version == 1
                 && removal.generation == generation
-                && removal.descriptor == format!("{}:{}", descriptor.ino(), descriptor.ctime())
+                && removal.descriptor
+                    == format!("{}:{}", descriptor.inode, descriptor.changed_seconds)
         })
 }
 
@@ -672,12 +675,12 @@ pub async fn end_previous_backend(
     on_stage(EndStage::Asking);
     for (signal, name, answer_timeout, wait) in [
         (
-            libc::SIGTERM,
+            SIGTERM,
             "SIGTERM",
             ANSWER_TIMEOUT,
             replacement::wait_limit(TERMINATE_TIMEOUT),
         ),
-        (libc::SIGKILL, "SIGKILL", LAST_ANSWER_TIMEOUT, KILL_TIMEOUT),
+        (SIGKILL, "SIGKILL", LAST_ANSWER_TIMEOUT, KILL_TIMEOUT),
     ] {
         let verified = match previous
             .ready_to_end(&options.process, replacement::wait_limit(answer_timeout))

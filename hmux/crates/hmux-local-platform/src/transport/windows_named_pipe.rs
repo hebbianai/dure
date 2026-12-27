@@ -28,15 +28,20 @@ use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, SetKernelObjectSecurity,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    WRITE_DAC, WRITE_OWNER, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
-    WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
+    SetNamedPipeHandleState, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
@@ -814,6 +819,72 @@ pub fn create_server_end(address: &Path, first: bool) -> io::Result<OwnedHandle>
     create_pipe_instance(&encoded, first).map_err(into_io)
 }
 
+/// Gives the pipe at `address` the owner, access list and integrity level of
+/// [`create_server_end`]'s, for a program that can't do so itself: Node lets
+/// every account read its pipes. They hold for every end the pipe has or gets,
+/// but don't undo what was opened before, so the program must send nothing to a
+/// client it doesn't know, and nobody may be told the address before this.
+///
+/// `server` is the program's process, which the caller started and still holds:
+/// a pipe that another one serves stays as it is.
+///
+/// This takes one end of the pipe for a moment. The program sees a client that
+/// leaves without a word.
+///
+/// # Errors
+/// `NotFound` when nothing serves the name yet, one that [`is_pipe_busy`]
+/// knows, `PermissionDenied` when another process serves it, or when it can't
+/// be changed.
+pub fn keep_to_this_account(address: &Path, server: u32) -> io::Result<()> {
+    let encoded = encode_local_pipe_address(address).map_err(into_io)?;
+    // SAFETY: the address is NUL-terminated and outlives the call. The server
+    // may identify this process at most.
+    let raw = unsafe {
+        CreateFileW(
+            encoded.as_ptr(),
+            READ_CONTROL | WRITE_DAC | WRITE_OWNER,
+            0,
+            null(),
+            OPEN_EXISTING,
+            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateFileW returned one owned live handle.
+    let pipe = unsafe { OwnedHandle::from_raw_handle(raw.cast()) };
+    let mut serving = 0;
+    // SAFETY: the handle is live and `serving` is writable.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &raw mut serving) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if serving != server {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another program serves the pipe",
+        ));
+    }
+    let descriptor = PrivateSecurityDescriptor::for_pipes().map_err(|error| error.into_io())?;
+    // SAFETY: the handle is live and was opened to change all of these, and the
+    // descriptor outlives the call.
+    let changed = unsafe {
+        SetKernelObjectSecurity(
+            pipe.as_raw_handle(),
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION
+                | LABEL_SECURITY_INFORMATION,
+            descriptor.as_ptr(),
+        )
+    };
+    if changed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Connects once to the pipe at `address`: overlapped, and letting the other
 /// end see who this is, never act as it. Who holds the other end is not
 /// checked: see
@@ -863,16 +934,16 @@ pub fn unread_bytes(end: BorrowedHandle<'_>) -> io::Result<usize> {
     Ok(unread as usize)
 }
 
-/// Whether something serves the pipe at `address`. No end of it is taken.
+/// Whether the pipe at `address` has an end for a client that would connect
+/// now, without taking it. One whose ends are all in use has none, whoever
+/// still holds them.
 #[must_use]
-pub fn is_served(address: &Path) -> bool {
+pub fn has_free_end(address: &Path) -> bool {
     let Ok(encoded) = encode_local_pipe_address(address) else {
         return false;
     };
     // SAFETY: the address ends with NUL and outlives the call.
     unsafe { WaitNamedPipeW(encoded.as_ptr(), 1) != 0 }
-        || io::Error::last_os_error().raw_os_error()
-            == Some(i32::try_from(ERROR_SEM_TIMEOUT).expect("Win32 error fits i32"))
 }
 
 fn into_io(error: TransportError) -> io::Error {
@@ -1059,6 +1130,119 @@ mod tests {
             FrameBody::Detach(detach) => detach.reason.clone().unwrap(),
             other => panic!("unexpected frame body {other:?}"),
         }
+    }
+
+    /// An end as Node makes it: without a word on who may open it.
+    fn plain_server_end(address: &Path, first: bool) -> io::Result<OwnedHandle> {
+        let encoded = encode_local_pipe_address(address).unwrap();
+        let first = if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
+        // SAFETY: the address is NUL-terminated and outlives the call.
+        let raw = unsafe {
+            CreateNamedPipeW(
+                encoded.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | first,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                0,
+                null(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateNamedPipeW returned one owned live handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw.cast()) })
+    }
+
+    /// Owner, access list and integrity level as text.
+    fn security(pipe: &OwnedHandle) -> String {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::GetKernelObjectSecurity;
+        let asked =
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+        let mut buffer = [0_u64; 128];
+        let (mut needed, mut text, mut length) = (0, null_mut(), 0);
+        // SAFETY: the handle is live, every result is writable for the size
+        // given, and the text is released once.
+        unsafe {
+            assert_ne!(
+                GetKernelObjectSecurity(
+                    pipe.as_raw_handle(),
+                    asked,
+                    buffer.as_mut_ptr().cast(),
+                    1024,
+                    &raw mut needed,
+                ),
+                0,
+                "{}",
+                io::Error::last_os_error()
+            );
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    buffer.as_mut_ptr().cast(),
+                    SDDL_REVISION_1,
+                    asked,
+                    &raw mut text,
+                    &raw mut length,
+                ),
+                0
+            );
+            let units = std::slice::from_raw_parts(text, length as usize);
+            let words = String::from_utf16_lossy(units);
+            LocalFree(text.cast());
+            words.trim_end_matches('\0').to_owned()
+        }
+    }
+
+    #[test]
+    fn a_pipe_another_program_made_is_kept_to_this_account_for_all_its_ends() {
+        let (ours, theirs) = (address("ours"), address("theirs"));
+        let own = create_server_end(&ours, true).unwrap();
+        let first = plain_server_end(&theirs, true).unwrap();
+        assert!(security(&first).contains(";;;WD)"), "{}", security(&first));
+        keep_to_this_account(&theirs, std::process::id()).unwrap();
+        assert_eq!(security(&first), security(&own));
+        let further = plain_server_end(&theirs, false).unwrap();
+        assert_eq!(security(&further), security(&own));
+        let client = open_client_end(&theirs).unwrap();
+        crate::local_peer_identity::verify_named_pipe_server_same_user(client.as_raw_handle())
+            .unwrap();
+    }
+
+    #[test]
+    fn a_pipe_of_another_process_or_of_none_stays_as_it_is() {
+        let address = address("another");
+        let missing = keep_to_this_account(&address, std::process::id()).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let first = plain_server_end(&address, true).unwrap();
+        let before = security(&first);
+        let refused = keep_to_this_account(&address, std::process::id() + 1).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(security(&first), before);
+    }
+
+    #[test]
+    fn only_an_end_nobody_took_is_free() {
+        let address = address("free");
+        assert!(!has_free_end(&address));
+        let first = create_server_end(&address, true).unwrap();
+        assert!(has_free_end(&address));
+        assert!(has_free_end(&address), "looking takes no end");
+        let client = open_client_end(&address).unwrap();
+        assert!(!has_free_end(&address));
+        let second = create_server_end(&address, false).unwrap();
+        assert!(has_free_end(&address));
+        drop((client, first, second));
+        assert!(!has_free_end(&address));
     }
 
     #[test]

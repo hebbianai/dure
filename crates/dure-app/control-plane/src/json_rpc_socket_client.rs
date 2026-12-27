@@ -3,9 +3,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use dure_backend_client::local_stream::{LocalStream, connect_to_own};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::UnixStream;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::time::{Duration, timeout};
 use tokio_tungstenite::client_async_with_config;
@@ -254,7 +254,7 @@ impl JsonRpcSocketClient {
             .max_message_size(Some(MAX_MESSAGE_BYTES))
             .max_frame_size(Some(MAX_FRAME_BYTES));
         let handshake = async {
-            let stream = UnixStream::connect(socket_path).await.map_err(|error| {
+            let stream = connect_to_own(socket_path).await.map_err(|error| {
                 JsonRpcSocketClientError::new("connect_failed", error.to_string())
             })?;
             client_async_with_config(request, stream, Some(configuration))
@@ -553,7 +553,7 @@ struct ConnectionSignals {
 }
 
 async fn run_connection(
-    mut socket: tokio_tungstenite::WebSocketStream<UnixStream>,
+    mut socket: tokio_tungstenite::WebSocketStream<LocalStream>,
     mut commands: mpsc::Receiver<ClientCommand>,
     incoming: mpsc::Sender<JsonRpcSocketIncomingV1>,
     signals: ConnectionSignals,

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-use dure_backend_client::local_stream::{LocalReadHalf, LocalStream, LocalWriteHalf};
+use dure_backend_client::local_stream::{
+    LocalReadHalf, LocalStream, LocalWriteHalf, connect_to_own,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -271,7 +273,7 @@ impl ClaudeDch1Client {
         {
             return Err(ClaudeDch1Error::new("attach_configuration_invalid"));
         }
-        let stream = LocalStream::connect(lease.endpoint())
+        let stream = connect_to_own(lease.endpoint())
             .await
             .map_err(|_| ClaudeDch1Error::new("connect_failed"))?;
         let (client, event_receiver, terminal_receiver) =

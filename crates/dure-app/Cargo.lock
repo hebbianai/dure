@@ -940,6 +940,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "dunce",
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-protocol",

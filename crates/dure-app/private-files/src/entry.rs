@@ -211,6 +211,21 @@ impl Entry {
         }
     }
 
+    /// Whether anyone but its owner and the system may change it, by its mode or
+    /// its access list. Who owns it is a question of its own. On Windows the
+    /// Administrators group and Windows' own installer don't count: they can
+    /// change any program, as root can elsewhere.
+    #[must_use]
+    pub fn others_may_write(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.mode() & 0o022 != 0
+        }
+        #[cfg(windows)]
+        self.facts.others_may_write
+    }
+
     /// Whether this account itself owns it and nobody else may open it: no
     /// access for its group or others, and on Windows an access list that
     /// names only this account, the system and the Administrators group, which

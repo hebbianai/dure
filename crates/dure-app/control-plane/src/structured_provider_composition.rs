@@ -52,6 +52,7 @@ pub(super) fn prepare_claude_structured_runtime(
                 key.as_str(),
                 "HOME" | "LANG" | "PATH" | "SSL_CERT_DIR" | "SSL_CERT_FILE" | "TMPDIR" | "TZ"
             ) || key.starts_with("LC_")
+                || cfg!(windows) && WINDOWS_ENVIRONMENT.contains(&&*key.to_ascii_uppercase())
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
@@ -157,8 +158,31 @@ pub(super) fn prepare_managed_structured_runtime(
     ))
 }
 
+/// What Node and the programs it starts can't do without on Windows, where a
+/// name means the same in any case: the system's folders, and the person's own
+/// and temporary ones.
+const WINDOWS_ENVIRONMENT: [&str; 15] = [
+    "APPDATA",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "WINDIR",
+];
+
 fn capture_unicode_environment() -> Result<BTreeMap<String, String>, ControlPlaneError> {
     std::env::vars_os()
+        // Windows keeps each drive's current folder there, as `=C:`.
+        .filter(|(key, _)| !cfg!(windows) || !key.as_encoded_bytes().starts_with(b"="))
         .map(|(key, value)| {
             let key = key.into_string().map_err(|_| {
                 ControlPlaneError::Invalid("Claude structured runtime environment is invalid")

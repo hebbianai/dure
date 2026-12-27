@@ -1,3 +1,4 @@
+use super::super::tests::accepted;
 use super::*;
 use std::os::unix::process::ExitStatusExt;
 
@@ -29,7 +30,7 @@ async fn upstream_readiness_connects_when_the_server_takes_six_seconds() {
             tokio::time::advance(UPSTREAM_READY_INTERVAL).await;
             let (accepted, connected) = tokio::join!(
                 async {
-                    let (stream, _) = listener.accept().await.unwrap();
+                    let stream = accepted(&listener).await;
                     accept_async_with_config(stream, Some(websocket_configuration())).await
                 },
                 connection
@@ -63,7 +64,7 @@ async fn upstream_readiness_waits_while_a_live_server_backfills_its_session_hist
             tokio::time::advance(UPSTREAM_READY_INTERVAL).await;
             let (accepted, connected) = tokio::join!(
                 async {
-                    let (stream, _) = listener.accept().await.unwrap();
+                    let stream = accepted(&listener).await;
                     accept_async_with_config(stream, Some(websocket_configuration())).await
                 },
                 connection
@@ -254,7 +255,7 @@ async fn upstream_refusal_of_the_websocket_handshake_is_final() {
     let (mut child, input) = readiness_child();
     let ((), result) = tokio::join!(
         async {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut stream = accepted(&listener).await;
             stream
                 .write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 .await
@@ -286,7 +287,7 @@ async fn upstream_readiness_follows_the_codex_rendezvous_alias_to_its_protected_
     let (mut child, input) = readiness_child();
     let (accepted, connected) = tokio::join!(
         async {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = accepted(&listener).await;
             accept_async_with_config(stream, Some(websocket_configuration())).await
         },
         connect_upstream_in(&alias, &mut child, daemon.path(), MAX_MESSAGE_BYTES)
@@ -428,7 +429,7 @@ async fn picker_connections_can_overlap_reopen_and_close_without_stopping_the_tu
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let (stream, _) = accepted.unwrap();
+                    let stream = accepted.unwrap().check().await.unwrap();
                     peers.spawn(async move {
                         let mut socket = accept_async_with_config(stream, Some(websocket_configuration())).await.unwrap();
                         while let Some(Ok(message)) = socket.next().await {
@@ -476,7 +477,7 @@ async fn picker_connections_can_overlap_reopen_and_close_without_stopping_the_tu
     let interactions = async {
         let mut primary = open_upstream(&endpoint).await.unwrap();
         // A client that never upgrades cannot hold the accept loop hostage.
-        let mut stalled = UnixStream::connect(&endpoint).await.unwrap();
+        let mut stalled = LocalStream::connect(&endpoint).await.unwrap();
         for index in 0..3 {
             let mut picker = open_upstream(&endpoint).await.unwrap();
             let primary_message = Message::Text(
@@ -637,7 +638,7 @@ async fn relay_forwards_thread_start_with_the_checkout_guidance() {
     let upstream_path = directory.path().join("server.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let echo_server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = accepted(&listener).await;
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
             .unwrap();

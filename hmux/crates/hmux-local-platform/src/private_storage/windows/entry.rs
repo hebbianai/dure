@@ -6,6 +6,7 @@
 //! writes its own files into the folder this product made for it.
 
 use super::{PathOwner, SecurityInfo, StorageError, administrators_sid, current_sids, owner_of};
+use crate::windows_security::OwnedSid;
 use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
@@ -13,17 +14,18 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE};
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce, INHERIT_ONLY_ACE,
     OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    READ_CONTROL, VOLUME_NAME_NT, WRITE_OWNER,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+    FILE_WRITE_DATA, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT,
+    WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
@@ -53,6 +55,9 @@ pub struct EntryFacts {
     pub links: u32,
     pub owner: PathOwner,
     pub access: EntryAccess,
+    /// Whether anyone may change it, or who may, besides those of
+    /// [`EntryAccess::OwnerOnly`] and Windows' own installer.
+    pub others_may_write: bool,
 }
 
 /// Opens the entry at `path`, a file, a folder or a link itself, only to read
@@ -157,6 +162,7 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
         handle,
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
     )?;
+    let named = named(path, &security)?;
     Ok(EntryFacts {
         volume,
         file: number,
@@ -164,11 +170,12 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
         owner: owner_of(path, security.owner)?,
         access: if !access_lists {
             EntryAccess::NoAccessLists
-        } else if names_only_this_account(path, &security)? {
+        } else if named.only_this_account {
             EntryAccess::OwnerOnly
         } else {
             EntryAccess::Others
         },
+        others_may_write: !access_lists || named.others_may_write,
     })
 }
 
@@ -217,15 +224,42 @@ fn keeps_access_lists(path: &Path, handle: *mut c_void) -> Result<bool, StorageE
     Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
-/// Whether the list gives access to none but [`EntryAccess::OwnerOnly`]'s
-/// accounts. No list at all gives it to everyone.
-fn names_only_this_account(path: &Path, security: &SecurityInfo) -> Result<bool, StorageError> {
+/// The accounts an access list names.
+struct Named {
+    /// None but [`EntryAccess::OwnerOnly`]'s.
+    only_this_account: bool,
+    others_may_write: bool,
+}
+
+impl Named {
+    const ANYONE: Self = Self {
+        only_this_account: false,
+        others_may_write: true,
+    };
+}
+
+/// Every right that changes an entry, what is in it, or who may do so.
+const WRITES: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_DELETE_CHILD
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER
+    | GENERIC_WRITE
+    | GENERIC_ALL;
+
+/// Whom the list gives access. No list at all gives it to everyone.
+fn named(path: &Path, security: &SecurityInfo) -> Result<Named, StorageError> {
     if security.dacl.is_null() {
-        return Ok(false);
+        return Ok(Named::ANYONE);
     }
     let (current, system) = current_sids(path)?;
     let administrators = administrators_sid(path)?;
-    let known = [&current, &system, &administrators];
+    let installer = installer_sid(path)?;
+    let mut named = Named {
+        only_this_account: true,
+        others_may_write: false,
+    };
     // SAFETY: the list is non-null and belongs to the live descriptor.
     let count = unsafe { (*security.dacl).AceCount };
     for index in 0..u32::from(count) {
@@ -241,7 +275,7 @@ fn names_only_this_account(path: &Path, security: &SecurityInfo) -> Result<bool,
             ACCESS_ALLOWED_ACE_TYPE
                 if usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>() => {}
             // A kind this does not read may give access to anyone.
-            _ => return Ok(false),
+            _ => return Ok(Named::ANYONE),
         }
         // SAFETY: the header says this is a whole ACCESS_ALLOWED_ACE.
         let entry = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
@@ -250,12 +284,23 @@ fn names_only_this_account(path: &Path, security: &SecurityInfo) -> Result<bool,
             .cast::<c_void>();
         // SAFETY: SidStart begins the SID that ends this entry, and the known
         // ones are live values.
-        if !known
-            .iter()
-            .any(|known| unsafe { EqualSid(sid, known.as_ptr()) != 0 })
-        {
-            return Ok(false);
+        let is = |known: &OwnedSid| unsafe { EqualSid(sid, known.as_ptr()) != 0 };
+        if is(&current) || is(&system) || is(&administrators) {
+            continue;
         }
+        named.only_this_account = false;
+        // One that is only for what is made inside a folder says nothing about
+        // the folder itself.
+        let applies = u32::from(header.AceFlags) & INHERIT_ONLY_ACE == 0;
+        named.others_may_write |= applies && entry.Mask & WRITES != 0 && !is(&installer);
     }
-    Ok(true)
+    Ok(named)
+}
+
+/// Windows' own installer (TrustedInstaller), which may change every program
+/// that came with Windows or is installed for all accounts.
+fn installer_sid(path: &Path) -> Result<OwnedSid, StorageError> {
+    const INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    crate::windows_security::sid_from_text(INSTALLER)
+        .map_err(|error| StorageError::io("name Windows' installer", path, error.into_io()))
 }

@@ -92,6 +92,7 @@ mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
+mod exact_path;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
@@ -101,6 +102,11 @@ mod gateway;
 #[path = "gateway_windows.rs"]
 mod gateway;
 mod generation_lock;
+#[cfg(unix)]
+mod held_process;
+#[cfg(windows)]
+#[path = "held_process_windows.rs"]
+mod held_process;
 mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
@@ -149,6 +155,10 @@ mod pi_session_client;
 mod pi_timeline_bridge;
 mod previous_backend;
 mod primary_checkout;
+#[cfg(unix)]
+mod private_driver_socket;
+#[cfg(windows)]
+#[path = "private_driver_socket_windows.rs"]
 mod private_driver_socket;
 mod private_record;
 mod project_catalog;
@@ -267,7 +277,7 @@ use hmux_client::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
@@ -1400,7 +1410,6 @@ fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, Co
 
 /// Opens the file at `path` with `options`, never through a link, and makes it
 /// first, private, when nothing is there.
-#[cfg(windows)]
 fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     use dure_private_files::{create_private_file, open_without_following};
     match create_private_file(path) {

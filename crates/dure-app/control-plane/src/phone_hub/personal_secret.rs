@@ -715,7 +715,6 @@ fn descends_exactly(
     if connected().as_ref() != Some(peer) {
         return Ok(false);
     }
-    let unreadable = |_| "processes_unreadable";
     let mut at = peer.clone();
     let mut found = false;
     for _ in 0..MOST_PARENTS {
@@ -723,7 +722,7 @@ fn descends_exactly(
             found = true;
             break;
         }
-        match hmux_client::exact_local_process_parent(&at).map_err(unreadable)? {
+        match crate::held_process::parent_of(&at).map_err(|_| "processes_unreadable")? {
             Some(parent) => at = parent,
             None => break,
         }

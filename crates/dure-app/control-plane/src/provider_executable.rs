@@ -358,6 +358,9 @@ fn printed_version(output: &[u8]) -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     /// A provider gets this backend's environment without the backend's own

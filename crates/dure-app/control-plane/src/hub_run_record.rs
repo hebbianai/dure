@@ -380,6 +380,14 @@ fn run_has_ended(backend_root: &Path, record: &HubRunRecordV1, own_generation: &
         || generation_lock::released(backend_root, &record.generation)
 }
 
+/// On Windows a run's lock alone says whether it ended: a process ID soon names
+/// another program there, and the lock is let go as the process ends.
+#[cfg(windows)]
+fn process_exists(_process_id: u32) -> bool {
+    false
+}
+
+#[cfg(unix)]
 fn process_exists(process_id: u32) -> bool {
     let Ok(process_id) = libc::pid_t::try_from(process_id) else {
         return false;

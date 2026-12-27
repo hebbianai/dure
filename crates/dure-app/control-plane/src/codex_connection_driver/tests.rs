@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) async fn accepted(listener: &LocalListener) -> LocalStream {
+    listener.accept().await.unwrap().check().await.unwrap()
+}
+
 #[test]
 fn only_known_driver_codes_can_reach_the_launch_detail() {
     use hmux_session_protocol::exit::ProviderExitDiagnostic;
@@ -133,7 +137,7 @@ async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() 
     let endpoint = directory.path().join("app.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = accepted(&listener).await;
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
             .unwrap();
@@ -185,7 +189,7 @@ async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() 
     assert_eq!(request(&mut first, 2, "fixture/probe").await["calls"], 1);
 
     // This peer is queued behind the still-connected UI and never initializes.
-    drop(UnixStream::connect(&endpoint).await.unwrap());
+    drop(LocalStream::connect(&endpoint).await.unwrap());
     assert_eq!(request(&mut first, 3, "fixture/probe").await["calls"], 2);
     first.close(None).await.unwrap();
     drop(first);
@@ -223,7 +227,7 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
     let endpoint = directory.path().join("app.sock");
     let listener = bind_endpoint(&upstream_path).unwrap();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = accepted(&listener).await;
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
             .unwrap();
@@ -336,7 +340,7 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
     let listener = bind_endpoint(&upstream_path).unwrap();
     let (refused, mut refusal) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = accepted(&listener).await;
         // After each write tungstenite moves what it has left to send to the
         // front of its buffer, and a Unix socket on macOS takes 8 KiB a
         // write: the three messages here moved some 768 GiB, past the
@@ -467,7 +471,7 @@ async fn a_large_message_under_the_limit_passes_through_the_driver_intact() {
     let expected = "a".repeat(LARGE_PAYLOAD_BYTES);
     let server_payload = expected.clone();
     let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = accepted(&listener).await;
         enlarge_send_buffer(&stream);
         let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
             .await
@@ -567,7 +571,7 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
     let server = {
         let (asked, refusing, cwd) = (Arc::clone(&asked), Arc::clone(&refusing), cwd.clone());
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = accepted(&listener).await;
             let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
                 .await
                 .unwrap();

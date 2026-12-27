@@ -91,9 +91,20 @@ impl OpenCodeSessionClient {
     pub(crate) async fn connect(endpoint: &Path, directory: &Path) -> Result<Self, Error> {
         use tokio::io::AsyncReadExt;
         let receipt = tokio::time::timeout(Duration::from_secs(5), async {
-            let socket = dure_backend_client::local_stream::LocalStream::connect(endpoint)
+            let socket = dure_backend_client::local_stream::connect_to_own(endpoint)
                 .await
                 .map_err(|_| Error::Unavailable)?;
+            // A pipe's server knows who its client is once it has read from it.
+            #[cfg(windows)]
+            let socket = {
+                use tokio::io::AsyncWriteExt as _;
+                let mut socket = socket;
+                socket
+                    .write_all(b"\n")
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+                socket
+            };
             let mut bytes = Vec::new();
             socket
                 .take(4097)

@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt as _;
+
 use super::*;
 use dure_app::{
     AgentIdV1, AgentRecordV1, AgentRuntimeTransitionAdvanceRequestV1,

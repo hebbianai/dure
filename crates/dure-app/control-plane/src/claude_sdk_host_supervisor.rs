@@ -2,15 +2,13 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 mod lease;
+use dure_private_files::{Entry, open_without_following};
 use hebbian_bounded_process::person_launch;
 use hmux_client::{ProcessDescriptor, exact_local_process_generation};
 pub use lease::{
@@ -22,6 +20,9 @@ use sha2::{Digest, Sha256};
 
 use crate::backend_log;
 use crate::backend_log::event::{HelperEnd, HelperStage, SystemCode, chat_helper_gone};
+use crate::backend_runtime_root::endpoint_in;
+use crate::exact_path;
+use crate::private_driver_socket::served_by;
 
 const HOST_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_MARKER_MAX_BYTES: u64 = 64 * 1024;
@@ -163,7 +164,7 @@ impl ClaudeSdkHostSupervisorConfiguration {
 fn launch_identity(node: &Path, entrypoint: &Path, runtime_root: &Path) -> String {
     let mut digest = Sha256::new();
     for path in [node, entrypoint, runtime_root] {
-        digest.update(path.as_os_str().as_bytes());
+        digest.update(path.as_os_str().as_encoded_bytes());
         digest.update([0]);
     }
     if let Some(manifest) = entrypoint
@@ -276,10 +277,18 @@ impl ClaudeSdkHostSupervisor {
 
         let runtime_token = random_hex::<8>()?;
         let capability = random_hex::<32>()?;
-        let runtime_directory = self
-            .configuration
-            .state_root
-            .join(format!("ch.{runtime_token}"));
+        let runtime_name = format!("ch.{runtime_token}");
+        let runtime_directory = self.configuration.state_root.join(&runtime_name);
+        let endpoint = endpoint_in(&self.configuration.address_root, &runtime_name, "host.sock");
+        if endpoint.as_os_str().len() >= 100 {
+            return Err(ClaudeSdkHostSupervisorError::contract(
+                "endpoint_path_too_long",
+            ));
+        }
+        dure_private_files::create_private_directory(&runtime_directory).map_err(|_| {
+            ClaudeSdkHostSupervisorError::contract("runtime_directory_create_failed")
+        })?;
+        let capability_file = runtime_directory.join("host-capability");
         // The host argv must name the capability file and the endpoint with one
         // lexical parent: the host's boundary check compares `path.dirname`
         // strings without resolving symlinks, so a durable-path capability next
@@ -288,25 +297,13 @@ impl ClaudeSdkHostSupervisor {
         // failed this way after the address indirection landed, silently under
         // the then-discarded stderr). The address directory is an alias of the
         // state directory by construction, so the file is written once through
-        // the durable path and read through the alias.
-        let address_directory = self
-            .configuration
-            .address_root
-            .join(format!("ch.{runtime_token}"));
-        let endpoint = address_directory.join("host.sock");
-        if endpoint.as_os_str().as_bytes().len() >= 100 {
-            return Err(ClaudeSdkHostSupervisorError::contract(
-                "endpoint_path_too_long",
-            ));
-        }
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&runtime_directory)
-            .map_err(|_| {
-                ClaudeSdkHostSupervisorError::contract("runtime_directory_create_failed")
-            })?;
-        let capability_file = runtime_directory.join("host-capability");
-        let capability_argument = address_directory.join("host-capability");
+        // the durable path and read through the alias. A pipe has no folder,
+        // so on Windows the host takes the file from its state directory.
+        let capability_argument = if cfg!(windows) {
+            capability_file.clone()
+        } else {
+            endpoint.with_file_name("host-capability")
+        };
         if let Err(error) = write_owner_file(&capability_file, capability.as_bytes()) {
             let _ = cleanup_runtime_directory(&runtime_directory);
             return Err(error);
@@ -323,13 +320,7 @@ impl ClaudeSdkHostSupervisor {
             &stderr_log_path,
             &self.configuration.state_root.join(PREVIOUS_STDERR_LOG),
         );
-        let stderr_sink = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&stderr_log_path)
+        let stderr_sink = emptied(&stderr_log_path)
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
         let mut command = Command::new(&self.configuration.node);
@@ -646,9 +637,15 @@ fn was_lost(runtime_directory: &Path) -> bool {
 
 /// How a helper that is gone ended, in the log's terms.
 fn helper_end(status: ExitStatus) -> (HelperEnd, Option<SystemCode>) {
-    match (status.code(), status.signal()) {
-        (Some(code), _) => (HelperEnd::Exited, Some(SystemCode(code))),
-        (None, signal) => (HelperEnd::Signaled, signal.map(SystemCode)),
+    match status.code() {
+        Some(code) => (HelperEnd::Exited, Some(SystemCode(code))),
+        #[cfg(unix)]
+        None => {
+            use std::os::unix::process::ExitStatusExt as _;
+            (HelperEnd::Signaled, status.signal().map(SystemCode))
+        }
+        #[cfg(windows)]
+        None => (HelperEnd::Signaled, None),
     }
 }
 
@@ -665,44 +662,30 @@ fn exact_regular_file(
     executable: bool,
     reason: &'static str,
 ) -> Result<PathBuf, ClaudeSdkHostSupervisorError> {
-    if !path.is_absolute() {
-        return Err(ClaudeSdkHostSupervisorError::contract(reason));
-    }
-    let metadata =
-        fs::symlink_metadata(path).map_err(|_| ClaudeSdkHostSupervisorError::contract(reason))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != 0 && metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o022 != 0
-        || executable && metadata.permissions().mode() & 0o111 == 0
+    let unfit = || ClaudeSdkHostSupervisorError::contract(reason);
+    let entry = Entry::at(path).map_err(|_| unfit())?;
+    if !path.is_absolute()
+        || entry.is_link()
+        || !entry.metadata().is_file()
+        || !entry.is_the_systems() && !entry.is_this_accounts()
+        || entry.others_may_write()
+        || executable && !crate::may_run(entry.metadata())
     {
-        return Err(ClaudeSdkHostSupervisorError::contract(reason));
+        return Err(unfit());
     }
-    fs::canonicalize(path).map_err(|_| ClaudeSdkHostSupervisorError::contract(reason))
+    dunce::canonicalize(path).map_err(|_| unfit())
 }
 
 fn exact_owner_directory(
     path: &Path,
     reason: &'static str,
 ) -> Result<PathBuf, ClaudeSdkHostSupervisorError> {
-    if !path.is_absolute() {
-        return Err(ClaudeSdkHostSupervisorError::contract(reason));
-    }
-    let metadata =
-        fs::symlink_metadata(path).map_err(|_| ClaudeSdkHostSupervisorError::contract(reason))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
-        return Err(ClaudeSdkHostSupervisorError::contract(reason));
-    }
-    fs::canonicalize(path).map_err(|_| ClaudeSdkHostSupervisorError::contract(reason))
+    exact_path::owner_directory(path).ok_or_else(|| ClaudeSdkHostSupervisorError::contract(reason))
 }
 
 fn cleanup_runtime_directory(path: &Path) -> Result<(), ClaudeSdkHostSupervisorError> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match Entry::at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => {
             return Err(ClaudeSdkHostSupervisorError::contract(
@@ -710,10 +693,7 @@ fn cleanup_runtime_directory(path: &Path) -> Result<(), ClaudeSdkHostSupervisorE
             ));
         }
     };
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-    {
+    if entry.is_link() || !entry.metadata().is_dir() || !entry.is_this_accounts() {
         return Err(ClaudeSdkHostSupervisorError::contract(
             "runtime_directory_cleanup_unsafe",
         ));
@@ -742,11 +722,7 @@ const PREVIOUS_STDERR_BYTES: u64 = 64 * 1024;
 /// neither file is followed through a link or waited on as a FIFO.
 fn keep_previous_stderr(current: &Path, previous: &Path) {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(current)
-    else {
+    let Ok(mut file) = open_without_following(current, OpenOptions::new().read(true)) else {
         return;
     };
     let length = match file.metadata() {
@@ -767,20 +743,18 @@ fn keep_previous_stderr(current: &Path, previous: &Path) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default();
-    if let Ok(mut kept) = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(previous)
-    {
+    if let Ok(mut kept) = emptied(previous) {
         let _ = writeln!(
             kept,
             "# kept at unix time {kept_at}, before the next host started"
         )
         .and_then(|()| kept.write_all(&tail));
     }
+}
+
+/// A log of this account's alone, empty, made where there is none.
+fn emptied(path: &Path) -> std::io::Result<fs::File> {
+    crate::made_or_opened(OpenOptions::new().write(true).truncate(true), path)
 }
 
 /// Last ~512 bytes of the host's captured stderr, collapsed to one line, for
@@ -801,11 +775,7 @@ fn read_stderr_tail(path: &Path) -> Option<String> {
 }
 
 fn write_owner_file(path: &Path, value: &[u8]) -> Result<(), ClaudeSdkHostSupervisorError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let mut file = dure_private_files::create_private_file(path)
         .map_err(|_| ClaudeSdkHostSupervisorError::contract("capability_write_failed"))?;
     file.write_all(value)
         .map_err(|_| ClaudeSdkHostSupervisorError::contract("capability_write_failed"))?;
@@ -839,15 +809,14 @@ fn wait_until_ready(
                 "host_exited_before_ready",
             ));
         }
-        if let (Ok(endpoint_metadata), Ok(marker_metadata)) =
-            (fs::symlink_metadata(endpoint), fs::symlink_metadata(marker))
+        if let Ok(written) = Entry::kept_at(marker)
+            && let Some(kept) = served_by(endpoint, child.id())
         {
-            if marker_metadata.file_type().is_symlink()
-                || !marker_metadata.is_file()
-                || marker_metadata.uid() != unsafe { libc::geteuid() }
-                || marker_metadata.permissions().mode() & 0o077 != 0
-                || marker_metadata.len() == 0
-                || marker_metadata.len() > HOST_MARKER_MAX_BYTES
+            let metadata = written.metadata();
+            if !metadata.is_file()
+                || !written.owner_only()
+                || metadata.len() == 0
+                || metadata.len() > HOST_MARKER_MAX_BYTES
             {
                 return Err(ClaudeSdkHostSupervisorError::contract(
                     "host_marker_invalid",
@@ -857,9 +826,7 @@ fn wait_until_ready(
                 .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_marker_invalid"))?;
             let marker: HostMarker = serde_json::from_slice(&source)
                 .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_marker_invalid"))?;
-            if !endpoint_metadata.file_type().is_socket()
-                || endpoint_metadata.uid() != unsafe { libc::geteuid() }
-                || endpoint_metadata.permissions().mode() & 0o077 != 0
+            if !kept
                 || marker.role != "dure-claude-sdk-host"
                 || marker.pid != child.id()
                 || marker.host_generation != host_generation
@@ -878,7 +845,7 @@ fn wait_until_ready(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
@@ -888,6 +855,7 @@ mod tests {
     use std::ops::{Deref, DerefMut};
     #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::UnixStream;
 
     /// The POSIX shell as the exact regular file the supervisor accepts as its
@@ -1259,10 +1227,7 @@ mod tests {
     ) -> ClaudeSdkHostLease {
         let name = format!("ch.{token}");
         let runtime_directory = configuration.state_root.join(&name);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&runtime_directory)
-            .unwrap();
+        dure_private_files::create_private_directory(&runtime_directory).unwrap();
         let lease = ClaudeSdkHostLease {
             capability: "a".repeat(64),
             endpoint: configuration.address_root.join(&name).join("host.sock"),

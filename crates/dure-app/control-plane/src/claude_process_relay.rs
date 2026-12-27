@@ -480,8 +480,7 @@ impl ExecutableIdentity {
         {
             return Err(RelayError::contract("launch_command_identity_invalid"));
         }
-        let entry =
-            Entry::at(path).map_err(|_| RelayError::contract("launch_command_invalid"))?;
+        let entry = Entry::at(path).map_err(|_| RelayError::contract("launch_command_invalid"))?;
         let state = FileState::of(&entry);
         let counted = |value: i64| {
             u64::try_from(value)
@@ -646,8 +645,7 @@ impl Drop for ChildGuard {
 }
 
 fn read_capability(path: &Path) -> Result<String, RelayError> {
-    let entry =
-        Entry::at(path).map_err(|_| RelayError::contract("capability_file_invalid"))?;
+    let entry = Entry::at(path).map_err(|_| RelayError::contract("capability_file_invalid"))?;
     let metadata = entry.metadata();
     if !metadata.is_file() || !entry.owner_only() || metadata.len() > 512 {
         return Err(RelayError::contract("capability_file_unsafe"));
