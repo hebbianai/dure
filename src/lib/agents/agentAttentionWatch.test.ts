@@ -405,6 +405,11 @@ describe("deriveAttentionResolution", () => {
       const told = look(failed({ faultOver: { ...over, outcome: "went_on" } }), 61_000, waits);
       expect(told).toMatchObject({ displayStates: { a: "waiting" }, bumps: [], faultsHeld: ["a"] });
       expect(told.recheckAtMs).toBe(66_000);
+      // Its backend went away meanwhile: the window ends the hold by itself.
+      const silent = look(failed({ faultOver: { ...over, outcome: "went_on" } }), 136_000, told);
+      expect(silent).toMatchObject({ displayStates: { a: "error" }, faultsHeld: [] });
+      expect(silent.bumps).toHaveLength(1);
+      expect(look(failed({ faultOver: { ...over, outcome: "went_on" } }), 137_000, silent).bumps).toEqual([]);
       // Another error of that turn is its own.
       const other = failed({ faultOver: { ...over, attentionId: "cut-0", outcome: "went_on" } }, "usage_limit");
       expect(look(other, 62_000, told).displayStates.a).toBe("error");

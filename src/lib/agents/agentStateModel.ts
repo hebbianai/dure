@@ -138,7 +138,8 @@ export interface AgentTierInputs {
    * backend does not repair (#4529). */
   faultOver?: Omit<RecoveryFaultOver, "agentId"> | null;
   /** How long this window has watched the Host's current sign-out or failed
-   * turn; absent when it has only just seen it. */
+   * turn, or since when it knows the agent was told to go on after it; absent
+   * when it has only just seen it. */
   episodeAgeMs?: number;
   /** When the agent's backend recovery continues it by itself after its usage
    * limit resets, while it waits for that. */
@@ -210,8 +211,13 @@ export function signOutRecovery({
   return episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
 }
 
+/** How long an agent that was told to go on is held for its turn to start: the
+ * minute its backend gives it and the time until its list is read again. The
+ * window counts it too, since the backend may go away meanwhile. */
+const TURN_START_GRACE_MS = 75_000;
+
 /** What its backend said of the error the agent shows. */
-function faultOutcome({ hmux, faultOver }: AgentTierInputs): RecoveryFaultOver["outcome"] | undefined {
+export function faultOutcome({ hmux, faultOver }: AgentTierInputs): RecoveryFaultOver["outcome"] | undefined {
   return faultOver && faultOver.terminalEpoch === hmux?.terminalEpoch && faultOver.attentionId === hmux?.attentionId
     ? faultOver.outcome
     : undefined;
@@ -239,7 +245,8 @@ export function faultHeld(input: AgentTierInputs): boolean {
     return false;
   }
   const outcome = faultOutcome(input);
-  return outcome === "went_on" || (outcome === undefined && episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS);
+  if (outcome === "went_on") return episodeAgeMs < TURN_START_GRACE_MS;
+  return outcome === undefined && episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS;
 }
 
 /** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves

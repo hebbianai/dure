@@ -31,6 +31,7 @@ import {
   SIGN_OUT_RECOVERY_GRACE_MS,
   faultHeld,
   faultLeft,
+  faultOutcome,
   signOutRecovery,
 } from "@/lib/agents/agentStateModel";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
@@ -73,6 +74,8 @@ export interface EpisodeSighting {
   readonly sinceMs?: number;
   /** The failed turn was shown as one, so it isn't held back any more. */
   readonly shown?: true;
+  /** Since when this window knows the agent was told to go on after it. */
+  readonly toldAtMs?: number;
 }
 
 export interface AttentionResolution {
@@ -192,15 +195,25 @@ export function deriveAttentionResolution(
   const waitingSince = new Map(options?.waitingSince ?? []);
   const nowMs = options?.nowMs;
   for (const source of sources) {
-    const sighting = episodeSighting(
+    const seen = episodeSighting(
       source.tiers,
       options?.episodesSeen?.get(source.agentId),
       nowMs,
     );
+    const told = seen && faultOutcome(source.tiers) === "went_on";
+    const sighting = told ? { ...seen, toldAtMs: seen.toldAtMs ?? nowMs } : seen;
     if (sighting) episodesSeen.set(source.agentId, sighting);
     const tiers =
       sighting?.sinceMs !== undefined && nowMs !== undefined
-        ? { ...source.tiers, episodeAgeMs: sighting.shown ? Infinity : nowMs - sighting.sinceMs }
+        ? {
+            ...source.tiers,
+            episodeAgeMs:
+              told && sighting.toldAtMs !== undefined
+                ? nowMs - sighting.toldAtMs
+                : sighting.shown
+                  ? Infinity
+                  : nowMs - sighting.sinceMs,
+          }
         : source.tiers;
     const next = resolveAgentState(tiers);
     displayStates[source.agentId] = next;
@@ -220,8 +233,6 @@ export function deriveAttentionResolution(
     if (nowMs !== undefined && next === "waiting" && tiers.continuesAtMs === undefined && faultHeld(tiers)) {
       faultsHeld.push(source.agentId);
       recheckAt(nowMs + FAULT_READ_MS);
-      const graceEndsAtMs = (sighting?.sinceMs ?? nowMs) + SIGN_OUT_RECOVERY_GRACE_MS;
-      if (graceEndsAtMs > nowMs) recheckAt(graceEndsAtMs);
     }
     // A failure and an approval share the wait's lifetime. The original
     // display state above still decides what the notification says.
