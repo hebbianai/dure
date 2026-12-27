@@ -90,9 +90,10 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
-	/** When the Agent's model group's usage limit resets while recovery is off
-	 * and nothing continues it by itself (`agent_recovery.waits`'s
-	 * `limitsReached`). Shown on the phone only while in the future. Absent
+	/** When the usage limit that stopped the Agent resets: a terminal Agent's
+	 * model group's, while recovery is off and nothing continues it by itself
+	 * (`agent_recovery.waits`'s `limitsReached`), or a Chat Agent's, while it
+	 * is in error (`chatLimitsReached`, #4588). Shown on the phone only while in the future. Absent
 	 * otherwise and from older desktops. */
 	readonly limitResetsAtMs?: number;
 	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its

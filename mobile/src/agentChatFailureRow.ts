@@ -17,16 +17,20 @@ const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
 /**
  * A failed turn the computer said why of, as the desktop draws it: Dure's
  * sentence first, the provider's own words quieter beneath it, and what the
- * phone can do about it.
+ * phone can do about it. `resets`: when the limit that stopped it resets.
  */
 export function failureRow(
   failure: AgentChatTurnFailure,
   recover: (recovery: AgentChatRecovery) => void,
   onRemove?: () => void,
+  resets?: string,
 ): HTMLElement {
   const block = element("div", `agent-chat__failure${failure.atLimit ? " agent-chat__failure--limit" : ""}`);
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
-  if (failure.detail) {
+  // In place of the provider's words, as on the desktop: they may name another time.
+  if (resets) {
+    block.append(element("p", "agent-chat__failure-detail", resets));
+  } else if (failure.detail) {
     const detail = detailText(failure.detail);
     block.append(withMessageLang(element("p", "agent-chat__failure-detail", detail), detail));
   }

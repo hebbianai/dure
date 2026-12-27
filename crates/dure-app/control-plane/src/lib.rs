@@ -81,6 +81,7 @@ mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
 mod browser_service;
+mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
@@ -4504,6 +4505,7 @@ async fn dispatch_authorized(
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
         | "agent_recovery.waits"
+        | provider_recovery_api::FAULT_SETTLE_OPERATION
         | provider_recovery_api::PIN_GET_OPERATION
         | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
