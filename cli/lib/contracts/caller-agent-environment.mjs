@@ -22,8 +22,8 @@ export function callerClaim(environment = process.env) {
 }
 
 /** Whether nobody can be at this command to answer what it asks: none of its
- * streams is a terminal, as in a cron job or a background script. A person who
- * pipes or redirects a command still has one. */
+ * streams is a terminal, as in a cron job, a background script or `ssh` without
+ * -t. A person who pipes or redirects one of them still has another. */
 export function nobodyAtTerminal(streams = [process.stdin, process.stdout, process.stderr]) {
   return streams.every((stream) => stream.isTTY !== true);
 }

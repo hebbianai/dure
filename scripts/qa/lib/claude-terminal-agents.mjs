@@ -155,10 +155,18 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
   return {
     account, claude, dure, environment, folders, home, killHost, observe, requests, selected,
 
-    /** A `dure` command of a person at a terminal: its JSON, also when it is
-     * refused or its agent waits for them. */
+    /** A `dure` command that may be refused: its JSON either way. */
+    async attempt(...args) {
+      return JSON.parse((await runDure(args).catch((error) => error)).stdout);
+    },
+
+    /** The same of a person at a terminal, whose agent may wait for them. */
     async byPerson(...args) {
-      return JSON.parse((await runDure(args, executeAtTerminal).catch((error) => error)).stdout);
+      const { stdout } = await runDure(args, executeAtTerminal).catch((error) => {
+        if (error.stdout) return error;
+        throw error;
+      });
+      return JSON.parse(stdout);
     },
 
     /** Claude itself, on `login`'s account folder. */
