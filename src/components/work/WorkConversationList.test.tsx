@@ -477,6 +477,18 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
 	});
 
+	it("says that the turn failed for one put to rest after it, and still offers Resume (#4550)", () => {
+		rows([["failed", "exited", 0, {}], ["rests", "exited", 0, {}]]);
+		useAgentAttention.setState({ restingSince: { failed: 5, rests: 5 }, restingAfterFailure: { failed: true } });
+		render(<WorkConversationList />);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("rests")).toBe("rests says");
+		const failedRow = screen.getByText("failed").closest("li");
+		expect(failedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		expect(dotTone("rests")).toBeUndefined();
+		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(2);
+	});
+
 	it("says only that it isn't running once its agent received the message (#4436)", () => {
 		const received = { ...mine, messagesReceived: true as const };
 		rows([
