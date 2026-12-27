@@ -148,7 +148,13 @@ pub(crate) async fn prepare(
         }
     };
     // Read before the claim, which drops the mark of what a client sent.
-    let (person, client) = sender_on(&mut tx, &queued.intent).await?;
+    let (person, mut client) = sender_on(&mut tx, &queued.intent).await?;
+    // A copy after a cut carries no mark of who sent its original. Marking it
+    // while it waits would change its priority, so it is protected from here
+    // on, like a client's. A notice of Dure's own is told again instead.
+    if notice.is_none() {
+        client |= given_again_on(&mut tx, &queued.intent).await?;
+    }
     record_state_on(
         &mut tx,
         &binding,
@@ -172,9 +178,7 @@ pub(crate) async fn prepare(
 }
 
 /// The person's mark and whether to protect the input like a client send.
-/// v0.3.84 removed the client mark on claim and wrote no owner. A copy
-/// after a cut also lacks the original's sender. Recognize it only after
-/// selection, since marking it while queued changes its priority.
+/// v0.3.84 removed the client mark on claim and wrote no owner.
 async fn sender_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -186,18 +190,34 @@ async fn sender_on(
             WHERE interaction_session_id = ?1 AND client_message_id = ?2) \
          OR EXISTS(SELECT 1 FROM agent_turn_effects \
             WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
-              AND state = 'prepared' AND json_extract(provider_receipt_json, '$.owner') IS NULL) \
-         OR EXISTS(SELECT 1 FROM agent_turn_effects \
-            WHERE interaction_session_id = ?1 AND client_message_id = ?3 AND state = 'accepted')",
+              AND state = 'prepared' AND json_extract(provider_receipt_json, '$.owner') IS NULL)",
     )
     .bind(intent.interaction_session_id.as_str())
     .bind(intent.client_message_id.as_str())
-    .bind(dure_app::refused_steer_original_id(
-        intent.client_message_id.as_str(),
-    ))
     .fetch_one(connection)
     .await
     .map_err(|error| map_sqlx("read_queued_input_sender", error))
+}
+
+/// Whether `intent` is the copy of an input its provider took and a cut
+/// turn left unread ([`requeue_unread_on`]).
+async fn given_again_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Some(original) = dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+    else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'accepted')",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(original)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_input_given_again", error))
 }
 
 /// A drain keeps its sender marks until its outcome, even across a

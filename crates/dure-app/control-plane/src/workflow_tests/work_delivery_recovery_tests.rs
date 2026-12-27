@@ -369,10 +369,25 @@ async fn work_keeps_its_delivery_notice_while_a_chat_stops_without_a_reply() {
             .unwrap()["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"]
             .clone()
     };
+    // Until the stopping Chat is closed, its reply can still arrive.
+    let runtimes = &state.agent_conversation_runtimes;
+    runtimes
+        .register(binding.clone(), chat.provider.clone())
+        .unwrap();
+    let open = reason().await;
+    assert!(
+        runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
     let changing = reason().await;
     crate::workflow_tests::agent_stake_tests::finish_stop(state, &binding.agent_id).await;
     assert_eq!(
-        [changing, reason().await],
-        [json!("delivery.unconfirmed"), json!("delivery.unconfirmed")]
+        [open, changing, reason().await],
+        [
+            json!("delivery.waiting"),
+            json!("delivery.unconfirmed"),
+            json!("delivery.unconfirmed")
+        ]
     );
 }

@@ -251,11 +251,7 @@ async fn chat_wait(
     // Send again is available for a lost reply, never for an open one.
     if let Some(effect) = &progress.effect {
         if effect.state == AgentTurnEffectStateV1::Prepared {
-            return Ok(Some(if page.is_some() {
-                "delivery.waiting"
-            } else {
-                UNCONFIRMED
-            }));
+            return Ok(Some("delivery.waiting"));
         }
         if effect.state == AgentTurnEffectStateV1::Uncertain
             || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())

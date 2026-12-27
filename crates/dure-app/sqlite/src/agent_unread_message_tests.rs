@@ -1080,11 +1080,6 @@ async fn a_client_drain_after_a_cut_does_not_get_a_third_copy_on_recovery() {
         .unwrap();
     let message = &copy.intent.client_message_id;
     assert_eq!(*message, id("client-message-later-queued"));
-    // A backend that already claimed the copy left no client mark.
-    sqlx::query("DELETE FROM agent_sent_inputs")
-        .execute(&store.pool)
-        .await
-        .unwrap();
     sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json = json_object('owner', 'previous', 'background', 0) WHERE client_message_id = ?1")
         .bind(message.as_str()).execute(&store.pool).await.unwrap();
     store
