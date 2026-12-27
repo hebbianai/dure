@@ -15,6 +15,8 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.activeAccount": "アクティブアカウント",
 	"settings.nav.keyword.permissionPrompts": "権限確認のスキップ",
 	"settings.nav.keyword.otherAgents": "その他のエージェント",
+	"settings.nav.keyword.extensions": "拡張機能",
+	"settings.nav.keyword.pluginCatalog": "プラグインカタログ",
 	"settings.agents.new": "新しいエージェント",
 	"settings.agents.permissions": "新しいエージェントの権限",
 	"settings.agents.byProvider": "プロバイダー別",
