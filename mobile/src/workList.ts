@@ -34,7 +34,7 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
-import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
+import { type RowAgentAway, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
 import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, quietSince, type WorkFinishFacts } from "@/lib/work/finishedAgents";
@@ -388,7 +388,7 @@ export function workRowState(view: HomeRow): AgentDisplayState {
  * agent no listing names, as an unreachable computer's names none, the
  * computer that keeps it. A row with no conversation says what ended it as
  * before. */
-export function workItemAway(item: WorkItem): WorkItemAway | undefined {
+export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 	const talk = item.talk;
 	if (!talk) return undefined;
 	const view = item.view;
@@ -412,11 +412,8 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 			exitedAlone: exitedOnItsOwn(view?.need),
 		},
 	);
-	return now?.kind === "responding" ? undefined : now;
+	return now && "messageWaits" in now ? now : undefined;
 }
-
-/** An agent that isn't running or can't be reached, as its row says it. */
-export type WorkItemAway = Exclude<RowAgentNow, { kind: "responding" }>;
 
 /** The paired computer whose list or conversations hold the row. */
 export function workItemComputer(item: WorkItem): string | undefined {

@@ -76,7 +76,7 @@ export function WorkWriteFirst({
 			style={{ fontSize, lineHeight }}
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
-			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} />}
+			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} failed={now.failed} />}
 			<WorkConversationAway profile={profile} />
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}

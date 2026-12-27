@@ -1,24 +1,29 @@
 // What a Work row says of its agent (#3407), for the desktop's list and the
 // phone's alike. It imports no store, i18n or React, so the phone's build can
 // share it; `agentNow` is the desktop's reading of the agent.
-import type { AgentNow } from "@/lib/work/agentNow";
+import type { AgentNow, FailedTurnNow } from "@/lib/work/agentNow";
+
+/** An agent that isn't running or can't be reached, as its Work row says it. */
+export interface RowAgentAway {
+	/** `exitedUnexpectedly`: its provider exited on its own, as its Host
+	 * recorded. */
+	kind: "notRunning" | "exitedUnexpectedly" | "unreached";
+	/** The person's message is the newest, and waits for it. */
+	messageWaits: boolean;
+	/** It takes the newest words' place; else only the row's accessible name
+	 * says it, beside its mark. */
+	inPlace: boolean;
+	/** Since when it rests, for one that isn't running because its backend put
+	 * it to rest (#3928). */
+	restingSinceMs?: number;
+}
 
 /** What a Work row says of its agent (#3407). */
 export type RowAgentNow =
-	| Extract<AgentNow, { kind: "responding" }>
-	| {
-			/** `exitedUnexpectedly`: its provider exited on its own, as its
-			 * Host recorded. */
-			kind: "notRunning" | "exitedUnexpectedly" | "unreached";
-			/** The person's message is the newest, and waits for it. */
-			messageWaits: boolean;
-			/** It takes the newest words' place; else only the row's
-			 * accessible name says it, beside its mark. */
-			inPlace: boolean;
-			/** Since when it rests, for one that isn't running because its
-			 * backend put it to rest (#3928). */
-			restingSinceMs?: number;
-	  };
+	| Extract<AgentNow, { kind: "responding" | "continues" }>
+	/** Its last turn failed, and only a person moves it on (#4550). */
+	| ({ kind: "failed" } & FailedTurnNow)
+	| RowAgentAway;
 
 /** What a Work row says of its agent, as the line under its conversation
  * reads it (`agentNow`). A working agent's line takes the newest words'
@@ -32,19 +37,32 @@ export type RowAgentNow =
  * Words of the agent's that wait for the person (unread, an open question, a
  * row marked unread) keep their place. One whose provider exited on its own
  * (`exitedAlone`, its Host's record of it) says so whatever its last state
- * read: that process is gone (`needsPersonOf`). `words`: the row has newest
- * words; `messageWaits`: the person's message still waits. */
+ * read: that process is gone (`needsPersonOf`). A failed turn takes the
+ * newest words' place even while they are unread: they don't say why the
+ * agent stopped, and the row's count still says they wait. Only a question of
+ * the agent's stays, as its answer moves the agent on. One its backend
+ * continues by itself says when, as a working one says that it works.
+ * `words`: the row has newest words; `messageWaits`: the person's message
+ * still waits; `asks`: a question of the agent's is open. */
 export function rowAgentNow(
 	now: AgentNow | null | undefined,
 	{
 		words,
 		messageWaits,
 		wordsWait,
+		asks = false,
 		unreachable,
 		exitedAlone = false,
-	}: { words: boolean; messageWaits: boolean; wordsWait: boolean; unreachable: boolean; exitedAlone?: boolean },
+	}: {
+		words: boolean;
+		messageWaits: boolean;
+		wordsWait: boolean;
+		asks?: boolean;
+		unreachable: boolean;
+		exitedAlone?: boolean;
+	},
 ): RowAgentNow | undefined {
-	const away = (kind: Exclude<RowAgentNow["kind"], "responding">): Exclude<RowAgentNow, { kind: "responding" }> => ({
+	const away = (kind: RowAgentAway["kind"]): RowAgentAway => ({
 		kind,
 		messageWaits,
 		inPlace: messageWaits || !words || (kind === "unreached" && !wordsWait),
@@ -52,7 +70,8 @@ export function rowAgentNow(
 	if (exitedAlone) return away("exitedUnexpectedly");
 	if (now?.kind === "away" && now.restingSinceMs !== undefined)
 		return { ...away("notRunning"), restingSinceMs: now.restingSinceMs };
-	if (now?.kind === "responding") return wordsWait && !messageWaits ? undefined : now;
+	if (now?.kind === "responding" || now?.kind === "continues") return wordsWait && !messageWaits ? undefined : now;
+	if (now?.kind === "waits" && now.display === "error") return asks ? undefined : { kind: "failed", ...now.failed };
 	if (now?.kind !== "away") return undefined;
 	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;
 	return kind && away(kind);

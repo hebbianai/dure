@@ -117,6 +117,31 @@ describe("agentNow", () => {
 		}
 	});
 
+	it("says of a failed turn since when, and the limit that stopped it, and of no other wait (#4550)", () => {
+		expect(agentNow("error", { waitingSinceMs: 5 })).toEqual({ kind: "waits", display: "error", failed: { sinceMs: 5 } });
+		expect(agentNow("error", { recovery: { limitResetsAtMs: 9 } })).toEqual({
+			kind: "waits",
+			display: "error",
+			failed: { limitResetsAtMs: 9 },
+		});
+		expect(agentNow("blocked", { waitingSinceMs: 5, recovery: { limitResetsAtMs: 9 } })).toEqual({ kind: "waits", display: "blocked" });
+	});
+
+	it("says when its backend continues it, only while it waits for that (#4550)", () => {
+		const recovery = { continuesAtMs: 9 };
+		expect(agentNow("waiting", { recovery })).toEqual({ kind: "continues", atMs: 9 });
+		// It works again, ended, or can't be reached: the wait says nothing of it.
+		expect(agentNow("working", { recovery })).toEqual({ kind: "responding", display: "working" });
+		expect(agentNow("exited", { recovery })).toEqual({ kind: "away", display: "exited" });
+		expect(agentNow("unknown", { recovery })).toEqual({ kind: "away", display: "unknown" });
+	});
+
+	it("says that it connects to switch account", () => {
+		const recovery = { switchingAccount: true } as const;
+		expect(agentNow("connecting", { recovery })).toEqual({ kind: "responding", display: "connecting", switchingAccount: true });
+		expect(agentNow("working", { recovery })).not.toHaveProperty("switchingAccount");
+	});
+
 	it("tells an ended session from one it can't reach, and says nothing at rest", () => {
 		expect(agentNow("exited")).toEqual({ kind: "away", display: "exited" });
 		expect(agentNow("unknown")).toEqual({ kind: "away", display: "unknown" });

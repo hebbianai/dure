@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
@@ -8,7 +8,7 @@ import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type {
 	TeamAgent,
@@ -16,7 +16,8 @@ import type {
 	TeamListedConversation,
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
-import { compactDuration } from "@/lib/ui/moment";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -206,6 +207,26 @@ describe("TeamAgentNow", () => {
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
 		expect(errorBar?.className).toContain("border-status-error");
+	});
+
+	it("says when an agent stopped at its limit continues by itself, with nothing to press, and names the limit and the time of a turn nothing continues (#4550)", () => {
+		const now = Date.now();
+		const at = now + 3_600_000;
+		runsHere("waiting");
+		act(() => useAgentAttention.setState({ recoveryWaits: { "agent-helper": at } }));
+		shows();
+		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang(), now) }));
+		expect(document.querySelector("[data-slot=team-agent-now] button")).toBeNull();
+		cleanup();
+		runsHere("error");
+		act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } }));
+		shows();
+		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
+		cleanup();
+		act(() => useAgentAttention.setState({ recoveryLimits: {}, waitingSince: { "agent-helper": now } }));
+		shows();
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")} · ${momentLabel(now, now)}`);
+		act(() => useAgentAttention.setState({ waitingSince: {} }));
 	});
 
 	it("says the session ended, and never calls one it can't reach ended", () => {
