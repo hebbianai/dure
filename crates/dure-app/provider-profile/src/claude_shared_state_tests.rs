@@ -624,35 +624,50 @@ fn assert_all_share(fixture: &Fixture, expected: &[&str]) {
     }
 }
 
-fn in_an_hour() -> String {
-    (chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        + chrono::TimeDelta::hours(1))
-    .to_rfc3339()
+/// The time Claude writes into a file it starts now, after the last round.
+fn started_now() -> String {
+    let pause = Duration::from_millis(20);
+    std::thread::sleep(pause);
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    std::thread::sleep(pause);
+    now
 }
 
-/// What Claude 2.1.358 leaves after a deleted file, or one it could not read
-/// and reset: a file without the person's servers and folders, or already with
-/// the first new ones, and with the time it was started.
+/// What Claude leaves after a deleted file, or one it could not read and the
+/// person reset: a file without the person's servers and folders, or already
+/// with the first new ones, and with the time it was started.
 #[test]
 fn a_file_made_anew_removes_nothing_and_gets_what_the_others_have() {
+    let kept = ["kept", "second"];
     for unreadable in [false, true] {
-        for (fresh, expected) in [
-            (json!({}), vec!["kept", "second"]),
+        for (started, holds, expected) in [
+            (false, json!({}), &kept[..]),
+            (true, json!({}), &kept[..]),
             (
-                json!({ "firstStartTime": in_an_hour() }),
-                vec!["kept", "second"],
-            ),
-            (
-                json!({ "firstStartTime": in_an_hour(), "mcpServers": { "new": server("new") } }),
-                vec!["kept", "new", "second"],
+                true,
+                json!({ "mcpServers": { "new": server("new") } }),
+                &["kept", "new", "second"][..],
             ),
             // The person trusted the folder again before the next launch.
             (
+                true,
+                json!({ "projects": { "/workspace": { "hasTrustDialogAccepted": true } } }),
+                &kept[..],
+            ),
+            // Only one entry is missing.
+            (
+                true,
                 json!({
-                    "firstStartTime": in_an_hour(),
+                    "mcpServers": { "kept": server("kept") },
                     "projects": { "/workspace": { "hasTrustDialogAccepted": true } }
                 }),
-                vec!["kept", "second"],
+                &kept[..],
+            ),
+            // Claude's own defaults are no answer.
+            (
+                true,
+                json!({ "projects": { "/workspace": { "hasTrustDialogAccepted": false } } }),
+                &kept[..],
             ),
         ] {
             let fixture = sharing_three();
@@ -662,9 +677,20 @@ fn a_file_made_anew_removes_nothing_and_gets_what_the_others_have() {
                 assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
             }
             std::fs::remove_file(fixture.path("b")).unwrap();
+            let mut fresh = holds;
+            if started {
+                fresh["firstStartTime"] = json!(started_now());
+            }
             fixture.write("b", fresh);
             fixture.converge(&fixture.a).unwrap();
-            assert_all_share(&fixture, &expected);
+            assert_all_share(&fixture, expected);
+
+            // From then on, what the person removes there counts.
+            fixture.edit("b", |document| {
+                document.remove("mcpServers");
+            });
+            fixture.converge(&fixture.a).unwrap();
+            assert_all_share(&fixture, &[]);
         }
     }
 }
@@ -683,35 +709,43 @@ fn what_a_person_removes_from_a_file_that_is_not_new_counts_everywhere() {
         assert!(servers(&fixture, source).is_empty(), "{source}");
     }
 
-    // The only entry they share.
+    // The only entry they share, from a file that doesn't tell its time.
     let fixture = Fixture::new();
     for source in ["default", "a", "b"] {
         fixture.write(source, json!({ "mcpServers": { "only": server("only") } }));
     }
     fixture.converge(&fixture.a).unwrap();
-    fixture.write("b", json!({ "firstStartTime": in_an_hour() }));
+    fixture.write("b", json!({}));
     fixture.converge(&fixture.a).unwrap();
     for source in ["default", "a", "b"] {
         assert!(servers(&fixture, source).is_empty(), "{source}");
     }
 }
 
-/// Also when nothing else changed since the file was made anew.
+/// Dure makes the file of a new account, and Claude adds the time when it
+/// first starts there. The next launch settles that such a file is known.
 #[test]
-fn removals_count_again_once_a_file_made_anew_took_part() {
+fn a_file_dure_made_counts_as_known_from_the_launch_after_claudes_first_start() {
     let fixture = sharing_three();
-    std::thread::sleep(Duration::from_millis(20));
-    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
-    std::thread::sleep(Duration::from_millis(20));
-    fixture.write("b", json!({ "firstStartTime": now }));
+    let started = started_now();
+    fixture.edit("b", |document| {
+        document.insert("firstStartTime".into(), json!(started));
+    });
+    let record = || std::fs::read(fixture.accounts.join(MANIFEST_FILE)).unwrap();
+    let version = || version(&fixture.accounts.join(MANIFEST_FILE), "").unwrap();
+    let (content, first) = (record(), version());
     fixture.converge(&fixture.a).unwrap();
-    assert_all_share(&fixture, &["kept", "second"]);
+    let second = version();
+    assert_eq!(record(), content);
+    assert!(second != first);
+    fixture.converge(&fixture.a).unwrap();
+    assert!(version() == second, "once is enough");
 
     fixture.edit("b", |document| {
-        document.remove("mcpServers");
+        object_at(document, "mcpServers").remove("second");
     });
     fixture.converge(&fixture.a).unwrap();
-    assert_all_share(&fixture, &[]);
+    assert_all_share(&fixture, &["kept"]);
 }
 
 /// Its older value must not win, and trust the person took back must not

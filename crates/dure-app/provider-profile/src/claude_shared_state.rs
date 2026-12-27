@@ -581,38 +581,51 @@ fn pretty(value: &Value) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Whether the file of `source`, which last shared `before`, was started anew
+/// Whether Claude started the file of `source` after `record`, by the time it
+/// writes into each file it starts. None if that can't be told.
+fn started_after(source: &Source, record: Option<FileGeneration>) -> Option<bool> {
+    let started = source.document.get("firstStartTime")?.as_str()?;
+    let started = chrono::DateTime::parse_from_rfc3339(started).ok()?;
+    if started > chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()) {
+        return None;
+    }
+    let started = (
+        started.timestamp(),
+        i64::from(started.timestamp_subsec_nanos()),
+    );
+    Some(started > record?.order())
+}
+
+/// Whether the file of `source`, which last shared `before`, was made anew
 /// since, as Claude does after a deleted or an unreadable one. What such a file
-/// lacks was not removed by the person. One missing entry always is.
+/// lacks was not removed by the person.
 ///
-/// Claude writes the time into each file it starts. One after `record`, the
-/// last record that this file took part in (`known`), proves it, whatever the
-/// file holds by now; one before it disproves it. A record of accounts that are
-/// left out can be younger than that, and a file can lack the time. Then only a
-/// file with nothing left of `before` is taken for a new one.
+/// A file started after `record` is one. A file that took part in that record
+/// (`known`) and was started before it is none. Otherwise only a file that lost
+/// all of two or more entries is taken for one: a file can lack the time, and
+/// the record of the accounts left out can be younger than such a file.
 fn is_made_anew(
     source: &Source,
     before: &SharedState,
     record: Option<FileGeneration>,
     known: bool,
 ) -> bool {
-    let missing = before
-        .keys()
-        .filter(|key| !source.state.contains_key(*key))
-        .count();
-    if source.version.is_none() || missing < 2 {
+    if source.version.is_none() || source.state == *before {
         return false;
     }
-    let started = source
-        .document
-        .get("firstStartTime")
-        .and_then(Value::as_str)
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| (at.timestamp(), i64::from(at.timestamp_subsec_nanos())));
-    match (started, record.map(FileGeneration::order)) {
-        (Some(started), Some(record)) if started > record => true,
-        (Some(_), Some(_)) if known => false,
-        _ => missing == before.len(),
+    match started_after(source, record) {
+        Some(true) => true,
+        Some(false) if known => false,
+        _ => before.len() >= 2 && before.keys().all(|key| !source.state.contains_key(key)),
+    }
+}
+
+/// What Claude writes into a new file before the person answered.
+fn is_default(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Array(values) => values.is_empty(),
+        _ => false,
     }
 }
 
@@ -663,6 +676,13 @@ fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
     });
     for source in changed {
         let before = last_shared(&source.id);
+        if made_anew.contains(&source.id) {
+            let answered = source.state.iter();
+            let answered =
+                answered.filter(|(key, value)| !(baseline.contains_key(*key) && is_default(value)));
+            authority.extend(answered.map(|(key, value)| (key.clone(), value.clone())));
+            continue;
+        }
         apply_delta(
             &mut authority,
             before.unwrap_or(&baseline),
@@ -711,9 +731,13 @@ fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
     }
     let next_manifest = manifest_value(&authority, &source_ids);
     let prior_manifest = manifest_value(&baseline, &manifest.sources);
-    // Also after a file made anew: once the record is younger than that file,
-    // what the person removes there counts again.
-    if next_manifest != prior_manifest || !made_anew.is_empty() {
+    // Also once after each file Claude started: when the record is the younger
+    // one, what the person removes from that file counts.
+    let record_is_older = sources.iter().any(|source| {
+        manifest.sources.contains(&source.id)
+            && started_after(source, manifest_version) == Some(true)
+    });
+    if next_manifest != prior_manifest || !made_anew.is_empty() || record_is_older {
         writes.push(WritePlan {
             path: account_root.join(MANIFEST_FILE),
             bytes: pretty(&next_manifest)?,
