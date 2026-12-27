@@ -10,8 +10,9 @@ import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
+import type { FaultChoices, FaultChoiceState } from "./faultChoices";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
-import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
+import { askingTalk, renderTalkAsk, talkAsk, talkAskCard } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
 
@@ -126,6 +127,100 @@ describe("what a conversation shows its agent asks (#3113)", () => {
 		const list = everyWait();
 		const row = workItems(list).find((item) => item.talk?.key === talkKey("approves"));
 		expect(talkAsk(list, talkKey("approves"))).toBe(row?.card);
+	});
+});
+
+describe("an agent that goes on by itself after a passing fault (#4529)", () => {
+	beforeEach(() => vi.useFakeTimers({ now }));
+	afterEach(() => vi.useRealTimers());
+
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[]) => {
+		const hub: HubSessions = {
+			hubId: "qa-hub",
+			hubLabel: "QA Mac",
+			reachable: true,
+			sessions: [agent("cut", displayState, { presentation: presentation as HubProbeSession["presentation"] })],
+		};
+		const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: [talk("cut")] };
+		return talkAskCard(
+			{
+				listing: () => ({ census: [], hubs: listedAs?.(hub) ?? [hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
+				answers: () => ({}),
+				open: vi.fn(),
+				answer: vi.fn(),
+				faultChoices: () => faultChoices,
+			},
+			{ key: talkKey("cut") },
+		);
+	};
+
+	it("says why it was cut off and when it goes on, and asks nothing", () => {
+		const line = card("waiting", { recoveryFault: { cause: "overloaded" }, continuesAtMs: now + 60_000 });
+		expect(line?.textContent).toMatch(/^The provider was overloaded\. Continues at .+\.$/);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(line?.classList.contains("talk-ask--failed")).toBe(false);
+	});
+
+	it("says that it waits for the provider without a time, or once that has passed", () => {
+		const words = "The connection was lost. Waiting to reach the provider.";
+		const recoveryFault = { cause: "connection_lost" };
+		expect(card("waiting", { recoveryFault })?.textContent).toBe(words);
+		expect(card("waiting", { recoveryFault, continuesAtMs: now - 1 })?.textContent).toBe(words);
+	});
+
+	it("offers the two choices only where the computer names the wait", () => {
+		const choose = vi.fn(async () => {});
+		const buttons = (recoveryFault: object, state?: FaultChoiceState) => {
+			const line = card("waiting", { recoveryFault }, { of: () => state, choose });
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			return { line, all: [...(line?.querySelectorAll("button") ?? [])] };
+		};
+		expect(buttons({ cause: "overloaded" }).all).toEqual([]);
+
+		const wait = { cause: "overloaded", attemptId: "attempt-1" };
+		// One that just came takes no press yet.
+		const fresh = card("waiting", { recoveryFault: wait }, { of: () => undefined, choose })?.querySelector("button");
+		expect(fresh?.disabled).toBe(true);
+		fresh?.click();
+		const { all } = buttons(wait);
+		expect(all.map((button) => button.textContent)).toEqual(["Go on now", "Leave it stopped"]);
+		for (const button of all) button.click();
+		expect(choose.mock.calls).toEqual([
+			["qa-hub", "attempt-1", true],
+			["qa-hub", "attempt-1", false],
+		]);
+		const off = (state: FaultChoiceState) => buttons(wait, state).all.map((button) => button.disabled);
+		expect(off("sending")).toEqual([true, true]);
+		expect(off("goes_on")).toEqual([true, false]);
+		expect(off("over")).toEqual([true, true]);
+		for (const [state, says] of [
+			["unavailable", "The computer could not do this now. Try again."],
+			["not_reached", "The computer could not be reached. Try again."],
+		] as const) {
+			expect(off(state)).toEqual([false, false]);
+			expect(buttons(wait, state).line?.querySelector("[role=alert]")?.textContent).toBe(says);
+		}
+		// The next wait is drawn anew, though it reads the same: its buttons are its own.
+		expect(buttons({ ...wait, attemptId: "attempt-2" }).line?.outerHTML).not.toBe(buttons(wait).line?.outerHTML);
+	});
+
+	it("offers no choice at a computer that didn't name the wait", () => {
+		const recoveryFault = { cause: "overloaded", attemptId: "attempt-1" };
+		// The computer that leads the row says nothing of the agent, another does.
+		const line = card("waiting", { recoveryFault }, { of: () => undefined, choose: vi.fn(async () => {}) }, (hub) => [
+			{ ...hub, sessions: hub.sessions.map((session) => ({ ...session, presentation: undefined })) },
+			{ ...hub, hubId: "other-hub", hubLabel: "Other" },
+		]);
+		expect(line?.textContent).toContain("The provider was overloaded.");
+		expect(line?.querySelector("button")).toBeNull();
+	});
+
+	it("leaves out a cause that it doesn't know, and any line once the agent works", () => {
+		for (const recoveryFault of [{}, { cause: "a_newer_one" }]) {
+			expect(card("waiting", { recoveryFault })?.textContent).toBe("Waiting to reach the provider.");
+		}
+		expect(card("working", { recoveryFault: {} })).toBeUndefined();
+		expect(card("waiting", {})).toBeUndefined();
 	});
 });
 

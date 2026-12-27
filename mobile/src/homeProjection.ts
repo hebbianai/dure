@@ -60,8 +60,11 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The person muted this agent's notifications, as its computer says. */
 	readonly notificationsMuted?: boolean;
 	/** When the computer's backend continues the agent by itself after its
-	 * usage limit resets, while it waits for that. */
+	 * usage limit resets or a passing fault, while it waits for that. */
 	readonly continuesAtMs?: number;
+	/** That it goes on by itself after a fault that passes (#4529), as its
+	 * computer says, and why it was cut off (`goesOnAfterFault`). */
+	readonly recoveryFault?: SessionPresentation["recoveryFault"];
 	/** When the usage limit that stopped the agent resets: a terminal agent's
 	 * that nothing continues by itself (#2170), or a Chat agent's (#4588). */
 	readonly limitResetsAtMs?: number;
@@ -385,6 +388,18 @@ export function homeRowDisplayState(
 		reportedDisplayState(view) ??
 		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
 	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
+}
+
+/** That the row's agent goes on by itself after a fault that passes (#4529),
+ * with why it was cut off, and when. Without a time it goes on once its
+ * provider answers: a time that has passed says no more. */
+export function goesOnAfterFault(
+	view: HomeRow,
+	nowMs: number,
+): (NonNullable<HomeRow["recoveryFault"]> & { readonly atMs?: number }) | undefined {
+	const { recoveryFault, continuesAtMs } = view;
+	if (!recoveryFault || !view.row.source.reachable || homeRowDisplayState(view) !== "waiting") return undefined;
+	return { ...recoveryFault, ...(continuesAtMs !== undefined && continuesAtMs > nowMs ? { atMs: continuesAtMs } : {}) };
 }
 
 /**

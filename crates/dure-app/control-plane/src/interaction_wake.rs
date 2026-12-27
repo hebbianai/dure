@@ -898,6 +898,9 @@ async fn retry_round(
     let mut exited = BTreeSet::new();
     let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
+        if crate::child_result_delivery::awaiting_first_pass(state, queued).await {
+            continue;
+        }
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
         let session = SessionWatchKey::of_session(&queued.session);
         if exited.contains(&session) {

@@ -133,6 +133,25 @@ describe("workConversationList", () => {
 		expect(list.rows.map((row) => row.waits)).toEqual([false, false, false]);
 	});
 
+	it("waits for the person while nobody knows whether the agent has a message of theirs (#4301)", () => {
+		const mine = (agentId: string, atMs: number, more: Partial<DirectConversation> = {}) =>
+			direct(agentId, atMs, { newest: { seq: 2, atMs, author: "p-person", text: "still there?", files: 0 }, lastReadSeq: 2, ...more });
+		const lost = { messagesUnconfirmed: true as const };
+		const removed = mine("removed", 400, lost);
+		const list = workConversationList(
+			[agent("newer"), agent("lost"), agent("waits")],
+			[direct("newer", 300), mine("lost", 100, lost), mine("waits", 200), { ...removed, with: removed.with.map((party) => ({ ...party, here: false })) }],
+		);
+		// It stands before newer words. A message that only waits, and one for
+		// an agent that was removed, keep their place.
+		expect(list.rows.map((row) => [row.key, row.waits])).toEqual([
+			["local\nlost", true],
+			["local\nremoved", false],
+			["local\nnewer", false],
+			["local\nwaits", false],
+		]);
+	});
+
 	it("counts an unread word as waiting", () => {
 		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);

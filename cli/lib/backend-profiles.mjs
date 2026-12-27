@@ -11,6 +11,7 @@ import { isSshHostWord } from "./ssh-config-address.mjs";
 import { isDureBackendProfileIdV1, isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 import { shortId } from "./short-id.mjs";
+import { formatAppSshHostLabel, printableHostText } from "./ssh-host-selection.mjs";
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
@@ -677,6 +678,31 @@ export function backendProfilesForSshHost(catalog, host, links = new Map()) {
   return pinned.length > 0 ? pinned : reaching.filter((profile) => !link(profile));
 }
 
+/** The registered app SSH host that `profile` reaches, using the same link and
+ * destination rules as `backendProfilesForSshHost` (honoring folded
+ * `profile.ssh`, `FOLDED_HOST_IDS` invalidation, and unique unlinked fallback). */
+export function sshHostForBackendProfile(catalog, profile, sshHosts, links = new Map()) {
+  if (profile?.transport?.kind !== "ssh" || !Array.isArray(sshHosts) || sshHosts.length === 0) {
+    return undefined;
+  }
+  const link = (candidate) => profileHostLink(candidate, (id) => links.get(id));
+  const ownLink = link(profile);
+  if (ownLink?.hostId) {
+    const linked = sshHosts.find((host) => host.id === ownLink.hostId);
+    return linked && reachesSshDestination(profile.transport, linked) ? linked : undefined;
+  }
+  const linkedToOther = new Set();
+  for (const other of catalog?.profiles ?? []) {
+    if (other.id === profile.id) continue;
+    const otherLink = link(other);
+    if (otherLink?.hostId) linkedToOther.add(otherLink.hostId);
+  }
+  const matching = sshHosts.filter(
+    (host) => !linkedToOther.has(host.id) && reachesSshDestination(profile.transport, host),
+  );
+  return matching.length === 1 ? matching[0] : undefined;
+}
+
 function failUnknownSelector(code, selector) {
   const nextCommand =
     typeof selector === "string" && GENERATED_APP_HOST_ID.test(selector)
@@ -808,18 +834,24 @@ export function formatBackendProfilesReport(report) {
   if (report.kind === "dure.backend_profiles.list") {
     const lines = [`Dure backend profiles: ${report.profiles.length}`];
     for (const profile of report.profiles) {
+      const hostName = typeof profile.hostName === "string" ? printableHostText(profile.hostName).trim() : "";
+      const kind = hostName ? `${profile.transport.kind}, ${hostName}` : profile.transport.kind;
       lines.push(
-        `  ${profile.default ? "*" : "-"} ${profile.id} (${profile.transport.kind})` +
+        `  ${profile.default ? "*" : "-"} ${profile.id} (${kind})` +
           (profile.hostKeysPinned === false ? `: ${pinsNoKey(profile.id)}` : ""),
       );
     }
     return lines.join("\n");
   }
   const profile = report.profile;
+  const sshHost = profile.hostName
+    ? formatAppSshHostLabel({ id: profile.hostId, name: profile.hostName })
+    : "";
   return [
     `Dure backend profile: ${profile.id}`,
     `  selected by: ${report.selection?.source ?? "explicit show"}`,
     `  transport: ${profile.transport.kind}`,
+    ...(sshHost ? [`  ssh host: ${sshHost}`] : []),
     `  auth: ${profile.auth.kind}`,
     `  trust: ${profile.trust.kind}`,
     ...(profile.hostKeysPinned === false ? [`  host keys: ${pinsNoKey(profile.id)}`] : []),
