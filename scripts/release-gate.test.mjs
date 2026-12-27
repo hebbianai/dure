@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { moduleImportClosure } from "./lib/module-import-closure.mjs";
@@ -272,8 +273,7 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
   });
 
   // A Beta needs no new check for a change to them alone. A file the release
-  // workflows run may name one only to sort paths, as the gate's scope does,
-  // and reads no file then.
+  // workflows run may name one only to sort paths, as these do.
   test("leaves out only tests and the data that tests, QA runs and the architecture check read", () => {
     const tracked = execFileSync("git", ["ls-files", "-z", "scripts"], { encoding: "utf8" }).split("\0").filter(Boolean);
     const left = tracked.filter((path) => !isReleaseTooling(path) && !/\.test\.[cm]?[jt]sx?$/.test(path));
@@ -283,28 +283,39 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
     const { workflows, scripts, modules } = releaseWorkflowFiles();
     const run = [...new Set([...workflows, ...scripts, ...modules.keys()])].filter((path) => existsSync(path));
     expect(run.filter((path) => !isReleaseTooling(path))).toEqual([]);
-    const naming = run.filter((file) => {
-      const text = readFileSync(file, "utf8");
-      return left.some((path) => text.includes(path.slice(path.lastIndexOf("/") + 1)));
-    });
-    expect(naming).toContain("scripts/lib/push-gate-scope.mjs");
-    expect(
-      naming.filter((file) => !/\.m?js$/.test(file) || /from "(?:node:)?(?:fs|child_process)(?:\/promises)?"/.test(readFileSync(file, "utf8"))),
-    ).toEqual([]);
+    const sortsPaths = new Set(["scripts/lib/release-gate.mjs", "scripts/lib/push-gate-scope.mjs"]);
+    const naming = run.filter((file) =>
+      /fixtures\/|\/fixtures\b|\.fixture\.|architecture-fitness-baseline/.test(readFileSync(file, "utf8")),
+    );
+    expect(naming).toContain("scripts/lib/release-gate.mjs");
+    expect(naming.filter((file) => !sortsPaths.has(file))).toEqual([]);
   });
 });
 
 /**
- * The release workflows (release.yml and those it calls), the scripts they
- * name, with those their shell scripts name or load from their own folder, and
- * the modules all of them import.
+ * The release workflows (release.yml and those it calls), the files they name
+ * under scripts/, with those their shell scripts name or load from their own
+ * folder, and the modules all of them import.
  */
+let walked;
 function releaseWorkflowFiles() {
-  const named = (text) => [...text.matchAll(/scripts\/[\w./-]+\.(?:mjs|cjs|js|sh)\b/g)].map(([path]) => path);
+  walked ??= walkReleaseWorkflows();
+  return walked;
+}
+
+function walkReleaseWorkflows() {
+  const isFile = (path) => existsSync(path) && statSync(path).isFile();
+  // Scripts by their extension, there or not, and any other file that is there.
+  const named = (text) => [
+    ...[...text.matchAll(/scripts\/[\w./-]+\.(?:mjs|cjs|js|sh)\b/g)].map(([path]) => path),
+    ...[...text.matchAll(/scripts\/[\w./-]+[\w-]/g)].map(([path]) => path).filter(isFile),
+  ];
   const nearby = (file, text) =>
-    [...text.matchAll(/\/([\w.-]+\.(?:mjs|cjs|js|sh))\b/g)]
-      .map(([, name]) => `${file.slice(0, file.lastIndexOf("/"))}/${name}`)
-      .filter((path) => existsSync(path));
+    [...text.matchAll(/\$\{?[A-Za-z_]\w*\}?\/([\w./-]+[\w-])/g)].map(([, relative]) =>
+      posix.normalize(posix.join(posix.dirname(file), relative)),
+    );
+  const isShell = (path) =>
+    isFile(path) && (path.endsWith(".sh") || /^#!.*\b(?:ba|z)?sh\b/.test(readFileSync(path, "utf8").split("\n", 1)[0]));
   const workflows = new Set();
   const scripts = new Set();
   const pending = [".github/workflows/release.yml"];
@@ -317,13 +328,16 @@ function releaseWorkflowFiles() {
         if (!workflows.has(called)) pending.push(called);
       }
     }
-    for (const path of [...named(text), ...(file.endsWith(".sh") ? nearby(file, text) : [])]) {
+    for (const path of [...named(text), ...(isShell(file) ? nearby(file, text).filter(isFile) : [])]) {
       if (scripts.has(path)) continue;
       scripts.add(path);
       // A workflow may name a shell script only when it is there.
-      if (path.endsWith(".sh") && existsSync(path)) pending.push(path);
+      if (isShell(path)) pending.push(path);
     }
   }
-  const { importers, missing } = moduleImportClosure(process.cwd(), [...scripts].filter((path) => !path.endsWith(".sh")));
+  const { importers, missing } = moduleImportClosure(
+    process.cwd(),
+    [...scripts].filter((path) => /\.[cm]?js$/.test(path)),
+  );
   return { workflows, scripts, modules: importers, missing };
 }

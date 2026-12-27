@@ -119,16 +119,17 @@ const RELEASE_TOOLING_FILES = new Set([
  */
 export function isReleaseTooling(path) {
   if (RELEASE_TOOLING_FILES.has(path) || path.startsWith(".github/") || path.startsWith(".cargo/")) return true;
-  return path.startsWith("scripts/") && !isScriptTestFile(path);
+  return path.startsWith("scripts/") && !isTestOrTestData(path);
 }
 
 /**
  * What lives under scripts/ but no release job runs or reads: tests, the
  * fixtures tests and QA runs load, and the baseline the architecture check
- * compares with. release-gate.test.mjs shows that no file the release
- * workflows run names one, unless it only sorts paths and reads no file.
+ * compares with (a release's checks read the source's copy).
+ * release-gate.test.mjs looks through what the release workflows run for a
+ * name of one, which only the files that sort paths may have.
  */
-function isScriptTestFile(path) {
+function isTestOrTestData(path) {
   return /\.test\.[cm]?[jt]sx?$/.test(path)
     || /\/fixtures\//.test(path)
     || /\.fixture\.[^/]+$/.test(path)
