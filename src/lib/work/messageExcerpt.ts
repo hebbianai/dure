@@ -17,7 +17,10 @@ interface ExcerptPart {
  * one line of plain text. */
 export function messageExcerpt(body: string, query: string): ExcerptPart[] {
 	const words = query.split(/\s+/u).filter(Boolean).sort((a, b) => b.length - a.length);
-	const pattern = words.map((word) => word.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")).join("|");
+	// A search finds "İ" by an "i"; a pattern doesn't fold them.
+	const pattern = words
+		.map((word) => word.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&").replace(/i\u0307?|İ/giu, "(?:i\u0307?|İ)"))
+		.join("|");
 	const search = new RegExp(`(${pattern || "(?!)"})`, "iu");
 	const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
 	const plain = oneLine(markdownPlainText(body));
@@ -26,7 +29,8 @@ export function messageExcerpt(body: string, query: string): ExcerptPart[] {
 	const first = Math.max(text.search(search), 0);
 	const space = first > BEFORE ? text.indexOf(" ", first - BEFORE) + 1 : 0;
 	const start = first > BEFORE && (space === 0 || space > first) ? first : space;
-	const shown = (start > 0 ? "…" : "") + text.slice(start, start + MOST);
+	// Not ending in half a character.
+	const shown = (start > 0 ? "…" : "") + text.slice(start, start + MOST).replace(/\p{Cs}$/u, "");
 	return shown
 		.split(new RegExp(search, "giu"))
 		.map((part, index) => ({ text: part, match: index % 2 === 1 }))

@@ -32,8 +32,9 @@ export function WorkMessageMatches({
 	noAgents: boolean;
 	onSelectRow(row: WorkRow): void;
 }) {
-	const { sources } = useDirectConversations();
-	const found = useWorkMessageSearch(sources);
+	const direct = useDirectConversations();
+	const { sources } = direct;
+	const found = useWorkMessageSearch(direct);
 	if (!found) return null;
 	// The query and what it found stay in the list, to go back to.
 	const open = (row: WorkRow, seq: number) => {
@@ -62,7 +63,7 @@ export function WorkMessageMatches({
 	const notes = [
 		...(hits.length > 0 && found.more ? [t("work.search.more")] : []),
 		...found.missed.map(({ source, why }) =>
-			t(why === "old" ? "work.search.old" : "work.search.unreachable", { computer: computerName(source) }),
+			t(`work.search.${why}`, { computer: computerName(source) }),
 		),
 	];
 	return (

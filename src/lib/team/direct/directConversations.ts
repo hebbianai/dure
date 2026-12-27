@@ -104,11 +104,19 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
  * from before it could. */
 type NotSearched = "unreachable" | "old";
 
+/** What a search of one backend found; `part` when it has more conversations
+ * than one search covers, or than the list holds. */
+interface Searched {
+	hits: readonly TeamMessage[];
+	more: boolean;
+	part?: true;
+}
+
 /** What a search found so far (#3270). */
 export interface MessageSearch {
 	/** Newest first, each with the `key` of its conversation in the list. */
 	hits: readonly { key: string; message: TeamMessage }[];
-	missed: readonly { source: DirectSource; why: NotSearched }[];
+	missed: readonly { source: DirectSource; why: NotSearched | "part" }[];
 	/** Older messages match too, or may. */
 	more: boolean;
 	/** A backend has not answered yet. */
@@ -428,20 +436,22 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		},
 		more,
 		/** What was said there can be searched now. */
-		searches: () => state !== "old" && state !== "unreachable" && workspace?.search === true,
+		searches: () => state === "ready" && workspace?.search === true,
 		/** The newest messages there that hold `text`, or why it was not
-		 * searched; `reading` before the backend said what it has. */
-		async search(text: string): Promise<{ hits: readonly TeamMessage[]; more: boolean } | NotSearched | "reading"> {
+		 * searched; `reading` until the backend is there to ask. */
+		async search(text: string): Promise<Searched | NotSearched | "reading"> {
 			if (state === "old" || state === "unreachable") return state;
+			if (state !== "ready") return "reading";
 			const asked = workspace;
 			// Nobody said anything there yet.
-			if (!asked || !asks) return state === "ready" ? { hits: [], more: false } : "reading";
+			if (!asked || !asks) return { hits: [], more: false };
 			if (!asked.search) return "old";
-			const answer = await asks.client.query(asked.organization, { read: "search", text, limit: PAGE });
-			if (asked !== workspace || !("answer" in answer) || answer.answer !== "found") return "unreachable";
+			const answer = await asks.client.query(asked.organization, { read: "search", text, kinds: ["dm"], limit: PAGE });
+			if (asked !== workspace) return "reading";
+			if (!("answer" in answer) || answer.answer !== "found") return "unreachable";
 			const all = await listAll(answer.hits);
-			if (asked !== workspace) return "unreachable";
-			return { hits: answer.hits, more: answer.more || !all };
+			if (asked !== workspace) return "reading";
+			return { hits: answer.hits, more: answer.more, ...(answer.complete && all ? {} : { part: true as const }) };
 		},
 		read: () => ({ state, rows, next: hasMore() ? next : undefined }),
 		workspace: () => workspace,
@@ -619,8 +629,11 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 							hits: [...found.hits, ...hits].sort((a, b) => b.message.createdAtMs - a.message.createdAtMs),
 							more: found.more || answer.more,
 						};
-					} else if (answer !== "reading") found = { ...found, missed: [...found.missed, { source, why: answer }] };
-					// One still reading is searched once it is there.
+					}
+					const why = typeof answer === "object" ? answer.part && "part" : answer;
+					if (why && why !== "reading") found = { ...found, missed: [...found.missed, { source, why }] };
+					// One that is not there yet is searched by whoever asks again
+					// once it is.
 					found = { ...found, pending: left > 0 || reading };
 					told(found);
 				});

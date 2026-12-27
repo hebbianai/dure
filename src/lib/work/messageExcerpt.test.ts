@@ -21,6 +21,11 @@ describe("what a found message shows (#3270)", () => {
 		expect(shown(`${"가".repeat(60)}연결`, "연결")).toBe("…[연결]");
 	});
 
+	it("marks a capital a search finds by its small letter, and cuts no character in half", () => {
+		expect(shown("Sipariş İPTAL edildi", "iptal")).toBe("Sipariş [İPTAL] edildi");
+		expect(shown(`pool${"x".repeat(235)}😀 and more`, "pool")).toBe(`[pool]${"x".repeat(235)}`);
+	});
+
 	it("takes the signs of a pattern as they are", () => {
 		expect(shown("Cost (50%) a.b", "(50%) a.b")).toBe("Cost [(50%)] [a.b]");
 	});

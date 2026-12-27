@@ -44,6 +44,7 @@ export const work: Record<string, string> = {
 	"work.search.searching": "正在搜索消息…",
 	"work.search.unreachable": "{computer}：无法连接，未搜索消息",
 	"work.search.old": "{computer}：需要更新 Dure 才能搜索消息",
+	"work.search.part": "{computer}：对话过多，仅搜索了一部分",
 	"work.search.more": "仅显示最新的匹配结果。请添加词语以缩小范围。",
 	"work.conversations.openBeside": "在旁边打开",
 	"work.conversations.noRoomBeside": "旁边没有位置了。请先关闭一个。",

@@ -2,11 +2,12 @@
 //! same order and pages. [`Both`] holds each answer of the one against the
 //! other.
 
-use dure_team::host::{Answer, Command, Hits, Query, SearchCursor};
+use dure_team::conversation::ConversationKind;
+use dure_team::host::{Answer, Command, Hits, Query, Reply, SearchCursor};
 use dure_team::id::{ClientId, ResourceId};
 
 use super::kept::{acting, local, own_agent};
-use super::support::{Both, NOW};
+use super::support::{Both, NOW, channel};
 
 fn post(conversation: &ResourceId, at_ms: i64, body: &str) -> Command {
     Command::Post {
@@ -25,6 +26,7 @@ fn post(conversation: &ResourceId, at_ms: i64, body: &str) -> Command {
 fn search(text: &str, before: Option<SearchCursor>, limit: usize) -> Query {
     Query::Search {
         text: text.to_string(),
+        kinds: vec![ConversationKind::Dm],
         conversation: None,
         before,
         limit,
@@ -86,6 +88,18 @@ async fn an_older_reply_is_found_after_other_agents_answered() {
     let rest = found(both.ask(&person, &search("pool", first.next, 3)).await);
     assert_eq!(bodies(&rest), vec![said[0].2]);
     assert_eq!(rest.next, None);
+
+    // What is said in a channel takes no place among them.
+    let made = both.run(&person, &channel("general")).await;
+    let Ok(Reply::Conversation { id: general }) = made else {
+        panic!("the channel is made: {made:?}");
+    };
+    for at in 0..3 {
+        let said = post(&general, NOW + 10_000 + at, "a pool party");
+        both.run(&person, &said).await.expect("posted");
+    }
+    let direct = found(both.ask(&person, &search("pool", None, 3)).await);
+    assert_eq!(bodies(&direct), [said[4].2, said[2].2, said[1].2]);
 
     // What was deleted is not found.
     let delete = Command::Delete {

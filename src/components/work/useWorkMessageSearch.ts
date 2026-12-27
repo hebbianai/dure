@@ -8,18 +8,25 @@ const PAUSE_MS = 250;
 
 /** What the agents and the person said that holds what they search the Work
  * list for (#3270), with the words it was found by: while they type on, what
- * was found before stays. Undefined while there is nothing to search for or
- * nothing was found yet. */
-export function useWorkMessageSearch(
-	sources: DirectConversationsState["sources"],
-): (MessageSearch & { text: string }) | undefined {
-	const text = useWorkConversationStore((state) => state.query)?.trim() ?? "";
+ * was found before stays, and the search is `pending`. Undefined while there
+ * is nothing to search for or nothing was found yet. */
+export function useWorkMessageSearch({
+	rows,
+	sources,
+}: Pick<DirectConversationsState, "rows" | "sources">): (MessageSearch & { text: string }) | undefined {
+	const query = useWorkConversationStore((state) => state.query) ?? "";
+	// One line of words, as a backend takes it: a pasted one may hold tabs.
+	const text = query.replace(/[\s\p{Cc}]+/gu, " ").trim();
 	const [found, setFound] = useState<MessageSearch & { text: string }>();
 	const shown = useRef(found);
 	shown.current = found;
-	// Searched again once a backend comes or goes. A short break is neither.
+	// Searched again once a backend comes or goes, or its newest message is
+	// another one or says something else.
 	const there = sources
-		.map(({ profile, state }) => `${profile} ${state === "waiting" || state === "busy" ? "ready" : state}`)
+		.map(({ profile, state }) => {
+			const newest = rows.find((row) => row.source.profile === profile);
+			return JSON.stringify([profile, state, newest?.conversation, newest?.newest.seq, newest?.newest.text]);
+		})
 		.join("\n");
 	useEffect(() => {
 		void there;
@@ -27,18 +34,15 @@ export function useWorkMessageSearch(
 		// The same words again: what is on screen stays until all answered.
 		const again = shown.current?.text === text;
 		let stop = () => {};
-		const timer = setTimeout(
-			() => {
-				stop = directConversations().search(text, (now) => {
-					if (!again || !now.pending) setFound({ ...now, text });
-				});
-			},
-			again ? 0 : PAUSE_MS,
-		);
+		const timer = setTimeout(() => {
+			stop = directConversations().search(text, (now) => {
+				if (!again || !now.pending) setFound({ ...now, text });
+			});
+		}, PAUSE_MS);
 		return () => {
 			clearTimeout(timer);
 			stop();
 		};
 	}, [text, there]);
-	return text ? found : undefined;
+	return text && found ? { ...found, pending: found.pending || found.text !== text } : undefined;
 }

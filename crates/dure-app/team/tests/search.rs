@@ -15,6 +15,7 @@ use support::world::{NOW, World, agent, caller, conversation, member_row};
 fn search(text: &str, id: Option<&str>, before: Option<SearchCursor>, limit: usize) -> Query {
     Query::Search {
         text: text.to_string(),
+        kinds: Vec::new(),
         conversation: id.map(conversation),
         before,
         limit,

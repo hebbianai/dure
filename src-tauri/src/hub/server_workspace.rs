@@ -269,8 +269,9 @@ fn only<'a>(body: &'a Value, name: &str) -> Result<&'a Value, TeamError> {
 }
 
 /// `query` when it reads the person's conversations with agents, the
-/// messages of one, or the newest messages that match a text, for a page no longer than [`shown_page`] takes. The
-/// messages also tell whether an answer arrived, by its client id.
+/// messages of one, or the newest messages in them that match a text, for a
+/// page no longer than [`shown_page`] takes. The messages also tell whether
+/// an answer arrived, by its client id.
 fn reading(query: Query) -> Result<Query, TeamError> {
     match query {
         Query::Timeline {
@@ -293,11 +294,13 @@ fn reading(query: Query) -> Result<Query, TeamError> {
         }),
         Query::Search {
             text,
+            kinds,
             conversation: None,
             before: None,
             limit,
-        } => Ok(Query::Search {
+        } if kinds == [ConversationKind::Dm] => Ok(Query::Search {
             text,
+            kinds,
             conversation: None,
             before: None,
             limit: limit.min(MAX_PAGE_ITEMS),
@@ -879,7 +882,13 @@ mod tests {
             json!({ "read": "audit", "after": 0, "limit": 50 }),
             json!({ "read": "conversations", "limit": 50 }),
             json!({ "read": "messages", "conversation": "cnv-1", "range": "latest", "limit": 50 }),
-            json!({ "read": "search", "text": "key", "conversation": "cnv-1", "limit": 50 }),
+            json!({ "read": "search", "text": "key", "limit": 50 }),
+            json!({ "read": "search", "text": "key", "kinds": ["dm", "channel"], "limit": 50 }),
+            json!({ "read": "search", "text": "key", "kinds": ["dm"], "conversation": "cnv-1", "limit": 50 }),
+            json!({
+                "read": "search", "text": "key", "kinds": ["dm"], "limit": 50,
+                "before": { "atMs": 1, "conversation": "cnv-1", "seq": 1 },
+            }),
             json!({ "read": "timeline", "conversation": "cnv-1", "range": "oldest", "limit": 50 }),
             json!({ "read": "no_such_question" }),
         ] {
@@ -1223,11 +1232,11 @@ mod tests {
     /// finds is made fit to show as any message is (#3270).
     #[test]
     fn a_search_goes_to_a_server_and_its_hits_are_made_fit_to_show() {
-        let search = json!({ "query": { "read": "search", "text": "ready", "limit": 500 } });
+        let search = json!({ "query": { "read": "search", "text": "ready", "kinds": ["dm"], "limit": 500 } });
         let sent = sent(PersonalOperation::Query, &search).expect("it goes");
         assert_eq!(
             sent["query"],
-            json!({ "read": "search", "text": "ready", "limit": MAX_PAGE_ITEMS })
+            json!({ "read": "search", "text": "ready", "kinds": ["dm"], "limit": MAX_PAGE_ITEMS })
         );
 
         let found = |hits: Vec<Value>| {

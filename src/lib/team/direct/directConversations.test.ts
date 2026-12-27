@@ -39,6 +39,8 @@ function backend(name: string, rows: Row[] = []) {
 		queries: [] as Record<string, unknown>[],
 		/** What a search there finds: the conversation and time of each message. */
 		hits: [] as { conversation: string; atMs: number }[],
+		/** Every conversation there is searched. */
+		complete: true,
 		held: 0,
 		calls: undefined as unknown as PersonalCalls & FileCalls,
 		/** The held watch tells of something new, or ends with the connection. */
@@ -82,7 +84,7 @@ function backend(name: string, rows: Row[] = []) {
 								clientId: `c-${index}`,
 								createdAtMs: atMs,
 							})),
-							complete: true,
+							complete: there.complete,
 						},
 					},
 				};
@@ -1356,6 +1358,8 @@ describe("the conversations with the person's agents", () => {
 					{ source: { profile: "away" }, why: "unreachable" },
 				],
 			});
+			// Only what was said with agents is asked for.
+			expect(build.queries[build.queries.length - 1]).toEqual({ read: "search", text: "said", kinds: ["dm"], limit: 50 });
 			// A backend from before search is not asked what it can't answer.
 			expect(old.queries.some(({ read }) => read === "search")).toBe(false);
 		});
@@ -1374,6 +1378,44 @@ describe("the conversations with the person's agents", () => {
 			await settle();
 			expect(found(state())).toEqual(["local c110"]);
 			expect(made.getState().rows.some(({ key }) => key === "local c110")).toBe(true);
+		});
+
+		it("waits for a computer in a short break, and says so of one it can't reach", async () => {
+			const build = backend("build", [{ conversation: "a", atMs: NOW }]);
+			build.says = { ...build.says, ...SEARCHES } as WorkspaceStatus;
+			build.hits = [{ conversation: "a", atMs: NOW }];
+			const { made } = list({ build });
+			made.setSources(sources("build"));
+			made.watch();
+			await settle();
+			expect(made.searches("build")).toBe(true);
+			let answer = (_: WorkspaceStatus) => {};
+			build.status.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+			build.down = true;
+			await build.tell();
+			expect(made.getState().sources[0].state).toBe("waiting");
+			expect(made.searches("build")).toBe(false);
+			const during = searched(made);
+			await settle();
+			expect(during()).toEqual({ hits: [], missed: [], more: false, pending: true });
+			answer({ says: "unreachable" });
+			await settle();
+			const after = searched(made);
+			await settle();
+			expect(after()).toMatchObject({ pending: false, missed: [{ why: "unreachable" }] });
+		});
+
+		it("says when not every conversation was searched, also with nothing found", async () => {
+			const local = backend("local", [{ conversation: "a", atMs: NOW }]);
+			local.says = { ...local.says, ...SEARCHES } as WorkspaceStatus;
+			local.complete = false;
+			const { made } = list({ local });
+			made.setSources(sources("local"));
+			made.watch();
+			await settle();
+			const state = searched(made);
+			await settle();
+			expect(state()).toMatchObject({ hits: [], more: false, missed: [{ why: "part" }] });
 		});
 
 		it("shows what one computer found while another is slow, and nothing once it is stopped", async () => {

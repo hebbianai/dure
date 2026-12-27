@@ -105,10 +105,12 @@ pub enum Query {
         attachment: AttachmentId,
     },
     /// The messages the caller may read whose text matches, newest first:
-    /// in one conversation, or in all they read. `before` is the `next` of
-    /// the page before.
+    /// in one conversation, or in all they read, of `kinds` alone when it
+    /// names any. `before` is the `next` of the page before.
     Search {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<ConversationKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation: Option<ResourceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,12 +400,14 @@ pub(super) fn answer_framed(
         } => fetch(host, &actor, caller, conversation, *seq, attachment).map(Answer::Attachment),
         Query::Search {
             text,
+            kinds,
             conversation,
             before,
             limit,
         } => {
             let wanted = Wanted {
                 text,
+                kinds,
                 conversation: conversation.as_ref(),
                 before: before.as_ref(),
                 limit: *limit,

@@ -17,7 +17,10 @@ const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], every: [] as WorkRow[]
 const messages = vi.hoisted(() => ({ search: vi.fn(), stop: vi.fn(), searches: true }));
 vi.mock("@/lib/team/direct/appDirectConversations", async (original) => ({
 	...(await original<typeof import("@/lib/team/direct/appDirectConversations")>()),
-	useDirectConversations: () => ({ sources: listed.sources }),
+	useDirectConversations: () => ({
+		sources: listed.sources,
+		rows: listed.every.flatMap((each) => (each.direct ? [each.direct] : [])),
+	}),
 	directConversations: () => ({
 		search: messages.search,
 		searches: () => messages.searches,
@@ -192,8 +195,9 @@ describe("messages in the Work list's search (#3270)", () => {
 	});
 	const found = () => within(screen.getByRole("region", { name: t("work.search.messages") }));
 	const open = () => {
-		render(<WorkConversationList />);
+		const { rerender } = render(<WorkConversationList />);
 		fireEvent.click(icon());
+		return () => rerender(<WorkConversationList />);
 	};
 
 	it("shows an older reply no row says, and opens its conversation there with the search left as it is", () => {
@@ -268,6 +272,7 @@ describe("messages in the Work list's search (#3270)", () => {
 			missed: [
 				{ source: { profile: "ssh-a", server: "Attic" }, why: "unreachable" },
 				{ source: { profile: "ssh-b", server: "Barn" }, why: "old" },
+				{ source: { profile: "ssh-c", server: "Cellar" }, why: "part" },
 			],
 			more: false,
 			pending: false,
@@ -278,6 +283,49 @@ describe("messages in the Work list's search (#3270)", () => {
 		expect(screen.queryByText(/secret/)).toBeNull();
 		expect(screen.getByText(t("work.search.unreachable", { computer: "Attic" }))).toBeTruthy();
 		expect(screen.getByText(t("work.search.old", { computer: "Barn" }))).toBeTruthy();
+		expect(screen.getByText(t("work.search.part", { computer: "Cellar" }))).toBeTruthy();
+	});
+
+	it("searches again for the same words when an agent says something new or a computer comes back", () => {
+		seed();
+		listed.sources = [{ profile: "local", state: "waiting", notSent: [] }];
+		const again = open();
+		search("redirects");
+		paused();
+		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
+		listed.sources = [{ profile: "local", state: "ready", notSent: [] }];
+		again();
+		paused();
+		expect(messages.search).toHaveBeenCalledTimes(2);
+		answers = { ...answers, hits: [hit("local", "dm-lead", 2, "The redirects are done.")] };
+		listed.rows = listed.every = [row("lead", "Release lead", "p-dure", "The redirects are done."), ...listed.every.slice(1)];
+		again();
+		paused();
+		expect(messages.search).toHaveBeenCalledTimes(3);
+		expect(found().getByRole("button").textContent).toContain("The redirects are done.");
+		// Nothing new: nothing is asked.
+		again();
+		paused();
+		expect(messages.search).toHaveBeenCalledTimes(3);
+	});
+
+	it("doesn't say that nothing matches words it has not searched for yet", () => {
+		seed();
+		open();
+		search("zzzq");
+		paused();
+		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
+		search("redirects");
+		expect(screen.queryByText(t("work.conversations.noMatches"))).toBeNull();
+		expect(screen.getByText(t("work.search.searching"))).toBeTruthy();
+	});
+
+	it("searches for pasted words as one line", () => {
+		seed();
+		open();
+		search("  port\t5432 ");
+		paused();
+		expect(messages.search).toHaveBeenCalledWith("port 5432", expect.any(Function));
 	});
 
 	it("stops the search the person typed on from", () => {

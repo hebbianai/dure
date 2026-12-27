@@ -44,6 +44,7 @@ export const work: Record<string, string> = {
 	"work.search.searching": "メッセージを検索中…",
 	"work.search.unreachable": "{computer}: 接続できないため、メッセージを検索できませんでした",
 	"work.search.old": "{computer}: メッセージを検索するには Dure の更新が必要です",
+	"work.search.part": "{computer}: 会話が多すぎるため、一部のみ検索しました",
 	"work.search.more": "最新の結果のみ表示しています。語句を追加して絞り込んでください。",
 	"work.conversations.openBeside": "横に並べて開く",
 	"work.conversations.noRoomBeside": "横に開く場所がありません。先に 1 つ閉じてください。",
