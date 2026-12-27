@@ -1,6 +1,6 @@
 ---
 name: dure
-description: Coordinate with other Dure agents through the `dure` CLI — see who is running, start another agent on a project or Space, schedule durable runs, read or send to a teammate's terminal, place and close client panes, claim the issue, branch and paths you work on and check for overlaps, see which worktrees hold the host's disk space and reclaim finished ones, add a server over SSH and set up a backend there, and reach the orchestration contract for dispatched work. Use when working as part of a multi-agent Dure session, when asked to check for instructions, declare or check who works on what, hand work to another agent, run something on a schedule, open work in a pane, or work on another server.
+description: Coordinate with other Dure agents through the `dure` CLI — see who is running, start another agent on a project or Space, schedule durable runs, read or send to a teammate's terminal, place and close client panes, claim the issue, branch and paths you work on and check for overlaps, see which worktrees hold the host's disk space and reclaim finished ones, add a server over SSH and set up a backend there, reach the orchestration contract for dispatched work, and ask the person a question or show them a file in Work. Use when working as part of a multi-agent Dure session, when you ask, show or tell the person something, when asked to check for instructions, declare or check who works on what, hand work to another agent, run something on a schedule, open work in a pane, or work on another server.
 ---
 
 # Dure CLI
@@ -8,19 +8,31 @@ description: Coordinate with other Dure agents through the `dure` CLI — see wh
 For website inspection and interaction in Dure, load the Browser guide with
 `dure skills get dure-browser`. It owns existing-tab discovery and shared
 control. For coordination, sessions and pane commands, read the guide below.
-When the person needs to look at an image, video, document or report you
-produced, present it with `dure client pane open file PATH --window` (MCP:
-`app_file_present`) instead of only printing its path. It opens one large Dure
-window in front of them; without `--window` the file opens in a pane beside
-yours. Both render in Dure without a sign-in, unlike a hosted link tied to one
-account. On a server without the app, link the file in your answer instead:
-`[/path/report.csv](/path/report.csv)` opens from Chat. The guide covers it.
-When the person has to act or would want to know
-now (a decision, a blocker, the end of long work), tell them with
-`dure notify "..."`. The guide says when to stay quiet.
+When you write to the person, choose the form that fits:
+
+| You have | Use |
+|---|---|
+| a choice for them | `dure notify --option A --option B -- "question"`, not a numbered list |
+| a value you need from them | `dure notify --field NAME -- "question"` |
+| a picture, page or document | `dure notify --file PATH -- "what it shows"` |
+| over a minute of work on their message | `dure notify --progress -- "one line"`, before you start |
+| several things to compare | a Markdown table |
+
+Add `--permission` only to a question that asks leave to spend money, delete,
+publish, give access or sign in. What `dure notify` keeps is in your
+conversation with the person in Work, on the computer and the phone. It is also
+your answer when they wrote to you there: your final response is then not sent,
+so put the whole answer in it. Only `--progress` is no answer; it shows while a
+message of theirs waits for one. When the person has to act or would want to
+know now (a blocker, the end of long work), tell them with `dure notify "..."`.
+The guide says when to stay quiet.
 Give a command the person should run in a fenced code block of its own: the
 exact text to paste, without `$`. Say why first. The block gets a copy
 button. Short references stay inline.
+To open a file large in front of the person at this computer, use
+`dure client pane open file PATH --window` (MCP: `app_file_present`); without
+`--window` it opens in a pane beside yours. Both render in Dure without a
+sign-in, unlike a hosted link tied to one account.
 The guide also covers `dispatch.deadline.set` / `dispatch.deadline.get`
 for durable coordinator attention.
 When a new agent takes over another's work, end the old one with

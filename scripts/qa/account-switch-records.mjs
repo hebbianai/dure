@@ -8,8 +8,9 @@
 // Usage: node scripts/qa/account-switch-records.mjs <application-state.sqlite3> [days]
 //   The store is the backend's, as ~/.dure/backend/application-state.sqlite3
 //   on a desktop. days: 1 to 90, 7 when left out.
+import { openStoreReadOnly } from "../../cli/lib/backend-records.mjs";
 import { switchReport } from "./lib/account-switch-records.mjs";
-import { openStoreReadOnly, readSwitchRecords } from "./lib/account-switch-store.mjs";
+import { readSwitchRecords } from "./lib/account-switch-store.mjs";
 
 const USAGE = "usage: node scripts/qa/account-switch-records.mjs <application-state.sqlite3> [days]";
 const [file, daysText = "7"] = process.argv.slice(2);
@@ -19,7 +20,7 @@ if (!file || !Number.isInteger(days) || days < 1 || days > 90) {
   process.exit(2);
 }
 const untilMs = Date.now();
-const store = openStoreReadOnly(file);
+const store = await openStoreReadOnly(file);
 try {
   const records = readSwitchRecords(store, untilMs - days * 86_400_000);
   process.stdout.write(switchReport({ ...records, days, untilMs }));

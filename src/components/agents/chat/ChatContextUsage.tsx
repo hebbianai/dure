@@ -46,7 +46,7 @@ export function ChatContextUsage({
 				role="img"
 				data-slot="chat-context"
 				aria-label={`${label}. ${detail}`}
-				className="relative size-4 shrink-0"
+				className="relative mr-1 size-4 shrink-0"
 			>
 				<UsageRing
 					pct={usage.percent}

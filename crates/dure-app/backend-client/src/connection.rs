@@ -83,19 +83,8 @@ fn has_ended(child: &mut Child) -> Result<bool, DureBackendTransportError> {
         })
 }
 
-pub fn verify_local_backend_peer_uid(uid: u32) -> Result<(), DureBackendTransportError> {
-    if uid == unsafe { libc::geteuid() } {
-        Ok(())
-    } else {
-        Err(DureBackendTransportError::untrusted_peer())
-    }
-}
-
 pub fn verify_local_backend_peer(stream: &UnixStream) -> Result<(), DureBackendTransportError> {
-    let credentials = stream
-        .peer_cred()
-        .map_err(|_| DureBackendTransportError::untrusted_peer())?;
-    verify_local_backend_peer_uid(credentials.uid())
+    crate::local_stream::serves_this_account(stream).map_err(Into::into)
 }
 
 pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(

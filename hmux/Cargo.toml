@@ -14,6 +14,17 @@ members = [
 ]
 resolver = "2"
 
+# Line tables only: backtraces and breakpoints still name file and line, and a
+# test build takes far less disk. Dependencies, the repository's other
+# workspaces among them, carry no debug info, as in crates/dure-app. To inspect
+# locals of this workspace's code in a debugger, build with
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev.package.terminal-core-ghostty]
 opt-level = 2
 

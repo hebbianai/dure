@@ -17,9 +17,10 @@
 //! since the brief, a provider report, a dialog or a raised wait leaves the
 //! brief to the person.
 //!
-//! A program already at rest when the brief reached it read the Enter,
-//! whatever it made of it, and a program that reports no status is never
-//! second-guessed: the brief waits for its provider report as before.
+//! A program already at rest when the brief reached it had its prompt up, so
+//! only the screen can tell that it dropped the Enter (`left_message`). A
+//! program that reports no status is never second-guessed: the brief waits
+//! for its provider report as before.
 //!
 //! Until the program shows it took the brief's Enter up, a sender's guarded
 //! write waits behind it (`brief_enter_untaken`, #2361). Before the prompt
@@ -83,7 +84,7 @@ pub(super) struct UnreadBrief {
     moved_at: Instant,
     /// Since when the program has rested after the brief, without a break.
     rested_since: Option<Instant>,
-    /// The Host's own Enter for it is on its way (`claim_brief_resubmit`).
+    /// The Host's own Enter for it is on its way (`claim_resubmit`).
     claimed: bool,
     /// Whether other senders wait behind it (`brief_enter_untaken`).
     holds_senders: bool,
@@ -153,10 +154,19 @@ impl TerminalReplay {
         }
     }
 
+    /// Whether the Host's own Enter is due: for a brief whose Enter the
+    /// program never read, or a message its Enter left on the line
+    /// (`left_message`). It is claimed for each, and one Enter serves both.
+    pub fn claim_resubmit(&mut self, now: Instant) -> bool {
+        let brief = self.claim_unread_brief(now);
+        let message = self.claim_left_message(now);
+        brief || message
+    }
+
     /// Whether the brief's Enter is one the program never read, now that its
     /// rest has lasted `BRIEF_SUBMIT_SETTLE`; if so, the Host's own Enter for
     /// it is claimed and this answers `true` only once.
-    pub fn claim_brief_resubmit(&mut self, now: Instant) -> bool {
+    fn claim_unread_brief(&mut self, now: Instant) -> bool {
         let due = self.unread_brief().is_some_and(|brief| {
             !brief.claimed
                 && brief.rested_since.is_some_and(|since| {
@@ -177,8 +187,8 @@ impl TerminalReplay {
     /// Whether the claimed Enter may still be written: nothing changed since
     /// the claim. The caller checks under the serialized PTY writer.
     #[must_use]
-    pub fn brief_resubmit_admitted(&self) -> bool {
-        self.unread_brief().is_some_and(|brief| brief.claimed)
+    pub fn resubmit_admitted(&self) -> bool {
+        self.unread_brief().is_some_and(|brief| brief.claimed) || self.left_message_admitted()
     }
 
     /// Whether a sender's guarded write waits behind a brief's Enter the
@@ -217,15 +227,19 @@ impl TerminalReplay {
     /// reach the line editor of the running agent, with no startup gate or
     /// attention standing.
     fn unread_brief(&self) -> Option<UnreadBrief> {
-        self.noted_brief().filter(|_| {
-            self.program_rests()
-                && self.keys_reach_line_editor()
-                && self.agent_startup_gate().is_none()
-                && self.agent_runtime_state.as_ref().is_some_and(|state| {
-                    state.lifecycle == AgentRuntimeLifecycle::Running
-                        && state.attention == AgentRuntimeAttention::None
-                })
-        })
+        self.noted_brief()
+            .filter(|_| self.program_rests() && self.enter_reaches_agents_line())
+    }
+
+    /// Whether an Enter of the Host's own written now reaches the line editor
+    /// of the running agent, with no startup gate or attention standing.
+    pub(super) fn enter_reaches_agents_line(&self) -> bool {
+        self.keys_reach_line_editor()
+            && self.agent_startup_gate().is_none()
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.lifecycle == AgentRuntimeLifecycle::Running
+                    && state.attention == AgentRuntimeAttention::None
+            })
     }
 
     /// The brief whose Enter reached the program before it reported its

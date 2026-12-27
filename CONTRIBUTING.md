@@ -40,7 +40,7 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop crate, compiled for Windows | `pnpm app:windows:check` | No | No | No | CI |
-| Private files on Windows (makes a local account and a drive) | `pnpm private-files:windows` | No | No | No | CI |
+| Private files and pipe on Windows (makes local accounts and a drive) | `pnpm private:windows` | No | No | No | CI |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
 | iOS app | [Mobile setup](#ios-and-android) | Yes | Untested | No | No |
 | Android app | [Mobile setup](#ios-and-android) | Untested | Untested | Untested | Untested |
@@ -360,6 +360,19 @@ Install Xcode Command Line Tools and finish its installer before continuing:
 xcode-select --install
 ```
 
+The desktop app's dictation builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+from source, which needs CMake; the Command Line Tools do not bring it:
+
+```sh
+brew install cmake
+```
+
+On macOS a small app of its own, "Dure Dictation", opens the microphone, because
+the system gives Dure's permissions to every program in its terminals too. App
+packaging builds it; for `pnpm tauri dev`, build it once with
+`node scripts/stage-dictation-helper.mjs`. Its permission is separate from a
+release's.
+
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which
@@ -511,7 +524,10 @@ also expects Git for Windows with Git Bash on PATH and the x86_64 MSVC Rust host
 [windows-desktop-doctor.mjs](scripts/qa/windows-desktop-doctor.mjs) checks the
 commands and the Rust host, not MSVC or WebView2, and says how to install what
 is missing. Linux requires the GTK, WebKitGTK and other packages checked by
-[linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh).
+[linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh). The app's
+dictation builds whisper.cpp from source on every host: Windows needs CMake and
+LLVM (for libclang) on PATH, and the Linux doctor checks for CMake and ALSA's
+headers.
 
 Complete the [shared setup](#development-installation), then run the doctor
 for your native host:
@@ -1080,7 +1096,7 @@ its Rust jobs run in the merge queue and on `main`, unless it has the label
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
 | `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Hmux tests on Linux, Rust lints on Linux | The lints run; the Hmux checks and the Hmux tests on Linux run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
-| `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:desktop` | Desktop checks, Windows checks, Rust lints on Linux | The lints and the Windows checks run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
 | `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
 

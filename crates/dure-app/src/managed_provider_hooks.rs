@@ -181,11 +181,18 @@ const ANTIGRAVITY: ExtensionLaunch = ExtensionLaunch {
         "managed-antigravity-plugin.mjs",
         include_str!("../resources/managed-antigravity-plugin.mjs"),
     ),
-    // The inbox's MCP server plugin, which agy starts with no shell.
-    extension_files: &[(
-        "managed-antigravity-mcp.mjs",
-        include_str!("../resources/managed-antigravity-mcp.mjs"),
-    )],
+    // The inbox's MCP server, which agy starts with no shell, and the hook
+    // that lets agy read that inbox without a question.
+    extension_files: &[
+        (
+            "managed-antigravity-mcp.mjs",
+            include_str!("../resources/managed-antigravity-mcp.mjs"),
+        ),
+        (
+            "managed-antigravity-inbox-read.mjs",
+            include_str!("../resources/managed-antigravity-inbox-read.mjs"),
+        ),
+    ],
     launcher: "managed-antigravity-launch.sh",
     variable: "DURE_ANTIGRAVITY_HOOK_V2_PATH",
     retired_variables: &["DURE_ANTIGRAVITY_HOOK_PATH"],
@@ -611,8 +618,13 @@ mod tests {
             .iter()
             .map(|file| file.name)
             .collect::<Vec<_>>();
-        // The installer copies the plugin's server from beside itself.
-        assert!(names.contains(&"managed-antigravity-mcp.mjs"), "{names:?}");
+        // The installer copies the inbox's server and hook from beside itself.
+        for file in [
+            "managed-antigravity-mcp.mjs",
+            "managed-antigravity-inbox-read.mjs",
+        ] {
+            assert!(names.contains(&file), "{names:?}");
+        }
         let launcher = integration.files.last().unwrap();
         let script = directory.path().join(launcher.name);
         std::fs::write(&script, &launcher.contents).unwrap();

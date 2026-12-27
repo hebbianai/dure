@@ -187,9 +187,9 @@ impl BackendProgram {
         let requirement = match self {
             Self::Release => RELEASE.parse().ok(),
             #[cfg(any(test, feature = "test-support"))]
-            Self::ThisBuild => signature::this_build(),
+            Self::ThisBuild => this_build(),
         };
-        requirement.is_some_and(|requirement| signature::meets(&process.0, &requirement))
+        requirement.is_some_and(|requirement| dure_code_signature::meets(&process.0, &requirement))
     }
 }
 
@@ -239,48 +239,29 @@ impl BackendProgram {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod signature {
+/// This build's own designated requirement.
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+fn this_build() -> Option<security_framework::os::macos::code_signing::SecRequirement> {
     use core_foundation::base::TCFType as _;
-    use core_foundation::data::CFData;
-    use security_framework::os::macos::code_signing::{
-        Flags, GuestAttributes, SecCode, SecRequirement,
-    };
-
-    /// Whether the process `token` names, and no later one with its pid,
-    /// is signed as `requirement` asks.
-    pub(super) fn meets(token: &[u32; 8], requirement: &SecRequirement) -> bool {
-        let bytes: Vec<u8> = token.iter().flat_map(|word| word.to_ne_bytes()).collect();
-        let token = CFData::from_buffer(&bytes);
-        let mut attributes = GuestAttributes::new();
-        attributes.set_audit_token(token.as_concrete_TypeRef());
-        SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
-            .and_then(|code| code.check_validity(Flags::NONE, requirement))
-            .is_ok()
+    use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn SecCodeCopyDesignatedRequirement(
+            code: *const c_void,
+            flags: u32,
+            requirement: *mut *const c_void,
+        ) -> i32;
     }
-
-    /// This build's own designated requirement.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn this_build() -> Option<SecRequirement> {
-        use std::ffi::c_void;
-        unsafe extern "C" {
-            fn SecCodeCopyDesignatedRequirement(
-                code: *const c_void,
-                flags: u32,
-                requirement: *mut *const c_void,
-            ) -> i32;
-        }
-        let code = SecCode::for_self(Flags::NONE).ok()?;
-        let mut requirement = std::ptr::null();
-        // SAFETY: code is a live SecCode, and requirement is writable storage
-        // for the one reference the call creates.
-        let status =
-            unsafe { SecCodeCopyDesignatedRequirement(code.as_CFTypeRef(), 0, &mut requirement) };
-        (status == 0 && !requirement.is_null()).then(|| {
-            // SAFETY: the call created this reference, and nothing else owns it.
-            unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
-        })
-    }
+    let code = SecCode::for_self(Flags::NONE).ok()?;
+    let mut requirement = std::ptr::null();
+    // SAFETY: code is a live SecCode, and requirement is writable storage
+    // for the one reference the call creates.
+    let status =
+        unsafe { SecCodeCopyDesignatedRequirement(code.as_CFTypeRef(), 0, &mut requirement) };
+    (status == 0 && !requirement.is_null()).then(|| {
+        // SAFETY: the call created this reference, and nothing else owns it.
+        unsafe { SecRequirement::wrap_under_create_rule(requirement.cast_mut().cast()) }
+    })
 }
 
 #[cfg(all(test, target_os = "linux"))]

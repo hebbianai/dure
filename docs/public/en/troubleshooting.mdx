@@ -58,6 +58,7 @@ Dure's backend keeps a small log of what it could otherwise tell nobody:
 
 - an internal error (a crash in its code), with the place in Dure's code and sometimes a fixed message from the program itself
 - an earlier backend that ended without a word, for example because it was killed or the power went, with how long it had run
+- a backend start that took 2 seconds or more until it could answer, and one that failed or was stopped before that, with the time of each step, the slowest step, the time no step accounts for and the version numbers of the store's format before and after; an ordinary start leaves no line
 - the program that runs Claude Chats being gone or not getting ready, with its exit code or signal if a backend saw it end
 - an account whose settings files could not be written, with the step and the system's error number, and one whose shared settings or conversations could not be brought up to date
 - Chat and Agent background work that failed or stopped, unstored messages when a Chat ended, answers kept as shown when a provider's record differed, skipped Host passes, and unfinished session moves that recovered or were retired

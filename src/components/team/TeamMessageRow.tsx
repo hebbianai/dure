@@ -35,6 +35,7 @@ import {
 	isSentSecret,
 	unnamedAuthor,
 } from "@/lib/team/teamModel";
+import { questionApart } from "@/lib/team/messageContent";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
@@ -229,9 +230,14 @@ export function TeamMessageRow({
 	};
 	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
 	const receipt = visibleReceipt(message);
-	const content = (
+	// Text, files, question, choices.
+	const { words, question } =
+		message.ask?.response && message.attachments?.length
+			? questionApart(message.body)
+			: { words: message.body, question: "" };
+	const said = (body: string) => (
 		<TeamMessageContent
-			body={message.body}
+			body={body}
 			mentions={mentioned}
 			viewer={viewer}
 			// An agent names files in its own folder; a person's words may
@@ -241,6 +247,7 @@ export function TeamMessageRow({
 			className="max-w-[var(--prose-message-max-width,75ch)]"
 		/>
 	);
+	const content = words || !question ? said(words) : null;
 	// While it is edited or asks to confirm, a right-click is the field's.
 	const offered =
 		mode === "read" && !removed ? { ...controls, takeDown: takeDownQuestion !== undefined } : NO_MESSAGE_CONTROLS;
@@ -320,6 +327,7 @@ export function TeamMessageRow({
 					) : content
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
+				{!deleted && mode !== "edit" && question && said(question)}
 				{!deleted && (message.ask?.response || message.ask?.permission) && (
 					<TeamAsk conversation={conversation} message={message} />
 				)}

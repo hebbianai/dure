@@ -228,6 +228,9 @@ describe("New's shared conversation box", () => {
 			fireEvent.submit(box().closest("form")!);
 		});
 		expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			// The backend tells a person's start from an agent's order by this
+			// form (`made_by_new` in agent_start.rs).
+			requestId: expect.stringMatching(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/),
 			provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo", files: [],
 		}));
 	});
