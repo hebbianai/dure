@@ -2,7 +2,6 @@
 // target selection.
 
 mod agent_state_report;
-mod brief_resubmit;
 mod broker;
 mod connection_accept;
 mod connection_end;
@@ -35,6 +34,7 @@ mod pty_input;
 mod pty_io;
 mod pty_output;
 mod recovery;
+mod resubmit;
 mod retirement_timer;
 mod runtime_diagnostics;
 mod runtime_identity;
@@ -5864,8 +5864,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             cpu_reading = Some((observation.load.cpu_percent, observation.current_until));
         }
         let inspection_failed = inspecting && identity.is_none();
-        // A brief's Enter the program never read, claimed on this tick.
-        let resubmit_brief: bool;
+        // The Host's own Enter for a sender, claimed on this tick.
+        let resubmit_due: bool;
         let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
@@ -5878,8 +5878,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
                 .flatten();
-            resubmit_brief = host
-                .claim_brief_resubmit(&state.fence, Instant::now())
+            resubmit_due = host
+                .claim_resubmit(&state.fence, Instant::now())
                 .unwrap_or(false);
             let mut metadata_changed = false;
             let mut agent_changed = false;
@@ -5967,8 +5967,8 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             changed
         };
-        if resubmit_brief {
-            brief_resubmit::start_writer(&state);
+        if resubmit_due {
+            resubmit::start_writer(&state);
         }
         if inspecting {
             let now = Instant::now();

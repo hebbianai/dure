@@ -6,6 +6,29 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 #[tokio::test]
+async fn a_download_must_be_a_regular_file_of_the_reported_size() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("guid"), b"abc").unwrap();
+    assert_eq!(read_file(root.path(), "guid", 3).await.unwrap(), b"abc");
+    assert_eq!(
+        read_file(root.path(), "guid", 2).await.unwrap_err(),
+        "browser_download_file_invalid"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_download_never_follows_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("other"), b"abc").unwrap();
+    std::os::unix::fs::symlink("other", root.path().join("guid")).unwrap();
+    assert_eq!(
+        read_file(root.path(), "guid", 3).await.unwrap_err(),
+        "browser_download_file_unavailable"
+    );
+}
+
+#[tokio::test]
 #[ignore = "requires pinned Chromium and native browser engine"]
 async fn policy_connection_loss_keeps_chromium_downloads_in_the_owned_directory() {
     let config = NativeBrowserEngineConfig::pinned(

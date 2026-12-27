@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1, ProviderRecoverySignedOutV1};
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_USAGE_CHECK, CODEX_NOT_SIGNED_IN, LoginUsageLocation, UsageWindowV1, read_json,
-    read_login_usage, shown_identifier,
+    ANTIGRAVITY_USAGE_CHECK, CODEX_LOGIN_EXPIRED, CODEX_NOT_SIGNED_IN, LoginUsageLocation,
+    UsageWindowV1, read_json, read_login_usage, shown_identifier,
 };
 pub(crate) use dure_provider_profile::login_usage::{LoginUsageV1, UsageCheckV1};
 use serde::Serialize;
@@ -439,19 +439,33 @@ pub(crate) fn observe(
             }
         }
         "codex" => {
-            let auth = match location.profile_directory {
-                Some(directory) => directory.join(CODEX_CREDENTIAL_FILE),
-                None => location
-                    .platform_home
-                    .join(".codex")
-                    .join(CODEX_CREDENTIAL_FILE),
-            };
-            let signed_in = signed_out.filter(|_| {
-                !reading
-                    .usage
+            let default = location.platform_home.join(".codex");
+            let home = location.profile_directory.unwrap_or(&default);
+            let auth = home.join(CODEX_CREDENTIAL_FILE);
+            let mut usage = reading.usage;
+            // An older check of a missing or expired file says nothing
+            // about a login that Codex may now keep in the keyring.
+            if matches!(
+                usage
                     .last_check
                     .as_ref()
-                    .is_some_and(|check| codex_login_stored_since(check, &auth))
+                    .and_then(|check| check.error.as_deref()),
+                Some(CODEX_NOT_SIGNED_IN | CODEX_LOGIN_EXPIRED)
+            ) && !auth.is_file()
+            {
+                #[cfg(test)]
+                let system = home.join("etc/codex");
+                #[cfg(not(test))]
+                let system = dure_provider_profile::sign_in::codex_system_directory();
+                if !dure_provider_profile::sign_in::codex_uses_file_store(home, &system) {
+                    usage.last_check = None;
+                }
+            }
+            let signed_in = signed_out.filter(|_| {
+                usage
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|check| !codex_login_stored_since(check, &auth))
             });
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
@@ -462,7 +476,7 @@ pub(crate) fn observe(
                 .and_then(|tokens| tokens.get("id_token")?.as_str())
                 .and_then(jwt_claims);
             ProviderLoginObservationV1 {
-                usage: reading.usage,
+                usage,
                 account: text(workspace),
                 organization: organization(
                     provider_id,

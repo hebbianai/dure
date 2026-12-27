@@ -10,6 +10,9 @@ use std::io::{BufRead, BufReader};
 use std::process::Child;
 use std::sync::mpsc;
 
+#[path = "question_hook.rs"]
+mod question_hook;
+
 /// A provider whose program asks which database once `$1.open` appears, in
 /// the question dialog Claude Code draws, named `QUESTION_DIALOG_NAME`, and
 /// writes the first key it gets to `$1`.

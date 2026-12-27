@@ -40,7 +40,8 @@ mod host;
 pub use host::repository_host;
 
 pub use head_pull_requests::{
-    ForgeRateLimit, HeadPullRequest, HeadPullRequestQuery, HeadPullRequests, MAX_HEAD_BRANCHES,
+    ForgeRateLimit, HeadPullRequest, HeadPullRequestEvent, HeadPullRequestQuery,
+    HeadPullRequestTimeline, HeadPullRequests, MAX_HEAD_BRANCHES,
 };
 
 /// Variables every `gh` Dure runs gets, so a prompt can never park a request

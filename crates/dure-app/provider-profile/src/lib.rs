@@ -41,6 +41,7 @@ mod trust_made;
 #[cfg(test)]
 mod trust_project_tests;
 pub mod usage_check;
+pub mod usage_scan;
 
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{
@@ -718,11 +719,20 @@ fn create_or_require_owned_directory(
     label: &str,
     mode: u32,
 ) -> Result<PathBuf, String> {
+    owned_directory_with_status(path, label, mode).map(|(path, _)| path)
+}
+
+fn owned_directory_with_status(
+    path: &Path,
+    label: &str,
+    mode: u32,
+) -> Result<(PathBuf, bool), String> {
+    let mut created = false;
     match std::fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match std::fs::create_dir(path) {
-                Ok(()) => {}
+                Ok(()) => created = true,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     return Err(typed_error(
@@ -746,7 +756,7 @@ fn create_or_require_owned_directory(
             format!("secure {label}: {error}"),
         )
     })?;
-    Ok(canonical)
+    Ok((canonical, created))
 }
 
 /// Give `path` the mode `mode` unless it has it. Setting the mode a file
@@ -850,6 +860,18 @@ pub fn create_account_profile_directory_at_app_root(
     platform_home: &Path,
     name: &str,
 ) -> Result<PathBuf, String> {
+    create_account_profile_directory_with_status(provider, app_root, platform_home, name)
+        .map(|(path, _)| path)
+}
+
+/// The desktop can skip a replacement warning only if this call created the
+/// folder. A removed account may have left its login in the same directory.
+pub fn create_account_profile_directory_with_status(
+    provider: &str,
+    app_root: &Path,
+    platform_home: &Path,
+    name: &str,
+) -> Result<(PathBuf, bool), String> {
     if !matches!(provider, "codex" | "claude" | "kimi" | "antigravity") {
         return Err(typed_error(
             "credential_alias_unsupported",
@@ -872,7 +894,7 @@ pub fn create_account_profile_directory_at_app_root(
     let dure = create_or_require_owned_directory(app_root, "Dure root", 0o700)?;
     let account_root =
         create_or_require_owned_directory(&dure.join("accounts"), "account root", 0o700)?;
-    let account_directory = create_or_require_owned_directory(
+    let (account_directory, created) = owned_directory_with_status(
         &account_root.join(format!("{provider}-{safe}")),
         "profile directory",
         0o700,
@@ -898,7 +920,7 @@ pub fn create_account_profile_directory_at_app_root(
             conversation_sharing::share_new_account(provider, platform_home, &account_directory);
         }
     }
-    Ok(account_directory)
+    Ok((account_directory, created))
 }
 
 /// Deletes the account folder `name` of `provider` from the accounts root
@@ -970,8 +992,19 @@ fn resolve_account_directory(
         return Err("credential id must not be empty".to_string());
     }
 
-    let home = Path::new(home);
-    let account_root_path = credential_app_root(home, false)?.join("accounts");
+    let app_root = credential_app_root(Path::new(home), false)?;
+    resolve_account_profile_directory_at_app_root(provider, &app_root, credential_directory)
+        .map(Some)
+}
+
+/// Apply the same ownership and parent checks when the desktop supplies
+/// its resolved application root, including a DURE_HOME override.
+pub fn resolve_account_profile_directory_at_app_root(
+    provider: &str,
+    app_root: &Path,
+    credential_directory: &str,
+) -> Result<PathBuf, String> {
+    let account_root_path = app_root.join("accounts");
     let account_root = require_owned_real_directory(&account_root_path, "account root")?;
     let account_directory =
         require_owned_real_directory(Path::new(credential_directory), "profile directory")?;
@@ -987,7 +1020,7 @@ fn resolve_account_directory(
             "profile is outside the provider account root",
         ));
     }
-    Ok(Some(account_directory))
+    Ok(account_directory)
 }
 
 /// Read-only consumers that operate on one registered credential profile use
@@ -3126,6 +3159,21 @@ command = "/unchanged/server"
             .is_err()
         );
         assert!(outside.join("keep").exists());
+    }
+
+    #[test]
+    fn only_a_new_account_directory_is_a_first_sign_in() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".dure");
+        let prepare = || {
+            create_account_profile_directory_with_status("codex", &root, home.path(), "work")
+                .unwrap()
+        };
+        let (path, created) = prepare();
+        assert!(created);
+        let (kept, created) = prepare();
+        assert_eq!(kept, path);
+        assert!(!created);
     }
 
     #[cfg(unix)]

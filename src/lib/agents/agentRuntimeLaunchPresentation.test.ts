@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	type AgentRuntimeLaunchPresentation,
 	projectAgentRuntimeLaunchPresentation,
+	restartReadyAt,
 } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
@@ -41,6 +42,30 @@ describe("projectAgentRuntimeLaunchPresentation", () => {
 		expect(
 			projectAgentRuntimeLaunchPresentation(newest, presentation(2, "old")),
 		).toBe(newest);
+	});
+
+	it("keeps the first sight of an undated restart across a route change", () => {
+		vi.useFakeTimers();
+		try {
+			const pendingNativeRehost = {
+				state: "applying" as const,
+				operationId: "held",
+			};
+			const first = projectAgentRuntimeLaunchPresentation(undefined, {
+				...presentation(9, "first"),
+				pendingNativeRehost,
+			});
+			const deadline = restartReadyAt(first, undefined);
+			vi.advanceTimersByTime(29_000);
+			const next = projectAgentRuntimeLaunchPresentation(first, {
+				...presentation(1, "next", first.ownerKey, routeB),
+				pendingNativeRehost,
+			});
+			expect(next.routeAuthority).toEqual(routeB);
+			expect(restartReadyAt(next, undefined)).toBe(deadline);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("accepts a replacement backend route when its revision restarts lower", () => {

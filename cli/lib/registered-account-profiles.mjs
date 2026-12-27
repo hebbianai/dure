@@ -28,6 +28,8 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   const listed = recoveryListing(result.policy);
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
+    // A backend that records app selections also understands observeLogin.
+    canObserveLogin: Array.isArray(result.selectedAccounts),
     ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
     ...(listed ? { recoveryListed: listed(referenceId, credentialGeneration) } : {}),
     ...(keptFolders ? keptFolders.get(credentialGeneration) ?? { keptFolder: null } : {}) }));

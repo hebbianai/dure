@@ -13,17 +13,17 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
-import {
-	AccountMenuLabel,
-	type AccountMenuLimit,
-	accountMenuLimit,
-	accountMenuLimitDescription,
-} from "@/components/usage/AccountMenuLabel";
+import { AccountMenuLabel } from "@/components/usage/AccountMenuLabel";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import {
+	type AccountMenuLimit,
+	accountMenuLimit,
+	accountMenuLimitDescription,
+} from "@/lib/usage/accountMenuLimit";
 import {
 	providerAccountMeter,
 	registeredLoginMeter,
@@ -66,6 +66,7 @@ export function CredentialAccountMenu({
 	onOpenChange,
 	trigger,
 	provider,
+	model,
 	accounts,
 	currentAccountId,
 	pendingAccountId,
@@ -88,6 +89,8 @@ export function CredentialAccountMenu({
 	onOpenChange(open: boolean): void;
 	trigger: ReactElement;
 	provider: Provider;
+	/** Undefined for a new launch, null when the agent has no selected model. */
+	model?: string | null;
 	accounts: readonly AccountChoice[];
 	currentAccountId: string | null;
 	pendingAccountId?: string | null;
@@ -117,9 +120,10 @@ export function CredentialAccountMenu({
 	];
 	const limit = (account: MenuRow) => {
 		const nowSec = Date.now() / 1000;
+		const targetModel = currentAccountId === account.id ? undefined : model;
 		return accountMenuLimit(
 			account.reading && !localUsage
-				? registeredLoginMeter(account.reading.usage, nowSec)
+				? registeredLoginMeter(account.reading.usage, nowSec, targetModel)
 				: usage
 					? providerAccountMeter(
 							provider,
@@ -127,6 +131,7 @@ export function CredentialAccountMenu({
 							account.id ?? undefined,
 							account.dir,
 							nowSec,
+							targetModel,
 						)
 					: null,
 			nowSec,

@@ -46,6 +46,17 @@ export async function readQueueWait({ agentId, interactionSessionId }, {
 /** What a queued message waits on when no person has to end the wait. */
 export const queuedForTurn = (agentId) => `Queued in ${agentId}'s conversation until a turn can take it.`;
 
+/** The same short explanation on a send receipt and while following it. */
+export function inputWaitWords(wait) {
+  switch (wait?.kind) {
+    case "turn": return "Waits for the current turn to finish.";
+    case "question": return "Waits for the answer to a question in the conversation.";
+    case "permission": return "Waits for someone to approve or deny a permission request.";
+    case "earlier": return `Waits for ${wait.count} earlier input${wait.count === 1 ? "" : "s"} to leave the queue.`;
+    case "not_taken_up": return "The provider has the message. It hasn't started it yet.";
+  }
+}
+
 /**
  * What the receipt of a queued message says (#4189): `{ reason, message,
  * follow }`, where `message` says what the message waits for and that it must
@@ -54,8 +65,11 @@ export const queuedForTurn = (agentId) => `Queued in ${agentId}'s conversation u
  * `providerGone` says that the agent's provider isn't running, and
  * `dispatched` that a turn already took the message from the queue.
  */
-export function queuedReceiptNotice({ wait, providerGone, dispatched, agentId, follow }) {
+export function queuedReceiptNotice({ wait, inputWait, providerGone, dispatched, agentId, follow }) {
   if (wait) return { ...wait, follow };
+  const words = inputWaitWords(inputWait);
+  if (words) return { reason: inputWait.kind === "not_taken_up" ? "chat_input_held" : "chat_input_queued",
+    message: `${words} Don't send it again.`, follow };
   if (dispatched) {
     return { reason: "chat_input_dispatched", message: `A turn of ${agentId} took it from the queue. Don't send it again.`, follow };
   }

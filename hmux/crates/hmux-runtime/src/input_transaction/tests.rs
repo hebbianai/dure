@@ -1,8 +1,8 @@
 mod attention_response;
-#[cfg(unix)]
-mod brief_resubmit;
 mod controller_input;
 mod draft_resolution;
+#[cfg(unix)]
+mod resubmit;
 
 use super::*;
 use hmux_host::local_protocol::{

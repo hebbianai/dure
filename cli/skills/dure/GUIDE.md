@@ -336,11 +336,13 @@ open question or approval, or without a confirmed report of that turn
 still reaches the parent under the Run's notification policy.
 
 Links in an answer are what the child says. What GitHub says comes from the
-backend: it watches the branch of each Run started with its own worktree for 30
-days, with the `gh` sign-in on the backend's host, and records when a pull
-request was opened and merged. `dure runs list` shows it in a `PULL REQUEST`
-column and `dure runs show` with its link (`pullRequests` in `--json`). A
-repository the backend can't ask about gets one line saying why.
+backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
+30 days and records when a pull request opened, closed, reopened or merged.
+After all pull requests close without merging, it checks every ten minutes
+for up to seven days after the last close. `dure runs list` shows the latest
+state in the `PULL REQUEST` column. `dure runs show` gives the link and times
+(`pullRequests` in `--json`). A repository the backend can't ask about gets
+one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
 limit resets if that is known. The parent hears nothing while account recovery
@@ -668,7 +670,8 @@ agent in the app or run the Apply command in their own terminal. It is also
 refused while another Antigravity process runs on the account.
 
 ```sh
-dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace, agents
+dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]   # Claude and Codex calls and tokens per agent on this host, last 24h (1–720h)
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT --json  # preview only; ACCOUNT is a name or ID
 dure runs switch-account worker --account ACCOUNT --confirm-restart --json
@@ -1389,9 +1392,10 @@ returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
 shows no terminal now: it is too small and shows a status card, it is hidden
 behind another tab or window, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
-need no terminal; `terminal.input` comes back with it. A Space behind another
-view lets go of its terminals after a while; `pane state` and `pane act` bring
-back the terminal of the pane they name.
+need no terminal. `terminal.input` is one of them: without a terminal it takes
+one line at a time and goes through the session's Host. A Space behind another
+view lets go of its terminals after a while; `pane state`, and `pane act` with
+an action the pane doesn't list, bring back the terminal of the pane they name.
 `diagnostics.connection` (`--json`) has the connection's last `state`, `reason`
 and `updatedAtMs`, or null when nothing reported one. Close a pane whose session
 exited with `client pane close`, or every such pane in the Space at once:
@@ -1772,8 +1776,8 @@ whose first word is `/name`, is sent without the header and cannot take
 (`dure_send_target_unavailable`): a durable inbox (`--track`, `--to-client`, or `--backend` to a
 terminal agent) and a Chat of a provider other than Claude Code would hand it to
 the agent as a message, and such a provider's terminal may drop it during a turn;
-`dure wait` for the turn, then send it again. Claude Code runs one sent during a
-turn by itself.
+`dure wait` for the turn, then send it again. Claude Code runs one sent during a turn by itself. A terminal takes a long command for pasted text and hands it to the agent as a message, so one over 800 characters (a tab counts as 4) or 3 lines to Claude Code, or over 1,000 characters to Codex,
+is refused with nothing sent (`dure_send_command_too_long`), also with `--no-enter`. Claude Code takes fewer lines in a terminal of under 12 rows, which is not checked. Text after a Codex command that takes none, such as `/compact`, is refused as well. Shorten it, or send the details first as a message.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
@@ -1912,7 +1916,15 @@ you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
 
-When the person has to choose, ask with the choices on a card: give
+When work on the person's message takes more than a minute, first say what you
+are doing with `dure notify --progress -- "Running the full check, about four
+minutes"`. It changes one quiet line in the conversation, with no
+notification. It is not your answer: that still has to reach the person. Any
+other message by `dure notify` that was kept is your answer to them, and your
+final response is then not sent, so put the whole answer in that message.
+
+When the person has to choose, ask with the choices on a card, not as a
+numbered list: give
 `--option` 2 to 6 times (`--many` lets them pick more than one), or `--field`
 1 to 4 times for short answers they fill in. Your message's words are the
 question. Their answer comes to you as their message, in the words of what
@@ -1966,8 +1978,9 @@ Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are
 waiting on. Do not notify:
 
-- for progress, a finished turn, or an approval or input prompt: Dure already
-  notifies those;
+- for progress, except the quiet line of `--progress`;
+- for a finished turn, or an approval or input prompt: Dure already notifies
+  those;
 - to reach another agent: use `dure send` or the orchestration channel;
 - twice for the same outcome, or to repeat a message that was rate limited.
 

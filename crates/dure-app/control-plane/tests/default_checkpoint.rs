@@ -8,6 +8,9 @@ use recovery_output::{
     until, waits_for_a_silent_owner, waits_for_an_older_backend,
 };
 
+#[cfg(target_os = "macos")]
+#[path = "default_checkpoint/app_restart.rs"]
+mod app_restart;
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
 // Consent is given at a terminal on Linux; elsewhere the system's own prompt
@@ -736,6 +739,8 @@ fn cli_command_with_discovery(
         .current_dir(repository_root())
         .env("HOME", root)
         .env("DURE_HOME", root)
+        .env("NODE_ENV", "test")
+        .env("DURE_TEST_CODEX_SYSTEM_DIR", root.join("etc/codex"))
         .env("SHELL", login_shell(root))
         .env("DURE_APP_CHANNEL", "stable")
         .env_remove("DURE_BACKEND_PROFILE")

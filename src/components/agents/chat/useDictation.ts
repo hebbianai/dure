@@ -1,0 +1,259 @@
+// The composer's dictation wiring: which step dictation is at, and the
+// calls that move it on. What reads the speech is the provider's business.
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	type DictationProvider,
+	type DictationStatus,
+	nativeDictation,
+} from "@/lib/dictation/dictationProvider";
+import { dictationFailure, withDictation } from "@/lib/dictation/dictationText";
+import { t } from "@/lib/i18n";
+import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
+import { showErrorToast, showToast } from "@/lib/toast";
+
+/** `asking`: the model is missing and the person is asked before anything
+ * is fetched. `reading`: the recording is over and is being turned to text. */
+type DictationPhase = "idle" | "asking" | "downloading" | "opening" | "listening" | "reading";
+
+/** How often the meter reads the microphone, and the download its progress. */
+const LEVEL_POLL_MS = 120;
+const DOWNLOAD_POLL_MS = 500;
+/** Two sentences for somebody who was talking a moment ago. */
+const FULL_NOTICE_MS = 8_000;
+/** A reading that takes longer than this says why. */
+const SLOW_READING_MS = 10_000;
+
+export interface Dictation {
+	available: boolean;
+	phase: DictationPhase;
+	/** The microphone is this composer's, open or still opening. */
+	open: boolean;
+	/** Escape ends what is going on: the microphone, or the reading. */
+	cancellable: boolean;
+	/** The reading takes long, because no graphics chip does it. */
+	slow: boolean;
+	/** The last status read, while downloading or listening. */
+	status: DictationStatus | null;
+	/** Starts dictating, or stops and hands over what was said. A microphone
+	 * that is still opening it closes. */
+	toggle(): void;
+	/** Fetches the model the person was asked about. */
+	download(): void;
+	/** Leaves the question unanswered, or throws the recording away, also while
+	 * it is read. */
+	cancel(): void;
+}
+
+export function useDictation({
+	onText,
+	onScreen = true,
+	locked = false,
+	provider = nativeDictation,
+}: {
+	/** Receives what was said, once, when there was something. */
+	onText(text: string): void;
+	/** A composer nobody sees listens to nobody. */
+	onScreen?: boolean;
+	/** The draft takes no words now; what was said waits until it does. */
+	locked?: boolean;
+	provider?: DictationProvider;
+}): Dictation {
+	const [phase, setPhase] = useState<DictationPhase>("idle");
+	const [status, setStatus] = useState<DictationStatus | null>(null);
+	const [held, setHeld] = useState("");
+	const [slow, setSlow] = useState(false);
+	const current = useRef(phase);
+	current.current = phase;
+	const waiting = useRef(held);
+	waiting.current = held;
+	const deliver = useRef(onText);
+	deliver.current = onText;
+	const seen = useRef(onScreen);
+	seen.current = onScreen;
+	/** The recording this composer has to close, or 0. The app is told its
+	 * number before the microphone opens. */
+	const turn = useRef(0);
+	/** Leaves the recording that is being read. */
+	const leave = useRef<(() => void) | null>(null);
+	// A second press while the first is still on its way does nothing.
+	const moving = useRef(false);
+	const gone = useRef(false);
+
+	const failed = useCallback((code: unknown) => {
+		setPhase("idle");
+		const { text, action } = dictationFailure(code);
+		showErrorToast(text, { action });
+	}, []);
+
+	/** Closes the microphone and throws away what it heard. */
+	const release = useCallback(() => {
+		const open = turn.current;
+		if (!open) return;
+		turn.current = 0;
+		setPhase("idle");
+		void provider.cancel(open).catch(() => undefined);
+	}, [provider]);
+
+	const run = useCallback(
+		(step: () => Promise<void>) => {
+			if (moving.current) return;
+			moving.current = true;
+			step()
+				.catch((code) => {
+					turn.current = 0;
+					// Another composer is dictating, or the app ended this recording
+					// itself: neither is a failure to tell.
+					if (code === "already_recording" || code === "not_recording") setPhase("idle");
+					else failed(code);
+				})
+				.finally(() => {
+					moving.current = false;
+				});
+		},
+		[failed],
+	);
+
+	const finish = useCallback(
+		async (cut: DictationStatus["ended"]) => {
+			const said = turn.current;
+			turn.current = 0;
+			setPhase("reading");
+			// The app may need a while to stop; the composer is free at once.
+			const left = new Promise<null>((resolve) => {
+				leave.current = () => {
+					resolve(null);
+					void provider.cancel(said).catch(() => undefined);
+				};
+			});
+			const read = await Promise.race([provider.finish(said), left]).finally(() => {
+				leave.current = null;
+			});
+			setPhase("idle");
+			if (!read) return;
+			const { text } = read;
+			if (!text.trim()) {
+				if (cut === "gone") failed("recording_failed");
+				else showToast(t("agents.chat.dictation.heardNothing"));
+				return;
+			}
+			if (gone.current) offerCopy(text);
+			else setHeld((now) => withDictation(now, text));
+			if (cut === "full") showToast(t("agents.chat.dictation.full"), FULL_NOTICE_MS);
+			else if (cut) showErrorToast(t("agents.chat.dictation.microphoneStopped"));
+		},
+		[provider, failed],
+	);
+
+	const toggle = useCallback(() => {
+		if (current.current === "opening") return release();
+		run(async () => {
+			if (current.current === "listening") return finish(null);
+			if (current.current !== "idle") return;
+			const read = await provider.status();
+			setStatus(read);
+			if (read.model === "missing") return setPhase("asking");
+			if (read.model === "downloading") return setPhase("downloading");
+			// The composer went away while the model was looked for.
+			if (gone.current || !seen.current) return;
+			const opening = newTurn();
+			turn.current = opening;
+			setPhase("opening");
+			await provider.start(opening);
+			if (turn.current === opening) setPhase("listening");
+			// Released meanwhile, and perhaps before the app had heard of it.
+			else await provider.cancel(opening);
+		});
+	}, [provider, run, finish, release]);
+
+	useEffect(() => {
+		if (!held || locked) return;
+		setHeld("");
+		deliver.current(held);
+	}, [held, locked]);
+
+	const download = useCallback(() => {
+		provider.prepare().then(() => setPhase("downloading"), failed);
+	}, [provider, failed]);
+
+	const cancel = useCallback(() => {
+		if (current.current === "asking") setPhase("idle");
+		leave.current?.();
+		release();
+	}, [release]);
+
+	useEffect(() => {
+		if (!onScreen) release();
+	}, [onScreen, release]);
+
+	const onGraphicsChip = status?.onGraphicsChip ?? true;
+	useEffect(() => {
+		if (phase !== "reading" || onGraphicsChip) return;
+		const timer = setTimeout(() => setSlow(true), SLOW_READING_MS);
+		return () => {
+			clearTimeout(timer);
+			setSlow(false);
+		};
+	}, [phase, onGraphicsChip]);
+
+	useEffect(() => {
+		if (phase !== "downloading" && phase !== "listening") return;
+		let live = true;
+		const read = async () => {
+			const next = await provider.status().catch(() => null);
+			// Its words may be on their way to being read since this was asked.
+			if (!live || !next || (phase === "listening" && !turn.current)) return;
+			setStatus(next);
+			if (phase === "listening") {
+				// Stopped from somewhere else: there is nothing left to hand over.
+				if (next.recording !== turn.current) {
+					turn.current = 0;
+					setPhase("idle");
+				} else if (next.ended) {
+					const why = next.ended;
+					run(() => finish(why));
+				}
+			} else if (next.model === "ready") {
+				setPhase("idle");
+				// Each composer that waits hears of it, and one of them is enough.
+				if (seen.current) showToast(t("agents.chat.dictation.ready"));
+			} else if (next.model === "missing") {
+				if (seen.current) failed(next.downloadFailure ?? "model_download_failed");
+				else setPhase("idle");
+			}
+		};
+		void read();
+		const timer = setInterval(read, phase === "listening" ? LEVEL_POLL_MS : DOWNLOAD_POLL_MS);
+		return () => {
+			live = false;
+			clearInterval(timer);
+		};
+	}, [phase, provider, failed, run, finish]);
+
+	// A composer that goes away while it listens leaves no microphone open.
+	useEffect(() => {
+		gone.current = false;
+		return () => {
+			gone.current = true;
+			release();
+			if (waiting.current) offerCopy(waiting.current);
+		};
+	}, [release]);
+
+	const open = phase === "opening" || phase === "listening";
+	const cancellable = open || phase === "reading";
+	return { available: provider.available(), phase, open, cancellable, slow, status, toggle, download, cancel };
+}
+
+/** Its own among all composers of all windows. */
+function newTurn(): number {
+	return 1 + Math.floor(Math.random() * (Number.MAX_SAFE_INTEGER - 1));
+}
+
+/** The composer is gone and its draft may have changed since, so the words go
+ * to the person instead. */
+function offerCopy(said: string) {
+	const text = said.trim();
+	showErrorToast(t("agents.chat.dictation.composerGone"), {
+		action: { label: t("common.copy"), run: () => void copyTextToClipboard(text) },
+	});
+}
