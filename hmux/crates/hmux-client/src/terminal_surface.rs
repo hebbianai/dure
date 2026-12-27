@@ -1054,6 +1054,29 @@ impl TerminalSurfaceAttachment {
         self.read_delivery(Some(hold))
     }
 
+    /// As [`Self::read_delivery_record`], for a consumer that presents no
+    /// screen: every record but the frames, in order. The frames are still
+    /// validated and applied to this surface.
+    pub fn read_delivery_record_without_frames(&mut self) -> Result<ConnectionRecord, ClientError> {
+        self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
+        loop {
+            while self.front_is_unemitted_replaceable_viewport() {
+                if let Some(frame) = self.delivery_queue.pop_front() {
+                    self.delivery_queue_bytes = self
+                        .delivery_queue_bytes
+                        .saturating_sub(frame.accounted_bytes());
+                }
+            }
+            if let Some(record) = self.pop_staged_delivery_record() {
+                return Ok(record);
+            }
+            if let Some(error) = self.deferred_delivery_error.take() {
+                return Err(error);
+            }
+            self.stage_next_delivery_blocking()?;
+        }
+    }
+
     fn read_delivery(
         &mut self,
         hold: Option<&dyn FrameHold>,

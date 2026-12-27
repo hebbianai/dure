@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use std::io::{Seek, SeekFrom};
 
 fn write_precoverage_v3_root_generation(
@@ -647,7 +648,7 @@ fn coverage_fences_an_indexed_v2_writer_that_crashes_before_reverse_publish() {
         drop(source_reservation);
     });
     writer_locked_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(STATE_WAIT)
         .expect("the indexed v2 writer must own source and target locks");
 
     let (root_result_tx, root_result_rx) = mpsc::channel();
@@ -674,9 +675,7 @@ fn coverage_fences_an_indexed_v2_writer_that_crashes_before_reverse_publish() {
     publish_tx.send(()).unwrap();
     writer.join().unwrap();
     assert!(matches!(
-        root_result_rx
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap(),
+        root_result_rx.recv_timeout(STATE_WAIT).unwrap(),
         Err(ManagedCreateAdmissionError::SuccessorLineageConflict),
     ));
     contender.join().unwrap();
