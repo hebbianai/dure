@@ -2346,7 +2346,7 @@ describe("dure run and spawn CLI", () => {
       "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1"], { backendId: "fixture" });
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "agent_spawn.choose_place") {
-        if (!destination) throw new Error("no answer");
+        if (!destination) throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_spawn_request_invalid", disposition: "terminal" } });
         return { schemaVersion: 1, destination };
       }
       const { note, place, name, prepareOnly, ...settings } = body;
