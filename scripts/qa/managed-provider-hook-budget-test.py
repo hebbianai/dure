@@ -93,6 +93,81 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
                     pass
                 child.communicate()
 
+    QUESTION = {
+        "hook_event_name": "PermissionRequest", "session_id": "conversation-question",
+        "tool_name": "AskUserQuestion", "tool_input": {"questions": [{
+            "question": "어느 것?", "options": [{"label": "하나"}, {"label": "둘"}],
+        }]},
+    }
+
+    def ask(self, payload, reply):
+        """Run the Claude hook once with a runtime that answers its report with
+        `reply` and prints `ANSWERS` as the wait. Returns the hook's process,
+        what it printed and every run of the runtime."""
+        runs = self.root / "runs.jsonl"
+        runs.unlink(missing_ok=True)
+        runtime = self.executable("asking-runtime", f"""
+import json, os
+size = int.from_bytes(sys.stdin.buffer.read(4), 'big')
+run = dict(arguments=sys.argv[1:], process=os.getpid(), parent=os.getppid(),
+           request=json.loads(sys.stdin.buffer.read(size)),
+           input_ends=sys.stdin.buffer.read() == b'')
+with Path('runs.jsonl').open('a') as record:
+    record.write(json.dumps(run) + '\\n')
+if sys.argv[2] == 'internal-hmux-managed-question-wait':
+    print('ANSWERS')
+else:
+    reply = {json.dumps(reply)!r}.encode()
+    sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
+""")
+        script = self.root / "managed-claude-hook.py"
+        script.write_text(HOOK.read_text().replace(
+            '"__DURE_HMUX_RUNTIME_EXECUTABLE__"', json.dumps(str(runtime)),
+        ))
+        with subprocess.Popen(
+            [sys.executable, str(script), "claude", "--managed-direct", "--terminal-events"],
+            cwd=self.root, env=self.environment,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as child:
+            stdout, stderr = child.communicate(json.dumps(payload).encode(), timeout=30)
+            self.assertEqual((child.returncode, stderr), (0, b""))
+        return child.pid, stdout, [json.loads(run) for run in runs.read_text().splitlines()]
+
+    def test_the_hook_of_a_question_goes_on_as_the_wait_for_exactly_its_report(self):
+        for outcome in ("applied", "no_op"):
+            process, printed, runs = self.ask(
+                self.QUESTION, {"state": "completed", "payload": outcome})
+            self.assertEqual(printed, b"ANSWERS\n")
+            report, wait = runs
+            # The process Claude started waits itself, and no other beside it.
+            self.assertEqual((wait["process"], wait["parent"]), (process, os.getpid()))
+            self.assertEqual(
+                wait["arguments"], ["--no-autostart", "internal-hmux-managed-question-wait"])
+            self.assertTrue(wait["input_ends"])
+            reported = report["request"]
+            self.assertEqual(reported["claudeHook"]["event"], self.QUESTION)
+            self.assertEqual(wait["request"], {
+                "schema": "hmux-managed-question-wait-v1",
+                "expectedFence": reported["expectedFence"],
+                "sourceSequence": reported["claudeHook"]["sourceSequence"],
+                "event": self.QUESTION,
+            })
+
+    def test_a_hook_with_nothing_to_wait_for_ends_with_its_report(self):
+        applied = {"state": "completed", "payload": "applied"}
+        refused = {"state": "refused", "payload": {"code": "hmux_agent_state_report_refused"}}
+        for payload, reply in (
+            ({**self.QUESTION, "tool_name": "Bash"}, applied),
+            ({**self.QUESTION, "hook_event_name": "PreToolUse"}, applied),
+            (self.QUESTION, refused),
+            (self.QUESTION, {"state": "completed", "payload": "dropped_exited"}),
+            (self.QUESTION, {}),
+            (self.QUESTION, "no object"),
+        ):
+            with self.subTest(payload=payload, reply=reply):
+                _, printed, runs = self.ask(payload, reply)
+                self.assertEqual((printed, len(runs)), (b"", 1))
+
     def test_notify_and_goal_lookup_share_the_callers_deadline(self):
         self.invoke(None, args=[json.dumps({
             "type": "agent-turn-complete", "thread-id": "conversation-stop",

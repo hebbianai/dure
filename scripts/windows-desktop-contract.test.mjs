@@ -44,6 +44,30 @@ describe("Windows desktop configuration boundary", () => {
       "downloadBootstrapper",
     );
   });
+
+  // Tauri's installer writes each external binary over the installed one,
+  // which Windows refuses while a session, or a question's waiting hook, runs
+  // it (#2359).
+  test("sets every bundled program that still runs aside for an update", () => {
+    const { bundle } = json("src-tauri/tauri.windows.conf.json");
+    const hooks = read(`src-tauri/${bundle.windows.nsis.installerHooks}`);
+    const macro = (name) =>
+      hooks.match(new RegExp(`^!macro ${name}\\b.*\\n([\\s\\S]*?)^!macroend`, "m"))[1];
+    const forEach = (action) =>
+      `!insertmacro DURE_FOR_EACH_SESSION_PROGRAM ${action}`;
+
+    expect(
+      [...macro("DURE_FOR_EACH_SESSION_PROGRAM").matchAll(/"(.+)\.exe"/g)].map(
+        ([, name]) => `binaries/${name}`,
+      ),
+    ).toEqual(bundle.externalBin);
+    const install = macro("NSIS_HOOK_PREINSTALL");
+    expect(install).toContain(forEach("DURE_DELETE_SET_ASIDE"));
+    expect(install).toContain(forEach("DURE_SET_ASIDE_IF_IN_USE"));
+    expect(macro("NSIS_HOOK_PREUNINSTALL")).toContain(
+      forEach("DURE_DELETE_SET_ASIDE"),
+    );
+  });
 });
 
 describe("Windows desktop build gate", () => {
