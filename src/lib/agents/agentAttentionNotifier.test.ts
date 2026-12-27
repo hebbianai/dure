@@ -117,6 +117,7 @@ beforeEach(() => {
     enabled: true,
     approvalRequired: true,
     agentExited: true,
+    agentMessage: true,
     suppressWhenVisible: false,
   });
   mocks.systemNotify.mockResolvedValue({ accepted: true });
@@ -549,6 +550,43 @@ describe("desktop notification policy", () => {
       episodes: { "agent-a": 1 },
       episodeKinds: { "agent-a": "input" },
       displayStates: { "agent-a": "input" },
+      episodeIds: { "agent-a": eventId },
+    }, { episodes: {} });
+    await Promise.resolve();
+    expect(mocks.ownsLimit).not.toHaveBeenCalled();
+    expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+    expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["failure", "failure", false],
+    ["terminal_dialog", "input", true],
+  ] as const)("keeps the old %s alert without asking ownsLimit when Messages from agents is off (#4724)", async (_label, kind, isDialog) => {
+    let subscription: EpisodeSubscription | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    mocks.notifyPrefs.mockReturnValue({
+      enabled: true,
+      approvalRequired: true,
+      agentExited: true,
+      agentMessage: false,
+      suppressWhenVisible: false,
+    });
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
+    if (isDialog) {
+      mocks.storeState.sessionAgentRuntimeState = {
+        "session-a": { inputReason: "terminal_dialog" },
+      };
+    }
+    mocks.ownsLimit.mockResolvedValueOnce(true);
+    installAgentAttentionNotifier();
+    const eventId = `hmux:session-a:terminal-a:attention:${kind}-1`;
+    subscription?.({
+      episodes: { "agent-a": 1 },
+      episodeKinds: { "agent-a": kind },
+      displayStates: { "agent-a": isDialog ? "input" : "limit" },
       episodeIds: { "agent-a": eventId },
     }, { episodes: {} });
     await Promise.resolve();

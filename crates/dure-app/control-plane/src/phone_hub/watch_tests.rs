@@ -3296,3 +3296,202 @@ async fn claude_limit_dialog_under_active_recovery_sends_neither_question_nor_li
     assert_eq!(watched.pushes.take(), []);
     assert!(events.try_recv().is_err());
 }
+
+/// When the phone's "Messages from agents" switch is off (`agent_messages:
+/// false`), notices are held back by `held_by_rules`, so the phone receives
+/// the old Question/Failure alert instead once recovery is not moving the
+/// agent — for both Claude's limit dialog and a failed turn at a usage limit
+/// (#4724). The desktop notice feed still receives the limit notices.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_agent_messages_off_phone_keeps_old_alerts_for_limit_dialog_and_failed_turn() {
+    use crate::agent_recovery::{LimitDecisionV1, ReachedRefreshV1};
+    use crate::host_pass::tests::usage_limit;
+    use dure_app::{ProviderCredentialProfileV1, ProviderRecoveryAccountV1};
+
+    let mut watched = Watched::hosting().await;
+    let _phone = watched.phone("aa", PushPreference::All);
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: false,
+        });
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+
+    let agent_dialog = watched.hosts.add("dialog-stopped", "claude").await;
+    let _agent_failed = watched.hosts.add("turn-failed", OTHER).await;
+    let agent_moving = watched.hosts.add("dialog-moving", "claude").await;
+    watched.hosts.converse("dialog-moving").await;
+    for (name, provider) in [
+        ("dialog-stopped", "claude"),
+        ("turn-failed", OTHER),
+        ("dialog-moving", "claude"),
+    ] {
+        let mut working = state(&format!("{name}-terminal"), 0, None);
+        working["activity"] = "working".into();
+        watched.hosts.inspect(name, provider, &working);
+        watched.hosts.show(name, working);
+    }
+    assert_eq!(watched.pass().await, []);
+
+    let d_stopped = claude_terminal_dialog("dialog-stopped-terminal", "dialog-1");
+    watched
+        .hosts
+        .inspect("dialog-stopped", "claude", &d_stopped);
+    watched.hosts.show("dialog-stopped", d_stopped);
+
+    let mut failed = usage_limit("limit-1");
+    failed["terminal_epoch"] = "turn-failed-terminal".into();
+    watched.hosts.inspect("turn-failed", OTHER, &failed);
+    watched.hosts.show("turn-failed", failed);
+
+    let d_moving = claude_terminal_dialog("dialog-moving-terminal", "dialog-move-1");
+    watched.hosts.inspect("dialog-moving", "claude", &d_moving);
+    watched.hosts.show("dialog-moving", d_moving);
+
+    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
+    let state = Arc::new(watched.hosts.state);
+    let account = |id: &str, name: &str| ProviderRecoveryAccountV1 {
+        profile: ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            reference_id: id.into(),
+            credential_generation: format!("gen-{id}"),
+        },
+        name: name.into(),
+    };
+    // Enable a Claude recovery pool so `dialog-moving` has an active move
+    // attempt; `dialog-stopped` gets a stopped attempt below to simulate
+    // recovery leaving it stopped while `dialog-moving` is still underway.
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                expected_revision: 0,
+                idempotency_key: "claude-pool-messages-off".into(),
+                enabled: true,
+                accounts: vec![
+                    account("account-a", "Work A"),
+                    account("account-b", "Work B"),
+                ],
+                continue_after_reset: false,
+                groups: Vec::new(),
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+
+    let stopped_failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "dialog-stopped-terminal".into(),
+        attention_id: "dialog-1".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now_ms,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let stopped_id = state
+        .store
+        .prepare_agent_recovery(&agent_dialog, now_ms, Some((&stopped_failure).into()))
+        .await
+        .unwrap()
+        .unwrap()
+        .attempt_id()
+        .to_owned();
+    state
+        .store
+        .stop_agent_recovery(&stopped_id, &AgentRecoveryStopV1::Exhausted)
+        .await
+        .unwrap();
+    state.native_limits.decide(
+        &agent_dialog,
+        "dialog-stopped-terminal",
+        "dialog-1",
+        LimitDecisionV1::Reached {
+            models: None,
+            resets_at_ms: now_ms + 3_600_000,
+            refresh: ReachedRefreshV1::UntilEpisodeEnds,
+        },
+        None,
+    );
+
+    let moving_failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "dialog-moving-terminal".into(),
+        attention_id: "dialog-move-1".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now_ms,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let moving_id = state
+        .store
+        .prepare_agent_recovery(&agent_moving, now_ms, Some((&moving_failure).into()))
+        .await
+        .unwrap()
+        .unwrap()
+        .attempt_id()
+        .to_owned();
+
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let clock = Arc::clone(&watched.clock);
+    let read_clock = move || clock.load(Ordering::SeqCst);
+    let mut pass = HostPass::default();
+    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
+
+    // Pass 1: both stopped stops send their old phone alerts (`input` and
+    // `failure`), desktop still receives the limit notices, and the moving
+    // dialog sends nothing while recovery is underway.
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+    assert_eq!(
+        watched.pushes.take(),
+        [
+            alert(
+                "failure",
+                "turn-failed",
+                "turn-failed-terminal:attention:limit-1"
+            ),
+            alert(
+                "input",
+                "dialog-stopped",
+                "dialog-stopped-terminal:attention:dialog-1"
+            ),
+        ]
+    );
+    let mut desktop_notices = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        desktop_notices.push(event);
+    }
+    assert_eq!(
+        desktop_notices.len(),
+        2,
+        "desktop still receives limit notices while phone agent_messages is off"
+    );
+
+    // Pass 2: once recovery gives up on `dialog-moving`, the phone now gets
+    // the old Question (`input`) alert for it.
+    state
+        .store
+        .stop_agent_recovery(&moving_id, &AgentRecoveryStopV1::Exhausted)
+        .await
+        .unwrap();
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert(
+            "input",
+            "dialog-moving",
+            "dialog-moving-terminal:attention:dialog-move-1"
+        )]
+    );
+}

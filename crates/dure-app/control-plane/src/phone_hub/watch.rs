@@ -602,7 +602,7 @@ impl Watch {
             };
             limit
         } else {
-            false
+            limit_notices::LimitObserved::None
         };
         self.with_leads.remove(&shown.key);
         let Some(alerting) = self.alerting.clone() else {
@@ -620,17 +620,33 @@ impl Watch {
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
-        let call = if limit {
-            FaultCallV1::Never
-        } else {
-            match due.as_ref().map(|episode| episode.kind) {
+        // When the phone has "Messages from agents" off, limit notices are
+        // held back by `held_by_rules`, so the old Failure/Question alert
+        // goes out instead once recovery is not moving the agent (#4724).
+        let phone_takes_notice = owner.rules().agent_messages;
+        let suppress_for_limit = match limit {
+            limit_notices::LimitObserved::Moving => true,
+            limit_notices::LimitObserved::Stopped => phone_takes_notice,
+            limit_notices::LimitObserved::None => false,
+        };
+        let call = match limit {
+            limit_notices::LimitObserved::Moving | limit_notices::LimitObserved::Stopped
+                if phone_takes_notice =>
+            {
+                FaultCallV1::Never
+            }
+            // Keep the episode unheard while recovery moves or settles it so
+            // giving up later still delivers the fallback alert.
+            limit_notices::LimitObserved::Moving => FaultCallV1::NotYet,
+            limit_notices::LimitObserved::Stopped => FaultCallV1::Now,
+            limit_notices::LimitObserved::None => match due.as_ref().map(|episode| episode.kind) {
                 Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => {
                     FaultCallV1::NotYet
                 }
                 Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
                 Some(EpisodeKind::Question) => self.dialog_calls(shown).await,
                 _ => FaultCallV1::Now,
-            }
+            },
         };
         if call == FaultCallV1::Never {
             due = None;
@@ -653,7 +669,7 @@ impl Watch {
         // something for the person writes to them, and that alerts. It is
         // heard all the same, so it is never told later.
         let mut due = due
-            .filter(|_| !limit)
+            .filter(|_| !suppress_for_limit)
             .and_then(|episode| Some((occasion(&episode, shown)?, episode)));
         if let (Some((_, episode)), On::Chat(conversation)) = (&due, &shown.on) {
             let now = (self.now_ms)();

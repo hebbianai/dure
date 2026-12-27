@@ -447,7 +447,7 @@ async function announceEpisode(
     kind === "input" &&
     agent !== undefined &&
     sessionAgentRuntimeState[agent.sessionId]?.inputReason === "terminal_dialog";
-  if ((kind === "failure" || terminalDialog) && eventId) {
+  if ((kind === "failure" || terminalDialog) && eventId && notifyPrefs().agentMessage) {
     const profile = agent && agentRecoveryBackendProfileId(agent, projects);
     if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
   }

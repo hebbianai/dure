@@ -926,11 +926,13 @@ impl PhoneHubService {
                 .ok_or_else(|| BackendDispatchError::from("phone_hub_request_invalid"))?;
             if let Some(subject) = &alert.about {
                 self.let_the_watch_look(&owner, subject.key.as_str()).await;
-                if matches!(
-                    alert.occasion,
-                    dure_phone_hub::alerts::Occasion::Question
-                        | dure_phone_hub::alerts::Occasion::Failure
-                ) && let Some(backend) = self.alerting().and_then(|a| a.backend.upgrade())
+                if owner.rules().agent_messages
+                    && matches!(
+                        alert.occasion,
+                        dure_phone_hub::alerts::Occasion::Question
+                            | dure_phone_hub::alerts::Occasion::Failure
+                    )
+                    && let Some(backend) = self.alerting().and_then(|a| a.backend.upgrade())
                     && watch::owns_limit_for_session(
                         &backend,
                         subject.key.as_str(),
