@@ -317,7 +317,7 @@ async fn discover(
 pub(crate) async fn codex_models(
     stdin: &mut ChildStdin,
     reader: &mut (impl AsyncBufReadExt + Unpin),
-    mut remaining: usize,
+    mut remaining: u64,
     id: u8,
 ) -> Result<Vec<Value>, &'static str> {
     let mut models = Vec::new();
@@ -337,7 +337,7 @@ pub(crate) async fn codex_models(
             return Err("provider_catalog_closed");
         }
         remaining = remaining
-            .checked_sub(size)
+            .checked_sub(size as u64)
             .ok_or("provider_catalog_output_limit")?;
         let response: Value =
             serde_json::from_slice(&line).map_err(|_| "provider_catalog_protocol_invalid")?;

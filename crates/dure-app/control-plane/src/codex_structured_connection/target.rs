@@ -123,7 +123,7 @@ pub(crate) async fn probe_target(
                     let Ok(rows) = crate::provider_model_catalog::codex_models(
                         &mut stdin,
                         &mut reader,
-                        remaining as usize,
+                        remaining,
                         3,
                     )
                     .await
