@@ -3160,7 +3160,7 @@ async fn a_steer_the_host_never_answered_says_so() {
 /// takes back any waiting copy, and removes the unconfirmed line (#4301).
 #[tokio::test]
 async fn user_message_accepted_settles_unconfirmed_steer_and_waiting_copy() {
-    use dure_app::{AgentQueuedTurnStore as _, AgentTimelineStore as _};
+    use dure_app::AgentQueuedTurnStore as _;
 
     let temp_dir = TempDir::new().unwrap();
     let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
@@ -3362,8 +3362,6 @@ async fn user_message_accepted_settles_unconfirmed_steer_and_waiting_copy() {
 /// accepted instead of failing with an unconfirmed or conflict error (#4301).
 #[tokio::test]
 async fn steer_turn_returns_accepted_when_event_settles_before_unanswered_reply() {
-    use dure_app::AgentTimelineStore as _;
-
     struct EventBeatsUnansweredReply {
         service: Arc<AgentConversationService<SqliteDomainStore>>,
         interaction: AgentInteractionSessionIdV1,

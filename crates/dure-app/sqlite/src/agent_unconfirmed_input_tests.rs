@@ -1400,23 +1400,8 @@ async fn accept_input_takes_back_waiting_fallback_and_restores_notices() {
     let child_id = AgentClientMessageIdV1::new("child-results-1").unwrap();
     let child_fallback =
         AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(child_id.as_str())).unwrap();
-    let child_part = dure_app::ChildResultNoticeV1 {
-        schema_version: 1,
-        operation_id: dure_app::OperationIdV1::new("work-child-1").unwrap(),
-        interaction_session_id: session.clone(),
-        child_agent_id: interaction_binding().agent_id,
-        child_name: "worker".into(),
-        pending: Some(dure_app::ChildResultNoticePartV1 {
-            input_id: child_id.clone(),
-            entries: vec![dure_app::ChildResultNoticeEntryV1 {
-                kind: dure_app::ChildResultNoticeEntryKindV1::Completed,
-                recorded_at_ms: 202,
-                summary: "done".into(),
-            }],
-        }),
-        heard_part: None,
-        updated_at_ms: 202,
-    };
+    let child_part =
+        super::super::child_result_notices::notice("work-child-1", Some("child-results-1"));
     store.put_child_result_notices(&[child_part]).await.unwrap();
     let child_intent = AgentStartTurnIntentV1 {
         client_message_id: child_id.clone(),
