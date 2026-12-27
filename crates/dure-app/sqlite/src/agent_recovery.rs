@@ -862,8 +862,18 @@ async fn prepare_turn_on(
                 .is_some_and(|goal| goal.status == dure_app::AgentGoalStatusV1::Active));
     let stands = match &binding {
         Some(binding) if still_authorized => {
-            latest_failure_on(connection, binding).await?.as_ref() == Some(&record.failure)
-                || wait_unwritten_on(connection, &record).await?
+            match latest_failure_on(connection, binding).await? {
+                // The message the failure names now is the one to give again:
+                // it was another while a follow-up was still on its way.
+                Some(failure) if failure.is_still(&record.failure) => {
+                    if let Some(input) = &failure.user_input {
+                        record.input.clone_from(input);
+                    }
+                    record.failure = failure;
+                    true
+                }
+                _ => wait_unwritten_on(connection, &record).await?,
+            }
         }
         _ => false,
     };

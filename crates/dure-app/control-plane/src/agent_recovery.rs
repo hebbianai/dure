@@ -617,7 +617,11 @@ async fn may_start(
         return Ok(MayStartV1::Superseded);
     }
     let resting = page.active_turn.is_none() && page.pending_requests.is_empty();
-    if !resting || page.latest_failure.as_ref() != Some(&record.failure) {
+    let failed_as_held = page
+        .latest_failure
+        .as_ref()
+        .is_some_and(|failure| failure.is_still(&record.failure));
+    if !resting || !failed_as_held {
         // A turn Claude began by itself ends the wait only once it has ended
         // and its records don't say that the conversation scheduled it.
         if !state
