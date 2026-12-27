@@ -495,6 +495,7 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     let rest = dure_phone_hub::watched_rows::Rest {
         since_ms: 21,
         after_failure: false,
+        at_limit: false,
     };
     assert_eq!(rows().await, [(session, rest)].into());
     // With no screen, the hub finds whose Session it is.

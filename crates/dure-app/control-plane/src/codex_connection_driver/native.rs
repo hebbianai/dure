@@ -241,6 +241,7 @@ pub async fn run_from_arguments(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
     let options = Options::parse(args)?;
+    supported()?;
     let fence = fence()?;
     let request = ManagedAttachRequest::new(&fence.session_id, &fence.workspace_id)
         .map_err(|_| CodexConnectionDriverError::new("native_fence_invalid"))?;
@@ -258,9 +259,11 @@ pub async fn run_from_arguments(
     if let Some(root) = std::env::var_os("HMUX_DISCOVERY_ROOT") {
         reporter = reporter.with_discovery_root(root);
     }
-    let directory = tempfile::Builder::new()
-        .prefix("dure-codex-")
-        .permissions(fs::Permissions::from_mode(0o700))
+    let mut directory = tempfile::Builder::new();
+    directory.prefix("dure-codex-");
+    #[cfg(unix)]
+    directory.permissions(fs::Permissions::from_mode(0o700));
+    let directory = directory
         .tempdir()
         .map_err(|_| CodexConnectionDriverError::new("native_socket_directory_failed"))?;
     let endpoint = directory.path().join("client.sock");
@@ -327,7 +330,7 @@ pub async fn run_from_arguments(
 }
 
 async fn serve(
-    listener: UnixListener,
+    listener: LocalListener,
     upstream_path: PathBuf,
     upstream: Socket,
     server: &mut Child,
@@ -344,7 +347,7 @@ async fn serve(
                 status = server.wait() => return child_exited(status),
                 status = tui.wait() => return tui_exited(status),
                 accepted = listener.accept() => {
-                    let (stream, _) = accepted
+                    let client = accepted
                         .map_err(|_| CodexConnectionDriverError::new("endpoint_accept_failed"))?;
                     connection += 1;
                     let connection = connection;
@@ -353,6 +356,9 @@ async fn serve(
                     let lifecycle = Arc::clone(&lifecycle);
                     connections.spawn(async move {
                         // A picker handshake must not block the existing TUI.
+                        let Ok(stream) = client.check().await else {
+                            return Ok(());
+                        };
                         let Ok(downstream) = accept_async_with_config(stream, Some(websocket_configuration())).await else {
                             return Ok(());
                         };

@@ -45,11 +45,6 @@ export function recentList(sources: readonly RecentSource[]): readonly RecentLis
 		);
 }
 
-/** How many conversations wait for the person. */
-export function recentWaiting(sources: readonly RecentSource[]): number {
-	return sources.reduce((sum, source) => sum + source.rows.filter(waitsForPerson).length, 0);
-}
-
 /** Something in the conversation is unread, or a question in it has no answer
  * yet. Reading a question doesn't answer it. */
 export function waitsForPerson(row: TeamRecentConversation): boolean {

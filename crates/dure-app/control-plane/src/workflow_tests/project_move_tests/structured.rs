@@ -8,23 +8,23 @@ use std::sync::Mutex;
 
 mod at_rest;
 
-struct WorkspaceRuntime {
+pub(super) struct WorkspaceRuntime {
     store: Arc<SqliteDomainStore>,
     opens: Mutex<Vec<WorkspaceRecordV1>>,
     cleanups: Mutex<Vec<WorkspaceRecordV1>>,
     fail_first: bool,
     busy: bool,
-    stops: AtomicUsize,
+    pub(super) stops: AtomicUsize,
     /// Whether the provider's program is gone once the target has started.
     gone_once_started: AtomicBool,
     /// What the fake host reports the live source doing.
-    activity: Mutex<Option<AgentActivityEvidence>>,
+    pub(super) activity: Mutex<Option<AgentActivityEvidence>>,
     /// How the stop fails, when not for a busy source.
     stop_error: Mutex<Option<StructuredProviderRuntimeErrorV1>>,
     /// What the fake provider confirms of the source's driver.
     driver: Mutex<SourceDriver>,
     /// Whether the fake provider tells of work it left running after a turn.
-    tells_of_work_left: AtomicBool,
+    pub(super) tells_of_work_left: AtomicBool,
 }
 
 impl WorkspaceRuntime {
@@ -190,7 +190,7 @@ impl StructuredProviderRuntime for WorkspaceRuntime {
     }
 }
 
-async fn fixture(
+pub(super) async fn fixture(
     provider: &'static str,
     fail_first: bool,
     busy: bool,

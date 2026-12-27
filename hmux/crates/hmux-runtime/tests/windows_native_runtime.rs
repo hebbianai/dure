@@ -1226,7 +1226,7 @@ fn person_types(fixture: &WindowsAgentPromptFixture, keys: &str) {
 /// A provider that has not reported itself ready, as Claude Code behind its
 /// folder-trust question: the Host holds the brief past the sender's wait,
 /// answers a repeat of it as held and refuses another brief. The person's
-/// Enter answers the question, and the provider's first report has the held
+/// Down and Enter answer the question, and the first report has the held
 /// brief typed, once.
 #[test]
 fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows() {
@@ -1250,6 +1250,7 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
     // reports, there is no state that could say what became of the brief.
     assert!(published_state(&fixture).is_none());
 
+    person_types(&fixture, "\x1b[B");
     person_types(&fixture, "\r");
     std::thread::sleep(Duration::from_secs(1));
     assert!(
