@@ -7,6 +7,7 @@ import {
 } from "./agent-spawn-query.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { AGENT_SPAWN_UNATTENDED_CAPABILITY } from "./agent-start-query.mjs";
+import { TERMINAL_ONLY_REFUSALS } from "./refusal-records.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -136,11 +137,6 @@ export async function resolveAgentRunInterface(
       (!presenting || descriptor?.capabilities?.includes("agent.launch_preference_v1") === true),
   };
 }
-
-/** Refusals of a terminal plan that the provider's chat runtime does not
- * share: the host's managed terminal integration, and the provider CLI the
- * terminal runs, which the chat runtime does not use. */
-const TERMINAL_ONLY_REFUSALS = new Set(["provider_runtime_integration_unavailable", "provider_executable_unavailable"]);
 
 /** What `dure run` says when a Terminal default started in chat instead. */
 export function interactionFallbackNotice(fallback, providerId) {
