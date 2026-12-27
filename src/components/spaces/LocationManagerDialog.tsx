@@ -39,9 +39,9 @@ import { selectManagedLocations } from "@/lib/spaces/locationManagement";
 import { LocationActions } from "./LocationActions";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
+import { removeProjectAndKept } from "@/lib/team/keptOfProject";
 import { showErrorToast } from "@/lib/toast";
 import {
-	executeProjectRemoval,
 	planProjectRemoval,
 	type ProjectRemovalPlan,
 } from "@/lib/agents/resourceLifecycle";
@@ -160,7 +160,7 @@ export function LocationManagerDialog({
 	const executeRemoval = async (plan: ProjectRemovalPlan) => {
 		setRemovalBusy(true);
 		try {
-			const { keptLeft } = await executeProjectRemoval(plan);
+			const { keptLeft } = await removeProjectAndKept(plan);
 			if (keptLeft) {
 				showErrorToast(t("spaces.locations.removeKeptLeft"), { action: {
 					label: t("common.openSettings"),

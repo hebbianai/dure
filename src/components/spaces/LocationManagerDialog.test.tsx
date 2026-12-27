@@ -101,7 +101,7 @@ describe("LocationManagerDialog", () => {
 		vi.clearAllMocks();
 		mocks.invoke.mockReset();
 		mocks.confirm.mockResolvedValue(false);
-		mocks.executeRemoval.mockResolvedValue({ keptLeft: false });
+		mocks.executeRemoval.mockResolvedValue(undefined);
 		mocks.listProviderConversations.mockResolvedValue([]);
 		useStore.setState({
 			projects,
@@ -164,7 +164,9 @@ describe("LocationManagerDialog", () => {
 	});
 
 	it("says what may be left once the project is removed, with a way to it, and no failed removal", async () => {
-		mocks.executeRemoval.mockResolvedValue({ keptLeft: true });
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "kept_values") throw { code: "team_hosting_failed", because: "kept_store" };
+		});
 		const asked = vi.fn();
 		const stop = onOpenSettings(asked);
 		const close = vi.fn();
@@ -177,6 +179,7 @@ describe("LocationManagerDialog", () => {
 		fireEvent.click(screen.getByText(t("common.openSettings")));
 		expect(close).toHaveBeenCalledWith(false);
 		expect(asked.mock.calls[0][0]).toBe("privacy");
+		expect(mocks.executeRemoval).toHaveBeenCalledOnce();
 		stop();
 	});
 

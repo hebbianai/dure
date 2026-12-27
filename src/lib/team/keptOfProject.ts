@@ -1,3 +1,4 @@
+import { executeProjectRemoval, type ProjectRemovalPlan } from "@/lib/agents/resourceLifecycle";
 import { forgetKeptOfProject } from "@/lib/ipc/keptValues";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
@@ -10,4 +11,11 @@ export async function forgetKeptOfRemovedProject(removed: Project): Promise<bool
 	const stay = useStore.getState().projects.filter(({ id, kind }) => id !== removed.id && kind === "local");
 	const forgotten = await forgetKeptOfProject(removed.path, stay.map(({ path }) => path));
 	return !forgotten.taken || forgotten.left > 0;
+}
+
+/** Removes the project as planned, then what is kept for it, and says whether
+ * any of that may be left. It throws only when the project stays. */
+export async function removeProjectAndKept(plan: ProjectRemovalPlan): Promise<{ keptLeft: boolean }> {
+	await executeProjectRemoval(plan);
+	return { keptLeft: plan.project !== undefined && (await forgetKeptOfRemovedProject(plan.project)) };
 }

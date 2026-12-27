@@ -59,7 +59,6 @@ import {
 	type PersistedAppState,
 } from "@/lib/persistence/persistedAppState";
 import { dropEditsOfRemovedProject, dropEditsOfRemovedSshHost } from "@/lib/files/removedPlaceEdits";
-import { forgetKeptOfRemovedProject } from "@/lib/team/keptOfProject";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import type { GitCheckoutRemovalReceiptV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
@@ -659,15 +658,9 @@ function projectBatchApplies(
 	});
 }
 
-/** A removal that was carried out. */
-export interface ProjectRemoval extends ProjectRemovalPlan {
-	/** Passwords and keys kept for it may still be on this computer. */
-	readonly keptLeft: boolean;
-}
-
 export async function executeProjectRemoval(
 	plan: ProjectRemovalPlan,
-): Promise<ProjectRemoval> {
+): Promise<ProjectRemovalPlan> {
 	assertProjectRemovalScope(plan);
 	const agents = await prepareAgentRemovalPlans(plan.agents);
 	const dispatches = await prepareAgentRemovalDispatches(agents);
@@ -697,16 +690,15 @@ export async function executeProjectRemoval(
 	if (!applied) {
 		throw new PaneCommandError("pane_changed", "project removal scope changed");
   }
-	if (!plan.project) return { ...plan, keptLeft: false };
-	await dropEditsOfRemovedProject(plan.project);
-	return { ...plan, keptLeft: await forgetKeptOfRemovedProject(plan.project) };
+	if (plan.project) await dropEditsOfRemovedProject(plan.project);
+	return plan;
 }
 
 /** Immediate non-confirmation entry point. Confirmation UIs must retain and
  * execute the plan captured when consent was armed. */
 export function removeProjectWithResources(
 	projectId: string,
-): Promise<ProjectRemoval> {
+): Promise<ProjectRemovalPlan> {
 	return executeProjectRemoval(planProjectRemoval(projectId));
 }
 
