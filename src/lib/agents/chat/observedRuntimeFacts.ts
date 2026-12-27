@@ -25,7 +25,10 @@ function latestTurnBoundary(page: AgentTimelinePageV1) {
 	}
 }
 
-/** An exit can end the local client while the cloud turn still runs. */
+/** An exit can end the local client while the cloud turn still runs. The
+ * phone hub reads the same (`cloud_turn_unconfirmed` in
+ * `agent_conversation_outcome.rs`), held with this to
+ * `cloud-turn-unconfirmed-v1.json`. */
 export function observedCloudTurnUnconfirmed(page: AgentTimelinePageV1): boolean {
 	return (page.place?.kind === "cloud" && !!page.activeTurn) ||
 		remoteCloudSession(page.place, page)?.status === "unconfirmed" ||

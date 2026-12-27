@@ -2183,12 +2183,29 @@ mod tests {
             }
         }
 
-        // A renewed login of the same account is not a move.
+        // A renewed login of the same account is not a move for a limit,
+        // but does continue a turn that stopped at a sign-out. Keeping the
+        // exact same expired login does not continue either.
         let mut renewed = moved.clone();
         renewed.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
             reference_id: "account-work".into(),
             credential_generation: Some("credential-v2".into()),
         };
+        assert_eq!(
+            renewed
+                .clone()
+                .continuing_turn_stopped_by(Some(AgentTurnFailureReasonV1::AuthenticationFailed))
+                .continues_turn_stopped_by,
+            Some(AgentTurnFailureReasonV1::AuthenticationFailed)
+        );
+        let mut unchanged = moved.clone();
+        unchanged.target_execution_profile = unchanged.source.execution_profile.clone();
+        assert_eq!(
+            unchanged
+                .continuing_turn_stopped_by(Some(AgentTurnFailureReasonV1::AuthenticationFailed))
+                .continues_turn_stopped_by,
+            None
+        );
         let mut observed = moved.clone();
         observed.source_stop_policy = AgentRuntimeSourceStopPolicyV1::PreserveObserved {
             runtime_revision: 3,
