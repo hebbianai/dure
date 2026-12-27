@@ -30,8 +30,8 @@ export interface NativeAgentQuestionAnswering {
 	readonly terminalEpoch: string;
 	readonly question: PendingQuestion;
 	readonly draft: NativeAgentQuestionDraft;
-	/** What became of the answers sent from this window, or of the question
-	 * when someone answered it elsewhere (`answered`). */
+	/** What became of the answers sent from this window; `answered` when the
+	 * Host said that someone answered first. */
 	readonly outcome?:
 		| { readonly state: "sending" }
 		/** The Host took them; `late` once the question is still open then. */
@@ -76,9 +76,12 @@ export type NativeAgentQuestionStage =
 
 const NOTHING: NativeAgentQuestionDraft = { selections: {}, ownWords: {} };
 
-const hasDraft = ({ selections, ownWords }: NativeAgentQuestionDraft) =>
-	Object.values(selections).some((picked) => picked.size > 0) ||
+const hasOwnWords = ({ ownWords }: NativeAgentQuestionDraft) =>
 	Object.values(ownWords).some((words) => words.trim() !== "");
+
+const hasDraft = (draft: NativeAgentQuestionDraft) =>
+	Object.values(draft.selections).some((picked) => picked.size > 0) ||
+	hasOwnWords(draft);
 
 /** The question shown and where its answers stand. `pending` is the one the
  * agent waits on now; without one, the question whose answers are on their
@@ -88,9 +91,7 @@ export function nativeAgentQuestionStage(
 	pending: PendingQuestion | undefined,
 	answering: NativeAgentQuestionAnswering | typeof OLDER_BACKEND | undefined,
 ): { question?: PendingQuestion; stage?: NativeAgentQuestionStage } {
-	if (answering === OLDER_BACKEND || answering?.olderBackend) {
-		return pending ? { question: pending } : {};
-	}
+	if (answering === OLDER_BACKEND) return pending ? { question: pending } : {};
 	const held =
 		answering &&
 		answering.terminalEpoch === runtime?.terminalEpoch &&
@@ -114,10 +115,18 @@ export function nativeAgentQuestionStage(
 	if (outcome?.state === "sent") {
 		return as(outcome.late ? "not_taken" : "sent");
 	}
-	if (pending.request.takesAnswers) return as("open");
-	if (answerableQuestion(pending.request)) return as();
-	// The Host took answers to it before, and no longer does.
-	if (held && !outcome) return as("answered");
+	if (pending.request.takesAnswers && !answering?.olderBackend) {
+		return as("open");
+	}
+	// No answers are taken here, or not any more: the hook that waited for them
+	// may be gone, which says nothing about who answered. A choice can still go
+	// as a key; own words cannot, and stay to be read.
+	if (
+		answerableQuestion(pending.request) &&
+		!(held && hasOwnWords(held.draft))
+	) {
+		return as();
+	}
 	if (outcome?.state === "failed") return as("failed");
 	return as(held && hasDraft(held.draft) ? "terminal" : undefined);
 }
@@ -241,7 +250,7 @@ export function hasUnsentQuestionWords(
 		(held) =>
 			held.outcome?.state !== "sent" &&
 			held.outcome?.state !== "answered" &&
-			Object.values(held.draft.ownWords).some((words) => words.trim() !== "") &&
+			hasOwnWords(held.draft) &&
 			runtimes.some(
 				({ terminalEpoch, attentionId }) =>
 					terminalEpoch === held.terminalEpoch &&

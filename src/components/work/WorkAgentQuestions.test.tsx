@@ -299,26 +299,15 @@ describe("a question someone else answered first", () => {
 		expect(card()).toBeNull();
 	});
 
-	it("says so once the Host takes no answers any more, long enough to read, and goes", async () => {
-		hostSays(all);
-		render(conversation());
-		fireEvent.click(option("Types"));
-		hostSays(taken(all));
-		expect(said()).toBeTruthy();
-		expect(send()).toBeNull();
-		expect(screen.queryByRole("alert")).toBeNull();
-		await pass(1_000);
-		hostSays(undefined);
-		expect(said()).toBeTruthy();
-		await pass(4_000);
-		expect(card()).toBeNull();
-	});
-
 	it("leads to the terminal, with what the person chose, when the question stays open", async () => {
-		hostSays(all);
+		const sending = pendingSend();
+		hostSays({ ...all, questions: [database, name] });
 		render(conversation());
-		write(ownWords()[2], "Dure");
-		hostSays(taken(all));
+		fireEvent.click(option("SQLite"));
+		write(ownWords()[1], "Dure");
+		await press(send());
+		hostSays({ questions: [database, name] });
+		await sending.refuse("agent_runtime_native_already_answered");
 		await pass(4_999);
 		expect(said()).toBeTruthy();
 		await pass(1);
@@ -400,6 +389,55 @@ describe("answers the Host took", () => {
 		expect(option("SQLite").checked).toBe(true);
 		expect(send()).toBeNull();
 		expect(openTerminal()).toBeTruthy();
+	});
+});
+
+describe("a Host that takes no answers any more, as when the hook that waited is gone", () => {
+	const byKey = { ...one, takesAnswers: undefined };
+	const said = () => screen.queryByText(t("agents.nativeChat.question.answered"));
+
+	it("keeps a choice, which then goes as a key", async () => {
+		hostSays(one);
+		render(conversation());
+		fireEvent.click(option("SQLite"));
+		hostSays(byKey);
+		expect(said()).toBeNull();
+		expect(option("SQLite").checked).toBe(true);
+		fireEvent.click(option("Postgres"));
+		await press(send());
+		expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(
+			target,
+			"attention-8",
+			"Which database?",
+			"Postgres",
+		);
+		expect(mocks.answers).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["one question", one, byKey],
+		["several", all, taken(all)],
+	])("keeps own words to %s readable, and leads to the terminal", (_, before, after) => {
+		hostSays(before);
+		render(conversation());
+		write(ownWords()[0], "Redis");
+		hostSays(after);
+		// Nobody answered it.
+		expect(said()).toBeNull();
+		expect(ownWords()[0]?.value).toBe("Redis");
+		expect(ownWords()[0]?.readOnly).toBe(true);
+		expect(screen.getByText(t("agents.nativeChat.question.inTerminal"))).toBeTruthy();
+		expect(openTerminal()).toBeTruthy();
+		expect(send()).toBeNull();
+	});
+
+	it("gives the next question nothing of the choice", () => {
+		hostSays(one);
+		render(conversation());
+		fireEvent.click(option("SQLite"));
+		hostSays(byKey, { attentionId: "attention-9" });
+		expect(option("SQLite").checked).toBe(false);
+		expect(send()?.disabled).toBe(true);
 	});
 });
 
@@ -505,5 +543,24 @@ describe("where the Host or the backend is older", () => {
 		await sending.refuse("backend_transport_capability_missing", missing);
 		expect(mocks.pick).toHaveBeenCalledOnce();
 		expect(screen.getByText(t("agents.nativeChat.question.inTerminal"))).toBeTruthy();
+		expect(ownWords()[0]?.value).toBe("Redis");
+	});
+
+	it("keeps what the person wrote when the backend turns out older meanwhile", () => {
+		hostSays(one);
+		render(conversation());
+		write(ownWords()[0], "Redis");
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				profiles: [
+					testDureBackendProfile("local", "local", {
+						missingCapabilities: [ANSWER_QUESTIONS_CAPABILITY],
+					}),
+				],
+			}),
+		);
+		expect(ownWords()[0]?.value).toBe("Redis");
+		expect(send()).toBeNull();
+		expect(openTerminal()).toBeTruthy();
 	});
 });

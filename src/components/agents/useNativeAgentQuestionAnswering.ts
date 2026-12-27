@@ -5,7 +5,6 @@ import {
 	QUESTION_SETTLES_MS,
 	useNativeAgentQuestionAnswering as useAnswerings,
 } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
-import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -40,18 +39,13 @@ export function useNativeAgentQuestionAnswering(
 		if (over && attentionId) close(agent.id, attentionId);
 	}, [agent.id, attentionId, over, close]);
 
-	const held = older ?? answering;
+	// A backend found too old after the person began keeps what they gave.
+	const held = useMemo(
+		() =>
+			older && answering ? { ...answering, olderBackend: true as const } : older,
+		[older, answering],
+	);
 	const outcome = answering?.outcome;
-	const elsewhere =
-		!outcome &&
-		nativeAgentRequests(runtime, undefined, held).stage === "answered";
-	useEffect(() => {
-		if (elsewhere && attentionId) {
-			change(agent.id, attentionId, () => ({
-				outcome: { state: "answered", atMs: Date.now() },
-			}));
-		}
-	}, [agent.id, attentionId, elsewhere, change]);
 
 	// A question still open a while after it was answered was not answered.
 	const settles =
@@ -77,5 +71,5 @@ export function useNativeAgentQuestionAnswering(
 		);
 		return () => clearTimeout(timer);
 	}, [agent.id, attentionId, settles, change]);
-	return held;
+	return held ?? answering;
 }

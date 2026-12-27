@@ -80,6 +80,13 @@ export function useNativeAgentRequests(
 	const requests = nativeAgentRequests(runtime, requestAnswer, answering);
 	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
+	// What was given for the question shown, and never for one before it.
+	const given =
+		typeof answering === "object" &&
+		answering.terminalEpoch === terminalEpoch &&
+		answering.question.attentionId === question?.attentionId
+			? answering
+			: undefined;
 	const sendAnswer = async (
 		attentionId: string,
 		send: (target: {
@@ -162,7 +169,7 @@ export function useNativeAgentRequests(
 	const redraft = (
 		next: (draft: NativeAgentQuestionDraft) => NativeAgentQuestionDraft,
 	) => {
-		if (stage !== "open" || !question) return;
+		if (!question || !(stage === "open" || answerable)) return;
 		change(agent.id, question.attentionId, ({ draft }) => ({
 			draft: next(draft),
 		}));
@@ -170,7 +177,7 @@ export function useNativeAgentRequests(
 	return {
 		...requests,
 		agentId: agent.id,
-		...(typeof answering === "object" ? { answering } : {}),
+		...(given ? { answering: given } : {}),
 		pick: (index, option, multiSelect) =>
 			redraft((draft) => withOption(draft, index, option, multiSelect)),
 		write: (index, words, multiSelect) =>
@@ -285,7 +292,7 @@ export function NativeAgentRequestCards({
 						answersElsewhere={!answerable && !stage}
 						questionDeclinable={false}
 						questionDraft={
-							stage && {
+							(stage || draft) && {
 								selections: draft?.selections ?? {},
 								otherAnswers: draft?.ownWords ?? {},
 								pick: requests.pick,
