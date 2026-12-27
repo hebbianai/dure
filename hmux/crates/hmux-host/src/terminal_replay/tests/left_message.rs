@@ -384,6 +384,19 @@ fn an_enter_alone_holds_the_next_message_only_when_it_sends_text() {
     assert!(holds_senders(&text, Instant::now()));
 }
 
+/// `dure enter --ignore-draft` while the program reads the pictures: it drops
+/// that Enter too, and the Host still writes its own for the message.
+#[test]
+fn an_enter_alone_while_the_pictures_are_read_leaves_the_message_to_the_host() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    draws(&mut replay, "\x1b[30;3HPasting…\x1b[K\x1b[28;3H".as_bytes());
+    submits(&mut replay, SubmitWrite::AdmittedEnter);
+    shows(&mut replay, LEFT);
+    assert!(holds_senders(&replay, Instant::now()));
+    assert!(replay.claim_resubmit(Instant::now() + LONG));
+}
+
 /// The Host's own Enter is for a message that showed: once the prompt is
 /// empty, that message is gone, however soon.
 #[test]

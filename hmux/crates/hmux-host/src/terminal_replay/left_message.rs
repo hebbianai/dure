@@ -79,8 +79,8 @@ pub(super) struct SentMessage {
     /// Whether the last one said that the program still reads what the message
     /// pasted.
     reading: bool,
-    /// When its Enter reached the program.
-    at: Instant,
+    /// When it reached the program with its Enter, if that sent any text.
+    sent_at: Option<Instant>,
     /// How often the program had reported itself busy by then, unless it was
     /// busy: work, or a turn, that follows is then this message's.
     busy_reports_while_free: Option<u64>,
@@ -111,10 +111,10 @@ impl TerminalReplay {
         write: SubmitWrite,
         typed_at: Option<&LineAnchor>,
     ) {
-        // An Enter alone on an empty line sent no message.
-        if write == SubmitWrite::AdmittedEnter && !self.has_unsubmitted_controller_draft() {
-            return;
-        }
+        // An Enter alone on an empty line sends nothing to wait for. A message
+        // the program still reads may yet need the Host's Enter.
+        let sends_text =
+            write != SubmitWrite::AdmittedEnter || self.has_unsubmitted_controller_draft();
         // Over a message that still stands, the cursor marks no line's start.
         let known = self.sent_message.take().and_then(|sent| sent.typed_at);
         let enter = match write {
@@ -131,7 +131,7 @@ impl TerminalReplay {
             // The Host's own Enter is for a message that showed.
             shown: write == SubmitWrite::Resubmit,
             reading: false,
-            at: Instant::now(),
+            sent_at: sends_text.then(Instant::now),
             busy_reports_while_free: (self.program_state() != Some(ProgramStatusState::Working))
                 .then(|| self.program_status.busy_reports()),
             awaits_report: self.provider_reports_turns(),
@@ -228,7 +228,9 @@ impl TerminalReplay {
             sent.stands_since.is_some()
                 || sent.reading
                 || (!(gone || taken_up)
-                    && now.saturating_duration_since(sent.at) < UNSEEN_MESSAGE_HOLD
+                    && sent.sent_at.is_some_and(|sent_at| {
+                        now.saturating_duration_since(sent_at) < UNSEEN_MESSAGE_HOLD
+                    })
                     && self.line_view.shows_messages(sent.typed_at.as_ref()))
         })
     }

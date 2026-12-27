@@ -380,7 +380,7 @@ def main(through_shell):
                 time.sleep(.05)
             time.sleep(1)
             texts, images = user_texts(Messages.prompts[-1])
-            return {'case': case, 'kind': kind, 'sends': sends, 'firstSeenMs': seen_after,
+            return {'case': case, 'kind': kind, 'duringTurn': during_turn, 'sends': sends, 'firstSeenMs': seen_after,
                     'first': sum(first in text for text in texts),
                     'next': sum(following in text for text in texts),
                     'joined': any(first in text and following in text for text in texts),
@@ -406,7 +406,8 @@ def main(through_shell):
             if two['kind'] == 'pictures':
                 if two['pictures'] != 2:
                     failures.append(f'{case}: the first came without both pictures')
-                if (two['firstSeenMs'] or 0) < 2500:
+                # During a turn Claude shows what it took only once the turn ends.
+                if not two['duringTurn'] and (two['firstSeenMs'] or 0) < 2500:
                     failures.append(f'{case}: Claude took the first at once, so nothing shows the Host pressing Enter')
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
