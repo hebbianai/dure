@@ -26,6 +26,7 @@ import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } fr
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { startWaits } from "./run-startup-gate.mjs";
 import { shortId } from "./short-id.mjs";
+import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
@@ -280,7 +281,7 @@ export function collectAgentRun(options = {}) {
 
 async function startAgentRun({
   newAgent = false,
-  unattended: nobodyThere = false,
+  unattended: nobodyThere = nobodyAtTerminal(),
   appSelected = false,
   implicitProject = false,
   projectId,

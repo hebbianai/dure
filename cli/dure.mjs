@@ -2005,10 +2005,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  const { nobodyAtTerminal } = await import("./lib/contracts/caller-agent-environment.mjs");
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, unattended: nobodyAtTerminal(), appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,

@@ -15,7 +15,7 @@ export async function executeAtTerminal(file, args, { env, cwd, timeout } = {}) 
   const command = `${[file, ...args].map(quote).join(" ")} >${quote(stdout)} 2>${quote(stderr)}; echo $? >${quote(status)}`;
   try {
     // The `script` of macOS takes no socket as its input, which execFile gives.
-    const terminal = spawn("script", process.platform === "linux" ? ["-qec", command, "/dev/null"]
+    const terminal = spawn("/usr/bin/script", process.platform === "linux" ? ["-qec", command, "/dev/null"]
       : ["-q", "/dev/null", "/bin/sh", "-c", command], { env, cwd, timeout, stdio: "ignore" });
     await once(terminal, "exit");
     if (!fs.existsSync(status)) throw new Error(`${file} did not end at its terminal`);

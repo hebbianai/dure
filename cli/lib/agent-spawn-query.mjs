@@ -1,8 +1,6 @@
 import { createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
-import {
-  AGENT_SPAWN_UNATTENDED_CAPABILITY, startHandle, startPayload, startRequest, startSupport,
-} from "./agent-start-query.mjs";
+import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -1241,8 +1239,7 @@ export async function collectAgentSpawnQuery({
   action,
   newAgent = false,
   implicitProject = false,
-  accountChoice,
-  unattended = false,
+  accountChoice, unattended = false,
   projectId,
   projectPath,
   providerId,
@@ -1341,7 +1338,7 @@ export async function collectAgentSpawnQuery({
   const failure = (error) => backendErrorReport(action, error, profile, startedAt, effectiveDeadlineMs, request);
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
-  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};
+  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
@@ -1353,7 +1350,7 @@ export async function collectAgentSpawnQuery({
   const envelope = {
     operation,
     body,
-    requiredCapabilities: starts ? [...required, ...(unattended ? [AGENT_SPAWN_UNATTENDED_CAPABILITY] : [])] : action === "preview"
+    requiredCapabilities: starts ? required : action === "preview"
       ? [
           "agent_spawn.preview.v2",
           ...(request.includePresentationProject

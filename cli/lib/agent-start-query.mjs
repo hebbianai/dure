@@ -53,13 +53,14 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-export function startSupport(profile, worktree, providerId, choice, executionProfile) {
+export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
   if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
+  if (unattended) required.push(AGENT_SPAWN_UNATTENDED_CAPABILITY);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
     for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : choice ? [choice] : []) {
       const capability = accountChoiceCapability(executionProfile, worktree, wanted);
