@@ -51,6 +51,8 @@ export function ChatContextUsage({
 				<UsageRing
 					pct={usage.percent}
 					level={usage.warning ? "warning" : "normal"}
+					// Beside Send, an arc that moves would read as work in progress.
+					arcClassName={usage.warning ? "" : "dark:stroke-foreground/85"}
 				/>
 			</span>
 		</Titled>

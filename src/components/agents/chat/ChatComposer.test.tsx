@@ -2016,6 +2016,8 @@ describe("ChatComposer launch-selection controls", () => {
 		]) {
 			view.rerender(pane([row(1, "turn_settings", model("sol")), usage]));
 			expect(ring()).not.toBeNull();
+			// Beside Send, an arc that moves would read as work in progress.
+			expect(ring()!.querySelector('[data-slot="usage-meter-ring-value"]')!.getAttribute("class")).not.toContain("transition");
 			view.rerender(pane([usage, ...tail.slice(0, 127)]));
 			view.rerender(pane(tail));
 			expect(ring()).not.toBeNull();

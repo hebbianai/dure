@@ -2,9 +2,11 @@
 export function UsageRing({
 	pct,
 	level,
+	arcClassName = "transition-[stroke-dashoffset,stroke]",
 }: {
 	pct: number | null;
 	level: "normal" | "warning" | "danger" | "unknown";
+	arcClassName?: string;
 }) {
 	const ringColor =
 		level === "danger"
@@ -41,7 +43,7 @@ export function UsageRing({
 					strokeLinecap="round"
 					strokeDasharray="100"
 					strokeDashoffset={100 - pct}
-					className="transition-[stroke-dashoffset,stroke]"
+					className={arcClassName}
 				/>
 			)}
 		</svg>
