@@ -3,7 +3,7 @@ import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import type { PersonalCalls } from "@/lib/team/client/personalTeamClient";
 import type { FileCalls } from "@/lib/team/client/workspaceFiles";
-import { createDirectConversations, type DirectConversationsOptions, type MessageSearch } from "@/lib/team/direct/directConversations";
+import { createDirectConversations, type DirectConversationsOptions } from "@/lib/team/direct/directConversations";
 import { writeFirst } from "@/lib/work/writeFirst";
 
 const UNREACHED = { code: "team_unreachable" };
@@ -1325,124 +1325,81 @@ describe("the conversations with the person's agents", () => {
 	});
 
 	describe("searching what was said (#3270)", () => {
-		const SEARCHES = { search: true } as const;
-		const searched = (made: ReturnType<typeof list>["made"]) => {
-			const told = vi.fn<(found: MessageSearch) => void>();
-			made.search("said", told);
-			return () => told.mock.lastCall?.[0];
+		const searching = (name: string, rows: Row[]) => {
+			const there = backend(name, rows);
+			there.says = { ...there.says, search: true } as WorkspaceStatus;
+			return there;
 		};
-		const found = (state: MessageSearch | undefined) => state?.hits.map(({ key }) => key);
+		const search = async (made: ReturnType<typeof list>["made"], profile: string) => {
+			const answer = made.search(profile, "said");
+			await settle();
+			return answer;
+		};
 
-		it("finds on every computer, newest first, and says which were not searched", async () => {
-			const local = backend("local", [{ conversation: "a", atMs: NOW - 10 }]);
-			const build = backend("build", [{ conversation: "a", atMs: NOW - 5 }]);
-			const old = backend("old", [{ conversation: "c", atMs: NOW - 5 }]);
-			const away = backend("away");
-			local.says = { ...local.says, ...SEARCHES } as WorkspaceStatus;
-			build.says = { ...build.says, ...SEARCHES } as WorkspaceStatus;
-			away.down = true;
-			local.hits = [{ conversation: "a", atMs: NOW - 900 }];
+		it("finds what was said with agents, and says why a computer was not searched", async () => {
+			const build = searching("build", [{ conversation: "a", atMs: NOW }]);
 			build.hits = [{ conversation: "a", atMs: NOW - 100 }];
-			const { made } = list({ local, build, old, away });
-			made.setSources(sources("local", "build", "old", "away"));
+			const old = backend("old", [{ conversation: "c", atMs: NOW }]);
+			const away = backend("away");
+			away.down = true;
+			const { made } = list({ build, old, away });
+			made.setSources(sources("build", "old", "away"));
 			made.watch();
 			await settle();
-			const state = searched(made);
-			await settle();
-			expect(found(state())).toEqual(["build a", "local a"]);
-			expect(state()).toMatchObject({
-				pending: false,
-				more: false,
-				missed: [
-					{ source: { profile: "old" }, why: "old" },
-					{ source: { profile: "away" }, why: "unreachable" },
-				],
-			});
-			// Only what was said with agents is asked for.
+			const found = await search(made, "build");
+			expect(found).toMatchObject({ hits: [{ conversation: "a", body: "said in a" }], more: false });
+			expect(found).not.toHaveProperty("part");
 			expect(build.queries[build.queries.length - 1]).toEqual({ read: "search", text: "said", kinds: ["dm"], limit: 50 });
-			// A backend from before search is not asked what it can't answer.
+			expect(await search(made, "away")).toBe("unreachable");
+			// One from before search is not asked what it can't answer.
+			expect(await search(made, "old")).toBe("old");
 			expect(old.queries.some(({ read }) => read === "search")).toBe(false);
+			expect([made.searches("build"), made.searches("old"), made.searches("away")]).toEqual([true, false, false]);
 		});
 
 		it("lists the conversation of an old message, so that it opens", async () => {
 			const rows = Array.from({ length: 120 }, (_, index) => ({ conversation: `c${index}`, atMs: NOW - index }));
-			const local = backend("local", rows);
-			local.says = { ...local.says, ...SEARCHES } as WorkspaceStatus;
+			const local = searching("local", rows);
 			local.hits = [{ conversation: "c110", atMs: NOW - 110 }];
 			const { made } = list({ local });
 			made.setSources(sources("local"));
 			made.watch();
 			await settle();
 			expect(made.getState().rows).toHaveLength(50);
-			const state = searched(made);
-			await settle();
-			expect(found(state())).toEqual(["local c110"]);
+			expect(await search(made, "local")).toMatchObject({ hits: [{ conversation: "c110" }] });
 			expect(made.getState().rows.some(({ key }) => key === "local c110")).toBe(true);
 		});
 
-		it("waits for a computer in a short break, and says so of one it can't reach", async () => {
-			const build = backend("build", [{ conversation: "a", atMs: NOW }]);
-			build.says = { ...build.says, ...SEARCHES } as WorkspaceStatus;
-			build.hits = [{ conversation: "a", atMs: NOW }];
+		it("asks nothing of a computer in a short break", async () => {
+			const build = searching("build", [{ conversation: "a", atMs: NOW }]);
 			const { made } = list({ build });
 			made.setSources(sources("build"));
 			made.watch();
 			await settle();
-			expect(made.searches("build")).toBe(true);
 			let answer = (_: WorkspaceStatus) => {};
 			build.status.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
 			build.down = true;
 			await build.tell();
 			expect(made.getState().sources[0].state).toBe("waiting");
 			expect(made.searches("build")).toBe(false);
-			const during = searched(made);
-			await settle();
-			expect(during()).toEqual({ hits: [], missed: [], more: false, pending: true });
+			expect(await search(made, "build")).toBe("reading");
 			answer({ says: "unreachable" });
 			await settle();
-			const after = searched(made);
-			await settle();
-			expect(after()).toMatchObject({ pending: false, missed: [{ why: "unreachable" }] });
+			expect(await search(made, "build")).toBe("unreachable");
 		});
 
-		it("says when not every conversation was searched, also with nothing found", async () => {
-			const local = backend("local", [{ conversation: "a", atMs: NOW }]);
-			local.says = { ...local.says, ...SEARCHES } as WorkspaceStatus;
+		it("says when not every conversation was searched, and not when only the list could not be read on", async () => {
+			const rows = Array.from({ length: 60 }, (_, index) => ({ conversation: `c${index}`, atMs: NOW - index }));
+			const local = searching("local", rows);
 			local.complete = false;
 			const { made } = list({ local });
 			made.setSources(sources("local"));
 			made.watch();
 			await settle();
-			const state = searched(made);
-			await settle();
-			expect(state()).toMatchObject({ hits: [], more: false, missed: [{ why: "part" }] });
-		});
-
-		it("shows what one computer found while another is slow, and nothing once it is stopped", async () => {
-			const local = backend("local", [{ conversation: "a", atMs: NOW }]);
-			const build = backend("build", [{ conversation: "b", atMs: NOW }]);
-			for (const each of [local, build]) each.says = { ...each.says, ...SEARCHES } as WorkspaceStatus;
-			local.hits = [{ conversation: "a", atMs: NOW }];
-			const { made } = list({ local, build });
-			made.setSources(sources("local", "build"));
-			made.watch();
-			await settle();
-			const answer = build.calls.query;
-			let release = () => {};
-			build.calls.query = async (query) => {
-				await new Promise<void>((resolve) => (release = resolve));
-				return answer(query);
-			};
-			const told = vi.fn<(found: MessageSearch) => void>();
-			const stop = made.search("said", told);
-			await settle();
-			expect(told).toHaveBeenCalledTimes(1);
-			expect(told.mock.lastCall?.[0]).toMatchObject({ pending: true });
-			expect(found(told.mock.lastCall?.[0])).toEqual(["local a"]);
-			stop();
-			release();
-			await settle();
-			expect(told).toHaveBeenCalledTimes(1);
+			expect(await search(made, "local")).toEqual({ hits: [], more: false, part: true });
+			local.complete = true;
+			local.hits = [{ conversation: "gone", atMs: NOW }];
+			expect(await search(made, "local")).not.toHaveProperty("part");
 		});
 	});
 });

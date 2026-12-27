@@ -100,28 +100,15 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	search?: true;
 }
 
-/** Why a backend's messages were not searched: it can't be reached, or it is
- * from before it could. */
-type NotSearched = "unreachable" | "old";
-
-/** What a search of one backend found; `part` when it has more conversations
- * than one search covers, or than the list holds. */
-interface Searched {
-	hits: readonly TeamMessage[];
-	more: boolean;
-	part?: true;
-}
-
-/** What a search found so far (#3270). */
-export interface MessageSearch {
-	/** Newest first, each with the `key` of its conversation in the list. */
-	hits: readonly { key: string; message: TeamMessage }[];
-	missed: readonly { source: DirectSource; why: NotSearched | "part" }[];
-	/** Older messages match too, or may. */
-	more: boolean;
-	/** A backend has not answered yet. */
-	pending: boolean;
-}
+/** What a search of one backend's messages (#3270) found, newest first;
+ * `part` when it has more conversations than one search covers, or than the
+ * list holds. Otherwise why it was not searched: it can't be reached, it is
+ * from before it could be, or it is not there yet to ask (`reading`). */
+export type DirectSearched =
+	| { hits: readonly TeamMessage[]; more: boolean; part?: true }
+	| "unreachable"
+	| "old"
+	| "reading";
 
 export interface DirectConversationsOptions {
 	status(profile: string, freshness?: "afterOpen"): Promise<WorkspaceStatus>;
@@ -145,7 +132,7 @@ export interface DirectConversationsOptions {
 }
 
 /** Names a conversation among all backends'. */
-const directKey = (profile: string, conversation: string) => `${profile} ${conversation}`;
+export const directKey = (profile: string, conversation: string) => `${profile} ${conversation}`;
 
 /** One backend's conversations. */
 function createBackendList(profile: string, options: DirectConversationsOptions, changed: () => void) {
@@ -409,14 +396,14 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		await mine.turn;
 	};
 	/** Reads older conversations until each that `hits` are in is listed: only
-	 * those say who they are with, and open. Whether all are. */
+	 * those say who they are with, and open. False when the list is full. */
 	const listAll = async (hits: readonly TeamMessage[]) => {
 		for (;;) {
 			const listed = new Set(rows.map((row) => row.conversation));
 			if (hits.every((hit) => listed.has(hit.conversation))) return true;
 			const cursor = next;
 			await more();
-			if (next === cursor) return false;
+			if (next === cursor) return rows.length < MOST;
 		}
 	};
 	return {
@@ -437,9 +424,8 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		more,
 		/** What was said there can be searched now. */
 		searches: () => state === "ready" && workspace?.search === true,
-		/** The newest messages there that hold `text`, or why it was not
-		 * searched; `reading` until the backend is there to ask. */
-		async search(text: string): Promise<Searched | NotSearched | "reading"> {
+		/** The newest messages there that hold `text`. */
+		async search(text: string): Promise<DirectSearched> {
 			if (state === "old" || state === "unreachable") return state;
 			if (state !== "ready") return "reading";
 			const asked = workspace;
@@ -609,39 +595,9 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 		/** `profile`'s backend can search what was said there now. */
 		searches: (profile: string) => lists.get(profile)?.list.searches() === true,
-		/** Searches what was said on every backend for `text`, and tells what
-		 * was found each time one answers, until the returned function is
-		 * called: a slow one holds up no other. */
-		search(text: string, told: (found: MessageSearch) => void): () => void {
-			let over = false;
-			let found: MessageSearch = { hits: [], missed: [], more: false, pending: lists.size > 0 };
-			let left = lists.size;
-			let reading = false;
-			for (const { source, list } of lists.values())
-				void list.search(text).then((answer) => {
-					if (over) return;
-					left -= 1;
-					reading ||= answer === "reading";
-					if (typeof answer === "object") {
-						const hits = answer.hits.map((message) => ({ key: directKey(source.profile, message.conversation), message }));
-						found = {
-							...found,
-							hits: [...found.hits, ...hits].sort((a, b) => b.message.createdAtMs - a.message.createdAtMs),
-							more: found.more || answer.more,
-						};
-					}
-					const why = typeof answer === "object" ? answer.part && "part" : answer;
-					if (why && why !== "reading") found = { ...found, missed: [...found.missed, { source, why }] };
-					// One that is not there yet is searched by whoever asks again
-					// once it is.
-					found = { ...found, pending: left > 0 || reading };
-					told(found);
-				});
-			if (left === 0) told(found);
-			return () => {
-				over = true;
-			};
-		},
+		/** Searches what was said on `profile`'s backend for `text`. */
+		search: (profile: string, text: string): Promise<DirectSearched> =>
+			lists.get(profile)?.list.search(text) ?? Promise.resolve("unreachable"),
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),
 		/** The person asked to try again: `profile`'s backend, or without one

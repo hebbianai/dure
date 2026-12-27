@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { MessageSearch } from "@/lib/team/direct/directConversations";
+import type { DirectSearched } from "@/lib/team/direct/directConversations";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { changeRow, noChoices, organizeWorkRows, withGroupFolded } from "@/lib/work/workSections";
@@ -14,7 +14,7 @@ import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
 const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], every: [] as WorkRow[], sources: [] as object[] }));
-const messages = vi.hoisted(() => ({ search: vi.fn(), stop: vi.fn(), searches: true }));
+const messages = vi.hoisted(() => ({ search: vi.fn(), searches: true }));
 vi.mock("@/lib/team/direct/appDirectConversations", async (original) => ({
 	...(await original<typeof import("@/lib/team/direct/appDirectConversations")>()),
 	useDirectConversations: () => ({
@@ -39,20 +39,19 @@ vi.mock("@/components/work/useWorkConversations", async (original) => ({
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 
 const initial = useStore.getState();
-/** What the backends answer a search. */
-let answers: MessageSearch;
+/** What each backend answers a search; nothing found unless said here. */
+let answers: Record<string, DirectSearched>;
 beforeEach(() => {
 	vi.useFakeTimers();
-	answers = { hits: [], missed: [], more: false, pending: false };
+	answers = {};
 	messages.searches = true;
 	listed.sources = [{ profile: "local", state: "ready", notSent: [] }];
-	messages.search.mockReset().mockImplementation((_text: string, told: (found: MessageSearch) => void) => {
-		told(answers);
-		return messages.stop;
-	});
+	messages.search
+		.mockReset()
+		.mockImplementation(async (profile: string): Promise<DirectSearched> => answers[profile] ?? { hits: [], more: false });
 });
 /** The pause after which the messages are searched. */
-const paused = () => act(() => vi.advanceTimersByTime(250));
+const paused = () => act(() => vi.advanceTimersByTimeAsync(250));
 afterEach(() => {
 	cleanup();
 	useStore.setState(initial, true);
@@ -156,13 +155,13 @@ describe("search in the Work list (#2651)", () => {
 		useWorkListChoices.setState(noChoices);
 	});
 
-	it("says so when nothing matches", () => {
+	it("says so when nothing matches", async () => {
 		seed();
 		render(<WorkConversationList />);
 		fireEvent.click(icon());
 		search("no such agent");
 		expect(names()).toEqual([]);
-		paused();
+		await paused();
 		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
 	});
 
@@ -189,10 +188,9 @@ describe("search in the Work list (#2651)", () => {
 });
 
 describe("messages in the Work list's search (#3270)", () => {
-	const hit = (profile: string, conversation: string, seq: number, body: string) => ({
-		key: `${profile} ${conversation}`,
-		message: { conversation, seq, body, createdAtMs: Date.now() } as TeamMessage,
-	});
+	const hit = (conversation: string, seq: number, body: string, shownAs?: "local") =>
+		({ conversation, seq, body, createdAtMs: Date.now(), shownAs }) as TeamMessage;
+	const finds = (...hits: TeamMessage[]): DirectSearched => ({ hits, more: false });
 	const found = () => within(screen.getByRole("region", { name: t("work.search.messages") }));
 	const open = () => {
 		const { rerender } = render(<WorkConversationList />);
@@ -200,13 +198,13 @@ describe("messages in the Work list's search (#3270)", () => {
 		return () => rerender(<WorkConversationList />);
 	};
 
-	it("shows an older reply no row says, and opens its conversation there with the search left as it is", () => {
+	it("shows an older reply no row says, and opens its conversation there with the search left as it is", async () => {
 		seed();
-		answers.hits = [hit("local", "dm-docs", 7, "Moved the **redirects** to the edge.")];
+		answers.local = finds(hit("dm-docs", 7, "Moved the **redirects** to the edge."));
 		open();
 		search("redirects");
 		expect(messages.search).not.toHaveBeenCalled();
-		paused();
+		await paused();
 		expect(messages.search).toHaveBeenCalledTimes(1);
 		const item = found().getByRole("button");
 		expect(item.textContent).toContain("Docs site");
@@ -222,18 +220,17 @@ describe("messages in the Work list's search (#3270)", () => {
 		expect(found().getByRole("button")).toBeTruthy();
 	});
 
-	it("says the newest message once, among the messages, and which words are the person's own", () => {
+	it("says the newest message once, among the messages, and which words are the person's own", async () => {
 		seed();
-		const own = hit("local", "dm-docs", 1, "Published.");
-		answers.hits = [{ ...own, message: { ...own.message, shownAs: "local" } }];
+		answers.local = finds(hit("dm-docs", 1, "Published.", "local"));
 		open();
 		search("published");
-		paused();
+		await paused();
 		expect(names()).toHaveLength(1);
 		expect(found().getByRole("button").textContent).toContain(t("work.conversations.yours", { text: "Published." }));
 	});
 
-	it("tells agents of one name apart, by computer and else by id", () => {
+	it("tells agents of one name apart, by computer and else by id", async () => {
 		const one = row("one", "Fixer", "p-dure", "a");
 		const two = row("two", "Fixer", "p-dure", "b");
 		const far = row("far", "Fixer", "p-dure", "c");
@@ -244,14 +241,13 @@ describe("messages in the Work list's search (#3270)", () => {
 			{ profile: "local", state: "ready", notSent: [] },
 			{ profile: "ssh-build", server: "Build box", state: "ready", notSent: [] },
 		];
-		answers.hits = [
-			hit("local", "dm-one", 1, "the pool"),
-			hit("local", "dm-two", 1, "the pool"),
-			hit("ssh-build", "dm-far", 1, "the pool"),
-		];
+		answers = {
+			local: finds(hit("dm-one", 1, "the pool"), hit("dm-two", 1, "the pool")),
+			"ssh-build": finds(hit("dm-far", 1, "the pool")),
+		};
 		open();
 		search("pool");
-		paused();
+		await paused();
 		const shown = found()
 			.getAllByRole("button")
 			.map((item) => item.textContent ?? "");
@@ -259,83 +255,87 @@ describe("messages in the Work list's search (#3270)", () => {
 		expect(shown[2]).toContain("Build box");
 		expect(shown[0]).toContain(t("common.backend.thisComputer"));
 		// Also where only one of them said it.
-		answers.hits = [hit("local", "dm-one", 1, "the pool")];
+		answers = { local: finds(hit("dm-one", 1, "the pool")) };
 		search("the pool");
-		paused();
+		await paused();
 		expect(found().getByRole("button").textContent).toContain(shown[0].split(" · ").slice(-1)[0]);
 	});
 
-	it("says which computers were not searched, and shows nothing of a conversation that is gone", () => {
+	it("says which computers were not searched, and shows nothing of a conversation that is gone", async () => {
 		seed();
+		listed.sources = [
+			{ profile: "local", state: "ready", notSent: [] },
+			{ profile: "ssh-a", server: "Attic", state: "unreachable", notSent: [] },
+			{ profile: "ssh-b", server: "Barn", state: "old", notSent: [] },
+			{ profile: "ssh-c", server: "Cellar", state: "ready", notSent: [] },
+		];
 		answers = {
-			hits: [hit("local", "dm-of-another-account", 1, "secret plan")],
-			missed: [
-				{ source: { profile: "ssh-a", server: "Attic" }, why: "unreachable" },
-				{ source: { profile: "ssh-b", server: "Barn" }, why: "old" },
-				{ source: { profile: "ssh-c", server: "Cellar" }, why: "part" },
-			],
-			more: false,
-			pending: false,
+			local: finds(hit("dm-of-another-account", 1, "secret plan")),
+			"ssh-a": "unreachable",
+			"ssh-b": "old",
+			"ssh-c": { hits: [], more: false, part: true },
 		};
 		open();
 		search("plan");
-		paused();
+		await paused();
 		expect(screen.queryByText(/secret/)).toBeNull();
 		expect(screen.getByText(t("work.search.unreachable", { computer: "Attic" }))).toBeTruthy();
 		expect(screen.getByText(t("work.search.old", { computer: "Barn" }))).toBeTruthy();
 		expect(screen.getByText(t("work.search.part", { computer: "Cellar" }))).toBeTruthy();
 	});
 
-	it("searches again for the same words when an agent says something new or a computer comes back", () => {
+	it("searches again for the same words when an agent says something new or a computer comes back", async () => {
 		seed();
 		listed.sources = [{ profile: "local", state: "waiting", notSent: [] }];
+		answers.local = "reading";
 		const again = open();
 		search("redirects");
-		paused();
-		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
+		await paused();
+		expect(screen.getByText(t("work.search.searching"))).toBeTruthy();
+		answers = {};
 		listed.sources = [{ profile: "local", state: "ready", notSent: [] }];
 		again();
-		paused();
+		await paused();
 		expect(messages.search).toHaveBeenCalledTimes(2);
-		answers = { ...answers, hits: [hit("local", "dm-lead", 2, "The redirects are done.")] };
+		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
+		answers.local = finds(hit("dm-lead", 2, "The redirects are done."));
 		listed.rows = listed.every = [row("lead", "Release lead", "p-dure", "The redirects are done."), ...listed.every.slice(1)];
 		again();
-		paused();
+		await paused();
 		expect(messages.search).toHaveBeenCalledTimes(3);
 		expect(found().getByRole("button").textContent).toContain("The redirects are done.");
 		// Nothing new: nothing is asked.
 		again();
-		paused();
+		await paused();
 		expect(messages.search).toHaveBeenCalledTimes(3);
 	});
 
-	it("doesn't say that nothing matches words it has not searched for yet", () => {
+	it("doesn't say that nothing matches words it has not searched for yet", async () => {
 		seed();
 		open();
 		search("zzzq");
-		paused();
+		await paused();
 		expect(screen.getByText(t("work.conversations.noMatches"))).toBeTruthy();
 		search("redirects");
 		expect(screen.queryByText(t("work.conversations.noMatches"))).toBeNull();
 		expect(screen.getByText(t("work.search.searching"))).toBeTruthy();
 	});
 
-	it("searches for pasted words as one line", () => {
+	it("searches for pasted words as one line", async () => {
 		seed();
 		open();
 		search("  port\t5432 ");
-		paused();
-		expect(messages.search).toHaveBeenCalledWith("port 5432", expect.any(Function));
+		await paused();
+		expect(messages.search).toHaveBeenCalledWith("local", "port 5432");
 	});
 
-	it("stops the search the person typed on from", () => {
+	it("searches for the words the person typed on to, after each pause", async () => {
 		seed();
 		open();
 		search("red");
-		paused();
+		await paused();
 		search("redirects");
-		expect(messages.stop).toHaveBeenCalled();
-		paused();
-		expect(messages.search.mock.calls.map(([text]) => text)).toEqual(["red", "redirects"]);
+		await paused();
+		expect(messages.search.mock.calls.map(([, text]) => text)).toEqual(["red", "redirects"]);
 	});
 });
