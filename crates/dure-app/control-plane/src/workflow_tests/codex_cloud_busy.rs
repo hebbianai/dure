@@ -438,10 +438,49 @@ async fn a_question_nobody_answers_for_a_day_reports_the_loss_also_without_codex
     };
     assert_eq!(ask(day - 1).await, Some(day));
     assert_eq!(lost_reading(&chat).await, (false, true));
+    // Recovery has not said yet that nothing can run it.
+    assert_eq!(ask(day).await, Some(day + 60_000));
+    assert_eq!(chat.waiting().await.len(), 2);
+    chat.state
+        .stable_runtime_requests
+        .leave_without_provider(&chat.binding);
     assert_eq!(ask(day).await, None);
     assert_eq!(chat.waiting().await, ["next"]);
     assert!(lost_reading(&chat).await.0, "the parent hears of the loss");
     assert_eq!(ask(day).await, None, "it is not asked again");
+}
+
+/// The computer slept the day after the loss: the thread can be free by now.
+#[tokio::test]
+async fn a_question_whose_day_is_over_gets_one_last_try() {
+    use crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer;
+    for free in [false, true] {
+        let chat = Cloud::new().await;
+        chat.lose().await;
+        chat.step().await;
+        assert_eq!(chat.waiting().await.len(), 1, "the thread still works");
+        let day =
+            chat.page().await.rows.last().unwrap().item.created_at_ms + 2 * 24 * 60 * 60 * 1000;
+        let ask = async || {
+            let asked = ask_for_lost_answer(&chat.state, &chat.binding, day).await;
+            assert!(asked.is_ok());
+            asked.ok().flatten()
+        };
+        for _ in 0..2 {
+            assert_eq!(ask().await, Some(day + 60_000), "it was not tried since");
+        }
+        if free {
+            chat.flag("answer");
+            chat.flag("free");
+        }
+        chat.step().await;
+        chat.idle().await;
+        if !free {
+            assert_eq!(ask().await, None);
+        }
+        assert!(chat.waiting().await.is_empty());
+        assert_eq!(lost_reading(&chat).await, (!free, false));
+    }
 }
 
 #[tokio::test]

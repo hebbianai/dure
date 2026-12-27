@@ -433,8 +433,8 @@ pub(crate) struct LostTurn<'a> {
 }
 
 impl LostTurn<'_> {
-    /// What is told of it once nobody asks for its answer any more, which its
-    /// row says that Dure does.
+    /// What is told of it once nobody asks for its answer any more. Its row
+    /// leaves out what to do next.
     fn report(&self) -> (AgentTimelineItemIdV1, String) {
         let unasked = CodexCloudContactLostV1::new(&self.cause, self.resumable);
         (self.exit.item_id.clone(), unasked.reason)

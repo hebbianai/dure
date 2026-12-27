@@ -57,6 +57,7 @@ use dure_app::{
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
 
+use super::super::Admission;
 use super::Stalled;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::lost_turn;
@@ -71,6 +72,9 @@ const TAIL_ROWS: usize = 64;
 const TOLD_WITHIN_MS: i64 = 60 * 60 * 1000;
 /// How long after a lost cloud turn Dure asks for its answer.
 const ASKED_WITHIN_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// How soon the loop looks whether the last try came to anything.
+const LAST_TRY_RECHECK_MS: i64 = 60 * 1000;
 /// The last step's line, in characters.
 const STEP_CHARS: usize = 200;
 /// What the input that tells a cut turn starts with, its turn's ID too.
@@ -163,8 +167,9 @@ pub(super) async fn tell(
 /// conversation's queue, which tries until the thread is free, ahead of the
 /// messages that were sent behind the lost turn. It goes there also while no
 /// provider runs: the queue starts one, and shows what holds it. A question
-/// that still waits a day after the loss is withdrawn, which reports it.
-/// `Some` is when that is.
+/// that still waits a day after the loss gets one last try, for the computer
+/// can have slept that day. When that is refused, or no provider can run, it
+/// is withdrawn, which reports the loss. `Some` is when to look again.
 pub(crate) async fn ask_for_lost_answer(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -195,6 +200,15 @@ pub(crate) async fn ask_for_lost_answer(
     if let Some(question) = lost.question {
         if now_ms < until {
             return Ok(Some(until));
+        }
+        let tried = match state.agent_conversation_runtimes.resolve(binding) {
+            Ok(provider) => provider
+                .admission(None)
+                .is_none_or(Admission::refused_last_try),
+            Err(_) => state.stable_runtime_requests.left_without_provider(binding),
+        };
+        if !tried {
+            return Ok(Some(now_ms.saturating_add(LAST_TRY_RECHECK_MS)));
         }
         let request = AgentCancelQueuedTurnV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,

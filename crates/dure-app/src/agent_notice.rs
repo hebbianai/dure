@@ -355,10 +355,10 @@ impl AgentNoticeV1 {
                 }
             }
             AgentNoticeKindV1::LostAnswer => {
-                "Dure asked the agent to repeat its lost answer.".into()
+                "Dure asks the agent to repeat its lost answer.".into()
             }
             AgentNoticeKindV1::CutTurn => {
-                "Dure told the agent that its last turn was cut off.".into()
+                "Dure tells the agent that its last turn was cut off.".into()
             }
             AgentNoticeKindV1::Unknown => {
                 "A newer Dure wrote a line here that this version can't show.".into()
