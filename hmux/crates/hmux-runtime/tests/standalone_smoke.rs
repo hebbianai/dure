@@ -4694,7 +4694,7 @@ fn terminal_surface_resize_burst_fixture_provider() {
     );
     std::io::stdout().flush().unwrap();
     output.join().unwrap();
-    std::thread::sleep(Duration::from_secs(60));
+    std::thread::sleep(FIXTURE_LIFETIME);
 }
 
 #[test]
@@ -4710,7 +4710,7 @@ fn pty_read_resize_order_fixture_provider() {
         .write_all(b"\x1b[?1049h\x1b[2J\x1b[H\x1b[999CX")
         .unwrap();
     std::io::stdout().flush().unwrap();
-    std::thread::sleep(Duration::from_secs(60));
+    std::thread::sleep(FIXTURE_LIFETIME);
 }
 
 #[test]
@@ -4725,7 +4725,7 @@ fn platform_resize_failure_liveness_fixture_provider() {
         line.trim_end_matches(['\r', '\n'])
     );
     std::io::stdout().flush().unwrap();
-    std::thread::sleep(Duration::from_secs(60));
+    std::thread::sleep(FIXTURE_LIFETIME);
 }
 
 #[test]
@@ -4752,7 +4752,7 @@ fn sixteen_terminal_surfaces_fixture_provider() {
     }
     print!("\r\nSIXTEEN_SURFACES_DONE");
     std::io::stdout().flush().unwrap();
-    std::thread::sleep(Duration::from_secs(60));
+    std::thread::sleep(FIXTURE_LIFETIME);
 }
 
 #[test]
