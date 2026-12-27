@@ -1,13 +1,13 @@
 //! Tells the agent that started a Run what became of it. When a child
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A stop at rest after a turn the parent already
-//! heard, or under a policy that reports no turns, stays in the Run and the
-//! parent's waits without a notice ([`stops`]). A terminal parent's exact
-//! Session receives one durable Message through the same path as `dure send
-//! --track`, and is woken to read it ([`crate::agent_inbox`]). A Chat parent
-//! receives the same text
-//! in its conversation: a running turn takes it at the provider's next step,
-//! and otherwise it waits in the parent's queue in one notice for all its
+//! heard stays in the Run and the parent's waits without a second notice, and
+//! one under a policy that reports no turns is held back with them
+//! ([`stops`]). A terminal parent's exact Session receives one durable
+//! Message through the same path as `dure send --track`, and is woken to read
+//! it ([`crate::agent_inbox`]). A Chat parent receives the same text in its
+//! conversation: a running turn takes it at the provider's next step, and
+//! otherwise it waits in the parent's queue in one notice for all its
 //! children, each child with its newest outcome
 //! ([`crate::child_result_notices`]).
 //!
@@ -359,6 +359,9 @@ struct LinkedChild {
     lead: Option<AgentIdV1>,
     /// That lead couldn't receive: the child isn't observed meanwhile.
     paused: bool,
+    /// The close its policy holds back, so that a pass needn't read again how
+    /// the child rested ([`Observation::HeldStop`]).
+    held_stop: Option<OperationIdV1>,
     /// Its parent has nothing more to hear for now ([`RunLinks::is_settled`]).
     settled: bool,
     /// The child ended and its parent heard: nothing more will be sent.
@@ -722,6 +725,7 @@ async fn refresh_children(
             retry_at_ms: 0,
             lead: None,
             paused: false,
+            held_stop: None,
             settled: false,
             finished: false,
             conversation: None,
@@ -792,9 +796,11 @@ impl ObservedOutcome {
 #[derive(Clone)]
 enum Observation {
     Outcome(ObservedOutcome),
-    /// This stop ended the Run at rest after this turn, which the parent
-    /// heard or whose policy reports no turns.
+    /// This stop ended the Run after a turn the parent heard.
     QuietStop(String),
+    /// This stop ended a Run at rest, whose finished turns its policy holds
+    /// back. The stop is held back with them.
+    HeldStop,
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
     /// It can't be read now, so what it reported last stands.
@@ -840,6 +846,12 @@ async fn deliver_outcome(
                 child.finished = true;
                 return Ok(None);
             }
+            return Ok(nothing(child));
+        }
+        // As with any outcome held back below, a later policy can report it.
+        Observation::HeldStop => {
+            child.read = true;
+            child.settled = true;
             return Ok(nothing(child));
         }
         Observation::Working => {
@@ -1176,7 +1188,10 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
-            if let Some(turn) = stops::quiet_turn(
+            if !turns_reported && child.held_stop.as_ref() == Some(&operation_id) {
+                return Ok(Observation::HeldStop);
+            }
+            if let Some(quiet) = stops::quiet_stop(
                 state,
                 run,
                 &child.parent,
@@ -1186,7 +1201,10 @@ async fn observe_child(
             )
             .await?
             {
-                return Ok(Observation::QuietStop(turn));
+                if matches!(quiet, Observation::HeldStop) {
+                    child.held_stop = Some(operation_id);
+                }
+                return Ok(quiet);
             }
             return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcomeV1::Stopped,
@@ -3294,6 +3312,7 @@ mod tests {
             retry_at_ms: 0,
             lead: None,
             paused: false,
+            held_stop: None,
             settled: false,
             finished: false,
             conversation: Some(ConversationReading {

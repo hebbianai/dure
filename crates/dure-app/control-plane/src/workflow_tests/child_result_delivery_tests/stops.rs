@@ -687,12 +687,18 @@ async fn under_attention_stopping_a_resting_child_sends_no_message_and_no_wake()
     let turn = child_result_delivery::settlement(&state, agent).await;
     stop(&state, agent).await;
 
-    for mut poll in [deliveries, ChildResultDeliveries::new(&state)] {
-        child_result_delivery::tick(&state, &mut poll)
-            .await
-            .unwrap();
-        assert_eq!(wakes.requests().len(), 0);
-    }
+    // The first pass, a later one, and one after a restart of the backend.
+    let mut restarted = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    child_result_delivery::tick(&state, &mut restarted)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 0);
     let after = worker_read(
         &state,
         &context,
@@ -709,6 +715,16 @@ async fn under_attention_stopping_a_resting_child_sends_no_message_and_no_wake()
     let stopped = child_result_delivery::settlement(&state, agent).await;
     assert_eq!(stopped.reading, json!({"state": "stopped"}));
     assert_ne!(stopped.outcome_id.unwrap(), turn.outcome_id.unwrap());
+
+    // Held back like any other outcome: a later mode that covers it brings it,
+    // once, also after passes that kept it quiet.
+    set_policy(&state, &child, "all").await;
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+    }
 }
 
 /// What a child was doing when it was stopped, and whether its parent hears of
