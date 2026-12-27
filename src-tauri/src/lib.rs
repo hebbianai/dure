@@ -165,6 +165,8 @@ mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
+#[cfg(test)]
+mod windows_notifications;
 
 #[cfg(test)]
 mod capabilities_tests;
