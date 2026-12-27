@@ -183,6 +183,7 @@ describe("useRecentUsage", () => {
 				credentialId: "acc-cl",
 				directory: "/accounts/fable",
 			},
+			{ providerId: "grok", credentialId: null, directory: null },
 		]);
 		// Reports load only after the catalog sync settles.
 		expect(usageRecentMock).not.toHaveBeenCalled();

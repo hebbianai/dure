@@ -88,13 +88,15 @@ const MESSAGES = Object.freeze({
 });
 
 export class BackendRemoveError extends Error {
-  /** `step` is the last one a removal began, `reason` the server's code, and
-   * `then` what a person can do besides, in sentences of its own. */
-  constructor(code, { detail, step, reason, then, ...options } = {}) {
+  /** `step` is the last one a removal began, `reason` the server's code,
+   * `lost` what the backend has lost by then, with the commands that bring it
+   * back, and `then` the same in sentences of its own. */
+  constructor(code, { detail, step, reason, lost, then, ...options } = {}) {
     super(then ? `${sentence(code, detail)}. ${then}` : sentence(code, detail), options);
     this.code = code;
     this.step = step;
     this.reason = reason;
+    this.lost = lost;
     this.name = "BackendRemoveError";
   }
 }
@@ -350,6 +352,8 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       continues,
       /** Where the Dure app keeps its data in that account, if it is there. */
       app: facts.app && { dataFolder: facts.app.replace(/^~/, facts.home) },
+      /** The folders on the way to Dure's files that are links. */
+      linked: facts.linked,
       stops,
       removes: {
         releases: facts.releases,
@@ -396,6 +400,7 @@ export function backendRemoveErrorReport(error) {
             message: error.message,
             ...(error.step ? { step: error.step } : {}),
             ...(error.reason ? { reason: error.reason } : {}),
+            ...(error.lost?.length > 0 ? { lost: error.lost } : {}),
           }
         : backendProfileAddErrorReport(error).error,
   };

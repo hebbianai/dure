@@ -5261,6 +5261,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let expected = provider_identity(7);
         let (gateway_connection, _local_host) = structured_connection(
@@ -5450,6 +5451,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         };
         let identity = ProviderConversationIdentityProjection {
             fence: fence(),

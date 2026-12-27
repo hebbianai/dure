@@ -44,6 +44,7 @@ let refuseNextAgentRemove: string | undefined;
 let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
 let hubCatalogSessions: HubProbeSession[] | undefined;
+let resumeAnswer: (() => Promise<unknown>) | undefined;
 let hubNewOffered = false;
 let removedFailed = false;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
@@ -617,6 +618,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         );
         return Promise.resolve({ removed: true, detail: null, code: null });
       }
+      case "hub_resume_session":
+        return resumeAnswer?.();
       case "hub_switch_session_account": {
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
@@ -1087,6 +1090,7 @@ beforeEach(() => {
   catalogLagsAgentSetting = false;
   lateCatalog = undefined;
   hubCatalogSessions = undefined;
+  resumeAnswer = undefined;
   sshTranscriptError = undefined;
   sshFirstEntry = { role: "user", text: "Deploy the fix" };
   discoveredSessions = undefined;
@@ -6286,6 +6290,165 @@ describe("페어링한 컴퓨터", () => {
       expect(root.querySelector(".chat__closed button")).toBeNull();
       expect(command).not.toHaveBeenCalled();
     });
+  });
+
+  function interrupted(name: string): HubProbeSession & { session_name: string } {
+    const session = serverAgentSession();
+    return { ...session, box_id: "this-laptop", box_label: "Laptop", session_name: name, session_id: name,
+      lifecycle: "exited", ready: false, last_conversation: true, resume_session: true,
+      presentation: { agentId: name, displayState: "exited" },
+      failure: { code: "provider_exited", terminal_epoch: session.terminal_epoch, occurred_unix_ms: "1700000000000" } };
+  }
+
+  async function openEndedRow(root: HTMLElement, name: string) {
+    const row = () => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+      .find((item) => item.textContent?.includes(name));
+    if (!row()) {
+      pick(root, ".work-search").click();
+      await settle();
+    }
+    row()?.click();
+    await vi.waitFor(() => expect(root.querySelector(".agent-chat-screen")?.textContent).toContain(name));
+  }
+
+  it.each([
+    ["resumed", "other agent"], ["removed", "other agent"], ["resumed", "home"], ["removed", "home"],
+  ])("a late phone resume (%s) leaves the current screen open: %s", async (outcome, destination) => {
+    hubRows = [hubRow()];
+    const first = interrupted("Interrupted");
+    const other = interrupted("Another agent");
+    hubCatalogSessions = [first, other];
+    const root = await launch();
+    await openEndedRow(root, first.session_name);
+    let finish!: (value: unknown) => void;
+    resumeAnswer = () => new Promise((resolve) => { finish = resolve; });
+    pick(root, ".chat__closed button").click();
+    await settle();
+    expect(root.querySelector(".chat__closed button")?.getAttribute("aria-busy")).toBe("true");
+    if (destination === "home") {
+      pick(root, ".agent-chat-screen .session__header button").click();
+      await settle();
+    } else {
+      await openEndedRow(root, other.session_name);
+    }
+    hubCatalogSessions = [other, { ...serverAgentSession(), box_id: first.box_id, box_label: first.box_label, session_id: "replacement" }];
+    finish({ outcome, session_id: "replacement" });
+    await settle();
+    if (destination === "home") expect(root.querySelector(".workspace--detail")).toBeNull();
+    else expect(root.querySelector(".workspace--detail .agent-chat-screen")?.textContent).toContain(other.session_name);
+    expect(invocations.some((item) => item.command === "attach_hub_session")).toBe(false);
+  });
+
+  it.each([true, false])("a phone resume reads a lagging catalog just once more: arrives %s", async (arrives) => {
+    hubRows = [hubRow()];
+    const first = interrupted("Interrupted");
+    hubCatalogSessions = [first];
+    const root = await launch();
+    await openEndedRow(root, first.session_name);
+    const reads = () => invocations.filter((item) => item.command === "hub_open").length;
+    const before = reads();
+    resumeAnswer = async () => {
+      if (arrives) lateCatalog = () => {
+        hubCatalogSessions = [{ ...serverAgentSession(), box_id: first.box_id, box_label: first.box_label, session_id: "replacement" }];
+      };
+      return { outcome: "resumed", session_id: "replacement" };
+    };
+    pick(root, ".chat__closed button").click();
+    await vi.waitFor(() => expect(reads()).toBe(before + 2));
+    await settle();
+    if (arrives) {
+      expect(invocations.find((item) => item.command === "attach_hub_session")?.args.session).toMatchObject({ session_id: "replacement" });
+    } else {
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
+    }
+    expect(reads()).toBe(before + 2);
+  });
+
+  it.each([
+    ["en", "account_unavailable", "The agent's current account can't be used where it runs. Check it on the computer."],
+    ["ko", "account_unavailable", "에이전트가 지금 쓰는 계정을 실행되는 곳에서 쓸 수 없습니다. 컴퓨터에서 확인하세요."],
+    ["en", "folder_gone", "The agent's folder is no longer there."],
+    ["ko", "folder_gone", "에이전트의 폴더가 더 이상 없습니다."],
+    ["en", "future", "That did not work — it is safe to try again."],
+    ["ko", "future", "이번엔 안 됐어요 — 다시 시도해도 안전해요."],
+  ])("a phone resume explains a failed start in %s for %s and allows a new press", async (language, reason, sentence) => {
+    const locale = vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+    try {
+      hubRows = [hubRow()];
+      hubCatalogSessions = [interrupted("Interrupted")];
+      const root = await launch();
+      await openEndedRow(root, "Interrupted");
+      resumeAnswer = async () => ({ outcome: "failed", reason });
+      const button = pick(root, ".chat__closed button");
+      button.click();
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(sentence + t("terminal.recovery.resume"));
+      expect(button.disabled).toBe(false);
+      const next = reason === "folder_gone" ? "account_unavailable" : "folder_gone";
+      resumeAnswer = async () => ({ outcome: "failed", reason: next });
+      button.click();
+      await settle();
+      const message = next === "folder_gone"
+        ? t("agents.startFailure.folderGone")
+        : t("agents.runtime.keptLogin.check", { check: t("terminal.recovery.checkOnComputer") });
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(message + t("terminal.recovery.resume"));
+      expect(button.disabled).toBe(false);
+      const presses = invocations.filter((item) => item.command === "hub_resume_session");
+      expect(presses).toHaveLength(2);
+      expect(presses[1].args.input).not.toEqual(presses[0].args.input);
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
+  it.each(["resumed", "already_resumed", "removed", "refused", "failed"])("follows a phone resume after a lost answer: %s", async (outcome) => {
+    hubRows = [hubRow()];
+    const session = { ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop",
+      session_name: "Interrupted", presentation: { agentId: "agent-1", displayState: "exited" as const } };
+    hubCatalogSessions = [{ ...session, lifecycle: "exited", ready: false, last_conversation: true, resume_session: true,
+      failure: { code: "provider_exited", terminal_epoch: session.terminal_epoch, occurred_unix_ms: "1700000000000" } }];
+    const root = await launch();
+    pick(root, ".work-search").click();
+    await settle();
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("Interrupted"))?.click();
+    await settle();
+    const button = () => pick(root, ".chat__closed button");
+    resumeAnswer = async () => { throw new Error("lost answer"); };
+    button().click();
+    await settle();
+    expect(root.textContent).toContain(t("terminal.recovery.resumeFailed"));
+    resumeAnswer = async () => {
+      if (outcome === "failed" || outcome === "refused") return { outcome };
+      hubCatalogSessions = outcome === "removed" ? [] : [{ ...session, session_id: "replacement", terminal_epoch: "new" }];
+      return { outcome, session_id: "replacement" };
+    };
+    const reads = () => invocations.filter((item) => item.command === "hub_open").length;
+    const before = reads();
+    button().click();
+    if (outcome === "refused") {
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeRefused"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(reads()).toBe(before + 1);
+      return;
+    }
+    if (outcome === "failed") {
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
+      expect(button().disabled).toBe(false);
+      return;
+    }
+    await vi.waitFor(() => expect(root.querySelector(".chat__closed")).toBeNull());
+    const presses = invocations.filter((item) => item.command === "hub_resume_session").map((item) => item.args);
+    expect(presses).toHaveLength(2);
+    expect(presses[0]).toEqual(presses[1]);
+    expect(presses[0]).toMatchObject({ id: HUB_ID, input: {
+      box_id: session.box_id, workspace_id: session.workspace_id, session_id: session.session_id,
+      terminal_epoch: session.terminal_epoch, agent_id: "agent-1", action_id: expect.stringMatching(/^press-/),
+    } });
+    const attached = invocations.filter((item) => item.command === "attach_hub_session");
+    if (outcome === "removed") expect(attached).toHaveLength(0);
+    else expect(attached.map((item) => item.args.session)).toMatchObject([{ session_id: "replacement" }]);
   });
 
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */

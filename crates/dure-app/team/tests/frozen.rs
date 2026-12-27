@@ -306,6 +306,7 @@ fn queries() -> Vec<Query> {
         },
         Query::Search {
             text: "spam".to_string(),
+            kinds: Vec::new(),
             conversation: None,
             before: None,
             limit: 20,

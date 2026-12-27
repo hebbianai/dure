@@ -34,9 +34,20 @@ let answerWait: ReturnType<typeof setTimeout> | undefined;
 /** The open ones of the window's state, for what changes them. */
 const pickOpen = ({ columns, selected }: OpenConversations): OpenConversations => ({ columns, selected });
 
-/** What is open now; an answer asked for ends once another one is selected. */
-const nowOpen = (state: { answerAsked: string | null }, open: OpenConversations) => ({
+/** A found message the person opened (#3270). */
+export interface WorkOpenedMatch {
+	/** The row it opened. */
+	row: string;
+	/** Its conversation, as a direct conversation's key. */
+	conversation: string;
+	seq: number;
+}
+
+/** What is open now; an answer asked for and an opened match end once another
+ * one is selected. */
+const nowOpen = (state: { answerAsked: string | null; match: WorkOpenedMatch | null }, open: OpenConversations) => ({
 	...open,
+	match: state.match?.row === open.selected ? state.match : null,
 	answerAsked: state.answerAsked === open.selected ? state.answerAsked : null,
 });
 
@@ -50,6 +61,12 @@ interface WorkConversationSelection extends OpenConversations {
 	all: boolean;
 	/** What the person searches the list for; null while search is closed. */
 	query: string | null;
+	/** The found message that shows as picked. */
+	match: WorkOpenedMatch | null;
+	/** Selects the row of `match`, which shows as picked. */
+	selectMatch(match: WorkOpenedMatch): void;
+	/** The row itself was picked, not a message in it. */
+	leaveMatch(): void;
 	/** Only an explicit reply action asks the newly mounted composer for focus. */
 	compose: WorkConversationPlace | null;
 	/** The row opened from outside Work to answer its agent (#4173): its column
@@ -90,6 +107,12 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	opening: null,
 	all: false,
 	query: null,
+	match: null,
+	selectMatch: (match) => {
+		get().select(match.row);
+		set({ match });
+	},
+	leaveMatch: () => set({ match: null }),
 	compose: null,
 	answerAsked: null,
 	answerTaken: (key) => {
@@ -118,12 +141,16 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	},
 	open: ({ organization, conversation }) => {
 		const opening = { organization, conversation, fresh: true };
-		set({ opening, answerAsked: null });
+		set({ opening, answerAsked: null, match: null });
 		setTimeout(() => {
 			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
 		}, OPENING_FRESH_MS);
 	},
-	replace: (key, by) => set((state) => withReplaced(pickOpen(state), key, by)),
+	replace: (key, by) =>
+		set((state) => ({
+			...withReplaced(pickOpen(state), key, by),
+			match: state.match?.row === key ? null : state.match,
+		})),
 	openBeside: (key, at) =>
 		set((state) =>
 			hasRoomBeside(pickOpen(state), key, state.room)

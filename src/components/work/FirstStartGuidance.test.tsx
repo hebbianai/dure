@@ -250,7 +250,7 @@ describe("one nonblocking first-start card", () => {
 		);
 		expect(
 			screen.queryByRole("button", {
-				name: t("onboarding.firstSteps.phone.action"),
+				name: t("onboarding.firstSteps.phone.action", { page: t("settings.nav.phone") }),
 			}),
 		).toBeNull();
 	});
@@ -351,13 +351,14 @@ describe("one nonblocking first-start card", () => {
 		};
 		render(<Fixture />);
 		const action = await screen.findByRole("button", {
-			name: t("onboarding.firstSteps.phone.action"),
+			name: t("onboarding.firstSteps.phone.action", { page: t("settings.nav.phone") }),
 		});
 		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([
 			"new",
 			"reply",
 			"phone",
 		]);
+		expect(screen.getByText(t("onboarding.firstSteps.phone.body", { page: t("settings.nav.phone") }))).toBeTruthy();
 		fireEvent.click(action);
 		expect(state.settings).toHaveBeenCalledWith("mobile");
 	});

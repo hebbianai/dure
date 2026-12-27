@@ -240,12 +240,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     keys: { cards: projected.keys, answers: model.keyAnswers ?? {} },
     folders: { cards: projected.folders, answers: model.folderAnswers ?? {} },
   };
-  placeWaits(
-    workItems(list).flatMap((item) =>
-      item.card && waitShown(item.card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [item.card] : [],
-    ),
-    computerAsks,
-  );
+  const waiting = (of: "card" | "asksLead") =>
+    workItems(list).flatMap(({ [of]: card }) =>
+      card && waitShown(card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [card] : [],
+    );
+  placeWaits(waiting("card"), computerAsks, waiting("asksLead"));
   const asks = renderComputerAsks(computerAsks, actions);
   if (asks.length) {
     const held = element("ul", "work-rows");

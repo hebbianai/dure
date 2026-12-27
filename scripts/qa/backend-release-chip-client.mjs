@@ -174,7 +174,7 @@ function verify(phase, facts, started) {
     ];
     assert.equal(facts.chip?.tag, "BUTTON", `${phase}: the notice does not open Settings`);
     assert.equal(facts.chip.label, "Backend outdated", `${phase}: wrong label`);
-    assert.deepEqual(facts.tooltip, [...lines, "Click to see your backends."], `${phase}: wrong tooltip`);
+    assert.deepEqual(facts.tooltip, [...lines, "Click to open Servers."], `${phase}: wrong tooltip`);
     assert.equal(facts.chip.name, facts.tooltip.join(" "), `${phase}: the accessible name differs from the tooltip`);
     return;
   }
@@ -224,4 +224,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "backend-release-chip.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "backend-release-chip.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: the title bar warns about an outdated SSH backend and not an unreachable one, Settings → Backends shows each one's status, and an unreachable one says so, in light and dark", { imageDir });
+console.log("PASS: the title bar warns about an outdated SSH backend and not an unreachable one, Settings → Servers shows each one's status, and an unreachable one says so, in light and dark", { imageDir });

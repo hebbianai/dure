@@ -163,7 +163,7 @@ export const workspaceEnglishTranslations = {
 	"workspace.backendRelease.lacksFeatures": "{backend} lacks features this app uses.",
 	"workspace.backendRelease.lacksFix": "Dure {minimum} has a fix {backend} lacks.",
 	"workspace.backendRelease.replaced": "{backend} was replaced on its host. Pin it again to use it here.",
-	"workspace.backendRelease.action": "Click to see your backends.",
+	"workspace.backendRelease.action": "Click to open {page}.",
 	"workspace.previousBackend.label": "Older backend running",
 	"workspace.previousBackend.detail": "An older Dure backend is still running on this computer, so this app's own can't take over.",
 	"workspace.paneDrop.insertRow": "Insert Row",

@@ -72,7 +72,7 @@ pub use query::{
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use recent::{Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentCursor, RecentPage};
 pub use retention::swept;
-pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
+pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor, Sought};
 pub use serve::{
     Served, serve_command, serve_framed_command, serve_framed_query, serve_held_command,
     serve_join, serve_query,

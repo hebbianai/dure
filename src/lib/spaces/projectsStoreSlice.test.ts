@@ -4,6 +4,12 @@ import type { Project, SshHostConfig } from "@/types";
 const remoteProjectDirectoryMock = vi.hoisted(() => vi.fn());
 const trustProjectFolderMock = vi.hoisted(() => vi.fn(async (_path: string) => true));
 
+const backendMock = vi.hoisted(() => vi.fn());
+const trustServerProjectsMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
+	resolveSshHostDureBackendRouteAuthority: backendMock,
+}));
+vi.mock("@/lib/ipc/dureFolderQuestions", () => ({ trustServerProjects: trustServerProjectsMock }));
 vi.mock("@/lib/ipc/telemetry", () => ({ track: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
 	hostToOpts: vi.fn(() => ({ target: "host" })),
@@ -216,4 +222,49 @@ it("does not register a folder when its remote inspection fails", async () => {
 		host.state.addRemoteProject("remote", "C:/gone"),
 	).rejects.toThrow("directory was removed");
 	expect(host.state.projects).toEqual([]);
+});
+
+it("trusts a folder the person adds on a server there, and no folder an agent works in (#4448)", async () => {
+	const host = harness();
+	host.state.sshHosts = [
+		{ id: "box", name: "box", host: "box.example.com", port: 22, user: "dev", auth: "auto" },
+	];
+	remoteProjectDirectoryMock.mockResolvedValue({ path: "/srv/repo", isRepo: true, origin: null });
+	backendMock.mockResolvedValue({ profileId: "box-backend" });
+	const registered = await host.state.addRemoteProject("box", "/srv/repo");
+	expect(await host.state.ensureProjectForPath("/srv/repo", "box")).toBe(registered);
+	expect(trustServerProjectsMock).not.toHaveBeenCalled();
+
+	// Listed already or not, adding it is the person's choice.
+	const trusted = { project: registered, untrusted: null };
+	expect(await host.state.addServerProject("box", "/srv/repo")).toEqual(trusted);
+	expect(trustServerProjectsMock.mock.calls).toEqual([["box-backend", ["/srv/repo"]]]);
+
+	// The project stays where the answer isn't taken, and it is said why.
+	const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	for (const [code, reason] of [
+		["folder_trust_other_app", "other_app"],
+		["folder_trust_folder_shared", "shared_folder"],
+		["folder_trust_home_folder", "home_folder"],
+		["backend_scope_mismatch", "unconfirmed_server"],
+		["server_id_shared", "unconfirmed_server"],
+		["backend_transport_capability_missing", "older_server"],
+		["backend_transport_host_key_not_pinned", "no_host_key"],
+		["full_window_required", "other_window"],
+		["folder_trust_answer_expired", "late_answer"],
+		["backend_transport_timeout", "failed"],
+	]) {
+		trustServerProjectsMock.mockRejectedValueOnce({ code, message: "refused" });
+		expect(await host.state.addServerProject("box", "/srv/repo")).toEqual({
+			project: registered,
+			untrusted: { reason, profileId: "box-backend" },
+		});
+	}
+	logged.mockRestore();
+
+	// A server without a Dure backend holds no start back.
+	trustServerProjectsMock.mockClear();
+	backendMock.mockResolvedValue(undefined);
+	expect(await host.state.addServerProject("box", "/srv/repo")).toEqual(trusted);
+	expect(trustServerProjectsMock).not.toHaveBeenCalled();
 });

@@ -1,6 +1,12 @@
 import { createContext, useContext } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
+import { useUsageLimitEpisode } from "@/components/agents/chat/useUsageLimitDecision";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
+import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
+import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { supportsAccounts } from "@/lib/agents/providers";
 import type { Agent } from "@/types";
@@ -9,20 +15,42 @@ import type { Agent } from "@/types";
  * conversation is with. */
 export const OpenWorkAccount = createContext<(() => void) | undefined>(undefined);
 
-/** What Work can do about `agent`'s failed turn, in the pane's own terms: sign
- * its login in again, choose another account, or say when it goes on by
- * itself. */
-export function useWorkTurnRecovery(agent: Agent): ChatTurnFailureRecovery {
+/** What Work can do about `agent`'s turn that failed at `failedAtMs`, in the
+ * pane's own terms: sign its login in again, choose another account, or say
+ * when it goes on by itself. */
+export function useWorkTurnRecovery(agent: Agent, failedAtMs: number | undefined): ChatTurnFailureRecovery {
 	const openAccount = useContext(OpenWorkAccount);
 	const signIn = useWorkAgentSignIn(agent);
 	const continuesAtMs = useAgentAttention((state) => state.recoveryWaits[agent.id]);
 	const switching = useAgentAttention((state) => state.switchingAccount[agent.id]);
+	const answer = useUsageLimitEpisode(agent.id, failedAtMs)?.result;
 	const chooseAccount = supportsAccounts(agent.provider) ? openAccount : undefined;
 	return {
 		...(signIn && { signIn: { label: signIn.label, run: () => void signIn.open() } }),
 		...(chooseAccount && { chooseAccount }),
 		...(continuesAtMs !== undefined && { continuesAtMs }),
-		// Its backend already moves it to another account.
-		...(switching && { answered: true }),
+		// It already moves to another account: by its backend, or by a press here
+		// or in its pane.
+		...((switching ||
+			answer?.kind === "pending" ||
+			(answer?.kind === "completed" && answer.continues)) && { answered: true }),
 	};
+}
+
+/** The one model whose own limit `agent`'s failed turn reached, for the work
+ * beside the conversation, which says it as the conversation's card does. */
+export function useWorkLimitedModel(
+	agent: Agent,
+	failure: LatestTurnFailure | undefined,
+	model: string | null,
+): string | undefined {
+	const { accounts, project } = useNativeAgentToolbarState(agent);
+	const choices = useAgentAccountChoices(agent, { accounts, project }, false);
+	return useFailureModelLimit({
+		provider: agent.provider,
+		currentCredentialId: choices.current(agentCredentialReferenceId(agent) ?? null)?.id,
+		model,
+		pool: choices.choices,
+		failure,
+	});
 }
