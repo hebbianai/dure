@@ -229,6 +229,11 @@ impl HmuxSessionInspection {
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
     }
 
+    /// See [`AgentRuntimeState::working_turn`].
+    pub(crate) fn working_turn(&self) -> Option<u64> {
+        self.agent_runtime_state.as_ref()?.working_turn()
+    }
+
     /// See [`AgentRuntimeState::terminal_dialog`].
     pub(crate) fn terminal_dialog(&self) -> Option<&str> {
         self.agent_runtime_state.as_ref()?.terminal_dialog()
@@ -752,6 +757,24 @@ impl AgentRuntimeState {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.as_deref()
                 == Some(hmux_session_protocol::AgentStartupGate::Login.as_str())
+    }
+
+    /// The turns completed before the one the running provider works on,
+    /// with nothing open for a person: a turn its limit stopped, after a
+    /// dialog over it was closed, reads so too, as no hook ended it.
+    pub(crate) fn working_turn(&self) -> Option<u64> {
+        (self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.activity == AgentRuntimeActivity::Working
+            && self.attention == AgentRuntimeAttention::None)
+            .then(|| canonical_u64(&self.turn_completed_count))
+            .flatten()
+    }
+
+    /// The turns completed before the dialog the Host waits on, as
+    /// [`AgentRuntimeState::terminal_dialog`] reads it.
+    pub(crate) fn dialog_turn(&self) -> Option<u64> {
+        self.terminal_dialog()
+            .and_then(|_| canonical_u64(&self.turn_completed_count))
     }
 
     /// The attention of a dialog the running provider shows in its terminal,

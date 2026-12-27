@@ -114,9 +114,9 @@ impl HostReader for NativeFailures {
         // make a limit: agy's error with no reason, or another provider's
         // dialog, which the owner reads once, and again on a newer reading.
         let untyped = if self.quota_groups.contains(&reading.agent_id) {
-            reading.runtime.settled_untyped_error()
+            reading.runtime.settled_untyped_error().map(str::to_owned)
         } else if self.dialogs.contains(&reading.agent_id) {
-            reading.runtime.terminal_dialog()
+            self.dialog_or_after(reading)
         } else {
             None
         };
@@ -124,12 +124,12 @@ impl HostReader for NativeFailures {
         {
             self.limits.saw(
                 &reading.agent_id,
-                untyped.map(|attention_id| (reading.terminal_epoch(), attention_id)),
+                untyped
+                    .as_deref()
+                    .map(|attention_id| (reading.terminal_epoch(), attention_id)),
             );
         }
-        let Some(attention_id) =
-            recoverable_failure(&reading.runtime).or_else(|| untyped.map(str::to_owned))
-        else {
+        let Some(attention_id) = recoverable_failure(&reading.runtime).or(untyped) else {
             return;
         };
         let episode = (
@@ -148,6 +148,9 @@ impl HostReader for NativeFailures {
         let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
         self.quota_groups.clear();
+        if complete {
+            self.limits.retain_dialog_turns(&self.dialogs);
+        }
         self.dialogs.clear();
         for agent_id in self.watches.finish(&unchanged, complete) {
             let _ = self.wake.send(agent_id);
@@ -161,6 +164,35 @@ impl HostReader for NativeFailures {
             self.sent = failing;
         }
     }
+}
+
+impl NativeFailures {
+    /// The episode of a dialog the Agent's Host waits on, or of the turn it
+    /// stood over, which the Host reads as working once it was closed
+    /// ([`after_dialog`]). Any other turn is no such episode.
+    fn dialog_or_after(&self, reading: &HostReading) -> Option<String> {
+        let epoch = reading.terminal_epoch();
+        if let Some(turn) = reading.runtime.dialog_turn() {
+            self.limits.saw_dialog(&reading.agent_id, epoch, turn);
+            return reading.runtime.terminal_dialog().map(str::to_owned);
+        }
+        let turn = reading
+            .runtime
+            .working_turn()
+            .filter(|turn| self.limits.after_dialog(&reading.agent_id, epoch, *turn));
+        if turn.is_none() && reading.runtime.attention_id().is_none() {
+            // That turn ended, or another terminal runs.
+            self.limits.dialog_turn_ended(&reading.agent_id);
+        }
+        turn.map(after_dialog)
+    }
+}
+
+/// The episode of the turn after `turn` completed ones, which a dialog
+/// stood over, for as long as the Host reads it as working with no
+/// attention. Recovery keys its decisions by it, in memory only.
+pub(crate) fn after_dialog(turn: u64) -> String {
+    format!("after-dialog-{turn}")
 }
 
 /// One pass with recovery as its only reader.

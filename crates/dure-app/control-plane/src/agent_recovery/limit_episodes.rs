@@ -90,11 +90,53 @@ impl Decided {
 /// Clones share them: the owner writes them, the pass forgets the ones that
 /// ended, and `agent_recovery.waits` reads them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LimitEpisodes(Arc<Mutex<BTreeMap<AgentIdV1, Decided>>>);
+pub(crate) struct LimitEpisodes {
+    decided: Arc<Mutex<BTreeMap<AgentIdV1, Decided>>>,
+    /// The turn each Agent's Host last waited on a dialog over, by terminal
+    /// epoch: once the dialog is closed, a provider its limit stopped reads
+    /// as working on that same turn, with no attention (#2662).
+    dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, (String, u64)>>>,
+}
 
 impl LimitEpisodes {
     fn decided(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, Decided>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.decided.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn dialog_turns(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, (String, u64)>> {
+        self.dialog_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The pass saw the Agent's Host wait on a dialog over the turn after
+    /// `turn` completed ones, in `terminal_epoch`.
+    pub(crate) fn saw_dialog(&self, agent_id: &AgentIdV1, terminal_epoch: &str, turn: u64) {
+        self.dialog_turns()
+            .insert(agent_id.clone(), (terminal_epoch.to_owned(), turn));
+    }
+
+    /// Whether the Agent works on the turn the pass last saw a dialog over.
+    pub(crate) fn after_dialog(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        turn: u64,
+    ) -> bool {
+        self.dialog_turns()
+            .get(agent_id)
+            .is_some_and(|(epoch, dialog_turn)| epoch == terminal_epoch && *dialog_turn == turn)
+    }
+
+    /// The Agent's turn after its dialog ended, or its terminal did.
+    pub(crate) fn dialog_turn_ended(&self, agent_id: &AgentIdV1) {
+        self.dialog_turns().remove(agent_id);
+    }
+
+    /// A complete pass read only `read` of the Agents dialogs are kept for.
+    pub(crate) fn retain_dialog_turns(&self, read: &BTreeSet<AgentIdV1>) {
+        self.dialog_turns()
+            .retain(|agent_id, _| read.contains(agent_id));
     }
 
     /// The owner decided the Agent's episode from a reading read after

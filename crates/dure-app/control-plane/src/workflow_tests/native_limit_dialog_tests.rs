@@ -111,6 +111,14 @@ fn dialog(attention: &str) -> Value {
     state
 }
 
+/// The turn the dialog stood over, as `g`'s Host reads it once the dialog
+/// is closed: working, with nothing open, as no hook ended it.
+fn working() -> Value {
+    let mut state = resting(4);
+    state["activity"] = "working".into();
+    state
+}
+
 /// A turn Fable ran.
 fn reply() -> Value {
     json!({"type": "assistant", "requestedModel": "claude-fable-5-2",
@@ -434,4 +442,96 @@ async fn with_recovery_off_a_limit_dialog_is_not_read() {
     assert_eq!(claude.scan(&mut sent).await, NOBODY);
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert!(claude.attempts().await.is_empty());
+}
+
+/// The person closed Claude's limit dialog, and the turn it stood over reads
+/// as working, with no attention: no hook ended it. While Claude's limit
+/// message is still the conversation's latest word, the turn is stopped at
+/// the limit, and once a reading finds its model used up the owner moves the
+/// Agent, never typing there. The attempt keeps the message's record ID,
+/// named as such, where a typed limit keeps the Host's attention.
+#[tokio::test]
+async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
+    let mut claude = claude().await;
+    claude.recover(true, true).await;
+    claude.read_usage(900, &[(None, 30.0), (Some("Fable 5.1"), 80.0)]);
+    claude.record(&[limit_message("Fable")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude.show(working());
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert!(claude.attempts().await.is_empty());
+    claude.read_usage(1, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    let hold = claude.advance().await;
+    let [attempt] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(
+        attempt.native_failure.attention_id,
+        "limit-message:limit-Fable"
+    );
+    assert_eq!(attempt.native_failure.limit_message(), Some("limit-Fable"));
+    assert_eq!(attempt.native_failure.limit_resets_at_ms, None);
+    assert_eq!(attempt.resume_at_ms, None, "{hold:?}");
+    // It may start while the message stands: account B has no login on
+    // this host, so nothing takes the Agent.
+    assert_eq!(
+        attempt.stopped,
+        Some(AgentRecoveryStopV1::Exhausted),
+        "{hold:?}"
+    );
+    assert!(claude.prompts.requests().is_empty());
+    let [stored] = stored_records(claude.state()).await.try_into().unwrap();
+    assert_eq!(
+        stored["nativeFailure"]["attentionId"],
+        "limit-message:limit-Fable"
+    );
+    let mut fields = stored["nativeFailure"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    fields.sort();
+    assert_eq!(
+        fields,
+        ["attentionId", "observedAtMs", "reason", "terminalEpoch"],
+        "{stored}"
+    );
+}
+
+/// A turn that reads as working is a limit stop only where the pass saw a
+/// dialog over that very turn: any other working turn is not read at all,
+/// whatever its records and the reading say. Once the person writes to the
+/// conversation, the message no longer stands.
+#[tokio::test]
+async fn only_the_turn_a_dialog_stood_over_is_read_as_working_at_the_limit() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 100.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(working());
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert!(claude.attempts().await.is_empty());
+    // A dialog over the turn, closed after the person wrote: Claude's
+    // message is no longer the latest word.
+    claude.read_usage(60, &[(None, 30.0)]);
+    claude.show(dialog("dialog-1"));
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude.record(&[json!({"type": "user", "message": {"content": "go on"}})]);
+    claude.read_usage(1, &[(None, 100.0)]);
+    claude.show(working());
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert!(claude.attempts().await.is_empty());
+    // The turn completed: the next one is not the dialog's.
+    let mut next = working();
+    next["turn_completed_count"] = "2".into();
+    claude.show(next);
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
 }

@@ -137,6 +137,9 @@ fn hold(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentNativeTurnFailureV1 {
     pub terminal_epoch: String,
+    /// The Host's attention the failure stood in, or, for Claude stopped at
+    /// its limit where the Host shows none, its limit message's record
+    /// ([`AgentNativeTurnFailureV1::limit_message`]).
     pub attention_id: String,
     pub reason: AgentTurnFailureReasonV1,
     pub observed_at_ms: i64,
@@ -155,6 +158,25 @@ pub struct AgentNativeTurnFailureV1 {
     /// it. Kept here because the process is gone once a target failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_credential_generation: Option<String>,
+}
+
+/// How an `attention_id` names Claude's limit message, by its record's ID,
+/// for a limit the Host shows no attention for: the turn reads as working
+/// after Claude's limit dialog was cancelled (#2662). The Host's own
+/// attention IDs never take this form, so the value says which it is.
+const LIMIT_MESSAGE_EPISODE: &str = "limit-message:";
+
+impl AgentNativeTurnFailureV1 {
+    /// The `attention_id` that names Claude's limit message `uuid`.
+    pub fn limit_message_episode(uuid: &str) -> String {
+        format!("{LIMIT_MESSAGE_EPISODE}{uuid}")
+    }
+
+    /// The record ID of Claude's limit message this failure stood in, when
+    /// the Host showed no attention for it.
+    pub fn limit_message(&self) -> Option<&str> {
+        self.attention_id.strip_prefix(LIMIT_MESSAGE_EPISODE)
+    }
 }
 
 /// A native terminal's failure with what decides whether it starts a new wait.
