@@ -200,44 +200,39 @@ describe("counting starts refused before a record", () => {
 
 describe("counting refused messages", () => {
   const send = (more) => ({ operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable", ...more });
+  const link = (id) => refusalLink(`send\0secret-session\0${id}`);
 
-  it("ties the tries of one message together, and reports the first after the refusal", async () => {
+  it("finds what became of a refused message where the store keeps it", async () => {
     const records = store();
-    const later = NOW - DAY + 5;
-    records.refusedBefore(
-      send({ link: "through", askedBy: "person" }),
-      // Written first, at the same moment.
-      JSON.stringify({ at: NOW - DAY, operation: "send", link: "at-once", result: "succeeded" }),
-      send({ link: "at-once" }),
-      JSON.stringify({ at: later, operation: "send", link: "through", result: "succeeded" }),
-      send({ link: "again" }), send({ link: "again", at: later }),
-      JSON.stringify({ at: later + 1, operation: "send", link: "again", result: "succeeded" }),
-      send({ link: "lost" }), JSON.stringify({ at: later, operation: "send", link: "lost", result: "unknown" }),
-      JSON.stringify({ at: later, operation: "send", link: "refusal-gone", result: "succeeded" }),
-    );
+    records.refusedBefore(...["started", "queued", "after-steer", "unanswered", "refused-by-provider", "never"].map((id) => send({ link: link(id) })),
+      send({ link: link("again"), askedBy: "person" }), send({ link: link("again"), at: NOW - DAY + 5 }));
+    // Without these tables, as in an older store, nothing is known of a next try.
+    expect(await records.count()).toMatchObject({ blockedActions: 7, nextTry: tries({ refused: 1, notObserved: 6 }) });
+    records.db.exec(`
+      CREATE TABLE agent_turn_effects (interaction_session_id TEXT, client_message_id TEXT, state TEXT, provider_receipt_json TEXT);
+      CREATE TABLE agent_queued_turns (interaction_session_id TEXT, client_message_id TEXT);
+      INSERT INTO agent_turn_effects VALUES
+        ('secret-session', 'started', 'accepted', '{}'), ('secret-session', 'again', 'accepted', '{}'),
+        ('secret-session', 'after-steer', 'failed', '{"errorCode":"turn_not_running"}'),
+        ('secret-session', 'unanswered', 'failed', '{"errorCode":"agent_conversation_turn_unconfirmed"}'),
+        ('secret-session', 'refused-by-provider', 'failed', NULL), ('another', 'never', 'accepted', '{}');
+      INSERT INTO agent_queued_turns VALUES ('secret-session', 'queued'), ('secret-session', 'after-steer-queued')`);
     const counted = await records.count();
     expect(counted).toMatchObject({
-      blockedActions: 4, rawRefusals: 5, nextTry: tries({ succeeded: 2, refused: 1, unknown: 1 }),
-      askedBy: { person: 1, agent: 0, unknown: 3 }, reliability: { eligible: 0, needsReview: 0 },
+      blockedActions: 7, rawRefusals: 8, nextTry: tries({ succeeded: 3, refused: 1, unknown: 1, notObserved: 2 }),
+      askedBy: { person: 1, agent: 0, unknown: 6 }, reliability: { eligible: 0, needsReview: 0 },
     });
     expect(counted.rows).toMatchObject([{ operation: "send", firstReason: "agent_conversation_runtime_unavailable", release: "0.3.82" }]);
-    expect(counted.gaps).not.toContain("unreadable_records");
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
   });
 
   it("counts each message refused in a terminal by itself", async () => {
     const records = store();
     const refused = send({ reason: "agent_runtime_native_not_idle", askedBy: "person" });
     records.refusedBefore(refused, refused);
-    expect(await records.count()).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ notObserved: 2 }) });
-  });
-
-  it("takes no other word for what became of a message", async () => {
-    const records = store();
-    records.refusedBefore(JSON.stringify({ at: NOW - DAY, operation: "send", link: "one", result: "secret" }));
     const counted = await records.count();
-    expect(counted).toMatchObject({ blockedActions: 0 });
-    expect(counted.gaps).toContain("unreadable_records");
-    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
+    expect(counted).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ notObserved: 2 }) });
+    expect(counted.gaps).not.toContain("unreadable_records");
   });
 });
 

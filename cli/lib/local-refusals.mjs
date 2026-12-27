@@ -14,11 +14,13 @@ const TEXT_ROWS = 8;
 const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
 /** What discarding a start writes as its last stage's failure (agent_spawn_discard.rs): no check stopped it. */
 const DISCARDED = "agent_spawn_discarded";
+/** The provider was asked and never confirmed the message (`agent_input_is_unconfirmed`). */
+const UNCONFIRMED = "agent_conversation_turn_unconfirmed";
 /** What the records can't say yet, so that nobody takes the counts for all. */
 const GAPS = [
   // A refused attachment, connection or disabled button, a request the backend
   // refused before it read what it asks, and a message that another part refused:
-  // the CLI, the phone's hub, the session's host or the agent's provider. A start
+  // the CLI, a phone's hub before it asked the backend, or the agent's provider. A start
   // stopped outside its stages, and a message the backend refused, have a record
   // only from the release that began it.
   "refusals_before_a_record",
@@ -29,7 +31,8 @@ const GAPS = [
   // Who asked, or took the next step: a person, an agent or Dure itself. A
   // kept sleep can also be a restart someone asked for.
   "request_origin",
-  // A wait for an idle agent can ask again under a new request key.
+  // A wait for an idle agent can ask again under a new request key, and a
+  // message sent again from the app's composer is a new message.
   "retries_under_a_new_request",
 ];
 
@@ -103,16 +106,42 @@ function readStarts(store, sinceMs, refusedBefore) {
   return [...starts, ...[...unplanned.values()].map((refused) => readStart(null, refused))].filter(Boolean);
 }
 
-/** One refused message as an action, from its tries in order, or `null` when its refusal isn't here. */
-function readSend(messageTries) {
-  const first = messageTries.findIndex((item) => !item.result);
-  if (first < 0) return null;
-  const { error_code, release, askedBy } = messageTries[first];
-  const next = messageTries[first + 1];
-  return {
-    operation: "send", eligible: false, review: false, refusals: messageTries.filter((item) => !item.result).length,
-    reason: error_code, release, askedBy, nextTry: next ? next.result ?? "refused" : "notObserved",
+/** What the store keeps of the messages with these links: the backend writes no refusal of one it holds already, so a later try got it there. */
+function readTakenMessages(store, links) {
+  const became = new Map();
+  if (links.size === 0 || !["agent_turn_effects", "agent_queued_turns"].every((name) => hasTable(store, name))) return became;
+  const keep = ({ session, id }, nextTry) => {
+    // A message queued after its provider refused it in a running turn has a second ID.
+    for (const own of new Set([id, id.replace(/-queued$/u, "")])) {
+      const link = refusalLink(`send\0${session}\0${own}`);
+      if (links.has(link)) became.set(link, nextTry);
+    }
   };
+  for (const turn of store.prepare(`
+    SELECT interaction_session_id AS session, client_message_id AS id, state, provider_receipt_json ->> '$.errorCode' AS error_code
+    FROM agent_turn_effects
+  `).iterate()) {
+    const taken = turn.state === "accepted" ? "succeeded" : "unknown";
+    // A provider's refusal may be what the backend's own refusal came after.
+    if (turn.state !== "failed" || turn.error_code === UNCONFIRMED) keep(turn, taken);
+  }
+  for (const queued of store.prepare("SELECT interaction_session_id AS session, client_message_id AS id FROM agent_queued_turns").iterate()) {
+    keep(queued, "succeeded");
+  }
+  return became;
+}
+
+/** Refused messages as actions, each from its refusals in order. */
+function readSends(store, sends) {
+  const became = readTakenMessages(store, new Set(sends.map(([first]) => first.link).filter(Boolean)));
+  return sends.map((refusals) => {
+    const [first] = refusals;
+    return {
+      operation: "send", eligible: false, review: false, refusals: refusals.length,
+      reason: first.error_code, release: first.release, askedBy: first.askedBy,
+      nextTry: refusals.length > 1 ? "refused" : became.get(first.link) ?? "notObserved",
+    };
+  });
 }
 
 function transitionOperation({ record, intent, movesAccount }) {
@@ -248,7 +277,7 @@ export async function inspectLocalRefusals({ storePath, now = Date.now(), timeou
       return summarize({
         actions: [
           ...readStarts(store, sinceMs, refused.starts), ...transitionActions(transitions),
-          ...refused.sends.map(readSend).filter(Boolean),
+          ...readSends(store, refused.sends),
         ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),
         unreadable: read.length - transitions.length + refused.unreadable,

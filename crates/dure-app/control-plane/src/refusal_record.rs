@@ -30,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::bounded_log::LOGS_DIRECTORY;
 use crate::{
-    BackendDispatchError, BackendRequest, ControlPlaneError, ServiceState, agent_start,
+    BackendDispatchError, ControlPlaneError, ServiceState, agent_start,
     control_plane_release_version, ensure_owner_subdirectory, now_ms, owner_append_file,
     private_record,
 };
@@ -133,10 +133,14 @@ pub(crate) enum Asked {
 }
 
 impl Asked {
-    pub(crate) fn of(request: &BackendRequest) -> Option<Self> {
-        AskedStart::of(&request.operation, &request.body)
+    pub(crate) fn of(
+        operation: &str,
+        body: &Value,
+        origin: Option<&dure_app::AgentInputOriginV1>,
+    ) -> Option<Self> {
+        AskedStart::of(operation, body)
             .map(Self::Start)
-            .or_else(|| sends::AskedSend::of(request).map(Self::Send))
+            .or_else(|| sends::AskedSend::of(operation, body, origin).map(Self::Send))
     }
 
     pub(crate) fn answered(

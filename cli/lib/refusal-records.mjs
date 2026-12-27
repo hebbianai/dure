@@ -10,8 +10,6 @@ const MAX_BYTES = 512 * 1024;
 const CODE = /^[a-z0-9_]{1,128}$/u;
 const RELEASE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/u;
 const ASKED_BY = ["person", "agent"];
-/** What the line of a refused message's next try can say. */
-const BECAME = ["succeeded", "refused", "unknown"];
 
 /** Refusals of a terminal plan that the provider's chat runtime does not
  * share: the host's managed terminal integration, and the provider CLI the
@@ -25,11 +23,10 @@ export function refusalLink(key) {
 
 function readLine(line) {
   try {
-    const { at, release, operation, stage, reason, askedBy, link, result } = JSON.parse(line);
+    const { at, release, operation, stage, reason, askedBy, link } = JSON.parse(line);
     if (!["start", "send"].includes(operation) || !Number.isSafeInteger(at)) return null;
     // Only a message in a terminal has no link: nothing ties its tries together.
-    if (typeof link !== "string" && (operation === "start" || link !== undefined || result !== undefined)) return null;
-    if (operation === "send" && result !== undefined) return BECAME.includes(result) ? { at, link, operation, result } : null;
+    if (typeof link !== "string" && (operation === "start" || link !== undefined)) return null;
     if (![stage, reason].every((code) => typeof code === "string" && CODE.test(code))) return null;
     return {
       at, link, operation, stage, error_code: reason, kind: "stage_failed",
@@ -53,7 +50,7 @@ function withoutRepeatedPlans(refusals) {
   });
 }
 
-/** The refusals since `sinceMs`: starts by their link, each in the form of a journal's failed stage, every message's tries in order, and how many lines can't be read. */
+/** The refusals since `sinceMs`: starts by their link, each in the form of a journal's failed stage, the refusals of each message, and how many lines can't be read. */
 export function readRefusals(storePath, sinceMs) {
   const starts = new Map();
   const sends = new Map();
@@ -72,7 +69,5 @@ export function readRefusals(storePath, sinceMs) {
     byLink.get(link).push(refusal);
   }
   for (const [link, refusals] of starts) starts.set(link, withoutRepeatedPlans(refusals));
-  // Two lines of one moment can be written in either order: the refusal came first.
-  const inOrder = (a, b) => a.at - b.at || Number(Boolean(a.result)) - Number(Boolean(b.result));
-  return { starts, sends: [...sends.values()].map((tries) => tries.sort(inOrder)), unreadable: read.filter((refusal) => !refusal).length };
+  return { starts, sends: [...sends.values()].map((refusals) => refusals.sort((a, b) => a.at - b.at)), unreadable: read.filter((refusal) => !refusal).length };
 }

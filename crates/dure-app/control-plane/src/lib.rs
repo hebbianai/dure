@@ -5394,7 +5394,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
-        let asked = refusal_record::Asked::of(&request);
+        let asked = refusal_record::Asked::of(
+            &request_operation,
+            &request.body,
+            request.input_origin.as_ref(),
+        );
         let request_persistent = requests_persistent_connection(&request);
         if persistent && !request_persistent {
             return Ok(());

@@ -122,18 +122,17 @@ async fn a_start_stopped_in_a_stage_without_a_journaled_failure_is_written_down(
 async fn a_message_refused_in_a_terminal_is_written_down_without_its_text() {
     let (_root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed]).await;
     let state = Arc::new(state);
-    let mut request = orchestration_backend_request(&state, "send", "", Value::Null);
-    request.operation = "agent_runtime.native.input".into();
-    request.body = json!({"agentId": "secret-agent"});
-    assert!(Asked::of(&request).is_none());
-    request.body["text"] = json!("Secret words");
+    let mut body = json!({"agentId": "secret-agent"});
+    let asked = |body: &Value| Asked::of("agent_runtime.native.input", body, None);
+    assert!(asked(&body).is_none());
+    body["text"] = json!("Secret words");
     for code in [
         "agent_runtime_native_input_unconfirmed",
         "agent_runtime_native_not_idle",
         "hmux_input_draft_pending",
     ] {
         let refused = Err(BackendDispatchError::from(code));
-        Asked::of(&request).unwrap().answered(&state, &refused);
+        asked(&body).unwrap().answered(&state, &refused);
     }
     let mut lines = written(&state, 2).await;
     lines.sort_by_key(|line| line["reason"].to_string());
