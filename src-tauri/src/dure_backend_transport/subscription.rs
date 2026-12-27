@@ -919,6 +919,9 @@ impl SubscriptionWorker {
     }
 }
 
+/// Opens a subscription. As a request does, one to this computer's backend
+/// joins its start instead of failing on a backend that isn't there yet
+/// (#4418); a server's doesn't depend on it.
 async fn open_subscription(
     root: &Path,
     state: &DureBackendTransportState,
@@ -938,39 +941,53 @@ async fn open_subscription(
     let request_id = request_id()?;
     // Before it connects, so a key taken back while it opens reaches it.
     let withdrawn = state.subscriptions.withdrawn.subscribe();
-    let mut authority =
-        resolve_subscription_authority(root, &state.config, route, &request_id, &kind, &body)?;
-    let cancel = reserve(&state.subscriptions, subscription_id, owner, &request_id)?;
+    let mut cancel = reserve(&state.subscriptions, subscription_id, owner, &request_id)?;
     let opened = async {
-        authority =
-            resolve_subscription_authority(root, &state.config, route, &request_id, &kind, &body)?;
-        match connect_subscription(&authority, &state.config, &request_id).await {
-            Ok(opened) => Ok(opened),
-            Err(error) if super::local_liveness_failure(&authority.selected, &error) => {
-                let Some(ticket) = state.recovery.begin_recovery(&authority.selected.profile)
-                else {
-                    return Err(error);
-                };
-                state
-                    .recovery
-                    .wait_for_recovery(&ticket)
-                    .await
-                    .map_err(super::coordinator_error)?;
-                authority = resolve_subscription_authority(
-                    root,
-                    &state.config,
-                    route,
-                    &request_id,
-                    &kind,
-                    &body,
-                )?;
-                connect_subscription(&authority, &state.config, &request_id).await
+        if !dure_backend_client::names_server(root, &state.config, route.profile_id()) {
+            // Its window may go while it waits.
+            tokio::select! {
+                _ = &mut cancel => {
+                    return Err(DureBackendTransportError::new(
+                        "backend_subscription_canceled",
+                        "the backend subscription ended before it opened",
+                    ))
+                }
+                started = state.recovery.wait_for_startup() => {
+                    started.map_err(super::coordinator_error)?;
+                }
             }
-            Err(error) => Err(error),
         }
+        let mut authority =
+            resolve_subscription_authority(root, &state.config, route, &request_id, &kind, &body)?;
+        let (connection, initial) =
+            match connect_subscription(&authority, &state.config, &request_id).await {
+                Ok(opened) => Ok(opened),
+                Err(error) if super::local_liveness_failure(&authority.selected, &error) => {
+                    let Some(ticket) = state.recovery.begin_recovery(&authority.selected.profile)
+                    else {
+                        return Err(error);
+                    };
+                    state
+                        .recovery
+                        .wait_for_recovery(&ticket)
+                        .await
+                        .map_err(super::coordinator_error)?;
+                    authority = resolve_subscription_authority(
+                        root,
+                        &state.config,
+                        route,
+                        &request_id,
+                        &kind,
+                        &body,
+                    )?;
+                    connect_subscription(&authority, &state.config, &request_id).await
+                }
+                Err(error) => Err(error),
+            }?;
+        Ok((authority, connection, initial))
     }
     .await;
-    let (connection, initial) = match opened {
+    let (authority, connection, initial) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             remove_if_current(&state.subscriptions, subscription_id, &request_id);
@@ -1972,6 +1989,75 @@ mod tests {
         .await
         .unwrap();
         events
+    }
+
+    /// A window's subscription to this computer's backend joins its start, as
+    /// a request does (#4418): what the window follows is there with the
+    /// backend, not after a pause that grew while it started. It ends with
+    /// its window, and with a start that is given up.
+    #[tokio::test]
+    async fn a_subscription_joins_the_start_and_ends_with_its_window_or_a_failed_start() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-subscription-start-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let recovery =
+            crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::starting_for_test();
+        let state = DureBackendTransportState {
+            recovery: recovery.clone(),
+            ..DureBackendTransportState::default()
+        };
+        let route = DureBackendRouteV1::Selected {
+            profile_id: Some("local".into()),
+        };
+        let subscribe = |subscription_id: &'static str| {
+            open_subscription(
+                root,
+                &state,
+                &route,
+                subscription_id,
+                "window-1",
+                SubscriptionRequest::new(
+                    SUBSCRIBE_OPERATION,
+                    json!({ "schemaVersion": 1, "interactionSessionId": "interaction-1" }),
+                )
+                .unwrap(),
+                Channel::new(|_| Ok(())),
+            )
+        };
+        // No profile is there yet to read.
+        let gone = subscribe("subscription-gone");
+        tokio::pin!(gone);
+        for _ in 0..2 {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut gone)
+                    .await
+                    .is_err(),
+                "a subscription must not fail while the backend starts"
+            );
+            recovery.start_attempt_failed_for_test();
+        }
+        assert_eq!(state.cancel_window_subscriptions("window-1"), 1);
+        let error = tokio::time::timeout(Duration::from_secs(3), gone)
+            .await
+            .expect("a closed window leaves nothing waiting")
+            .unwrap_err();
+        assert_eq!(error.code, "backend_subscription_canceled");
+
+        let failed = subscribe("subscription-failed");
+        tokio::pin!(failed);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut failed)
+            .await
+            .is_err());
+        recovery.give_up_start_for_test();
+        let error = tokio::time::timeout(Duration::from_secs(3), failed)
+            .await
+            .expect("a given-up start settles the subscription")
+            .unwrap_err();
+        assert_eq!(error.code, "backend_reconcile_failed");
+        assert_eq!(state.cancel_window_subscriptions("window-1"), 0);
     }
 
     /// A key taken back from a profile's pinned copy reaches its open

@@ -337,7 +337,9 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		const refreshes = new Set<(profileId: string) => void>();
 		const published: AgentRecoveryFacts[] = [];
 		const readWaits = vi.fn<(profileId: string) => Promise<RecoveryWaits>>();
+		const awaited = new Set<string>();
 		const deps: AgentRecoveryWaitRuntimeDependencies = {
+			awaited: (profileId) => awaited.has(profileId),
 			readState: () => state,
 			subscribe: (listener) => {
 				listeners.add(listener);
@@ -354,6 +356,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		};
 		return {
 			deps,
+			awaited,
 			readWaits,
 			published,
 			change(next: typeof initial) {
@@ -464,6 +467,25 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		run.readWaits.mockResolvedValue(lists([], [move("a")]));
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(last(run.published)?.signedOutSwitches).toEqual({ a: move("a") });
+		stop();
+	});
+
+	/** #4418: an Agent that rests has ended its session, and only its backend
+	 * says that it rests. */
+	it("knows nothing from a backend that isn't there yet, however often it is asked", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.awaited.add("local");
+		run.readWaits.mockRejectedValue(new Error("not started yet"));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT + 3; read += 1) {
+			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+			expect(last(run.published)?.unknown).toEqual({ a: true });
+		}
+		// It is there now, and keeps failing all the same: as before.
+		run.awaited.clear();
+		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+		expect(last(run.published)?.unknown).toEqual({});
 		stop();
 	});
 

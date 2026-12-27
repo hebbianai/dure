@@ -21,7 +21,9 @@ pub use platform::{
 };
 #[cfg(windows)]
 pub use windows::{
-    PathOwner, PathOwnerFacts, WindowsFileFacts, directory_identity, file_facts, path_owner,
+    EntryAccess, EntryFacts, PathOwner, PathOwnerFacts, WindowsFileFacts, create_new_directory,
+    create_new_file, directory_identity, entry_facts, file_facts, final_path, open_entry,
+    path_owner,
 };
 
 use std::fs::{self, File};

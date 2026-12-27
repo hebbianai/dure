@@ -127,7 +127,10 @@ fn main() -> ExitCode {
     for step in script.steps {
         let line = match step {
             Step {
-                request: HubRequest::Attach { writable, box_id },
+                request:
+                    HubRequest::Attach {
+                        writable, box_id, ..
+                    },
                 terminal: Some(terminal),
                 ..
             } => attach(&hub, writable, &box_id, terminal),
@@ -214,9 +217,15 @@ fn open_terminal(
     } else {
         TerminalSurfaceAccess::ReadOnly
     };
-    let (transport, interrupt) =
-        open_transport(relay, &hub.fingerprint, &hub.token, writable, box_id)
-            .map_err(|error| error.to_string())?;
+    let (transport, interrupt) = open_transport(
+        relay,
+        &hub.fingerprint,
+        &hub.token,
+        writable,
+        box_id,
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
     let mut attachment = open_relayed_terminal_surface(transport, interrupt, &session, access)
         .map_err(|error| error.to_string())?;
     let surface = &mut attachment.surface;

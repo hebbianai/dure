@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
 	act,
 	cleanup,
@@ -1167,6 +1169,60 @@ describe("WorkSide right panel", () => {
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(within(aside).queryByRole("button", { name: t("agents.update.open") })).toBeNull();
+	});
+
+	it("keeps the About line above Stop and offers Finish restart after Stop at 30 seconds", () => {
+		vi.useFakeTimers();
+		try {
+			useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(agentA) });
+			useWorkSideStore.getState().openTab(directRow(agentA).key, "about");
+			renderConversation(directRow(agentA));
+			const aside = within(screen.getByRole("complementary", { name: t("work.side.label") }));
+			const finish = { name: t("agents.restart.finish") };
+			const stop = aside.getByRole("button", { name: t("work.side.about.stop") });
+			act(() => { vi.advanceTimersByTime(29_999); });
+			expect(aside.getByText(t("agents.restart.restarting"))).toBeTruthy();
+			expect(aside.queryByRole("button", finish)).toBeNull();
+			act(() => { vi.advanceTimersByTime(1); });
+			const line = aside.getByText(t("agents.restart.unfinished"));
+			const button = aside.getByRole("button", finish);
+			expect(line.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			expect(stop.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		[true, true], [true, false], [false, true], [false, false],
+	])("keeps Stop available with applying=%s and ended=%s", async (applying, ended) => {
+		const agent = agentA;
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agent.id]: {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" },
+					pendingNativeRehost: applying
+						? { state: "applying", operationId: "held", startedAtMs: Date.now() - 30_000 }
+						: { state: "unavailable" },
+				},
+			},
+		});
+		useAgentAttention.setState({ displayStates: { [agent.id]: ended ? "exited" : "waiting" } });
+		useWorkSideStore.getState().openTab(directRow(agent).key, "about");
+		renderConversation(directRow(agent));
+		const aside = within(screen.getByRole("complementary", { name: t("work.side.label") }));
+		// About can report a reservation beside Stop without covering a live pane.
+		expect(Boolean(aside.queryByText(t("agents.restart.unfinished")))).toBe(applying);
+		expect(Boolean(aside.queryByRole("button", { name: t("agents.restart.finish") }))).toBe(applying);
+		const resume = aside.queryByRole("button", { name: t("common.resumeContinue") });
+		expect(Boolean(resume)).toBe(ended && !applying);
+		if (!resume) {
+			fireEvent.click(aside.getByRole("button", { name: t("work.side.about.stop") }));
+			await waitFor(() => expect(mocks.stopAndKeepAgent).toHaveBeenCalledOnce());
+		}
 	});
 
 	it("shows the claimed task summary, backend-owned Model and Effort rows without an open pane, immediate Stop when resting, confirm when working, and Resume after Stop", async () => {

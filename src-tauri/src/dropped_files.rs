@@ -1,8 +1,9 @@
 use crate::shell_words;
 use base64::Engine;
 use dure_private_files::{
-    check_file_names, create_unique_directory, names::numbered_name, paste_root, PrivateFiles,
-    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILES as MAX_DROPPED_FILES, MAX_FILE_NAME_BYTES,
+    check_file_names, create_unique_directory, create_unique_staging_directory,
+    names::numbered_name, paste_root, PrivateFiles, MAX_BYTES as MAX_DROPPED_BYTES,
+    MAX_FILES as MAX_DROPPED_FILES, MAX_FILE_NAME_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -83,7 +84,7 @@ fn decode_payloads_with_limits(
 }
 
 fn create_owned_publish_directory(root: &Path) -> Result<PathBuf, String> {
-    create_unique_directory(root, PUBLISH_DIRECTORY_PREFIX)
+    create_unique_staging_directory(root, PUBLISH_DIRECTORY_PREFIX)
 }
 
 fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {

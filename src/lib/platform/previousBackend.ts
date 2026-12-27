@@ -1,13 +1,16 @@
 // What "This computer" says in Settings → Backends while an older Dure backend
 // keeps this app's own from taking over (#1995).
 
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import {
+	type BackendStart,
 	followPreviousBackend,
 	type PreviousBackend,
 	type PreviousBackendEnd,
 	type ShownPreviousBackend,
 } from "@/lib/ipc/durePreviousBackend";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 
 export const NO_PREVIOUS_BACKEND: ShownPreviousBackend = Object.freeze({
 	appVersion: "",
@@ -16,6 +19,7 @@ export const NO_PREVIOUS_BACKEND: ShownPreviousBackend = Object.freeze({
 	underWay: false,
 	startingCurrent: false,
 	updatingData: false,
+	start: null,
 });
 
 export const usePreviousBackendStore = create<{
@@ -27,6 +31,70 @@ export function startPreviousBackendWatch(): () => void {
 	return followPreviousBackend((shown) =>
 		usePreviousBackendStore.setState({ shown }),
 	);
+}
+
+const startOf = (profileId: string | undefined, shown: ShownPreviousBackend) =>
+	profileId === LOCAL_BACKEND_PROFILE ? shown.start : null;
+
+/** Whether this computer's backend is known to be not there yet. */
+const isAwaited = ({ start, updatingData }: ShownPreviousBackend) =>
+	start === "starting" || start === "failed" || updatingData;
+
+/** Whether a read of `profileId`'s backend can only fail for now: it is this
+ * computer's, and it isn't there yet. */
+export const isLocalBackendAwaited = (profileId: string): boolean =>
+	profileId === LOCAL_BACKEND_PROFILE &&
+	isAwaited(usePreviousBackendStore.getState().shown);
+
+/** Calls `onUp` each time this computer's backend came up after a start or an
+ * upgrade of its store that this window saw: what couldn't be read of it is
+ * read again then (#4418). */
+export function onLocalBackendUp(onUp: () => void): () => void {
+	return usePreviousBackendStore.subscribe(({ shown }, { shown: before }) => {
+		if (isAwaited(before) && !isAwaited(shown)) onUp();
+	});
+}
+
+/** How the start of `profileId`'s backend goes, when it is this computer's and
+ * this window hears of it. */
+export function useBackendStart(profileId: string | undefined): BackendStart | null {
+	return usePreviousBackendStore(({ shown }) => startOf(profileId, shown));
+}
+
+/** Whether the backend of `profileId` is this computer's and still starting:
+ * nothing that waits for it has failed yet (#4418). Always false for a server,
+ * which has a state of its own, and in a window nothing tells of the start. */
+export function useBackendStarting(profileId: string | undefined): boolean {
+	return useBackendStart(profileId) === "starting";
+}
+
+/** Whether this window hears how the start of `profileId`'s backend goes. */
+export function useBackendStartTold(profileId: string | undefined): boolean {
+	return useBackendStart(profileId) !== null;
+}
+
+/** The one rule for a view that reads the backend of `profileId` as the app
+ * starts (#4418): while this answers true, a read that `failed` is not shown
+ * as failed, and what was known stays; once the backend is up, `readAgain`
+ * reads what failed until then, also after a start that had failed. */
+export function useReadAtBackendStart(
+	profileId: string | undefined,
+	failed: boolean,
+	readAgain: () => void,
+): boolean {
+	const latest = useRef({ failed, readAgain });
+	latest.current = { failed, readAgain };
+	const local = profileId === LOCAL_BACKEND_PROFILE;
+	useEffect(
+		() =>
+			local
+				? onLocalBackendUp(() => {
+						if (latest.current.failed) latest.current.readAgain();
+					})
+				: undefined,
+		[local],
+	);
+	return useBackendStarting(profileId);
 }
 
 /** The older backend has ended; what is left is this app's own to start. */
