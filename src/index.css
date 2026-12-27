@@ -61,6 +61,7 @@
     --color-status-blocked: var(--status-blocked);
     --color-status-blocked-foreground: var(--status-blocked-foreground);
     --color-status-error: var(--status-error);
+    --color-status-error-inverse: var(--status-error-inverse);
     --color-status-done: var(--status-done);
     --color-vcs-added: var(--vcs-added);
     --color-vcs-deleted: var(--vcs-deleted);
@@ -222,6 +223,9 @@
        warn #b45309), and 600 lost luminance contrast against the achromatic
        light surfaces this dot and the status warning glyph sit on. */
     --status-error: #b91c1c;
+    /* The error red on the inverse surface (the tooltip bubble), where each
+       theme's own red falls under 3:1. */
+    --status-error-inverse: #ef4444;
     --status-done: #2563eb;
     /* The status mark (agent-status-mark.css), tuned per mode for the same
        emphasis: the working ring's peak opacity and size, and how strongly a
@@ -597,6 +601,7 @@
     --status-blocked: #f97316;
     --status-blocked-foreground: #0a0a0a;
     --status-error: #ef4444;
+    --status-error-inverse: #b91c1c;
     --status-done: #3b82f6;
     --agent-status-breath: 0.28;
     --agent-status-breath-scale: 2.3;

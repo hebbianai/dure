@@ -87,7 +87,9 @@ function Fact({ label, detail, value, share }: HoverFact) {
 						data-reached={share.reached || undefined}
 						className={cn(
 							"block h-full rounded-full",
-							share.reached ? "bg-status-error" : "bg-primary-foreground",
+							share.reached
+								? "bg-status-error-inverse"
+								: "bg-primary-foreground",
 						)}
 						style={{ width: `${Math.min(100, Math.max(0, share.pct))}%` }}
 					/>
