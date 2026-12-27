@@ -818,7 +818,7 @@ async fn prepare_control_plane(
         agent_conversation::AgentConversationService::new(Arc::clone(&store))
             .with_backend_home(options.home.clone()),
     );
-    let platform_home = std::env::var_os("HOME")
+    let platform_home = std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from);
     let credential_profiles = Arc::new(
@@ -1002,7 +1002,7 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
-        agent_directory_root: std::env::var_os("HOME")
+        agent_directory_root: std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or(ControlPlaneError::Invalid(

@@ -282,7 +282,7 @@ fn parse_args() -> Command {
         expected_generation,
         activation_source_generation,
         staged,
-        person_home: std::env::var_os("HOME")
+        person_home: std::env::var_os(dure_control_plane::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from),
     };

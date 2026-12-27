@@ -20,7 +20,7 @@ pub(super) fn stamp_root() -> Option<PathBuf> {
         let root = PathBuf::from(root);
         return root.is_absolute().then_some(root);
     }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let home = PathBuf::from(std::env::var_os(crate::person_home::VARIABLE)?);
     if !home.is_absolute() {
         return None;
     }

@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 use hebbian_bounded_process::{CommandOutput, CommandSpec, OutputLimitAction};

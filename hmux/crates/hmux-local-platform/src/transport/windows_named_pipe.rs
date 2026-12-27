@@ -1199,7 +1199,8 @@ mod tests {
             let units = std::slice::from_raw_parts(text, length as usize);
             let words = String::from_utf16_lossy(units);
             LocalFree(text.cast());
-            words.trim_end_matches('\0').to_owned()
+            // Whether the label was handed down says nothing about it.
+            words.trim_end_matches('\0').replace("S:AI(", "S:(")
         }
     }
 

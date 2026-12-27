@@ -2021,7 +2021,7 @@ fn persons_ssh(dure_home: &Path) -> PersonsSsh {
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
 }

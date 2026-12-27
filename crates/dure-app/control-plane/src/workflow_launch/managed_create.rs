@@ -75,7 +75,7 @@ pub(super) fn prepare(
 ) -> Result<ManagedCreateRequest, WorkflowSessionLaunchFailureV1> {
     let mut request = request.clone();
     if request.provider_id.as_str() == "claude" {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = std::env::var_os(crate::person_home::VARIABLE).map(std::path::PathBuf::from);
         let prepare = |arguments: &[String]| {
             dure_provider_profile::claude_account_settings::prepare_arguments(
                 home.as_deref(),

@@ -8,10 +8,15 @@ use super::alerts::AlertOwner;
 use super::kept_boxes::KeptBoxes;
 use super::kept_layout::KeptLayout;
 use crate::ControlPlaneError;
-use crate::backend_log;
-use crate::backend_log::event::{Reason, SystemRefusal as _, screen_socket_failed};
+#[cfg(unix)]
+use crate::backend_log::{
+    self,
+    event::{Reason, SystemRefusal as _, screen_socket_failed},
+};
 use crate::backend_runtime_root::BackendRuntimeRoot;
-use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
+#[cfg(unix)]
+use crate::private_driver_socket::bind_endpoint;
+use crate::private_driver_socket::cleanup_socket;
 #[cfg(unix)]
 use dure_backend_client::local_stream::LocalListener;
 use dure_hub_protocol::folder_question::HubFolderQuestion;

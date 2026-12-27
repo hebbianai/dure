@@ -20,6 +20,10 @@
 //! backend's service allow: no task limit, and a build the kernel ends for
 //! memory ends only itself. Without a user systemd that gives such a scope,
 //! and on other systems, the process starts where its caller runs.
+//!
+//! Windows has jobs instead of scopes: a program that starts another in a job
+//! can end everything in it, also what that one left running. A rerun leaves
+//! the job there, where its owner allows that, and gets a new process ID.
 
 use std::ffi::OsStr;
 use std::io;
@@ -43,7 +47,9 @@ pub fn command(program: &Path, args: &[&OsStr]) -> Command {
 /// scope of the user's systemd where [`command`] would start it in one. The
 /// run it starts there stays: it moves once, out of whatever unit started it,
 /// a service, an app's scope or an agent's included. Returns only when the
-/// process stays where it is, with the error when a move could not start.
+/// process stays where it is, with the error when a move could not start. On
+/// Windows, which can't replace a running program, the run that stayed ends
+/// with the other one's status, or with success once that one runs for a while.
 ///
 /// # Safety
 ///
@@ -289,7 +295,75 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod platform {
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentProcess,
+    };
+
+    /// Set for the run that left the job, which removes it: it moves once.
+    const RERUN_MARK: &str = "HMUX_USER_SCOPE_RERUN";
+    /// How long the run that stayed passes on how the other one ended. Whoever
+    /// starts a backend waits 15 seconds for its first answer.
+    const PASSED_ON: Duration = Duration::from_secs(20);
+
+    pub(super) fn scoped(_program: &Path, _args: &[&OsStr]) -> Option<Command> {
+        None
+    }
+
+    fn in_a_job() -> io::Result<bool> {
+        let mut inside = 0;
+        // SAFETY: the pseudo handle needs no closing, and `inside` outlives
+        // the call.
+        if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &raw mut inside) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(inside != 0)
+    }
+
+    /// # Safety
+    ///
+    /// No other thread may run in this process yet.
+    pub(super) unsafe fn rerun() -> io::Result<()> {
+        if std::env::var_os(RERUN_MARK).is_some() {
+            // SAFETY: no other thread runs yet, by this function's contract.
+            unsafe { std::env::remove_var(RERUN_MARK) };
+            return Ok(());
+        }
+        if !in_a_job()? {
+            return Ok(());
+        }
+        // Standard error stays the caller's: a start that fails says why there.
+        let mut moved = Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env(RERUN_MARK, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .spawn()?;
+        let deadline = Instant::now() + PASSED_ON;
+        while Instant::now() < deadline {
+            if let Some(status) = moved.try_wait()? {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        std::process::exit(0)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod platform {
     use std::ffi::OsStr;
     use std::io;

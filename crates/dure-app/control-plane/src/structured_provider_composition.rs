@@ -52,7 +52,7 @@ pub(super) fn prepare_claude_structured_runtime(
                 key.as_str(),
                 "HOME" | "LANG" | "PATH" | "SSL_CERT_DIR" | "SSL_CERT_FILE" | "TMPDIR" | "TZ"
             ) || key.starts_with("LC_")
-                || cfg!(windows) && WINDOWS_ENVIRONMENT.contains(&&*key.to_ascii_uppercase())
+                || cfg!(windows) && WINDOWS_ENVIRONMENT.contains(&key.as_str())
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
@@ -190,6 +190,12 @@ fn capture_unicode_environment() -> Result<BTreeMap<String, String>, ControlPlan
             let value = value.into_string().map_err(|_| {
                 ControlPlaneError::Invalid("Claude structured runtime environment is invalid")
             })?;
+            // One spelling, so that a lookup finds `Path` as `PATH`.
+            let key = if cfg!(windows) {
+                key.to_ascii_uppercase()
+            } else {
+                key
+            };
             Ok((key, value))
         })
         .collect()

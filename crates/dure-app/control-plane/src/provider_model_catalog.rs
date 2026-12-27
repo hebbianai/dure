@@ -114,7 +114,8 @@ pub(crate) async fn read(
     };
     let provider = dure_app::ProviderIdV1::new(&request.provider_id)
         .map_err(|_| "provider_catalog_request_invalid")?;
-    let home = std::env::var("HOME").map_err(|_| "provider_catalog_home_unavailable")?;
+    let home = std::env::var(crate::person_home::VARIABLE)
+        .map_err(|_| "provider_catalog_home_unavailable")?;
     let directory = request
         .credential_profile
         .as_ref()

@@ -623,9 +623,9 @@ where
         {
             let home = attachment
                 .environment
-                .get("HOME")
+                .get(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
                 .ok_or_else(|| ClaudeConversationHostErrorV1::new("memory_unavailable"))?;
             let config = PathBuf::from(config);
             let memory_cwd = cwd.clone();
@@ -2001,9 +2001,9 @@ fn claude_state_directory(environment: &BTreeMap<String, String>) -> Option<Path
         .map(PathBuf::from)
         .or_else(|| {
             environment
-                .get("HOME")
+                .get(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
                 .map(|home| home.join(".claude"))
         })
 }

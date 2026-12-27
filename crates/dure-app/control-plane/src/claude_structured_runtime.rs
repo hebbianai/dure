@@ -3017,7 +3017,8 @@ fn prepared_claude_environment(
     for (key, value) in mutation.values() {
         environment.insert(key.clone(), value.clone());
     }
-    if !environment.contains_key("HOME") || !environment.contains_key("PATH") {
+    if !environment.contains_key(crate::person_home::VARIABLE) || !environment.contains_key("PATH")
+    {
         return Err(ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable);
     }
     validate_environment(&environment)?;

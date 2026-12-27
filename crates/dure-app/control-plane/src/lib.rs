@@ -149,6 +149,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+pub mod person_home;
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -264,8 +265,6 @@ use dure_app_sqlite::{
 };
 use dure_backend_client::FileState;
 use dure_backend_client::local_stream::{UncheckedStream, first_line};
-#[cfg(unix)]
-use dure_private_files::owner_only;
 use dure_private_files::{
     Entry, NotOwnerOnly, assert_owner_directory, assert_owner_regular_file,
     ensure_owner_subdirectory, open_without_following,

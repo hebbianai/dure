@@ -46,7 +46,7 @@ pub(crate) async fn trusted(
     let directory = cwd.to_path_buf();
     let home = profile
         .map(std::path::Path::to_path_buf)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
         .filter(|path| path.is_absolute())
         .ok_or_else(|| failure("cloud_claude_trust"))?;
     // Use the selected login's recorded decision without preparing its profile

@@ -772,7 +772,7 @@ pub(crate) fn provider_state_directory(
         return resolved
             .map(|profile| profile.directory().join(".gemini"))
             .or_else(|| {
-                std::env::var_os("HOME")
+                std::env::var_os(crate::person_home::VARIABLE)
                     .map(PathBuf::from)
                     .map(|home| home.join(".gemini"))
             });
@@ -780,7 +780,7 @@ pub(crate) fn provider_state_directory(
     resolved
         .map(|profile| profile.directory().to_path_buf())
         .or_else(|| {
-            std::env::var_os("HOME")
+            std::env::var_os(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
                 .map(|home| home.join(format!(".{}", provider_id.as_str())))
         })
@@ -835,7 +835,7 @@ pub(crate) fn account_folder_environment(
         .to_str()
         .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
     let values = if provider_id.as_str() == "codex" {
-        let home = std::env::var_os("HOME")
+        let home = std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;

@@ -18,9 +18,9 @@ use checkout::{acquire_workspace, resolve_workspace, restore_workspace};
 pub(crate) use cloud_branch::bring_branch;
 #[cfg(test)]
 use destination::dedicated_path;
-use destination::{
-    ensure_worktree_root, prepare_workspace_destination, resolve_workspace_destination,
-};
+use destination::resolve_workspace_destination;
+#[cfg(unix)]
+use destination::{ensure_worktree_root, prepare_workspace_destination};
 pub(crate) use existing_checkout::{
     capture_existing_checkout, capture_existing_checkout_at, frozen_checkout_reference,
     frozen_checkout_root_is,

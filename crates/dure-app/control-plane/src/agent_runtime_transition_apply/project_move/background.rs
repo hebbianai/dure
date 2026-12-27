@@ -500,7 +500,7 @@ async fn list(
         .clear_env()
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-    for name in ["PATH", "HOME"] {
+    for name in ["PATH", crate::person_home::VARIABLE] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }

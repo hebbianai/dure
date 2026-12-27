@@ -76,21 +76,8 @@ pub(crate) fn hold_stopped(
 
 /// The lock file itself, which only the process that serves `generation`
 /// keeps open.
-// Hmux exposes this proof of a process holding an open descriptor only on Unix.
-#[cfg(unix)]
 pub(crate) fn file(root: &Path, generation: &str) -> io::Result<LocalFileIdentity> {
     LocalFileIdentity::at(&lock_path(root, generation))
-}
-
-/// Windows can identify the lock. Proving that a particular process
-/// holds it is a separate operation, currently Unix-only in Hmux.
-#[cfg(windows)]
-pub(crate) fn file(root: &Path, generation: &str) -> io::Result<dure_private_files::FileId> {
-    let entry = dure_private_files::Entry::at(&lock_path(root, generation))?;
-    if !crate::private_record::private_file(&entry) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(entry.id())
 }
 
 /// Whether a process that holds its lock ever served `generation`. One from

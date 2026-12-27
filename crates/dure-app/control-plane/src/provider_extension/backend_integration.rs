@@ -185,7 +185,7 @@ fn codex_config_root() -> Result<PathBuf, String> {
         environment.values().get("CODEX_HOME").map(String::as_str),
         environment.removals().contains("CODEX_HOME"),
         std::env::var_os("CODEX_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from),
     )
 }
 
