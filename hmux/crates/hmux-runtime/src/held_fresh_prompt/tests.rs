@@ -9,7 +9,8 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use hmux_host::local_protocol::{
-    AgentPromptCapabilitySelection, AgentRuntimeStateSource, ProcessProof,
+    AgentPromptCapabilitySelection, AgentRuntimeStateSource, FreshPromptProjection,
+    FreshPromptState, ProcessProof, ScreenSnapshotProfile,
 };
 use hmux_host::terminal_replay::{
     AgentPromptKey, AgentRuntimeObservation, DraftGuardScope, TerminalReplayLimits,
@@ -39,8 +40,16 @@ struct Runtime {
     written: Mutex<Vec<u8>>,
     /// The PTY takes nothing.
     pty_broken: AtomicBool,
+    /// How many more writes find the PTY taking nothing, and then it works.
+    pty_refuses: AtomicUsize,
+    /// The PTY takes only this many bytes of the next write, then fails.
+    pty_breaks_after: Mutex<Option<usize>>,
+    /// What became of the brief, as each published state said it.
+    published: Mutex<Vec<FreshPromptProjection>>,
     /// Output that arrives between the wait and the next write.
     overtakes: Mutex<Option<&'static [u8]>>,
+    /// The same, before the write after the first.
+    overtakes_second: Mutex<Option<&'static [u8]>>,
 }
 
 impl HeldPromptRuntime for Runtime {
@@ -66,12 +75,25 @@ impl HeldPromptRuntime for Runtime {
         input_effect: ControllerInputEffect,
         admission: &InputAdmission,
     ) -> Option<InputTransactionOutcome> {
-        if let Some(output) = self.overtakes.lock().unwrap().take() {
+        let overtakes = if self.attempts() == 1 {
+            &self.overtakes_second
+        } else {
+            &self.overtakes
+        };
+        if let Some(output) = overtakes.lock().unwrap().take() {
             self.program_writes(output);
         }
         let outcome = self.apply(PtyInput::Structured(intent), input_effect, admission);
         self.attempts.fetch_add(1, Ordering::AcqRel);
         Some(outcome)
+    }
+
+    fn publish(&self, host: MutexGuard<'_, SessionHost>, state: AgentRuntimeStateProjection) {
+        drop(host);
+        self.published
+            .lock()
+            .unwrap()
+            .push(state.fresh_prompt.expect("only the brief changed"));
     }
 }
 
@@ -107,7 +129,11 @@ impl Runtime {
             attempts: AtomicUsize::new(0),
             written: Mutex::new(Vec::new()),
             pty_broken: AtomicBool::new(false),
+            pty_refuses: AtomicUsize::new(0),
+            pty_breaks_after: Mutex::new(None),
+            published: Mutex::new(Vec::new()),
             overtakes: Mutex::new(None),
+            overtakes_second: Mutex::new(None),
         })
     }
 
@@ -143,7 +169,24 @@ impl Runtime {
                 &mut self.scanner.lock().unwrap(),
                 now,
                 |bytes| {
-                    if self.pty_broken.load(Ordering::Acquire) {
+                    if let Some(taken) = self.pty_breaks_after.lock().unwrap().take() {
+                        self.written
+                            .lock()
+                            .unwrap()
+                            .extend_from_slice(&bytes[..taken]);
+                        return PtyWriteOutcome::from_progress(
+                            bytes.len(),
+                            taken,
+                            Err(OperationReceiptReason::PtyWriteFailed),
+                        );
+                    }
+                    let refuses = self
+                        .pty_refuses
+                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_ok();
+                    if refuses || self.pty_broken.load(Ordering::Acquire) {
                         return PtyWriteOutcome::from_progress(
                             bytes.len(),
                             0,
@@ -235,6 +278,29 @@ impl Runtime {
             .hold_fresh_prompt(&self.fence, AgentPromptKey::of(b"another brief"))
             .unwrap()
             == FreshPromptHold::Started
+    }
+
+    /// What the Host says became of the brief, once the state it rides on
+    /// exists.
+    fn fresh_prompt(&self) -> Option<FreshPromptProjection> {
+        let mut host = self.host.lock().unwrap();
+        host.fresh_prompt_publication();
+        host.current_snapshot(ScreenSnapshotProfile::Full)
+            .unwrap()
+            .agent_runtime_state?
+            .fresh_prompt
+    }
+
+    /// The agent runs, so the Host has a state to publish.
+    fn agent_runs(&self) {
+        self.host
+            .lock()
+            .unwrap()
+            .observe_agent_runtime_state(
+                &self.fence,
+                AgentRuntimeObservation::working(AgentRuntimeStateSource::ProcessLifecycle),
+            )
+            .unwrap();
     }
 
     fn attempts(&self) -> usize {
@@ -382,15 +448,211 @@ fn a_held_brief_goes_untyped_when_the_host_exits() {
     assert!(runtime.holds_nothing());
 }
 
+/// The Host tries a write the terminal took nothing of once more itself, and
+/// only then lets the brief go.
 #[test]
-fn a_write_that_failed_ends_the_hold_and_is_not_tried_again() {
+fn a_write_that_failed_twice_ends_the_hold() {
     let runtime = Runtime::new();
     let writer = hold(&runtime);
     runtime.pty_broken.store(true, Ordering::Release);
     runtime.provider_reports_ready();
     ends(writer);
-    assert_eq!((runtime.attempts(), runtime.typed()), (1, 0));
+    assert_eq!((runtime.attempts(), runtime.typed()), (2, 0));
+    assert_eq!(
+        runtime.fresh_prompt(),
+        Some(FreshPromptProjection::let_go(
+            FreshPromptLetGoReason::WriteFailed
+        ))
+    );
     assert!(runtime.holds_nothing());
+}
+
+/// The second write is a brief written like any other, once.
+#[test]
+fn a_write_that_failed_once_is_tried_again_by_the_host() {
+    let runtime = Runtime::new();
+    runtime.agent_runs();
+    let writer = hold(&runtime);
+    runtime.pty_refuses.store(1, Ordering::Release);
+    runtime.provider_reports_ready();
+    ends(writer);
+    assert_eq!((runtime.attempts(), runtime.typed()), (2, 1));
+    // The state the write itself publishes says it is written.
+    assert_eq!(
+        *runtime.published.lock().unwrap(),
+        [FreshPromptProjection::HELD]
+    );
+    assert_eq!(runtime.fresh_prompt(), Some(FreshPromptProjection::WRITTEN));
+}
+
+/// The second write keeps the brief's admission: a dialog that opened since
+/// is not typed into, and the person's own prompt goes first.
+#[test]
+fn the_second_write_waits_for_the_same_admission() {
+    let runtime = Runtime::new();
+    let writer = hold(&runtime);
+    runtime.pty_refuses.store(1, Ordering::Release);
+    *runtime.overtakes_second.lock().unwrap() = Some(PROGRAM_BLOCKED);
+    runtime.provider_reports_ready();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while runtime.attempts() < 2 {
+        assert!(Instant::now() < deadline, "the write was not tried again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(runtime.typed(), 0, "nothing is typed into the dialog");
+    assert!(!writer.is_finished(), "the brief is still held");
+    runtime.program_writes(PROGRAM_IDLE);
+    ends(writer);
+    assert_eq!((runtime.attempts(), runtime.typed()), (3, 1));
+
+    let runtime = Runtime::new();
+    let writer = hold(&runtime);
+    runtime.pty_refuses.store(1, Ordering::Release);
+    *runtime.overtakes_second.lock().unwrap() = Some(PROGRAM_BLOCKED);
+    runtime.provider_reports_ready();
+    while runtime.attempts() < 2 {
+        assert!(Instant::now() < deadline, "the write was not tried again");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    runtime.person_types(b"my own\r");
+    runtime.program_writes(PROGRAM_IDLE);
+    ends(writer);
+    assert_eq!(runtime.typed(), 0);
+    assert_eq!(
+        runtime.fresh_prompt(),
+        Some(FreshPromptProjection::let_go(
+            FreshPromptLetGoReason::PersonPrompt
+        ))
+    );
+}
+
+/// Some bytes of the brief are in the program, so it is neither tried again
+/// nor said to be not given: it reads as written.
+#[test]
+fn a_write_that_broke_off_is_written_and_not_tried_again() {
+    let runtime = Runtime::new();
+    let writer = hold(&runtime);
+    *runtime.pty_breaks_after.lock().unwrap() = Some(4);
+    runtime.provider_reports_ready();
+    ends(writer);
+    assert_eq!((runtime.attempts(), runtime.typed()), (1, 0));
+    assert_eq!(runtime.fresh_prompt(), Some(FreshPromptProjection::WRITTEN));
+}
+
+/// Each end of a hold is published with its reason.
+#[test]
+fn the_end_of_a_hold_says_why_the_brief_was_let_go() {
+    let runtime = Runtime::new();
+    runtime.agent_runs();
+    let writer = hold(&runtime);
+    runtime.person_types(b"my own\r");
+    ends(writer);
+    assert_eq!(
+        *runtime.published.lock().unwrap(),
+        [
+            FreshPromptProjection::HELD,
+            FreshPromptProjection::let_go(FreshPromptLetGoReason::PersonPrompt)
+        ]
+    );
+
+    let runtime = Runtime::new();
+    runtime.agent_runs();
+    let writer = hold(&runtime);
+    runtime.exiting.store(true, Ordering::Release);
+    runtime.signal.notify();
+    ends(writer);
+    assert_eq!(
+        *runtime.published.lock().unwrap(),
+        [
+            FreshPromptProjection::HELD,
+            FreshPromptProjection::let_go(FreshPromptLetGoReason::AgentExited)
+        ]
+    );
+
+    let runtime = Runtime::new();
+    runtime.agent_runs();
+    let writer = hold(&runtime);
+    runtime
+        .host
+        .lock()
+        .unwrap()
+        .observe_agent_runtime_state(&runtime.fence, AgentRuntimeObservation::exited())
+        .unwrap();
+    runtime.signal.notify();
+    ends(writer);
+    assert_eq!(
+        runtime.fresh_prompt(),
+        Some(FreshPromptProjection::let_go(
+            FreshPromptLetGoReason::AgentExited
+        ))
+    );
+}
+
+/// The provider's exit keeps the answer in the epoch's last state, and the
+/// epoch after it starts without one.
+#[test]
+fn an_exited_epoch_keeps_what_became_of_its_brief_and_the_next_has_none() {
+    let runtime = Runtime::new();
+    runtime.agent_runs();
+    let writer = hold(&runtime);
+    let successor = SessionFence {
+        runner_instance: "runner-2".into(),
+        channel_epoch: 2,
+        terminal_epoch: "terminal-2".into(),
+        ..runtime.fence.clone()
+    };
+    {
+        let mut host = runtime.host.lock().unwrap();
+        let completed = host
+            .complete_provider(
+                &runtime.fence,
+                hmux_host::provider_epoch::ProviderExitStatus {
+                    exit_code: Some(0),
+                    platform_status: None,
+                    reason: "exited".into(),
+                    kind: hmux_host::provider_epoch::ProviderExitKind::Normal,
+                    created_unix_ms: 1,
+                    failure: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            completed
+                .final_snapshot
+                .agent_runtime_state
+                .unwrap()
+                .fresh_prompt
+                .unwrap(),
+            FreshPromptProjection::let_go(FreshPromptLetGoReason::AgentExited)
+        );
+        host.begin_replacement(
+            &runtime.fence,
+            successor.clone(),
+            ProcessProof {
+                process_id: 12,
+                start_marker: "successor-start".into(),
+            },
+        )
+        .unwrap();
+        let started = host
+            .observe_agent_runtime_state(
+                &successor,
+                AgentRuntimeObservation::working(AgentRuntimeStateSource::ProcessLifecycle),
+            )
+            .unwrap()
+            .expect("the successor's first state");
+        assert_eq!(started.terminal_epoch, "terminal-2");
+        assert_eq!(started.fresh_prompt, None);
+    }
+    // The predecessor's writer ends without touching the successor.
+    runtime.signal.notify();
+    ends(writer);
+    assert_eq!(
+        runtime
+            .fresh_prompt()
+            .map(|fresh_prompt| fresh_prompt.state),
+        None::<FreshPromptState>
+    );
 }
 
 /// The sender is told that the brief was not written, and the Host holds
@@ -459,7 +721,7 @@ fn the_end_of_a_hold_wakes_the_writes_that_wait_for_it() {
     };
     assert_eq!(readiness(), AgentPromptAdmission::Pending);
     let before = runtime.signal.revision();
-    release(runtime.as_ref());
+    release(runtime.as_ref(), &admission(&intent), HoldEnd::Over);
     assert_eq!(readiness(), AgentPromptAdmission::Eligible);
     assert_ne!(runtime.signal.revision(), before, "the waiting write wakes");
 }
