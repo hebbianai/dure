@@ -8,6 +8,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
+use crate::provider_timeline_journal::HydratedTimeline;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, newest_page, outlive_the_first_receipt, turn_ends,
 };
@@ -373,6 +374,145 @@ async fn answer(
         )
         .await
         .unwrap();
+}
+
+/// A conversation that began in a terminal opens in Chat with what it said:
+/// the timeline holds none of it, and the agent's replay all of it.
+#[tokio::test]
+async fn a_conversation_from_a_terminal_opens_with_its_history() {
+    let agent = Agent {
+        replay: vec![
+            prompted("Read the notes"),
+            thought("step-1", "They are short"),
+            tool("t1", "Read notes", "completed"),
+            reply("step-2", "Two items"),
+            prompted("Do the first"),
+            reply("step-3", "Done"),
+        ],
+        ..Agent::in_mode("default")
+    };
+    let (_temporary, service, binding, _acp, attached) =
+        attach_fake(agent, ProviderPermissionModeV1::Default).await;
+    let _attached = attached.unwrap();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(
+        said(&page),
+        [
+            "User: Read the notes",
+            "Thought: They are short",
+            "Tool Read notes Completed",
+            "Assistant: Two items",
+            "User: Do the first",
+            "Assistant: Done",
+        ]
+    );
+    assert_eq!(page.active_turn, None);
+    assert_eq!(turn_ends(&page), ["TurnCompleted", "TurnCompleted"]);
+}
+
+/// Chat, then a terminal, then Chat again: only what the terminal added is
+/// new. A turn that failed in Chat left no reply to know it by, only its
+/// prompt; one that failed in the terminal is no failure of now, which
+/// recovery would send again.
+#[tokio::test]
+async fn a_conversation_back_from_a_terminal_adds_only_the_turns_that_ran_there() {
+    const QUOTA: &str = "You have exhausted your quota on this model.";
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("step-1", "First"));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    send(&service, &binding, &attached, 2).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(failure("step-3", "Busy"));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    until(&service, &binding, |page| turn_ends(page).len() == 2).await;
+    drop(acp);
+    drop(attached);
+
+    let chat = [
+        prompted("Prompt 1"),
+        reply("step-1", "First"),
+        prompted("Prompt 2"),
+        failure("step-3", "Busy"),
+    ];
+    let terminal = [
+        prompted("Prompt 1"),
+        reply("step-5", "Again"),
+        prompted("Go on"),
+        failure("step-7", QUOTA),
+    ];
+    let warned = format!("Assistant: \n⚠ {QUOTA}\n");
+    let all = [
+        "User: Prompt 1",
+        "Assistant: First",
+        "User: Prompt 2",
+        "Error provider_error: Busy",
+        "User: Prompt 1",
+        "Assistant: Again",
+        "User: Go on",
+        warned.as_str(),
+    ];
+    // A restart in Chat adds nothing; nor does one after the terminal's
+    // turns are in.
+    for (socket, replay, shown) in [
+        ("restart.sock", chat.to_vec(), 4),
+        ("back.sock", [&chat[..], &terminal[..]].concat(), 8),
+        ("later.sock", [&chat[..], &terminal[..]].concat(), 8),
+    ] {
+        let binding = service
+            .binding(&binding.interaction_session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let agent = Agent {
+            replay,
+            ..Agent::in_mode("default")
+        };
+        let (_acp, attached) = attach_again(
+            &temporary,
+            &service,
+            &binding,
+            socket,
+            agent,
+            settings(ProviderPermissionModeV1::Default),
+        )
+        .await;
+        let _attached = attached.unwrap();
+        let page = newest_page(&service, &binding).await;
+        assert_eq!(said(&page), all[..shown], "{socket}");
+        if shown == 8 {
+            assert_eq!(page.latest_failure, None);
+        }
+    }
+}
+
+/// A history past the bound shows its newest turns behind a boundary.
+#[test]
+fn a_long_history_opens_with_its_newest_turns() {
+    let turns = MAX_AGENT_HISTORY_ITEMS_V1 / 4 + 10;
+    let replay: Vec<Value> = (0..turns)
+        .flat_map(|turn| {
+            [
+                prompted(&format!("Prompt {turn}")),
+                reply(&format!("step-{turn}"), "Done"),
+            ]
+        })
+        .map(|shown| update(&shown)["params"].clone())
+        .collect();
+    let empty = HydratedTimeline::default();
+    let rows = history::missing_rows(SESSION, replay.iter(), &empty, 1).unwrap();
+    assert!(rows.len() <= MAX_AGENT_HISTORY_ITEMS_V1, "{}", rows.len());
+    assert_eq!(rows[0].body, AgentTimelineItemBodyV1::history_window(None));
+    let newest = format!("Prompt {}", turns - 1);
+    assert!(rows.iter().any(
+        |row| matches!(&row.body, AgentTimelineItemBodyV1::Message { markdown, .. } if *markdown == newest)
+    ));
 }
 
 /// The message agy 1.6.4 ends a failed turn with, whole in one chunk.
