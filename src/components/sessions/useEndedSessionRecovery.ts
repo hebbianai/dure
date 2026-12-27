@@ -1,9 +1,11 @@
+import { askServerSignIn } from "@/components/agents/ServerSignInQuestion";
 import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { exitedAtSignIn, useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { resumeAgentChat } from "@/lib/agents/chat/agentChatSessionRuntime";
+import { serverSignInTarget } from "@/lib/agents/serverSignIn";
 import {
 	managedAgentAwaitsFirstStart,
 	startAgentFirstSessionInPane,
@@ -82,6 +84,9 @@ export function useEndedSessionRecovery(
 	const continuation = useConversationContinuation(agent);
 	const projects = useStore((state) => state.projects);
 	const project = projects.find(({ id }) => id === agent.projectId);
+	const hosts = useStore((state) => state.sshHosts);
+	const accounts = useStore((state) => state.accounts);
+	const serverSignIn = serverSignInTarget(agent, project, hosts, accounts);
 	const conversationId = managedConversationId(agent) ?? "";
 	const resumable = canResumeEndedAgent(agent, projects) || (signInRequired && !conversationId && project !== undefined);
 	const panelId = paneId ?? `agent:${agent.id}`;
@@ -98,6 +103,9 @@ export function useEndedSessionRecovery(
 		worktree: managedAgentWorktreeRecovery(agent, project),
 		...(signIn
 			? { signIn: { ...(accountName ? { accountName } : {}), signIn } }
+			: {}),
+		...(serverSignIn
+			? { askServerSignIn: askServerSignIn(serverSignIn) }
 			: {}),
 		context: agentPaneContext({
 			agentId: agent.id,

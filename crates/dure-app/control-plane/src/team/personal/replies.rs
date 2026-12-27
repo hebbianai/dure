@@ -42,6 +42,8 @@ pub(super) fn automatic_reply_to(client: &ClientId) -> Option<u64> {
 pub(crate) struct ReplyStatus {
     pub agent: AgentRef,
     pub answered: u64,
+    /// The agent's newest post, an answer or not. 0 when it wrote none.
+    pub posted: u64,
     pub read: u64,
 }
 
@@ -80,6 +82,7 @@ impl Opened {
             .await
             .map_err(PersonalError::Store)?;
         let mut answered = last.as_ref().map_or(0, answered_through);
+        let posted = last.as_ref().map_or(0, |message| message.seq);
         // An older answer appended after a notice must not move the
         // conversation's high water mark backwards.
         if let Some(last) = last
@@ -102,6 +105,7 @@ impl Opened {
             agent,
             read,
             answered,
+            posted,
         }))
     }
 
