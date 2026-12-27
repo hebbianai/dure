@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
       { id: string; name: string; projectId: string } & Record<string, unknown>
     >,
     layouts: {},
+    notifyPrefs: {} as Record<string, unknown>,
     spaces: [{ id: "desktop-a", name: "Desktop A" }],
     projects: [{ id: "project-a", name: "Workspace" }],
     sessionAgentRuntimeState: {} as Record<string, unknown>,
@@ -50,6 +51,7 @@ vi.mock("@/lib/agents/agentDisplayName", () => ({
   agentDisplayName: (agent: { name: string }) => agent.name,
 }));
 vi.mock("@/lib/i18n", () => ({
+  currentLang: () => "en",
   t: (value: string, values?: Record<string, string>) =>
     values ? `${value} ${JSON.stringify(values)}` : value,
 }));
@@ -109,6 +111,13 @@ beforeEach(() => {
   mocks.getDockview.mockReturnValue(api);
   mocks.mountedDockviewEntries.mockReturnValue([["desktop-a", api]]);
   mocks.storeState.layouts = {};
+  mocks.storeState.notifyPrefs = {
+    enabled: true,
+    approvalRequired: true,
+    agentExited: true,
+    agentMessage: true,
+    suppressWhenVisible: false,
+  };
   mocks.storeState.sessionAgentRuntimeState = {};
   mocks.storeState.sessionAgent = {};
   mocks.storeState.structuredAgentRuntimeTiers = {};
@@ -558,40 +567,105 @@ describe("desktop notification policy", () => {
     expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["failure", "failure", false],
-    ["terminal_dialog", "input", true],
-  ] as const)("keeps the old %s alert without asking ownsLimit when Messages from agents is off (#4724)", async (_label, kind, isDialog) => {
+  it("uses Limit reached (with reset when known) on desktop when Messages from agents is off (#4724)", async () => {
     let subscription: EpisodeSubscription | undefined;
     mocks.attentionSubscribe.mockImplementation((callback) => {
       subscription = callback;
       return () => undefined;
     });
-    mocks.notifyPrefs.mockReturnValue({
+    const prefs = {
       enabled: true,
       approvalRequired: true,
       agentExited: true,
       agentMessage: false,
       suppressWhenVisible: false,
-    });
+    };
+    mocks.storeState.notifyPrefs = prefs;
+    mocks.notifyPrefs.mockReturnValue(prefs);
     mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
-    if (isDialog) {
-      mocks.storeState.sessionAgentRuntimeState = {
-        "session-a": { inputReason: "terminal_dialog" },
-      };
-    }
-    mocks.ownsLimit.mockResolvedValueOnce(true);
+    mocks.storeState.sessionAgentRuntimeState = {
+      "session-a": {
+        lifecycle: "running",
+        terminalEpoch: "terminal-a",
+        attention: "input_required",
+        attentionId: "dialog-1",
+        inputReason: "terminal_dialog",
+      },
+    };
     installAgentAttentionNotifier();
-    const eventId = `hmux:session-a:terminal-a:attention:${kind}-1`;
+
+    // 1. Claude limit dialog without a known reset (displayState "input",
+    // confirmed via ownsLimit): desktop alert says "Limit reached", not
+    // "The agent needs an answer".
+    mocks.ownsLimit.mockResolvedValueOnce(true);
     subscription?.({
       episodes: { "agent-a": 1 },
-      episodeKinds: { "agent-a": kind },
-      displayStates: { "agent-a": isDialog ? "input" : "limit" },
-      episodeIds: { "agent-a": eventId },
+      episodeKinds: { "agent-a": "input" },
+      displayStates: { "agent-a": "input" },
+      episodeIds: { "agent-a": "hmux:session-a:terminal-a:attention:dialog-1" },
     }, { episodes: {} });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+    expect(mocks.systemNotify.mock.calls[0][1]).toBe("agents.status.limitReached");
+    expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(1);
+
+    // 2. Limit stop with a known future reset (displayState "limit"):
+    // ownsLimit is not asked and desktop alert includes the reset time.
+    mocks.ownsLimit.mockClear();
+    mocks.systemNotify.mockClear();
+    mocks.pushAgentNotification.mockClear();
+    const resetsAtMs = Date.now() + 3_600_000;
+    subscription?.({
+      episodes: { "agent-a": 2 },
+      episodeKinds: { "agent-a": "failure" },
+      displayStates: { "agent-a": "limit" },
+      episodeIds: { "agent-a": "hmux:session-a:terminal-a:attention:dialog-1" },
+      recoveryLimits: {
+        "agent-a": {
+          agentId: "agent-a",
+          terminalEpoch: "terminal-a",
+          attentionId: "dialog-1",
+          resetsAtMs,
+        },
+      },
+    } as Parameters<EpisodeSubscription>[0], { episodes: { "agent-a": 1 } });
     await Promise.resolve();
     expect(mocks.ownsLimit).not.toHaveBeenCalled();
     expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+    expect(mocks.systemNotify.mock.calls[0][1]).toContain("agents.row.limitReached");
+    expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask ownsLimit when the main notification switch is off even with Messages from agents on (#4724)", async () => {
+    let subscription: EpisodeSubscription | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    const prefs = {
+      enabled: false,
+      approvalRequired: true,
+      agentExited: true,
+      agentMessage: true,
+      suppressWhenVisible: false,
+    };
+    mocks.storeState.notifyPrefs = prefs;
+    mocks.notifyPrefs.mockReturnValue(prefs);
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
+    mocks.storeState.sessionAgentRuntimeState = {
+      "session-a": { inputReason: "terminal_dialog" },
+    };
+    installAgentAttentionNotifier();
+    subscription?.({
+      episodes: { "agent-a": 1 },
+      episodeKinds: { "agent-a": "input" },
+      displayStates: { "agent-a": "input" },
+      episodeIds: { "agent-a": "hmux:session-a:terminal-a:attention:dialog-1" },
+    }, { episodes: {} });
+    await Promise.resolve();
+    expect(mocks.ownsLimit).not.toHaveBeenCalled();
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
     expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(1);
   });
 
