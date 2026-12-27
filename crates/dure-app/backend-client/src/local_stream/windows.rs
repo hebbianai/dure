@@ -1,9 +1,11 @@
 //! The named pipe behind [`LocalStream`](super::LocalStream), with the shape
 //! of tokio's Unix socket.
 //!
-//! A pipe has no half-close: the other end reads the end once this one is
-//! dropped. Shutting a stream down waits until the system has taken all that
-//! was written, which then reaches the other end also when this process ends.
+//! A pipe has no half-close: the other end can count on reading the end only
+//! once this one is dropped. Shutting a stream down waits until the system has
+//! taken all that was written, which then reaches the other end also when this
+//! process ends. Unlike a Unix socket's it can wait for the other end to read,
+//! so it belongs under the caller's limit, and it fails when that one has left.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, IntoRawHandle as _};

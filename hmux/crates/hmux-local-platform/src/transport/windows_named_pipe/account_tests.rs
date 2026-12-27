@@ -196,6 +196,9 @@ fn a_sandboxed_program() {
     let address = Path::new(r"\\.\pipe").join(folder);
     let refused = open_client_end(&address).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    // Windows keeps such a program from writing by itself, not from reading.
+    let refused = fs::File::open(&address).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -223,7 +226,7 @@ fn a_sandboxed_program_of_this_account_cannot_open_a_private_pipe() {
         .unwrap();
     assert!(ran.status.success(), "{ran:?}");
     assert!(String::from_utf8_lossy(&ran.stdout).contains("1 passed"));
-    // Another program of this account gets in.
+    // An ordinary program of this account gets in.
     drop(open_client_end(&address).unwrap());
 }
 
