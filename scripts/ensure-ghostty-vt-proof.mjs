@@ -106,23 +106,23 @@ export const LINUX_PROOF_BYTES = {
   },
 };
 
-function proofBytes(directory) {
-  return unlessAbsent(() => {
+/** What a proof holds when that is not what its pins name; a target without
+ * pins has nothing to differ from. */
+function oddBytes(directory, expected) {
+  if (!expected) return undefined;
+  const bytes = unlessAbsent(() => {
     const fields = readReceipt(directory);
     return fields && {
       library: sha256File(path.join(directory, fields.get("library"))),
       headers: fields.get("headers_sha256"),
     };
-  });
-}
-
-function hasPinnedBytes(bytes, expected) {
-  return !expected || (bytes?.library === expected.library && bytes?.headers === expected.headers);
+  }) ?? {};
+  return bytes.library === expected.library && bytes.headers === expected.headers ? undefined : bytes;
 }
 
 function otherBytesError({ directory, target, bytes, expected, again = "" }) {
   return new Error(
-    `The Ghostty VT proof for ${target} in ${directory} holds library ${bytes?.library} and headers ${bytes?.headers}, ` +
+    `The Ghostty VT proof for ${target} in ${directory} holds library ${bytes.library} and headers ${bytes.headers}, ` +
       `not the library ${expected.library} and headers ${expected.headers} that every host builds from these pins. ` +
       again +
       "This host's toolchain builds other bytes, so nothing is built from them. " +
@@ -536,8 +536,7 @@ function keepOddLibrary(directory, target, cacheRoot, environment) {
 // The same pinned inputs sometimes give a library with other bytes (#1598).
 // Takes the odd proof out of the cache, builds the target once more in an empty
 // folder and moves that proof into the cache only if it has the pinned bytes.
-function rebuildOnce({ odd, target, expected, cacheRoot, environment, build }) {
-  const bytes = proofBytes(odd);
+function rebuildOnce({ odd, bytes, target, expected, cacheRoot, environment, build }) {
   console.error(`The Ghostty VT proof for ${target} has other bytes than its pins; building it once more…`);
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(cacheRoot, ".rebuild-")));
   try {
@@ -549,15 +548,15 @@ function rebuildOnce({ odd, target, expected, cacheRoot, environment, build }) {
     });
     const output = path.join(scratch, "artifacts");
     const rebuilt = build(output);
-    const again = proofBytes(rebuilt);
-    if (!hasPinnedBytes(again, expected)) {
+    const again = oddBytes(rebuilt, expected);
+    if (again) {
       keepOddLibrary(rebuilt, target, cacheRoot, environment);
       throw otherBytesError({
         directory: odd,
         target,
         bytes,
         expected,
-        again: `A second build in an empty folder gave library ${again?.library} and headers ${again?.headers}. `,
+        again: `A second build in an empty folder gave library ${again.library} and headers ${again.headers}. `,
       });
     }
     const artifact = path.join(cacheRoot, "artifacts", path.relative(output, rebuilt));
@@ -594,10 +593,10 @@ export function ensureGhosttyVtProof({
   const cacheRoot = defaultCacheRoot(environment, platform);
   const cached = cachedArtifact(cacheRoot, target);
   const expected = expectedBytes[target];
-  const cachedBytes = cached && proofBytes(cached);
-  if (cached && hasPinnedBytes(cachedBytes, expected)) return cached;
+  let bytes = cached && oddBytes(cached, expected);
+  if (cached && !bytes) return cached;
   if (!buildsGhosttyProof({ platform, arch, target })) {
-    if (cached) throw otherBytesError({ directory: cached, target, bytes: cachedBytes, expected });
+    if (cached) throw otherBytesError({ directory: cached, target, bytes, expected });
     throw new Error(
       notBuiltHere({
         subject: `the Ghostty VT proof for ${target}`,
@@ -620,9 +619,13 @@ export function ensureGhosttyVtProof({
     console.error(`Building the cached Ghostty VT proof for ${target}…`);
     return stageArtifact(output, target, inputs, environment, runCommand);
   };
-  let artifactRoot = cached ?? build(path.join(cacheRoot, "artifacts"));
-  if (!hasPinnedBytes(proofBytes(artifactRoot), expected)) {
-    artifactRoot = rebuildOnce({ odd: artifactRoot, target, expected, cacheRoot, environment, build });
+  let artifactRoot = cached;
+  if (!artifactRoot) {
+    artifactRoot = build(path.join(cacheRoot, "artifacts"));
+    bytes = oddBytes(artifactRoot, expected);
+  }
+  if (bytes) {
+    artifactRoot = rebuildOnce({ odd: artifactRoot, bytes, target, expected, cacheRoot, environment, build });
   }
   publishTargetPointer(cacheRoot, target, artifactRoot);
   return artifactRoot;
