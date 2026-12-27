@@ -9,6 +9,7 @@ fn identity() -> (BrowserProfileIdV1, BrowserInstanceId) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires native boot identity")]
 fn recovery_refuses_live_claim_unknown_evidence_and_changed_file_without_touching_data() {
     let root = tempfile::tempdir().unwrap();
     let (id, instance) = identity();
@@ -52,6 +53,7 @@ fn recovery_refuses_live_claim_unknown_evidence_and_changed_file_without_touchin
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires native boot identity")]
 fn legacy_claim_needs_a_reboot_witness_bound_to_exact_claim() {
     let root = tempfile::tempdir().unwrap();
     let (id, instance) = identity();
@@ -88,6 +90,7 @@ fn legacy_claim_needs_a_reboot_witness_bound_to_exact_claim() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "requires a Unix shell and Chromium session")]
 async fn recovery_retains_claim_while_descendant_outlives_parent() {
     let root = tempfile::tempdir().unwrap();
     let (id, _) = identity();

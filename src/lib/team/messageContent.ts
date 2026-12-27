@@ -106,6 +106,24 @@ export function parseMessageContent(body: string): ContentBlock[] {
 	return parseBlocks(body.replace(/\r\n?/g, "\n").split("\n"), MAX_QUOTE_DEPTH);
 }
 
+/** A message's last paragraph apart from what it says before: with files, the
+ * question stands under them, right above its choices (#4479). A message that
+ * ends with anything else, such as a list, a table or a code block, stays
+ * whole above its files. */
+export function questionApart(body: string): { words: string; question: string } {
+	const text = body.replace(/\r\n?/g, "\n").trimEnd();
+	const gap = [...text.matchAll(/\n[ \t]*\n/g)].pop();
+	const at = gap ? gap.index + gap[0].length : 0;
+	const words = text.slice(0, gap?.index ?? 0);
+	const question = text.slice(at);
+	const [last, ...others] = parseMessageContent(question);
+	// Cut apart it must read as it did whole: a blank line can stand inside a
+	// code block or a list.
+	const apart = last?.type === "paragraph" && others.length === 0 && !/^[ \t]/.test(question) &&
+		JSON.stringify([...parseMessageContent(words), last]) === JSON.stringify(parseMessageContent(text));
+	return apart ? { words, question } : { words: body, question: "" };
+}
+
 /** `depth` is how many more quotes may be drawn inside these lines. */
 function parseBlocks(lines: readonly string[], depth: number): ContentBlock[] {
 	const blocks: ContentBlock[] = [];

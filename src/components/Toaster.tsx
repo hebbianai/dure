@@ -95,7 +95,7 @@ export function BriefToasts({
     <div
       ref={clearOfComposers}
       className={cn(
-        "pointer-events-none z-[110] flex flex-col items-center gap-2 px-2",
+        "@container/notices pointer-events-none z-[110] flex flex-col items-center gap-2 px-2",
         className,
       )}
     >
