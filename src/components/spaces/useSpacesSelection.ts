@@ -34,6 +34,7 @@ import {
   standaloneDiffSource,
 } from "@/lib/scm/review/diffReviewCapability";
 import { forkAgent } from "@/lib/agents/fork";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
 import { runHmuxSessionConversionBatch } from "@/lib/hmux/conversion/hmuxSessionConversionBatch";
 import { resolveSpacesDragItems } from "@/lib/spaces/spacesDrag";
@@ -206,7 +207,7 @@ export function useSpacesSelection({
       void forkAgent(agentId, provider)
         .then((forked) => openAgentPanel(desktopId, forked))
         .catch((error) =>
-          messageDialog(t("common.forkFailed", { e: String(error) }), {
+          messageDialog(t("common.forkFailed", { e: serverSignInNeeded(error) ?? String(error) }), {
             kind: "error",
           }),
         )
