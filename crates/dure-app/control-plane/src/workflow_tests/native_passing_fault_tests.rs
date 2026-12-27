@@ -238,6 +238,63 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     assert_eq!(claude.prompts.requests().len(), 1);
 }
 
+/// A busy computer: the Host's answer is late just when recovery looks.
+#[tokio::test]
+async fn a_host_that_gives_no_answer_ends_no_wait_unless_it_is_gone() {
+    let mut claude = cut_off().await;
+    // The Host pass reports an error once, so a first look looks again.
+    claude.hosts.silence("g");
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    assert!(claude.attempts().await.is_empty());
+
+    claude.show(provider_error("cut-1"));
+    let Ok(AgentRecoveryHoldV1::WaitsUntil(at)) = claude.advance().await else {
+        panic!("the attempt waits");
+    };
+    claude.hosts.silence("g");
+    assert_eq!(
+        claude.advance().await,
+        Ok(AgentRecoveryHoldV1::WaitsUntil(at))
+    );
+    claude.wait_is_over().await;
+    let now = now_ms().unwrap();
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(at)) if at >= now + 15_000),
+        "{hold:?}"
+    );
+    assert!(claude.prompts.requests().is_empty());
+
+    claude.show(provider_error("cut-1"));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(claude.prompts.requests().len(), 1);
+
+    // The Host pass read the next one's Host gone.
+    claude.show(provider_error("cut-2"));
+    assert!(matches!(
+        claude.advance().await,
+        Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+    ));
+    claude.hosts.silence("g");
+    let authority = claude
+        .state()
+        .store
+        .agent_checkpoint_binding_authority(&claude.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    claude.state().host_absences.record(&authority);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        claude.attempts().await.last().unwrap().stopped,
+        Some(AgentRecoveryStopV1::Superseded)
+    );
+}
+
 /// A laptop moved to another network: the answers of all its agents were cut,
 /// and none goes on before the new network reached the provider once.
 #[tokio::test]

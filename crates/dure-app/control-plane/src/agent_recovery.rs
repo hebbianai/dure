@@ -292,6 +292,9 @@ const NATIVE_RESET_CONTINUATION: &str = "Your previous turn stopped at a usage l
 /// after the account switch committed, unless it waits for a person.
 const NATIVE_TARGET_READY_TIMEOUT_MS: i64 = 120_000;
 
+/// When recovery asks a terminal's Host again that gave no answer.
+const HOST_RECHECK_MS: i64 = 15_000;
+
 /// What automatic recovery holds for an Agent after one step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AgentRecoveryHoldV1 {
@@ -579,6 +582,8 @@ enum MayStartV1 {
     /// The failure's own terminal or Chat runs a turn, whose end decides, or
     /// its terminal shows a dialog, whose answer does.
     Undecided,
+    /// The terminal's Host gave no answer, as on a busy computer.
+    Unanswered,
 }
 
 /// `after_failed_target` means an earlier target of this attempt failed to
@@ -595,9 +600,8 @@ async fn may_start(
     let record = match record {
         AgentRecoveryAttemptV1::Native(_) if after_failed_target => return Ok(MayStartV1::Yes),
         AgentRecoveryAttemptV1::Native(record) => {
-            // A Host that timed out decides nothing: the attempt stays
-            // unfinished and the next wake asks again. Any other answer that
-            // is not this Host generation means the failure is not current.
+            // A Host that gives no answer decides nothing. Any answer that is
+            // not this Host generation means the failure is not current.
             let Some((selection, authority, inspection)) =
                 stable_native(state, &record.agent_id).await?
             else {
@@ -605,8 +609,8 @@ async fn may_start(
             };
             let inspection = match inspection {
                 Ok(inspection) => inspection,
-                Err(HmuxSessionInspectionFailure::DescriptorTimeout) => {
-                    return Err("agent_recovery_host_unavailable");
+                Err(error) if gave_no_answer(state, &authority, error) => {
+                    return Ok(MayStartV1::Unanswered);
                 }
                 Err(_) => return Ok(MayStartV1::Superseded),
             };
@@ -937,6 +941,16 @@ async fn advance_locked(
                 policy_revision,
             ),
             NativeObservationV1::Nothing => (None, None, false, None, None),
+            // The Host pass reports each episode once, so this looks again. An
+            // attempt asks the Host itself.
+            NativeObservationV1::Unanswered => {
+                if !resumes_attempt {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        observed_at_ms + HOST_RECHECK_MS,
+                    ));
+                }
+                (None, None, false, None, None)
+            }
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
@@ -1117,6 +1131,13 @@ async fn advance_attempt(
                 MayStartV1::Undecided => {
                     return Ok(reset_ahead(&record, observed_at_ms)
                         .map_or(AgentRecoveryHoldV1::Owned, AgentRecoveryHoldV1::WaitsUntil));
+                }
+                // Nothing announces that the Host answers again.
+                MayStartV1::Unanswered => {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        reset_ahead(&record, observed_at_ms)
+                            .unwrap_or(observed_at_ms + HOST_RECHECK_MS),
+                    ));
                 }
                 // A same-account continuation after a reset has no target to
                 // check.
@@ -1316,6 +1337,16 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
+/// Whether `error` says only that the Host gave no answer, which may change:
+/// not that another one answered, nor that the Host pass read it gone.
+fn gave_no_answer(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    error: HmuxSessionInspectionFailure,
+) -> bool {
+    !error.proves_identity_mismatch() && !state.host_absences.archives(authority)
+}
+
 /// When the conversation of a native attempt's terminal last finished a turn;
 /// see `AgentNativeFailureObservationV1`. Read as an account is selected again,
 /// since the pass that does so may have seen no failure when it began.
@@ -1344,8 +1375,10 @@ async fn native_turn_finished_at(
 
 /// What the owner observes of a native terminal Agent's Host now.
 enum NativeObservationV1 {
-    /// No failure the owner acts on, or a Host that could not answer.
+    /// No failure the owner acts on.
     Nothing,
+    /// The Host gave no answer, as on a busy computer.
+    Unanswered,
     /// The episode a usage reading decided stands as no newer reading of the
     /// account changes it: the Host was not looked at.
     Unchanged,
@@ -1481,9 +1514,15 @@ async fn observe_native_failure(
     {
         return Ok(NativeObservationV1::Unchanged);
     }
-    // A Host that cannot answer shows no failure; the next wake looks again.
-    let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
+    let Some((source, authority, inspection)) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
+    };
+    let inspection = match inspection {
+        Ok(inspection) => inspection,
+        Err(error) if gave_no_answer(state, &authority, error) => {
+            return Ok(NativeObservationV1::Unanswered);
+        }
+        Err(_) => return Ok(NativeObservationV1::Nothing),
     };
     // The episode is the Host's attention, or, once Claude's dialog was
     // closed, the dialog's: the Host reads the turn it stood over as
@@ -1950,16 +1989,13 @@ async fn continue_native(
         }
     } else {
         let failure = &record.native_failure;
-        let stands = match &inspection {
-            Some(inspection) => {
-                shows_failure(inspection, &record.provider_id, failure)
-                    || rests_after_scheduled_turns(
-                        state, &selection, &authority, inspection, failure,
-                    )
-                    .await
-            }
-            None => false,
+        let Some(inspection) = &inspection else {
+            let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+            return Ok(AgentRecoveryHoldV1::WaitsUntil(now + HOST_RECHECK_MS));
         };
+        let stands = shows_failure(inspection, &record.provider_id, failure)
+            || rests_after_scheduled_turns(state, &selection, &authority, inspection, failure)
+                .await;
         if !stands {
             // The source answered `may_start` in this pass, so after a reset
             // the next wake decides again.
