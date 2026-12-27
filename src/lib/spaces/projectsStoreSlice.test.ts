@@ -251,7 +251,7 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 		["backend_transport_capability_missing", "older_server"],
 		["backend_transport_timeout", "failed"],
 	]) {
-		trustServerProjectsMock.mockRejectedValueOnce({ code });
+		trustServerProjectsMock.mockRejectedValueOnce({ code, message: "refused" });
 		expect(await host.state.addServerProject("box", "/srv/repo")).toEqual({
 			project: registered,
 			untrusted,
