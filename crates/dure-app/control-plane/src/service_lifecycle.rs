@@ -962,6 +962,7 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        provider_suggestions: Default::default(),
         schedule_review: Default::default(),
         agent_directory_root: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())

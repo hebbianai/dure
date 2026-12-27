@@ -894,6 +894,7 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
@@ -1106,7 +1107,7 @@ enum BackendFailureDispositionV1 {
     Terminal,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct BackendDispatchError {
     code: String,
     message: String,
@@ -4681,6 +4682,9 @@ async fn dispatch_authorized(
         }
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
+        }
+        agent_spawn_preview::suggest::OPERATION => {
+            boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
