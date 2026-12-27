@@ -42,7 +42,7 @@ export function useAgentLaunchPreferences() {
 		setDefaultProvider: (value: "auto" | Provider) =>
 			setUi({ defaultProvider: value === "auto" ? undefined : value }),
 		retryPermissions: () => runUpdate(synchronizeProviderLaunchDefaults()),
-		updatePermissions: (provider: Provider, value: boolean) =>
+		updatePermissions: (provider: Provider | readonly Provider[], value: boolean) =>
 			runUpdate(updateProviderLaunchPermissionDefault(provider, value)),
 	};
 }

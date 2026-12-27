@@ -502,7 +502,7 @@ async function startAgentRun({
 
 /** `dure run` exits 4 when the start was made but waits, mostly for a person.
  * A caller must not take it for a start that failed and make another. */
-export const RUN_WAITS_EXIT_CODE = 4;
+const RUN_WAITS_EXIT_CODE = 4;
 
 export function agentRunExitCode(report) {
   const exitCode = agentSpawnQueryExitCode(report);
