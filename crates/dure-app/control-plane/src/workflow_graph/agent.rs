@@ -135,6 +135,7 @@ pub(super) async fn execute(
                 },
                 crate::folder_questions::UntrustedFolder::Launch,
                 cause,
+                crate::start_attendance::Attendance::Nobody,
             )
             .await
             .map_err(|_| failure("agent_launch_unavailable", true))?;

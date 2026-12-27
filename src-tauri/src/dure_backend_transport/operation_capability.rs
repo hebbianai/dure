@@ -950,6 +950,11 @@ mod tests {
         body["executionProfile"]["kind"] = json!("credential_reference");
         body["worktree"] = json!({"kind":"cloud"});
         assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        body["accountChoice"] = json!("automatic");
+        assert_eq!(
+            dure_backend_client::launch_account_capability(&body),
+            "agent_spawn.account_choice.v3"
+        );
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
         assert!(operation

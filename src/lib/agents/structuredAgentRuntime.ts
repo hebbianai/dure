@@ -76,15 +76,17 @@ export function structuredAgentHmuxState(
 	};
 }
 
-function currentActivity(
+/** What its backend's reading says of a chat Agent's conversation: undefined
+ * without one, for a reading of another conversation, and for an Agent on a
+ * terminal. */
+export function structuredAgentActivity(
 	agent: Pick<Agent, "id" | "interactionProfile">,
 	tiers: StructuredAgentRuntimeTiers,
 ): DureAgentActivityV1 | undefined {
 	const profile = agent.interactionProfile;
 	if (profile?.kind !== "structured_protocol") return undefined;
 	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	if (!activity) return undefined;
-	return activity.interactionSessionId === profile.interactionSessionId
+	return activity?.interactionSessionId === profile.interactionSessionId
 		? activity
 		: undefined;
 }
@@ -98,7 +100,7 @@ export function createChatCompactionTimes() {
 	): ReadonlyMap<string, number> => {
 		const next = new Map<string, number>();
 		for (const agent of agents) {
-			const since = currentActivity(agent, tiers)?.compactingSinceUnixMs;
+			const since = structuredAgentActivity(agent, tiers)?.compactingSinceUnixMs;
 			if (since !== undefined) next.set(agent.id, since);
 		}
 		if (!shallow(previous, next)) previous = next;
@@ -119,7 +121,8 @@ export function structuredAgentTierInputs(
 	/** The presentation lifecycle an open pane publishes, if any. */
 	heuristic: AgentActivity | undefined,
 ): Pick<AgentTierInputs, "hmux" | "hmuxObserved"> | undefined {
-	const activity = currentActivity(agent, tiers);
+	if (agent.interactionProfile?.kind !== "structured_protocol") return undefined;
+	const activity = structuredAgentActivity(agent, tiers);
 	if (activity) {
 		return { hmux: structuredAgentHmuxState(activity), hmuxObserved: true };
 	}
@@ -143,7 +146,7 @@ export function structuredAgentWait(
 	agent: Pick<Agent, "id" | "interactionProfile">,
 	tiers: StructuredAgentRuntimeTiers,
 ): StructuredAgentWait | undefined {
-	const activity = currentActivity(agent, tiers);
+	const activity = structuredAgentActivity(agent, tiers);
 	return activity?.wait && activity.attentionId !== undefined
 		? { ...activity.wait, attentionId: activity.attentionId }
 		: undefined;

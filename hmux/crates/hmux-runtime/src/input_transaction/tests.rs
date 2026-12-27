@@ -1,7 +1,6 @@
 mod attention_response;
 mod controller_input;
 mod draft_resolution;
-#[cfg(unix)]
 mod resubmit;
 
 use super::*;

@@ -1,5 +1,5 @@
 import { knownBackendLogins } from "@/lib/agents/backendLoginRegistry";
-import { accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
+import { UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability } from "../../../cli/lib/contracts/launch-account.mjs";
 import { describeLaunchAccount } from "./launchAccountNotice";
 import {
 	parseAgentExecutionProfileV1,
@@ -385,10 +385,13 @@ async function sendStart(attempt: NewAgentAttempt): Promise<DureBackendResponse>
 		: undefined;
 	let preview: DureBackendResponse | undefined;
 	if (choice) {
-		try {
-			preview = await client.start({ ...body, prepareOnly: true, accountChoice: choice }, route);
-		} catch (cause) {
-			if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud))) throw cause;
+		for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : [choice]) {
+			try {
+				preview = await client.start({ ...body, prepareOnly: true, accountChoice: wanted }, route);
+				break;
+			} catch (cause) {
+				if (!dureBackendCapabilityMissing(cause, accountChoiceCapability(profile, request.cloud, wanted))) throw cause;
+			}
 		}
 		if (preview) {
 			attempt.prepared = acceptLaunchAccount(prepared, preview.result, choice, request.cloud);

@@ -12,7 +12,7 @@ use hmux_client::recovery_journal::{managed_create_ledger, request_fingerprint};
 use hmux_client::{
     AGENT_PROMPT_WHILE_WORKING_CAPABILITY, CreatedManagedSession,
     PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, ProviderConversationIdentity, SessionFence,
-    TerminalSurfaceAttachment,
+    TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentStateReportOutcome,
@@ -41,8 +41,9 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
 use windows_sys::Win32::System::Console::{
-    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE,
-    SetConsoleMode,
+    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleMode,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -89,13 +90,9 @@ fn process_observed_agent_prompt_fixture_provider() {
 #[ignore = "launched as a ConPTY provider that reports its program status"]
 fn program_status_fixture_provider() {
     // Without it the console prints the sequence instead of reading it.
-    let console = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-    let mut mode = 0;
-    assert_ne!(unsafe { GetConsoleMode(console, &mut mode) }, 0);
-    assert_ne!(
-        unsafe { SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) },
-        0
-    );
+    set_console_mode(STD_OUTPUT_HANDLE, |mode| {
+        mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    });
     let mut output = std::io::stdout().lock();
     output
         .write_all(b"\x1b]7501;state=blocked:kind=question:app=fixture\x07")
@@ -106,6 +103,67 @@ fn program_status_fixture_provider() {
     // Runs until the session stops it.
     let mut line = String::new();
     while std::io::stdin().read_line(&mut line).unwrap() != 0 {}
+}
+
+/// Draws a prompt between two rules, as Claude Code does, and drops the first
+/// Enter it reads, as Claude Code drops one that arrives while it reads the
+/// pictures a message names (#4487). It writes each message it takes to the
+/// capture file.
+#[test]
+#[ignore = "launched as a ConPTY provider that drops a message's Enter"]
+fn dropped_enter_fixture_provider() {
+    use std::io::Read;
+
+    set_console_mode(STD_OUTPUT_HANDLE, |mode| {
+        mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    });
+    // Each key as it comes, neither echoed nor held until Enter.
+    set_console_mode(STD_INPUT_HANDLE, |mode| {
+        mode & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)
+    });
+    let state = std::env::var_os(WINDOWS_FIXTURE_STATE_DIR_ENV).unwrap();
+    let capture = std::path::Path::new(&state).join(AGENT_PROMPT_CAPTURE_FILE);
+    let draw = |line: &str| {
+        let rule = "─".repeat(80);
+        let mut output = std::io::stdout().lock();
+        write!(
+            output,
+            "\x1b[?2026h\x1b[H\x1b[2J\x1b[20;1H{rule}\x1b[21;1H❯ {line}\x1b[22;1H{rule}\x1b[21;{}H\x1b[?2026l",
+            3 + line.len()
+        )
+        .unwrap();
+        output.flush().unwrap();
+    };
+    std::io::stdout()
+        .write_all(b"\x1b]7501;state=idle:app=fixture\x07")
+        .unwrap();
+    draw("");
+    let mut line = String::new();
+    let mut dropped = false;
+    for byte in std::io::stdin().lock().bytes() {
+        match byte.unwrap() {
+            b'\r' if dropped => {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&capture)
+                    .unwrap()
+                    .write_all(format!("{line}\n").as_bytes())
+                    .unwrap();
+                line.clear();
+            }
+            b'\r' => dropped = true,
+            byte => line.push(char::from(byte)),
+        }
+        draw(&line);
+    }
+}
+
+fn set_console_mode(handle: STD_HANDLE, change: impl FnOnce(CONSOLE_MODE) -> CONSOLE_MODE) {
+    let console = unsafe { GetStdHandle(handle) };
+    let mut mode = 0;
+    assert_ne!(unsafe { GetConsoleMode(console, &mut mode) }, 0);
+    assert_ne!(unsafe { SetConsoleMode(console, change(mode)) }, 0);
 }
 
 #[test]
@@ -1292,6 +1350,48 @@ fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
         Some(ProgramStatusState::Blocked),
         "ConPTY dropped the program's dialog report (OSC 7501) and passed the text after it"
     );
+}
+
+/// The program drops the Enter of a sender's message (#4546). The Host presses
+/// it again, with nobody at the terminal, and a second message sent meanwhile
+/// waits for that instead of joining the first.
+#[test]
+fn a_message_whose_enter_was_dropped_is_submitted_by_the_host_on_windows() {
+    let fixture =
+        WindowsAgentPromptFixture::running("dropped-enter", "dropped_enter_fixture_provider");
+    wait_for_snapshot(fixture.created.session(), "❯".as_bytes(), (24, 80));
+    fixture.report_waiting("windows-conversation-dropped-enter");
+    for message in ["FIRST", "SECOND"] {
+        let mut sender = TerminalSurfaceAttachment::from_connection(
+            fixture
+                .created
+                .session()
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    TerminalSurfaceAccess::Writer,
+                    None,
+                ))
+                .unwrap(),
+        )
+        .unwrap();
+        let sent = sender
+            .send_draft_guarded_command_input_confirmed(
+                message.into(),
+                true,
+                Duration::from_secs(30),
+                Duration::from_secs(40),
+            )
+            .unwrap();
+        assert!(sent.draft_guarded());
+        sender.detach().unwrap();
+    }
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["FIRST", "SECOND"]
+    );
+    fixture.stop("dropped-enter");
 }
 
 /// The session's end lets the held brief go: its writer does not keep the

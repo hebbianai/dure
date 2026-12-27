@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs";
+import { privateDirectory } from "../../provider-drivers/claude/program-launch.mjs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { loadPinnedClaudeSdk } from "../../provider-drivers/claude/sdk-runtime.mjs";
@@ -18,7 +19,7 @@ function fixtureArguments(arguments_) {
 	}
 	const stateDirectory = path.resolve(arguments_[1]);
 	const metadata = fs.lstatSync(stateDirectory);
-	if (!metadata.isDirectory() || metadata.isSymbolicLink() || metadata.mode & 0o077) {
+	if (!privateDirectory(metadata)) {
 		throw new Error("claude_sdk_import_fixture_unsafe_state_directory");
 	}
 	return { mode: arguments_[3], stateDirectory };

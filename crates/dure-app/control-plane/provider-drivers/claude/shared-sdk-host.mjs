@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { absoluteProgramPath, isEndpoint } from "./program-launch.mjs";
+
 const DEFAULT_REPLAY_MAX_EVENTS = 512;
 const DEFAULT_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 const REPLAY_PAGE_MAX_EVENTS = 128;
@@ -315,7 +317,7 @@ function queryBinding(value) {
 	if (value.instructions !== undefined && typeof value.instructions !== "string") {
 		throw hostContractError("instructions_invalid");
 	}
-	if (typeof value.cwd !== "string" || !value.cwd.startsWith("/") || value.cwd.includes("\0")) {
+	if (!absoluteProgramPath(value.cwd) || value.cwd.includes("\0")) {
 		throw hostContractError("cwd_invalid");
 	}
 	if (!value.env || typeof value.env !== "object" || Array.isArray(value.env)) {
@@ -323,9 +325,7 @@ function queryBinding(value) {
 	}
 	if (
 		value.autoMemoryDirectory !== undefined &&
-		(typeof value.autoMemoryDirectory !== "string" ||
-			!value.autoMemoryDirectory.startsWith("/") ||
-			value.autoMemoryDirectory.includes("\0"))
+		(!absoluteProgramPath(value.autoMemoryDirectory) || value.autoMemoryDirectory.includes("\0"))
 	) {
 		throw hostContractError("memory_directory_invalid");
 	}
@@ -390,9 +390,7 @@ function queryBinding(value) {
 		}
 		const { command, args, relayEndpoint, relayCapability } = value.process;
 		if (
-			typeof relayEndpoint !== "string" ||
-			!relayEndpoint.startsWith("/") ||
-			relayEndpoint.includes("\0") ||
+			!isEndpoint(relayEndpoint) ||
 			typeof relayCapability !== "string" ||
 			relayCapability.length < 16 ||
 			relayCapability.length > 256 ||
@@ -403,8 +401,7 @@ function queryBinding(value) {
 		const fixtureLaunchPresent = command !== undefined || args !== undefined;
 		if (
 			fixtureLaunchPresent &&
-			(typeof command !== "string" ||
-				!command.startsWith("/") ||
+			(!absoluteProgramPath(command) ||
 				command.includes("\0") ||
 				!Array.isArray(args) ||
 				args.some((entry) => typeof entry !== "string" || entry.includes("\0")))

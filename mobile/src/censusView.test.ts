@@ -1122,6 +1122,76 @@ describe("an agent that exited unexpectedly", () => {
   });
 });
 
+describe("a row whose agent stopped (#4550)", () => {
+  const words = (screen: HTMLElement, id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+  const failed = (id: string, more: Partial<HubProbeSession["presentation"]> = {}) => {
+    const row = agent(id, "error", 3);
+    return { ...row, presentation: { ...row.presentation, ...more } as HubProbeSession["presentation"] };
+  };
+  const draw = (sessions: HubProbeSession[], talks: Parameters<typeof inbox>[0], reachable = true) =>
+    renderHomeScreen(model({ ...onLaptop(sessions, reachable), said: inbox(talks) }), noActions);
+
+  it("says why in place of its newest message, also while that is unread", () => {
+    const screen = draw(
+      [failed("failed"), failed("unread"), failed("limited", { limitResetsAtMs: NOW + 60 * MINUTE }), failed("past", { limitResetsAtMs: NOW - MINUTE })],
+      ["failed", "unread", "limited", "past"].map((id) => said(id, "Halfway there.", 4, id === "unread" ? { unread: 2 } : {})),
+    );
+    for (const id of ["failed", "unread", "past"]) expect(words(screen, id)).toBe(t("agents.chat.lifecycle.turn_failed"));
+    expect(words(screen, "limited")).toMatch(/^Limit reached · resets at /);
+    expect(words(screen, "limited")).not.toContain("Halfway");
+    expect(rowOf(screen, "unread")?.querySelector(".work-row__unread")?.textContent).toBe("2");
+    for (const id of ["failed", "unread", "limited"]) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+  });
+
+  it("keeps an open question of the agent's, whose answer moves it on", () => {
+    expect(words(draw([failed("asks")], [said("asks", "Which one?", 4, { asking: 1 })]), "asks")).toBe("Which one?");
+  });
+
+  it("says that it goes on by itself, waits on nobody, and gives way to unread words", () => {
+    const screen = draw(
+      [
+        failed("retries", { continuesAtMs: NOW + 60 * MINUTE }),
+        // As a computer's open app sends it.
+        failed("seen", { displayState: "waiting", continuesAtMs: NOW + 60 * MINUTE }),
+        failed("moves", { displayState: "connecting", switchingAccount: true }),
+        failed("due", { displayState: "waiting", continuesAtMs: NOW - MINUTE }),
+        failed("new", { continuesAtMs: NOW + 60 * MINUTE }),
+      ],
+      [...["retries", "seen", "moves", "due"].map((id) => said(id, "Halfway there.", 4)), said("new", "Read this.", 4, { unread: 1 })],
+    );
+    for (const id of ["retries", "seen"]) {
+      expect(words(screen, id)).toMatch(/^Continues at /);
+      expect(words(screen, id)).not.toContain("Halfway");
+    }
+    expect(words(screen, "moves")).toBe(t("home.row.switchingAccount"));
+    expect(words(screen, "due")).toContain("Halfway there.");
+    expect(rowOf(screen, "retries")?.classList.contains("work-row--waits")).toBe(false);
+    expect(words(screen, "new")).toContain("Read this.");
+  });
+
+  it("keeps an ended agent's last words, and says a failure through a rest and beside an account", () => {
+    const ended = { ready: false, lifecycle: "exited" };
+    const screen = draw(
+      [
+        { ...failed("ended"), ...ended },
+        { ...failed("rests", { restingSinceMs: NOW - 60 * MINUTE }), ...ended },
+        failed("named", { account: { id: "acc-team", label: "Team" } } as never),
+      ],
+      ["ended", "rests", "named"].map((id) => said(id, "The report is ready.", 4)),
+    );
+    expect(words(screen, "ended")).toBe("The report is ready.");
+    expect(words(screen, "rests")).toContain(t("agents.chat.lifecycle.turn_failed"));
+    expect(words(screen, "rests")).not.toContain("The report");
+    expect(words(screen, "named")).toBe(t("agents.chat.lifecycle.turn_failed"));
+  });
+
+  it("clears once the agent works again, and never calls one it can't reach failed", () => {
+    expect(words(draw([agent("back", "working", 1)], [said("back", "Halfway there.", 4)]), "back")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
+    const away = draw([failed("away")], [said("away", "Halfway there.", 4)], false);
+    expect(away.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+  });
+});
+
 describe("a row whose agent isn't running (#3407)", () => {
   /** The person's own words: the list names everyone in a conversation but
    * its reader, so they are the words none of those it names wrote. */
@@ -1142,17 +1212,23 @@ describe("a row whose agent isn't running (#3407)", () => {
       (row) => row.querySelector(".work-row__name")?.textContent === name && row.querySelector(".work-row__words"),
     );
   const wordsNamed = (screen: HTMLElement, name: string) => named(screen, name)?.querySelector(".work-row__words")?.textContent;
+  /** Opens Finished, where a row whose agent ended stands once nothing waits. */
+  const unfold = (screen: HTMLElement) => {
+    screen.querySelector<HTMLButtonElement>('[data-group="finished"]')!.click();
+    return screen;
+  };
+  afterEach(() => localStorage.clear());
   /** What a screen reader hears beside its name, where its words stay. */
   const spoken = (row: Element | null | undefined) => row?.querySelector(".work-row__spoken")?.textContent;
 
   it("drops the waiting line and the exit mark when the person withdraws the message", () => {
-    const screen = renderHomeScreen(
+    const screen = unfold(renderHomeScreen(
       model({
         ...onLaptop([agent("crashed", "exited", 9, exit("crashed"))]),
         said: inbox([{ ...mine("crashed", "Ship it?", 4), messagesWithdrawn: true }]),
       }),
       noActions,
-    );
+    ));
     expect(words(screen, "crashed")).toBe("Ship it?");
     expect(spoken(rowOf(screen, "crashed"))).toBe(`, ${t("home.needsYou.unexpectedExit")}`);
     expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(false);
@@ -1160,13 +1236,13 @@ describe("a row whose agent isn't running (#3407)", () => {
 
   it("says only that it isn't running once its agent received the message, and an exit still waits (#4436)", () => {
     const received = (id: string) => ({ ...mine(id, "Ship it?", 4), messagesReceived: true as const });
-    const screen = renderHomeScreen(
+    const screen = unfold(renderHomeScreen(
       model({
         ...onLaptop([agent("ended", "exited", 9, { ready: false }), agent("crashed", "exited", 9, exit("crashed"))]),
         said: inbox([received("ended"), received("crashed")]),
       }),
       noActions,
-    );
+    ));
     expect(words(screen, "ended")).toBe(t("work.row.notRunning"));
     expect(words(screen, "crashed")).toBe(t("home.needsYou.unexpectedExit"));
     expect(rowOf(screen, "crashed")?.classList.contains("work-row--waits")).toBe(true);
@@ -1176,7 +1252,7 @@ describe("a row whose agent isn't running (#3407)", () => {
     const asleep = agent("resting", "exited", 9, { ready: false });
     const rests = (row: ReturnType<typeof agent>) => ({ ...row, presentation: { ...row.presentation, restingSinceMs: NOW - MINUTE } });
     const resting = rests(asleep);
-    const screen = renderHomeScreen(
+    const screen = unfold(renderHomeScreen(
       model({
         ...onLaptop([
           agent("stopped", "exited", 9, { ready: false }),
@@ -1200,7 +1276,7 @@ describe("a row whose agent isn't running (#3407)", () => {
         ]),
       }),
       noActions,
-    );
+    ));
     expect(words(screen, "stopped")).toBe(t("work.row.notRunningMessageWaits"));
     // One that rests has yet to wake for it (#3928).
     expect(words(screen, "resting")).toBe(t("work.row.restingMessageWaits"));

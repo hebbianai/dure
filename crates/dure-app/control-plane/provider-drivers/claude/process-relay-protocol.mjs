@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from "node:crypto";
+
 const MAGIC = Buffer.from("DCR1", "ascii");
 const PREFIX_BYTES = 20;
 
@@ -15,6 +17,24 @@ export const RELAY_SUPPORTED_SIGNALS = Object.freeze([
 	"SIGKILL",
 	"SIGTERM",
 ]);
+
+/** How many characters `relayChallenge` and `relayProof` have. */
+export const RELAY_PROOF_BYTES = 64;
+
+/** What the host sends first to a relay on Windows: new for each connection
+ * and no secret. */
+export function relayChallenge() {
+	return randomBytes(RELAY_PROOF_BYTES / 2).toString("hex");
+}
+
+/** What the relay answers before its first frame. Its pipe has no owner the
+ * host could look at, so the relay shows that it has the launch's secret before
+ * the host sends that secret and the launch. */
+export function relayProof(launchCapability, endpoint, challenge) {
+	return createHmac("sha256", launchCapability)
+		.update(`dure-claude-relay ${endpoint} ${challenge}`)
+		.digest("hex");
+}
 
 export const RelayFrameKind = Object.freeze({
 	hello: 1,

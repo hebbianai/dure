@@ -299,6 +299,22 @@ function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgro
  * repeating. */
 const LOOK_PAUSES_MS = [2_000, 5_000, 10_000, 15_000];
 
+/** Whether a busy answer says something new to the person who waits: another
+ * reason, or other work that outlived its turn (#2961). An answer that can't
+ * name the work any more says nothing new. */
+export function busyNews() {
+  let reason;
+  let named;
+  return ({ reasonCode, backgroundWork }) => {
+    const { items = [], scheduled = [] } = (reasonCode === "agent_background_work" && backgroundWork) || {};
+    const names = [...items, ...scheduled].map(({ id }) => id).join(" ");
+    if (reasonCode !== undefined && reasonCode === reason && (!names || names === named)) return false;
+    reason = reasonCode;
+    named = names;
+    return true;
+  };
+}
+
 const pauseUnlessAborted = (ms, signal) => sleep(ms, undefined, { signal }).catch((error) => {
   if (error?.name !== "AbortError") throw error;
 });

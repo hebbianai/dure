@@ -1,5 +1,7 @@
 // What the agent of a conversation is doing now (#2967), read where the app
 // holds it: the one place the line under its last message reads the store.
+import { agentRecoveryText } from "@/components/agents/AgentRow";
+import { useAgentRecovery } from "@/components/agents/useAgentRowFacts";
 import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
@@ -11,10 +13,12 @@ import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents
 import { restingText } from "@/lib/agents/restingWords";
 import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import { t } from "@/lib/i18n";
+import type { TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
-import { type AgentNow, agentNow, hostCompactingSince, workedFor } from "@/lib/work/agentNow";
+import { t } from "@/lib/i18n";
+import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, workedFor } from "@/lib/work/agentNow";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -103,7 +107,13 @@ export function useAppAgentNow(
 					state.sessionAgentRuntimeObservers[sessionId],
 				),
 	);
-	const restingSinceMs = useAgentAttention((state) => (id === undefined ? undefined : state.restingSince[id]));
+	const error = useStore(
+		useShallow((state) => {
+			const agent = id === undefined ? undefined : agentIndexOf(state.agents).get(id);
+			return agent && reportedError(agent, state);
+		}),
+	);
+	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
@@ -112,7 +122,29 @@ export function useAppAgentNow(
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,
+		error,
+		recovery,
 	});
+}
+
+/** Why an agent stopped, for its row and the line under its conversation
+ * alike (#4550), when, where the words name no time of their own, and what
+ * its person can do about it. */
+export function stopWords(
+	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
+	nowMs = Date.now(),
+): { text: string; atMs?: number; recoveries: readonly TurnFailureRecovery[] } {
+	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
+	const limit =
+		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
+			? agentRecoveryText({ limitResetsAtMs }, nowMs)
+			: undefined;
+	if (limit) return { text: limit, recoveries: [] };
+	return {
+		text: t("agents.chat.lifecycle.turn_failed"),
+		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
+		recoveries: ["go_on"],
+	};
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it
