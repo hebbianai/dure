@@ -868,3 +868,60 @@ it("does not force-open the terminal side panel for Claude's limit dialog, but s
 	rerender();
 	expect(result.current.dialog).toBeUndefined();
 });
+
+it("does not leak a stale limitsReached reset time onto a newer typed rate_limit error (#4592)", () => {
+	const staleResetAtMs = Date.now() + 3_600_000;
+	anotherAccount();
+	usage = [read("acc-team", 30), read("acc-spare", 10)];
+	failedInTerminal("rate_limit", false, 14_006);
+	act(() =>
+		useAgentAttention.setState({
+			recoveryLimits: {
+				chatty: {
+					agentId: "chatty",
+					terminalEpoch: "epoch-earlier",
+					attentionId: "dialog-earlier",
+					resetsAtMs: staleResetAtMs,
+				},
+			},
+		}),
+	);
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.rateLimit"));
+	expect(
+		screen.queryByText(
+			t("agents.chat.turnFailure.resets", {
+				time: dayAndClockIn(currentLang(), staleResetAtMs, Date.now()),
+			}),
+		),
+	).toBeNull();
+});
+
+it("keeps unchanged recoveryLimits entry references stable when another agent changes (#4592)", () => {
+	const limitA = {
+		agentId: "a",
+		terminalEpoch: "epoch-a",
+		attentionId: "dialog-a",
+		resetsAtMs: 1_000,
+	};
+	const limitB = {
+		agentId: "b",
+		terminalEpoch: "epoch-b",
+		attentionId: "dialog-b",
+		resetsAtMs: 2_000,
+	};
+	useAgentAttention.getState().setRecoveryFacts({
+		waits: {},
+		signedOutSwitches: {},
+		unknown: {},
+		limitsReached: { a: { ...limitA } },
+	});
+	const firstA = useAgentAttention.getState().recoveryLimits.a;
+	useAgentAttention.getState().setRecoveryFacts({
+		waits: {},
+		signedOutSwitches: {},
+		unknown: {},
+		limitsReached: { a: { ...limitA }, b: { ...limitB } },
+	});
+	expect(useAgentAttention.getState().recoveryLimits.a).toBe(firstA);
+	expect(useAgentAttention.getState().recoveryLimits.b).toEqual(limitB);
+});

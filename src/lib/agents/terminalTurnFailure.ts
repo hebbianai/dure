@@ -18,6 +18,31 @@ export function parseTerminalTurnFailure(
 		: undefined;
 }
 
+/** Returns `limitReached` only when it names the exact Host episode `runtime`
+ * currently stands at (`terminalEpoch` and `attentionId`), so a stale limit
+ * from an earlier turn or account never leaks onto a newer episode (#4592). */
+export function matchedLimitReached<
+	T extends Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId">,
+>(
+	runtime:
+		| {
+				readonly lifecycle?: string;
+				readonly terminalEpoch?: string;
+				readonly attentionId?: string;
+		  }
+		| undefined,
+	limitReached: T | undefined,
+): T | undefined {
+	return limitReached &&
+		runtime?.lifecycle === "running" &&
+		runtime.terminalEpoch !== undefined &&
+		runtime.attentionId !== undefined &&
+		runtime.terminalEpoch === limitReached.terminalEpoch &&
+		runtime.attentionId === limitReached.attentionId
+		? limitReached
+		: undefined;
+}
+
 /** A terminal agent's failed turn as a Chat's: the Host's error episode
  * names it and says when it began. Where no hook ended the turn (Claude's
  * own limit dialog, #4592), the backend's `limitsReached` reading names the
@@ -47,12 +72,9 @@ export function terminalTurnFailure(
 		};
 	}
 	if (
-		limitReached &&
-		runtime.lifecycle === "running" &&
+		matchedLimitReached(runtime, limitReached) &&
 		runtime.attention === "input_required" &&
-		runtime.inputReason === "terminal_dialog" &&
-		runtime.terminalEpoch === limitReached.terminalEpoch &&
-		runtime.attentionId === limitReached.attentionId
+		runtime.inputReason === "terminal_dialog"
 	) {
 		return {
 			itemId: runtime.attentionId,

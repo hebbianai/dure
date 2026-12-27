@@ -186,20 +186,40 @@ function sameSignedOutSwitches(
   );
 }
 
-function sameLimitsReached(
-  left: Readonly<Record<string, RecoveryLimitReached>>,
-  right: Readonly<Record<string, RecoveryLimitReached>>,
+function sameLimitReached(
+  left: RecoveryLimitReached | undefined,
+  right: RecoveryLimitReached | undefined,
 ): boolean {
-  const keys = Object.keys(left);
   return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (key) =>
-        left[key].terminalEpoch === right[key]?.terminalEpoch &&
-        left[key].attentionId === right[key]?.attentionId &&
-        left[key].resetsAtMs === right[key]?.resetsAtMs,
-    )
+    left !== undefined &&
+    right !== undefined &&
+    left.agentId === right.agentId &&
+    left.terminalEpoch === right.terminalEpoch &&
+    left.attentionId === right.attentionId &&
+    left.resetsAtMs === right.resetsAtMs
   );
+}
+
+/** Preserves object references for unchanged `recoveryLimits` entries so
+ * per-agent selectors and `shallow` projections do not invalidate unrelated
+ * agents when another agent enters or leaves `limitsReached`. */
+function stabilizeLimitsReached(
+  previous: Readonly<Record<string, RecoveryLimitReached>>,
+  next: Readonly<Record<string, RecoveryLimitReached>>,
+): Record<string, RecoveryLimitReached> | undefined {
+  const keys = Object.keys(next);
+  let changed = keys.length !== Object.keys(previous).length;
+  const merged: Record<string, RecoveryLimitReached> = {};
+  for (const key of keys) {
+    const prev = previous[key];
+    if (sameLimitReached(prev, next[key])) {
+      merged[key] = prev;
+    } else {
+      changed = true;
+      merged[key] = next[key];
+    }
+  }
+  return changed ? merged : undefined;
 }
 
 function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
@@ -255,8 +275,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
-      if (!sameLimitsReached(s.recoveryLimits, limitsReached)) {
-        next.recoveryLimits = limitsReached;
+      const nextLimits = stabilizeLimitsReached(s.recoveryLimits, limitsReached);
+      if (nextLimits) {
+        next.recoveryLimits = nextLimits;
       }
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;

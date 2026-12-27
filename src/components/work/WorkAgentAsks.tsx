@@ -48,7 +48,7 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
-import { terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
+import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -125,9 +125,10 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
+	const matchedLimit = matchedLimitReached(runtime, limitReached);
 	const failure =
 		state === "error" || state === "input"
-			? terminalTurnFailure(runtime, limitReached)
+			? terminalTurnFailure(runtime, matchedLimit)
 			: undefined;
 	if (failure && stoppedAtLimit(failure.reason)) {
 		// Going on would stop at the limit again. Its host's own terminal
@@ -138,7 +139,7 @@ function TerminalAgentAsks({
 			<TerminalAgentFailedTurn
 				agent={agent}
 				failure={failure}
-				fallbackResetAtMs={limitReached?.resetsAtMs}
+				fallbackResetAtMs={matchedLimit?.resetsAtMs}
 			/>
 		);
 	}
