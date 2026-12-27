@@ -50,6 +50,8 @@ impl LimitReading {
 /// How long recovery gets to say what it does with a new stop. It decides
 /// as soon as it sees one: a chat's at once, a terminal's within a Host pass.
 const DECIDES_WITHIN_MS: i64 = 30 * 1_000;
+/// How long a usage reading that names the reset may take: two of the app's.
+const READS_WITHIN_MS: i64 = 30 * 60 * 1_000;
 /// How long a move to another account may take before the stop is news.
 const MOVES_WITHIN_MS: i64 = 10 * 60 * 1_000;
 
@@ -67,6 +69,8 @@ pub(crate) struct LimitStop {
 pub(crate) enum LimitRecovery {
     /// Recovery has not said yet.
     Undecided,
+    /// Recovery waits for a usage reading that says when the limit resets.
+    AwaitsReading,
     /// Recovery is moving it to another account, or sending its turn again.
     Underway,
     /// Recovery continues it on the same account then.
@@ -87,6 +91,7 @@ impl LimitStop {
     pub(crate) fn is_settling(&self, since_ms: i64, now_ms: i64) -> bool {
         let within = match self.recovery {
             LimitRecovery::Undecided => DECIDES_WITHIN_MS,
+            LimitRecovery::AwaitsReading => READS_WITHIN_MS,
             LimitRecovery::Underway => MOVES_WITHIN_MS,
             LimitRecovery::ContinuesAt(_)
             | LimitRecovery::LeavesStopped
@@ -117,6 +122,9 @@ impl LimitStop {
             LimitRecovery::OnAnotherAccount => {
                 "It runs on another account since, and waits for work there.".to_owned()
             }
+            LimitRecovery::AwaitsReading => format!(
+                "{reset} Account recovery continues it by itself once a usage reading says so."
+            ),
             LimitRecovery::Undecided | LimitRecovery::Underway => reset,
         }
     }
@@ -185,6 +193,12 @@ pub(crate) async fn chat_reading(
         // Sending the turn again starts a newer one, so recovery has not
         // begun while the failed turn is still the last.
         Some(attempt) => attempted(attempt.stopped.is_some(), false, attempt.resume_at_ms),
+        None if crate::agent_recovery::awaits_quota_reading(state, &binding.agent_id, now_ms)
+            .await
+            .unwrap_or(false) =>
+        {
+            LimitRecovery::AwaitsReading
+        }
         None => unattempted(state, &binding.provider_id, failure.created_at_ms).await?,
     };
     // The failed turn stays the last one when the conversation moves to
@@ -361,6 +375,7 @@ mod tests {
     fn only_a_stop_recovery_may_still_continue_is_no_news_for_a_while() {
         for (recovery, within_ms) in [
             (LimitRecovery::Undecided, DECIDES_WITHIN_MS),
+            (LimitRecovery::AwaitsReading, READS_WITHIN_MS),
             (LimitRecovery::Underway, MOVES_WITHIN_MS),
             (LimitRecovery::ContinuesAt(9_000), 0),
             (LimitRecovery::LeavesStopped, 0),

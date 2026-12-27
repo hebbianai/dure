@@ -319,6 +319,21 @@ impl ProviderLoginObservationV1 {
         })
     }
 
+    /// Whether the latest reading shows room for `model` in its quota group:
+    /// it names the group's windows, and none of them is full.
+    pub(crate) fn group_has_room(&self, model: Option<&str>) -> bool {
+        let Some(group) = self.quota_group(model) else {
+            return false;
+        };
+        let mut windows = self
+            .usage
+            .group_windows
+            .iter()
+            .filter(|window| window.group == group)
+            .peekable();
+        windows.peek().is_some() && windows.all(|window| window.usage.used_percent < 100.0)
+    }
+
     /// The one group of the latest reading that limits `model`, by
     /// `dure_app::quota_group_for_model` over every group the reading names.
     pub(crate) fn quota_group(&self, model: Option<&str>) -> Option<&str> {

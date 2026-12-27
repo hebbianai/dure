@@ -152,6 +152,37 @@ impl AgyChat {
     }
 }
 
+/// The provider ends the started turn `sent` at its quota.
+async fn refuse_at_quota(state: &ServiceState, sent: &AgentStartTurnIntentV1) {
+    let item = dure_app::AgentTimelineItemDraftV1 {
+        item_id: dure_app::AgentTimelineItemIdV1::new("refused-again").unwrap(),
+        turn_id: Some(sent.turn_id.clone()),
+        client_message_id: Some(sent.client_message_id.clone()),
+        provider_message_id: None,
+        body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+            state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+            detail: Some("usage_limit".into()),
+        },
+        created_at_ms: now_ms().unwrap(),
+    };
+    state
+        .agent_conversations
+        .service()
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: sent.interaction_session_id.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: sent.runtime.clone(),
+                sequence: 2,
+            },
+            source_fingerprint: "refused-again".into(),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::Append { item }],
+        })
+        .await
+        .unwrap();
+}
+
 /// An hour from now on a whole second, as agy reports resets.
 fn in_an_hour() -> i64 {
     (now_ms().unwrap() / 1000 + 60 * 60) * 1000
@@ -172,6 +203,19 @@ async fn a_chat_stopped_at_its_quota_waits_for_the_reset_a_later_reading_gives()
     };
     assert!((1..=2 * MINUTE_MS).contains(&(looks_again_at_ms - failed_at_ms)));
     assert_eq!(chat.attempts().await, []);
+    // Whoever asks hears that recovery holds the turn: its parent and the
+    // person are told of no stop yet, and no idle rule ends the Chat.
+    let stop = limit_stop(&chat.state, &chat.agent_id, None, failed_at_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop.recovery, LimitRecovery::AwaitsReading);
+    assert!(stop.is_settling(failed_at_ms, failed_at_ms + 20 * MINUTE_MS));
+    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
+    assert_eq!(
+        refuse_what_recovery_continues(&chat.state, &chat.agent_id).await,
+        Err("runtime_idle_recovery_continues".to_owned())
+    );
 
     chat.read_usage(100.0, resets_at_ms);
     let hold = advance(&chat.state, &chat.agent_id).await.unwrap();
@@ -211,6 +255,53 @@ async fn a_chats_passed_quota_reset_sends_its_turn_again_once_on_the_same_accoun
     assert_eq!(chat.sent(), ["Create the requested marketing draft"]);
     assert_eq!(chat.runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(chat.runtime.stops.load(Ordering::SeqCst), 0);
+
+    // The turn sent again stops at the quota too: it waits for no other reset.
+    let sent = chat.runtime.commands.inputs.lock().unwrap()[0].clone();
+    refuse_at_quota(&chat.state, &sent).await;
+    chat.read_usage(97.0, in_an_hour());
+    assert_eq!(
+        advance(&chat.state, &chat.agent_id).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+}
+
+/// The quota came back before the app read it again: a reading well after the
+/// stop shows room, and the turn is sent again.
+#[tokio::test]
+async fn a_later_reading_with_room_means_the_quota_has_reset() {
+    let now = now_ms().unwrap();
+    for (minutes_ago, waits_for_another) in [(10, true), (20, false)] {
+        let chat = agy_chat("gemini-4-neon", false, now - minutes_ago * MINUTE_MS).await;
+        chat.read_usage(3.0, in_an_hour());
+        let hold = advance(&chat.state, &chat.agent_id).await.unwrap();
+        assert!(
+            matches!(hold, AgentRecoveryHoldV1::WaitsUntil(_)),
+            "{hold:?}"
+        );
+        let attempts = chat.attempts().await;
+        if waits_for_another {
+            assert_eq!(attempts, [], "that reading may lag behind the stop");
+            continue;
+        }
+        let resume_at_ms = attempts[0].resume_at_ms.unwrap();
+        assert!((now..=now + 4 * MINUTE_MS).contains(&resume_at_ms));
+    }
+}
+
+/// A Chat whose process ended during the wait is not started for it, and the
+/// wait ends without calling its accounts used up.
+#[tokio::test]
+async fn a_chat_that_ended_during_the_wait_is_left_to_its_next_start() {
+    let chat = agy_chat("gemini-4-neon", false, now_ms().unwrap()).await;
+    chat.read_usage(100.0, in_an_hour());
+    advance(&chat.state, &chat.agent_id).await.unwrap();
+    end_recovery_source(&chat.state, &chat.runtime, &chat.agent_id).await;
+    advance(&chat.state, &chat.agent_id).await.unwrap();
+    let attempts = chat.attempts().await;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert_eq!(chat.sent(), Vec::<String>::new());
 }
 
 /// Without a reading that can decide the stop, recovery ends its attempt, so
@@ -220,16 +311,15 @@ async fn a_quota_no_reading_can_show_used_up_is_not_waited_for() {
     let now = now_ms().unwrap();
     for (case, model, own_login, failed_at_ms) in [
         (
-            "no reading in an hour",
+            "no reading in a night",
             "gemini-4-neon",
             false,
-            now - 61 * MINUTE_MS,
+            now - 721 * MINUTE_MS,
         ),
         ("a model of no group", "neon", false, now),
         ("the person's own login", "gemini-4-neon", true, now),
     ] {
         let chat = agy_chat(model, own_login, failed_at_ms).await;
-        chat.read_usage(40.0, in_an_hour());
         assert_eq!(
             advance(&chat.state, &chat.agent_id).await,
             Err("agent_recovery_accounts_exhausted"),

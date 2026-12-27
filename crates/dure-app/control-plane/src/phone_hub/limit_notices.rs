@@ -284,7 +284,9 @@ impl LimitNotices {
         for (agent, stop) in pending {
             if !matches!(
                 stop.reading.stop.recovery,
-                LimitRecovery::LeavesStopped | LimitRecovery::Undecided
+                LimitRecovery::LeavesStopped
+                    | LimitRecovery::Undecided
+                    | LimitRecovery::AwaitsReading
             ) || stop.reading.stop.resets_at_ms.is_some_and(|at| at <= now)
             {
                 continue;

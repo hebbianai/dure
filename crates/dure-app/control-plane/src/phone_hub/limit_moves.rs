@@ -279,7 +279,9 @@ impl LimitMoves {
         if stop.window() != key
             || !matches!(
                 stop.reading.stop.recovery,
-                LimitRecovery::LeavesStopped | LimitRecovery::Undecided
+                LimitRecovery::LeavesStopped
+                    | LimitRecovery::Undecided
+                    | LimitRecovery::AwaitsReading
             )
             || self.member(state, stop).await.as_ref() != Some(member)
             || stop.muted(state, mutes.first().map(|m| m.muted))

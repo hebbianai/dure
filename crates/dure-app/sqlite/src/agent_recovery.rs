@@ -353,6 +353,11 @@ async fn settle_without_target_on(
         unwaited_reset_on(connection, attempt, last_turn_finished_at_ms, quota_reset)
             .await?
             .and_then(|reset| resume_after(reset, attempt.failure_created_at_ms(), &digest))
+            // A reset that a usage reading gave is in the attempt alone.
+            .or(match attempt {
+                AgentRecoveryAttemptV1::Conversation(record) => record.resume_at_ms,
+                AgentRecoveryAttemptV1::Native(_) => None,
+            })
     } else {
         None
     };
@@ -2073,6 +2078,21 @@ impl SqliteDomainStore {
         Ok(reported_reset_on(&mut connection, conversation, failure)
             .await?
             .filter(|reset| credible_reset(*reset, failure.created_at_ms)))
+    }
+
+    /// Whether the conversation's failed turn is one that recovery sent after
+    /// it had waited for a reset, so it waits for no other.
+    pub async fn waited_for_a_reset(
+        &self,
+        conversation: &dure_app::AgentInteractionBindingV1,
+        failure: &dure_app::AgentTimelineFailureV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_recovery_chain", error))?;
+        chain_waited_on(&mut connection, conversation, failure).await
     }
 
     /// Candidate enumeration for native account recovery, in pages: open
