@@ -668,6 +668,30 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(useStore.getState().notifyPrefs.commandMessagesOff).toEqual([]);
 		});
 
+		it("drops the ID of a server that is gone at the next save, and keeps the others'", async () => {
+			vi.mocked(system.hubDevices).mockResolvedValue([phone]);
+			const gpu = sshHost("ssh-gpu", "GPU", { host: "gpu.example" });
+			const other = testDureBackendProfile("gpu", "ssh", {
+				target: { source: "ssh", hostId: "gpu", appHostId: gpu.id,
+					remote: { host: "gpu.example", port: 22, user: "dure" } },
+			});
+			useStore.getState().setNotifyPrefs({ commandMessagesOff: ["gone", "gpu"] });
+			await showRead([pinned(), other], [linked, { ...linked, profileId: "gpu" }], [build, gpu]);
+			fireEvent.click(toggle("build"));
+			expect(useStore.getState().notifyPrefs.commandMessagesOff).toEqual(["gpu", "build"]);
+			fireEvent.click(toggle("build"));
+			expect(useStore.getState().notifyPrefs.commandMessagesOff).toEqual(["gpu"]);
+		});
+
+		it("stays away while the profiles can't be read", async () => {
+			vi.mocked(system.hubDevices).mockResolvedValue([phone]);
+			catalog.read.mockRejectedValue({ code: "backend_transport_reference_unavailable" });
+			show([linked], [build]);
+			await act(async () => {});
+			expect(row("build")).toBeTruthy();
+			expect(screen.queryByRole("switch", { name })).toBeNull();
+		});
+
 		it("shows a direct pairing the phone reported for this Host", async () => {
 			vi.mocked(system.hubDevices).mockResolvedValue([{
 				...phone, held_hosts: [{ box_id: build.id, device_id: "there" }],

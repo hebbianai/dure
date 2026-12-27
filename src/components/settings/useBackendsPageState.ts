@@ -68,16 +68,20 @@ function useCommandMessagePhones(): readonly PairedDevice[] {
 	return enabled ? phones : [];
 }
 
-export function useBackendCommandMessages(profiles: ReadonlySet<string>) {
+/** One switch for all `profiles` of a backend. Saving it also drops the IDs of
+ * profiles this computer no longer has (`known`), so that a server added later
+ * under such an ID starts switched on. */
+export function useBackendCommandMessages(
+	profiles: ReadonlySet<string>,
+	known: readonly { readonly id: string }[],
+) {
 	const enabled = useStore((state) => commandMessagesEnabled(state.notifyPrefs, profiles));
 	const setEnabled = (on: boolean) => {
 		const { notifyPrefs, setNotifyPrefs } = useStore.getState();
-		const off = notifyPrefs.commandMessagesOff;
-		setNotifyPrefs({
-			commandMessagesOff: on
-				? off.filter((id) => !profiles.has(id))
-				: [...new Set([...off, ...profiles])],
-		});
+		const others = notifyPrefs.commandMessagesOff.filter(
+			(id) => !profiles.has(id) && known.some((profile) => profile.id === id),
+		);
+		setNotifyPrefs({ commandMessagesOff: on ? others : [...others, ...profiles] });
 	};
 	return { enabled, setEnabled };
 }

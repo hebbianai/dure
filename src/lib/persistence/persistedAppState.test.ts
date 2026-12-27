@@ -563,10 +563,11 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     expect(state.shortcutOverrides).toEqual({});
   });
 
-  it.each([[undefined], ["build"], [{ build: true }], [["build", 42]]])(
-    "defaults command messages to on for missing or invalid preferences (%j)", (value) => {
-      const notifyPrefs = value === undefined ? {} : { commandMessagesOff: value };
-      expect(normalizePersistedState({ notifyPrefs }).notifyPrefs.commandMessagesOff).toEqual([]);
+  it.each([[undefined, []], ["build", []], [{ build: true }, []], [["build", 42, "", null, "build"], ["build"]]])(
+    "reads only server IDs from the stored list of command messages (%j)", (value, off) => {
+      const notifyPrefs = { terminalBell: false, ...(value === undefined ? {} : { commandMessagesOff: value }) };
+      expect(normalizePersistedState({ notifyPrefs }).notifyPrefs)
+        .toMatchObject({ commandMessagesOff: off, terminalBell: false });
     },
   );
 

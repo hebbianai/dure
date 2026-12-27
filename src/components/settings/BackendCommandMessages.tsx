@@ -4,26 +4,26 @@ import { useBackendCommandMessages } from "@/components/settings/useBackendsPage
 import { knownServerPhones } from "@/components/settings/useServerPhones";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/lib/i18n";
-import { backendProfileIds } from "@/lib/ipc/dureBackendProfiles";
+import { backendProfileIds, type DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { PairedDevice } from "@/lib/ipc/system";
-import type { BackendCatalog, BackendHostRow } from "@/lib/platform/backendHostRows";
+import type { BackendHostRow } from "@/lib/platform/backendHostRows";
 
 export function BackendCommandMessages({
 	profileId,
-	catalog,
+	known,
 	rows,
 	nameOf,
 	phones,
 }: {
 	profileId: string;
-	catalog: BackendCatalog;
+	known: readonly DureBackendProfileSummary[];
 	rows: readonly BackendHostRow[];
 	nameOf: (id: string) => string;
 	phones: readonly PairedDevice[];
 }) {
 	const id = useId();
-	const profiles = backendProfileIds(profileId, catalog.kind === "read" ? catalog.profiles : []);
-	const { enabled, setEnabled } = useBackendCommandMessages(profiles);
+	const profiles = backendProfileIds(profileId, known);
+	const { enabled, setEnabled } = useBackendCommandMessages(profiles, known);
 	const together = rows.filter((row) => row.kind === "backend" && profiles.has(row.backend.profileId));
 	const others = together.flatMap((row) =>
 		row.kind === "backend" && row.backend.profileId !== profileId ? [nameOf(row.backend.profileId)] : [],

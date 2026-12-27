@@ -74,10 +74,11 @@ export interface AppStats {
   since: number;
 }
 
-/** The durable writer also sees the raw list, before hydration. */
+/** What can be read of the stored list: an entry that is no ID is dropped
+ *  alone. The durable writer also sees the raw list, before hydration. */
 export function normalizedCommandMessagesOff(value: unknown): string[] {
-  return Array.isArray(value) && value.every((id) => typeof id === "string")
-    ? [...new Set(value)]
+  return Array.isArray(value)
+    ? [...new Set(value.filter((id) => typeof id === "string" && id !== ""))]
     : [];
 }
 

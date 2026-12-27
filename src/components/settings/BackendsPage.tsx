@@ -189,10 +189,12 @@ export function BackendsPage({
 										/>
 									</>
 								)}
-								{phones.length > 0 && settled && row.backend.kind !== "gone" && (
+								{/* One switch for every Host of the backend, so only
+								    while the profiles that say so can be read. */}
+								{phones.length > 0 && catalog.kind === "read" && row.backend.kind !== "gone" && (
 									<BackendCommandMessages
 										profileId={row.backend.profileId}
-										catalog={catalog}
+										known={catalog.profiles}
 										rows={rows}
 										nameOf={nameOf}
 										phones={phones}
