@@ -80,5 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchingComputer": "このコンピューターを検索中…",
 	"spaces.locations.computerResults": "このコンピューターのプロジェクト",
 	"spaces.locations.searchComputerHint": "インデックス済みのフォルダーを名前で検索するか、フルパスを入力してください。最大100件表示します。",
+	"spaces.locations.searchServerHint": "「{server}」に接続して調べるには Enter キーを押してください。",
 	"spaces.locations.searchComputerFailed": "このコンピューターを検索できませんでした。フォルダーのパスを入力するか、ローカルフォルダーを開いてください。",
 };

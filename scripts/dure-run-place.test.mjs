@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
-import { CHOOSE_PLACE, chooseRunPlace, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
+import { CHOOSE_PLACE } from "../cli/lib/contracts/start-place.mjs";
+import { chooseRunPlace, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;

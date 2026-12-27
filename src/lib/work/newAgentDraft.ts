@@ -2,6 +2,7 @@ import type { AccountChoice } from "../../../cli/lib/contracts/launch-account.mj
 import type { LaunchAccountNotice } from "./launchAccountNotice";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { CloudPlace } from "./cloudPlace";
+import type { StartPlaceNotice } from "./startPlaceNotice";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import type { ComposerDraft } from "@/lib/team/composerDrafts";
@@ -66,6 +67,8 @@ export interface NewAgentChoices {
 	checkouts?: NewAgentCheckouts;
 	hostId: string | null;
 	cloud?: CloudPlace;
+	/** Dure decides at the start: the provider's cloud, or this computer. */
+	cloudIfPossible?: true;
 	provider: Provider;
 	accountId: string | null;
 	/** Only the app's own selection may move: the one New opens with, and the one
@@ -103,7 +106,10 @@ export function changeNewAgentChoices(
 					permission: "inherit" as const,
 				}
 			: {}),
-		...(moved || providerChanged
+		...(moved || providerChanged || patch.cloud
+			? { cloudIfPossible: undefined }
+			: {}),
+		...(moved || providerChanged || patch.cloudIfPossible
 			? { cloud: undefined }
 			: current.cloud &&
 					((patch.accountId !== undefined &&
@@ -144,4 +150,5 @@ export interface StartedNewAgent {
 	/** True when the agent launched in a cloud destination. */
 	cloud?: true;
 	accountNotice?: LaunchAccountNotice;
+	placeNotice?: StartPlaceNotice;
 }

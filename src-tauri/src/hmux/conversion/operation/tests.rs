@@ -1,5 +1,6 @@
 use super::super::tests::{managed_request, retired_checkpoint};
 use super::*;
+use crate::test_environment::absolute;
 use launch::PreparedLaunch;
 
 fn fixture() -> (
@@ -13,7 +14,9 @@ fn fixture() -> (
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let catalog = LocalSessionCatalog::new(root.path());
+    let discovery = root.path().join("discovery");
+    dure_private_files::create_private_directory(&discovery).unwrap();
+    let catalog = LocalSessionCatalog::new(discovery);
     let mut request = managed_request(Some("conversation-1"));
     request.cwd = root
         .path()
@@ -22,7 +25,7 @@ fn fixture() -> (
         .to_string_lossy()
         .into_owned();
     request.credential_id = Some("fixture-selected-account".into());
-    request.credential_directory = Some("/fixture/provider-state".into());
+    request.credential_directory = Some(absolute("/fixture/provider-state"));
     request.credential_generation = Some(7);
     request.terminal_environment =
         TerminalEnvironment::new([("TERM".into(), Some("xterm-256color".into()))].into()).unwrap();
@@ -71,7 +74,7 @@ fn prepare_fixture(
             .unwrap()
             .with_provider_state_environment(
                 hmux_client::ProviderStateEnvironment::new(
-                    [("CODEX_HOME".into(), "/fixture/provider-state".into())].into(),
+                    [("CODEX_HOME".into(), absolute("/fixture/provider-state"))].into(),
                 )
                 .unwrap(),
             )

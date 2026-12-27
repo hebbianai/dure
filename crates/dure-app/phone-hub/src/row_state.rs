@@ -14,7 +14,7 @@
 use crate::attention::Reading;
 use hmux_session_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentStartupGate,
+    AgentStartupGate, AgentTurnFailure,
 };
 use serde::Deserialize;
 
@@ -34,6 +34,33 @@ pub struct SignOutMove {
     pub moving_attention_id: Option<String>,
     #[serde(default)]
     pub stopped_attention_id: Option<String>,
+}
+
+/// The error recovery was last done with, by its terminal and attention id.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FaultOver {
+    pub terminal_epoch: String,
+    pub attention_id: String,
+    /// The agent was just told to go on, and its turn has yet to start.
+    /// Otherwise nothing goes on after the error by itself: also when the
+    /// person left the agent stopped there, which stays an error as on the
+    /// desktop, though it alerts nobody.
+    pub went_on: bool,
+}
+
+/// What recovery says of a failed turn, where it goes on by itself after a
+/// fault that passes (#4529).
+#[derive(Clone, Copy, Debug)]
+pub enum Fault<'a> {
+    /// It waits to go on after one.
+    Waits,
+    /// It does not, or not yet.
+    Recorded {
+        over: Option<&'a FaultOver>,
+        /// How long the error has been seen, in milliseconds.
+        age_ms: u64,
+    },
 }
 
 /// A row's state word, as the catalog spells it. Only words every phone
@@ -81,13 +108,20 @@ pub struct Shows {
 
 /// What a row shows of `reading`. `sign_out` is recovery's move with how
 /// long this sign-out has been seen, in milliseconds (0 when just seen).
+/// `fault` is what recovery says of a failed turn; none where it repairs no
+/// faults, or could not be read.
 #[must_use]
-pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows {
+pub fn shows(
+    reading: &Reading,
+    sign_out: Option<(&SignOutMove, u64)>,
+    fault: Option<Fault<'_>>,
+) -> Shows {
     let moving = recovery_moves(reading, sign_out);
     let state = match reading.lifecycle {
         AgentRuntimeLifecycle::Exited => State::Exited,
         AgentRuntimeLifecycle::Starting => State::Connecting,
         AgentRuntimeLifecycle::Running if moving => State::Connecting,
+        AgentRuntimeLifecycle::Running if fault_held(reading, fault) => State::Waiting,
         AgentRuntimeLifecycle::Running => activity_state(reading),
     };
     let held = host_wait(reading);
@@ -198,6 +232,7 @@ pub fn chat_reading(activity: &ChatActivity) -> Reading {
         background_work: false,
         input_reason: None,
         held_prompts: None,
+        turn_failure: None,
     }
 }
 
@@ -281,6 +316,29 @@ pub fn recovery_moves(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) 
     reading.terminal_epoch == move_.terminal_epoch
         && move_.stopped_attention_id.as_deref() != Some(id)
         && (move_.moving_attention_id.as_deref() == Some(id) || age_ms < SIGN_OUT_RECOVERY_GRACE_MS)
+}
+
+/// Whether a running agent's error calls nobody yet (`faultHeld`): recovery
+/// waits to go on after it, just told the agent to, or has not said yet, for
+/// the grace a sign-out gets too, whether it does.
+fn fault_held(reading: &Reading, fault: Option<Fault<'_>>) -> bool {
+    if reading.attention != AgentRuntimeAttention::Error {
+        return false;
+    }
+    match fault {
+        None => false,
+        Some(Fault::Waits) => true,
+        Some(Fault::Recorded { over, age_ms }) => {
+            let over = over.filter(|over| {
+                over.terminal_epoch == reading.terminal_epoch
+                    && Some(over.attention_id.as_str()) == reading.attention_id.as_deref()
+            });
+            // Without an attention id nothing counts how long it is shown.
+            reading.attention_id.is_some()
+                && reading.turn_failure == Some(AgentTurnFailure::ProviderError)
+                && over.map_or(age_ms < SIGN_OUT_RECOVERY_GRACE_MS, |over| over.went_on)
+        }
+    }
 }
 
 /// The sign-out episode `reading` shows, by its attention id: a running

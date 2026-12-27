@@ -59,6 +59,7 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
 import { shortId } from "./short-id.mjs";
+import { formatAppSshHostLabel, SshHostSelectionError } from "./ssh-host-selection.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
@@ -463,8 +464,10 @@ export async function withRegisteredSshHost(
     writeFileSync(candidateKnownHosts, knownHosts, { mode: 0o600, flag: "wx" });
     const material = selectProbeMaterial(candidateKnownHosts, keyPath, alias);
     const dials = hostDials(draft, material, sshExchange, stillTrusted);
+    const hostName = typeof host.name === "string" && host.name.trim() ? host.name.trim() : undefined;
     return await step({
       run: dials.run,
+      hostName,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, dials);
         const running = await observeBackendInstance({
@@ -485,6 +488,7 @@ export async function withRegisteredSshHost(
           apiVersion: API_VERSION,
           kind: "dure.backend_profiles.add",
           hostId,
+          ...(hostName ? { hostName } : {}),
           hostLinked,
           replaced,
           profile: projectBackendProfile(profile),
@@ -641,7 +645,11 @@ function updateNote(update) {
  * as an SSH config alias that names no address. */
 export function backendProfileAddErrorReport(error) {
   if (error?.name === "LocalBackendError") return localBackendErrorReport(error);
-  if (error instanceof AppControlClientError || error instanceof BackendTransportError) {
+  if (
+    error instanceof AppControlClientError ||
+    error instanceof BackendTransportError ||
+    error instanceof SshHostSelectionError
+  ) {
     return {
       schemaVersion: 1,
       apiVersion: API_VERSION,
@@ -667,15 +675,17 @@ export function formatBackendProfileRepinReport(report) {
 /** The line a report adds when the profile was written but its Host's link
  * was not. */
 export function hostLinkLines(report) {
+  const host = formatAppSshHostLabel({ id: report.hostId, name: report.hostName });
   return report.hostLinked === false
-    ? [`  not recorded as the backend of SSH host ${report.hostId}: it is found by its address`]
+    ? [`  not recorded as the backend of SSH host ${host}: it is found by its address`]
     : [];
 }
 
 export function formatBackendProfileAddReport(report) {
   const { id, expected } = report.profile;
+  const host = formatAppSshHostLabel({ id: report.hostId, name: report.hostName });
   return [
-    `${report.replaced ? "Refreshed" : "Added"} backend profile ${id} for SSH host ${report.hostId}`,
+    `${report.replaced ? "Refreshed" : "Added"} backend profile ${id} for SSH host ${host}`,
     ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
     `  capabilities: ${expected.capabilities.length}`,

@@ -3513,19 +3513,15 @@ async function cmdDoctor(opts) {
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
-  const context = { fail, channel: APP_CHANNEL, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
+  const loadRegistry = () => loadSessionClientProjection({ registryPath: REG });
+  const context = { fail, channel: APP_CHANNEL, cliScriptPath: CLI_SCRIPT_PATH, loadServer, loadRegistry, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
   return await commands[command](opts, context);
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
 async function cmdProfiles(opts) {
-  const {
-    backendProfilesErrorReport,
-    formatBackendProfilesReport,
-    loadBackendProfiles,
-    selectBackendProfile,
-  } = await import("./lib/backend-profiles.mjs");
-  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile }] = await Promise.all([
+  const { backendProfilesErrorReport, formatBackendProfilesReport, loadBackendProfiles, selectBackendProfile } = await import("./lib/backend-profiles.mjs");
+  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile, listedBackendProfiles }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs"), import("./lib/backend-profile-files.mjs")]);
   const action = groupSubcommand(PROFILES_COMMANDS, opts.rest, ["add", "remove", "messages", "list", "show", "resolve", "test"]);
   if (action === undefined) return;
@@ -3557,12 +3553,13 @@ async function cmdProfiles(opts) {
             cliScriptPath: CLI_SCRIPT_PATH,
           });
     let report;
+    const sshHosts = action === "test" ? [] : loadSessionClientProjection({ registryPath: REG }).sshHosts;
     if (action === "list") {
       report = {
         schemaVersion: 1,
         apiVersion: "dure.backend-profiles/v1",
         kind: "dure.backend_profiles.list",
-        profiles: catalog.profiles.map((profile) => listedBackendProfile(profile)),
+        profiles: listedBackendProfiles(catalog, process.env, { sshHosts }),
       };
     } else {
       const selection = selectBackendProfile(catalog, {
@@ -3592,7 +3589,7 @@ async function cmdProfiles(opts) {
             source: selection.source,
             id: selection.profile.id,
           },
-          profile: listedBackendProfile(selection.profile),
+          profile: listedBackendProfile(selection.profile, process.env, { catalog, sshHosts }),
         };
       }
     }

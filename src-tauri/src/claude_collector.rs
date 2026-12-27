@@ -499,6 +499,7 @@ mod tests {
         assert!(!home.join(".dure").exists());
     }
 
+    #[cfg(unix)]
     fn command_in(path: &Path) -> String {
         read_settings(path).unwrap()["statusLine"]["command"]
             .as_str()
@@ -543,6 +544,7 @@ mod tests {
     /// app root's script. A script of this version or a newer one belongs to
     /// the app root that keeps it, and a statusLine the person wrote stays
     /// theirs, so both are left.
+    #[cfg(unix)]
     #[test]
     fn status_points_an_abandoned_collector_at_this_app_root() {
         let temp = tempfile::tempdir().unwrap();
