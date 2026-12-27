@@ -45,7 +45,7 @@ fn refused_fresh_switch_keeps_source_available_for_a_new_operation() {
         )
         .unwrap();
     let source = created.session().descriptor().clone();
-    ManagedAgentStateReporter::new(runtime, &root)
+    ManagedAgentStateReporter::new(runtime, &root, ReportWait::Patient)
         .with_discovery_root(&discovery)
         .report_agent_state(
             ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
