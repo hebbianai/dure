@@ -493,6 +493,8 @@ describe("what waits on the Work list", () => {
 		// It says which error it was, so the row doesn't also say there was one.
 		expect(words("limited")).toBe(recoveryText({ limitResetsAtMs: future }, Date.now()));
 		expect(state?.classList).not.toContain("work-row__state--leads");
+		// Such a row wraps, so that the time is never cut.
+		expect(row("limited").classList).toContain("work-row--stopped");
 
 		// Once the reset time has passed, the row keeps no stale limit line.
 		draw([session("limited", "error", { presentation: { limitResetsAtMs: Date.now() - 60_000 } })]);
