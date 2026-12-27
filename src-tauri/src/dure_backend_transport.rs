@@ -1223,22 +1223,22 @@ mod tests {
     }
 
     #[test]
-    fn versioned_inspection_refuses_local_and_ssh_profiles_without_its_capability() {
+    fn an_operation_with_its_own_capability_is_refused_to_local_and_ssh_profiles_without_it() {
         for operation in [
             "agent_runtime.projection.inspect",
             "agent_runtime.repair_intent.inspect.v1",
+            // All answers of an ask at once; the key for one stays (#2359).
+            "agent_runtime.native.answer_questions",
         ] {
             let operation = operation_capability(operation).unwrap();
+            let missing = Some(json!({ "capability": operation }));
             let remote = ssh_selected(ProfileEndpoint::Tcp {
                 host: "127.0.0.1".into(),
                 port: 4681,
             });
             let remote_error = required_capabilities(&remote, operation).unwrap_err();
             assert_eq!(remote_error.code, "backend_transport_capability_missing");
-            assert_eq!(
-                remote_error.details,
-                Some(json!({ "capability": operation }))
-            );
+            assert_eq!(remote_error.details, missing);
 
             let mut local = remote;
             local.profile.transport = ProfileTransport::Local {
@@ -1252,10 +1252,7 @@ mod tests {
             local.ssh_references = None;
             let local_error = required_capabilities(&local, operation).unwrap_err();
             assert_eq!(local_error.code, "backend_transport_capability_missing");
-            assert_eq!(
-                local_error.details,
-                Some(json!({ "capability": operation }))
-            );
+            assert_eq!(local_error.details, missing);
         }
     }
 

@@ -1,28 +1,6 @@
 // Reads a backend's switch records for account-switch-records.mjs (#2675).
-// The store is usually the live one of a running backend, so it is opened
-// read-only by URI (`mode=ro`) and never copied: the backend may write while
-// this reads, which `immutable` would not allow for.
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
+import { hasTable, inSnapshot } from "../../../cli/lib/backend-records.mjs";
 import { readTransition, turnWindows } from "./account-switch-records.mjs";
-
-/** The URI that opens `file` read-only. */
-export function storeUrl(file) {
-  const url = pathToFileURL(path.resolve(file));
-  url.searchParams.set("mode", "ro");
-  return url;
-}
-
-/** `file` opened read-only: a write through it fails. A read that finds the
- * store busy waits up to 5 s. */
-export function openStoreReadOnly(file) {
-  return new DatabaseSync(storeUrl(file), { readOnly: true, timeout: 5_000 });
-}
-
-function hasTable(store, name) {
-  return store.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
-}
 
 /**
  * The transitions requested or changed since `sinceMs`, oldest first, and for
@@ -31,12 +9,7 @@ function hasTable(store, name) {
  * transaction, so every query sees the same moment of a live store.
  */
 export function readSwitchRecords(store, sinceMs) {
-  store.exec("BEGIN");
-  try {
-    return readInSnapshot(store, sinceMs);
-  } finally {
-    store.exec("COMMIT");
-  }
+  return inSnapshot(store, () => readInSnapshot(store, sinceMs));
 }
 
 function readInSnapshot(store, sinceMs) {

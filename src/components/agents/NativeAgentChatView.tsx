@@ -12,6 +12,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
+import type { AgentRehostSurface } from "@/lib/workspace/window/agentSessionWindowRehost";
 import type { Agent } from "@/types";
 
 /** The conversation view of a native terminal Agent: the provider transcript,
@@ -27,7 +28,7 @@ export function NativeAgentChatView({
 	state,
 	chat,
 	shown,
-	paneId,
+	rehost,
 	launchSelection,
 	onContinueInTerminal,
 }: {
@@ -37,8 +38,7 @@ export function NativeAgentChatView({
 	chat: NativeAgentChatState;
 	/** The pane is its group's shown tab. */
 	shown?: boolean;
-	/** The pane that presents the agent in this window, if any. */
-	paneId?: string;
+	rehost?: AgentRehostSurface;
 	/** The launch pills the composer shows in the toolbar's place. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onContinueInTerminal(): void;
@@ -101,7 +101,7 @@ export function NativeAgentChatView({
 					runtime={runtime}
 					state={state}
 					chat={chat}
-					paneId={paneId}
+					rehost={rehost}
 					launchSelection={launchSelection}
 					notices={
 						page &&

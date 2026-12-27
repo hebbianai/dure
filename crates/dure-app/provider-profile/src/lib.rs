@@ -20,6 +20,7 @@ mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
+mod cloud_push;
 mod codex_sandbox;
 mod codex_trust;
 mod conversation_files;
@@ -43,10 +44,13 @@ mod trust_project_tests;
 pub mod usage_check;
 pub mod usage_scan;
 
+pub use cloud_push::{
+    CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,
+};
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{
     AnsweredPhone, FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
-    take_back_folder_trust,
+    grant_project_trust, project_asks, take_back_folder_trust,
 };
 pub use trust_made::{end_made_trust, settle_made_trust, trust_made_folder};
 

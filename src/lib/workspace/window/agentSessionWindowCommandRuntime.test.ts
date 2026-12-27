@@ -148,6 +148,19 @@ describe("Agent session window command runtime", () => {
 		).rejects.toThrow(t("workspace.agentWindow.forkPresentationFailed"));
 	});
 
+	it("refuses an update after the source pane closes or changes agents, but still releases the watch", async () => {
+		const { runtime } = presentationRuntime();
+		const route = { ...command, action: "agent_rehost" as const, replyWindowLabel: "win-large-view" };
+		const press = { ...route, step: "run" as const, command: "update" as const };
+		await expect(executeAgentSessionWindowCommand(press, runtime)).rejects.toMatchObject({
+			code: "client_agent_rehost_unavailable",
+		});
+		vi.mocked(runtime.readPaneAgentId).mockReturnValue("another-agent");
+		await expect(executeAgentSessionWindowCommand(press, runtime)).rejects.toThrow(/mismatch/);
+		await expect(executeAgentSessionWindowCommand({ ...route, step: "unwatch" }, runtime))
+			.resolves.toEqual({ kind: "agent_rehost_unwatched" });
+	});
+
 	it("runs View moves through the source window's own handover runtime", async () => {
 		const { runtime } = presentationRuntime();
 		const source = {

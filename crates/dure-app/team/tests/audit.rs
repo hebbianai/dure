@@ -308,6 +308,7 @@ fn what_others_read_and_write_is_recorded_once_per_window_for_each_of_them() {
     world.ask("prn-vera", fetch).expect("fetched");
     let search = |id: Option<&str>| Query::Search {
         text: "plan".to_string(),
+        kinds: Vec::new(),
         conversation: id.map(conversation),
         before: None,
         limit: 10,
@@ -944,6 +945,7 @@ fn what_a_person_says_of_themselves_is_recorded_only_when_it_is_denied() {
     // refused: there is no read to record.
     let everywhere = Query::Search {
         text: "plan".to_string(),
+        kinds: Vec::new(),
         conversation: None,
         before: None,
         limit: 10,
@@ -1152,6 +1154,7 @@ fn a_backend_that_speaks_of_an_agent_on_another_one_is_recorded() {
 fn a_search_of_everything_is_recorded_when_it_covers_anything() {
     let everywhere = Query::Search {
         text: "plan".to_string(),
+        kinds: Vec::new(),
         conversation: None,
         before: None,
         limit: 10,

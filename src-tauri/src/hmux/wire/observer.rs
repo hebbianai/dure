@@ -170,6 +170,10 @@ pub struct ObserverQuestionRequest {
     /// terminal: a card offers the options only beside it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dialog_name: Option<String>,
+    /// The Host takes the person's answers to all of the questions and hands
+    /// them to the agent: a card then sends them instead of a key.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_answers: bool,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize)]
@@ -208,6 +212,7 @@ impl fmt::Debug for ObserverQuestionRequest {
                     .collect::<Vec<_>>(),
             )
             .field("dialog_named", &self.dialog_name.is_some())
+            .field("takes_answers", &self.takes_answers)
             .finish()
     }
 }
@@ -234,6 +239,7 @@ impl From<hmux_client::AgentQuestionRequest> for ObserverQuestionRequest {
                 })
                 .collect(),
             dialog_name: request.dialog_name,
+            takes_answers: request.takes_answers,
         }
     }
 }

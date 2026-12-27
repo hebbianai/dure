@@ -107,7 +107,7 @@ fn give(
     dure_provider_profile::grant_folder_trust(dure_home, home, &grant, may_answer).map(|_| ())
 }
 
-async fn in_homes<T: Send + 'static>(
+pub(crate) async fn in_homes<T: Send + 'static>(
     work: impl FnOnce(PathBuf, PathBuf) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
