@@ -251,22 +251,31 @@ impl AuthorizedKeysFile {
 
     /// Pairing and On both set the restrictions at the first managed copy.
     /// sshd takes the first matching line, including a personal one.
-    pub(crate) fn append(
+    pub(crate) fn append<T>(
         &self,
         entry: &str,
         others: &[String],
         pairing: bool,
-    ) -> io::Result<AppliedChange> {
+        after_rights_change: impl FnOnce() -> T,
+    ) -> io::Result<(AppliedChange, Option<T>)> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, None)?;
         let existing = read_optional(&self.path)?;
         let (recorded, key) =
             fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
-        let mut matches = matching_options(&existing, key);
-        let first = matches.next();
-        let personal = |options: &[u8]| !managed(options, recorded, others);
-        let unmanaged = first.is_some_and(personal) || (!pairing && matches.any(personal));
-        let edit = if first.is_some() {
+        let mut matches = matching_options(&existing, key).peekable();
+        let mut unmanaged = false;
+        let mut rights_changed = false;
+        let edit = if matches.peek().is_some() {
+            // Any managed copy could have admitted an earlier gateway.
+            // Only the complete options field determines its rights.
+            for (index, options) in matches.enumerate() {
+                if managed(options, recorded, others) {
+                    rights_changed |= options != recorded;
+                } else if !pairing || index == 0 {
+                    unmanaged = true;
+                }
+            }
             remove_entry(&existing, entry, others, true).filter(|contents| *contents != existing)
         } else {
             match append_entry(&existing, entry) {
@@ -277,13 +286,19 @@ impl AuthorizedKeysFile {
         if let Some(contents) = &edit {
             self.replace_contents(&directory, contents)?;
         }
-        Ok(if unmanaged {
+        let change = if unmanaged {
             AppliedChange::Unmanaged
         } else if edit.is_some() {
             AppliedChange::Written
         } else {
             AppliedChange::AlreadyPresent
-        })
+        };
+        // End older gateways under the lock before the phone can receive
+        // the answer and open a connection with its new rights.
+        Ok((
+            change,
+            (edit.is_some() && rights_changed).then(after_rights_change),
+        ))
     }
 
     /// Withdraw a pairing under the same lock. When a pairing survives,
@@ -294,7 +309,7 @@ impl AuthorizedKeysFile {
         others: &[String],
         replace_only: bool,
         deadline: Instant,
-        after: impl FnOnce(bool) -> T,
+        after: impl FnOnce() -> T,
     ) -> io::Result<(Option<AppliedChange>, T)> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
@@ -303,9 +318,7 @@ impl AuthorizedKeysFile {
             fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
         let secondary = !replace_only && may_contain_key(&read_optional(&self.secondary)?, key);
         let matched = remove_entry(&existing, entry, others, replace_only);
-        if replace_only && matched.is_none() {
-            return Ok((None, after(false)));
-        }
+        let missing = replace_only && matched.is_none();
         let edit = matched.filter(|contents| *contents != existing);
         if let Some(contents) = &edit {
             self.replace_contents(&directory, contents)?;
@@ -319,9 +332,9 @@ impl AuthorizedKeysFile {
         } else {
             AppliedChange::AlreadyPresent
         };
-        // A full removal must publish even on retry. A shared withdrawal
-        // only needs to end old gateways if it rewrote the forced command.
-        Ok((Some(change), after(edit.is_some())))
+        // A prior edit may have changed the line without ending gateways.
+        // Publish every withdrawal under the lock, even on a retry.
+        Ok(((!missing).then_some(change), after()))
     }
 
     fn ssh_directory(&self) -> io::Result<PathBuf> {
@@ -520,19 +533,47 @@ mod tests {
     }
 
     #[test]
+    fn a_rights_change_publishes_after_the_write_and_before_unlocking() {
+        let home = tempfile::tempdir().unwrap();
+        let file = AuthorizedKeysFile::in_home(home.path());
+        let watch = r#"command="watch",restrict ssh-ed25519 AAAAC3Nz phone"#;
+        let typing = r#"command="type",restrict ssh-ed25519 AAAAC3Nz phone"#;
+        file.append(watch, &[], true, || panic!("first pairing ended gateways"))
+            .unwrap();
+        let (change, published) = file
+            .append(
+                typing,
+                &[r#"command="watch",restrict"#.to_owned()],
+                false,
+                || {
+                    assert_eq!(
+                        std::fs::read_to_string(file.path()).unwrap(),
+                        format!("{typing}\n")
+                    );
+                    let other =
+                        File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
+                    assert!(other.try_lock_exclusive().is_err());
+                },
+            )
+            .unwrap();
+        assert_eq!(change, AppliedChange::Written);
+        assert_eq!(published, Some(()));
+    }
+
+    #[test]
     fn removal_publishes_after_the_key_is_out_and_before_unlocking() {
         let home = tempfile::tempdir().unwrap();
         let file = AuthorizedKeysFile::in_home(home.path());
-        file.append(ENTRY, &[], false).unwrap();
-        let (_, published) = file
-            .remove(ENTRY, &[], false, Instant::now(), |changed| {
-                assert!(changed);
+        file.append(ENTRY, &[], false, || ()).unwrap();
+        let (change, published) = file
+            .remove(ENTRY, &[], false, Instant::now(), || {
                 assert!(std::fs::read(file.path()).unwrap().is_empty());
                 let other = File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
                 assert!(other.try_lock_exclusive().is_err());
                 true
             })
             .unwrap();
+        assert_eq!(change, Some(AppliedChange::Written));
         assert!(published);
     }
 
@@ -550,12 +591,12 @@ mod tests {
         }
 
         assert_eq!(
-            file.append(ENTRY, &[], false).unwrap(),
-            AppliedChange::Written
+            file.append(ENTRY, &[], false, || ()).unwrap(),
+            (AppliedChange::Written, None)
         );
         assert_eq!(
-            file.append(ENTRY, &[], false).unwrap(),
-            AppliedChange::AlreadyPresent
+            file.append(ENTRY, &[], false, || ()).unwrap(),
+            (AppliedChange::AlreadyPresent, None)
         );
 
         let after = std::fs::read(file.path()).unwrap();

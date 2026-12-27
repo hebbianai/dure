@@ -103,6 +103,12 @@ pub(super) struct PhoneHost<'a> {
 }
 
 impl PairedDevice {
+    /// Persisting a retry can reorder the registry. Break millisecond ties
+    /// by the immutable pairing ID so the choice survives a retry.
+    pub(super) fn pairing_order(&self) -> (u64, &str) {
+        (self.paired_at_unix_ms, &self.device_id)
+    }
+
     /// A pin is evidence of a possible installation even without an error
     /// message. Only a successful, non-installed row with a second route
     /// to the same pinned account is just an alias association.
@@ -297,6 +303,33 @@ impl DeviceRegistry {
         options
     }
 
+    /// A confirmed installation must survive to keep a shared key. A newer
+    /// installation with a lost reply may already have changed its rights.
+    pub(super) fn surviving_pairing(
+        &self,
+        withdrawing: &PairedDevice,
+        host: &InventoryHost,
+        pin: Option<&str>,
+    ) -> Option<&PairedDevice> {
+        let key = withdrawing.key()?;
+        let remaining = self
+            .devices
+            .iter()
+            .filter(|device| device.device_id != withdrawing.device_id && device.key() == Some(key))
+            .flat_map(|device| device.hosts.iter().map(move |row| (device, row)))
+            .filter(|(_, row)| match &host.target {
+                HostTarget::ThisLaptop => row.this_laptop,
+                HostTarget::Remote(_) => row.same_account(host, pin),
+            });
+        if !remaining.clone().any(|(_, row)| row.installed) {
+            return None;
+        }
+        remaining
+            .filter(|(device, row)| device.may_hold_key(row))
+            .map(|(device, _)| device)
+            .max_by_key(|device| device.pairing_order())
+    }
+
     /// Prefer a confirmed installation over an interrupted attempt, then
     /// use pairing time, independent of the order in which retries wrote.
     /// If the inventory moved, keep the old account reachable for removal.
@@ -324,7 +357,7 @@ impl DeviceRegistry {
         let pin = records
             .clone()
             .filter(|(_, row)| row.same_account(host, None))
-            .max_by_key(|(device, row)| (row.installed, device.paired_at_unix_ms))
+            .max_by_key(|(device, row)| (row.installed, device.pairing_order()))
             .and_then(|(_, row)| row.host_key_fingerprint.as_deref());
         records
             .filter(|(device, row)| !row.this_laptop && device.may_hold_key(row))
@@ -337,7 +370,7 @@ impl DeviceRegistry {
                         && !inventory.iter().any(|other| row.same_account(other, None))
                 };
                 (exact || moved || orphan()).then_some((
-                    (exact, moved, row.installed, device.paired_at_unix_ms),
+                    (exact, moved, row.installed, device.pairing_order()),
                     PhoneHost { record: row, exact },
                 ))
             })

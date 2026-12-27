@@ -1067,32 +1067,14 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
-        // A removal may retry after this phone paired again. Only the
-        // last pairing on this endpoint gives up a shared key.
-        let replacement = device.key().and_then(|key| {
-            registry
-                .devices()
-                .iter()
-                .filter(|other| {
-                    other.device_id != device.device_id
-                        && other.key() == Some(key)
-                        && other.hosts.iter().any(|row| {
-                            row.installed
-                                && if record.this_laptop {
-                                    row.this_laptop
-                                } else {
-                                    row.same_account(&host, record.host_key_fingerprint.as_deref())
-                                }
-                        })
-                })
-                .max_by_key(|other| other.paired_at_unix_ms)
-                .map(|other| ApplyRequest {
-                    version: installer::ACCESS_VERSION,
-                    entry: other.authorized_keys_entry.clone(),
-                    replace_only: true,
-                    recorded_options: registry.recorded_options(&other.authorized_keys_entry),
-                })
-        });
+        let replacement = registry
+            .surviving_pairing(&device, &host, record.host_key_fingerprint.as_deref())
+            .map(|other| ApplyRequest {
+                version: installer::ACCESS_VERSION,
+                entry: other.authorized_keys_entry.clone(),
+                replace_only: true,
+                recorded_options: registry.recorded_options(&other.authorized_keys_entry),
+            });
         // Every recorded host is attempted, including ones whose install
         // failed: "the install failed" and "the install succeeded and the
         // report was lost" are indistinguishable from here, and the cost of a
@@ -1114,8 +1096,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                 if shared && let (Some(key), Some(pin)) = (device.key(), shared_pin) {
                     registry.keep_shared_pin(key, &host, &pin)?;
                 }
-                let report = (!shared || receipt.installed).then_some(receipt);
-                results.push((record, shared, Ok(report)));
+                results.push((record, shared, Ok(Some(receipt))));
             }
             Err(error) => {
                 unreachable += 1;

@@ -164,19 +164,22 @@ pub(crate) fn apply_locally(
 ) -> Result<ApplyReceipt, String> {
     request.validate(false)?;
     let file = AuthorizedKeysFile::in_home(home);
-    let change = file
+    let (change, connections) = file
         .append(
             &request.entry,
             &request.recorded_options,
             request.version == APPLY_PROTOCOL_VERSION,
+            || crate::key_removal::raise(home, Instant::now() + super::REMOVAL_WAIT),
         )
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
-        version: APPLY_PROTOCOL_VERSION,
+        version: request.version,
         installed: true,
-        already_present: change != AppliedChange::Written,
+        // A separate personal entry can coexist with a managed rewrite.
+        already_present: change != AppliedChange::Written && connections.is_none(),
         authorized_keys_path: file.path().display().to_string(),
-        connections: None,
+        // Released v1 readers only expect connection results on removal.
+        connections: connections.filter(|_| request.version == ACCESS_VERSION),
         unmanaged: Some(change == AppliedChange::Unmanaged),
     })
 }
@@ -205,10 +208,7 @@ pub(crate) fn revoke_locally(
             &request.recorded_options,
             request.replace_only,
             deadline,
-            |changed| {
-                (changed || !request.replace_only)
-                    .then(|| crate::key_removal::raise(home, deadline))
-            },
+            || crate::key_removal::raise(home, deadline),
         )
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
@@ -216,7 +216,7 @@ pub(crate) fn revoke_locally(
         installed: change == Some(AppliedChange::Written),
         already_present: change == Some(AppliedChange::AlreadyPresent),
         authorized_keys_path: file.path().display().to_string(),
-        connections,
+        connections: Some(connections),
         unmanaged: Some(change == Some(AppliedChange::Unmanaged)),
     })
 }
@@ -446,14 +446,14 @@ impl SshExecInstaller {
             let confirmed = match mutation {
                 Mutation::Add(_) => {
                     receipt.installed
-                        && receipt.connections.is_none()
+                        && (!receipt.already_present || receipt.connections.is_none())
                         && receipt.unmanaged.is_some()
                 }
                 Mutation::ReleaseShared(..) => {
                     // Both flags are false when no managed line remains to restore.
                     receipt.unmanaged == Some(false)
                         && !(receipt.installed && receipt.already_present)
-                        && receipt.connections.is_some() == receipt.installed
+                        && receipt.connections.is_some()
                 }
                 Mutation::Remove(_) => {
                     receipt.connections.is_some()

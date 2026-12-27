@@ -136,7 +136,7 @@ fn set(
             .devices()
             .iter()
             .filter(|pairing| pairing.key() == Some(key))
-            .max_by_key(|pairing| pairing.paired_at_unix_ms)
+            .max_by_key(|pairing| pairing.pairing_order())
             .map_or(entry, |latest| latest.authorized_keys_entry.as_str()),
         Switch::Off => entry,
     };
@@ -203,6 +203,14 @@ fn set(
         record.installed = true;
         record.failure = (receipt.unmanaged == Some(true)).then(|| UNMANAGED.to_owned());
         registry.set_access(key, host, &record)?;
+        // Keep a personal copy visible in the registry even when On must
+        // report a gateway that might still have its previous rights.
+        if matches!(switch, Switch::On)
+            && receipt.connections.is_some()
+            && receipt.warning().is_some()
+        {
+            return Ok(Outcome::ConnectionsPending);
+        }
         return Ok(if record.failure.is_some() {
             Outcome::Unmanaged
         } else {

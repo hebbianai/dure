@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u32 = 1;
 const REMOTE_WIRE_PUBLIC_KEY_SEED: u8 = 6;
@@ -282,6 +282,10 @@ if [ "$FAKE_OFFLINE_AFTER_PROBE" = yes ]; then
   echo "ssh: connection timed out" >&2
   exit 255
 fi
+if [ "$FAKE_SPURIOUS_CONNECTION" = yes ]; then
+  "$HMUX_UNDER_TEST" pair "$mode" | sed 's/"already_present":true/"already_present":true,"connections":"pending"/'
+  exit $?
+fi
 if [ "$FAKE_PENDING_CONNECTION" = yes ]; then
   "$HMUX_UNDER_TEST" pair "$mode" | sed 's/"connections":"[a-z_]*"/"connections":"pending"/'
   exit $?
@@ -407,6 +411,49 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
         answer["hosts"][0].clone()
     }
 
+    fn typing_gateway(&self) -> Child {
+        let gateway = self
+            .command()
+            .env("HOME", self.remote_home())
+            .args(["mobile-gateway", "--role", "controller"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lock = self.remote_home().join(".hmux/gateways-0");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::File::open(&lock)
+            .is_ok_and(|file| fs2::FileExt::try_lock_exclusive(&file).is_err())
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the typing gateway did not start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        gateway
+    }
+
+    fn pair_watch_with_lost_reply(&self) {
+        let pairing = self.start_pairing_command(
+            self.command().env("FAKE_DROP_REPLY", "yes"),
+            &[
+                "--remote-only",
+                "--device-id",
+                "watch",
+                "--host-ids",
+                "build",
+            ],
+        );
+        let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
+        assert_eq!(answer["hosts"][0]["installed"], false);
+        assert!(answer["hosts"][0]["failure"].is_string());
+        assert!(pairing.finish().0);
+        let line = std::fs::read_to_string(self.remote_authorized_keys()).unwrap();
+        assert!(line.contains("hmux-pairing:watch") && !line.contains("--role controller"));
+    }
+
     fn withdraw(&self, id: &str) {
         let result = self
             .command()
@@ -466,8 +513,11 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
     }
 
     fn start_pairing_with(&self, extra_args: &[&str]) -> PairingProcess {
-        let mut child = self
-            .command()
+        self.start_pairing_command(&mut self.command(), extra_args)
+    }
+
+    fn start_pairing_command(&self, command: &mut Command, extra_args: &[&str]) -> PairingProcess {
+        let mut child = command
             .args([
                 "pair",
                 "start",
@@ -2000,6 +2050,13 @@ fn released_v1_requests_can_pair_twice_and_remove_the_second_pairing() {
             assert!(read(&path).is_empty());
         } else {
             assert!(receipt.connections.is_none());
+            let wire: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(wire.get("connections").is_none());
+            assert_eq!(
+                f.remote_home().join(".hmux/key-removal.json").exists(),
+                request == second,
+                "only the v1 add that raises rights must end gateways"
+            );
             let json: serde_json::Value = serde_json::from_str(request).unwrap();
             assert_eq!(
                 read(&path),
@@ -2059,6 +2116,192 @@ fn a_lone_pin_without_failure_text_still_needs_removal() {
     assert!(read(&f.remote_authorized_keys()).is_empty());
 }
 
+fn assert_gateway_ended(gateway: Child, operation: &str) {
+    // Closing stdin also lets a gateway exit when the regression is present.
+    let output = gateway.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("a phone key was removed"),
+        "the typing gateway did not end on {operation}"
+    );
+}
+
+#[test]
+fn pairing_watch_only_ends_an_open_typing_gateway_before_answering() {
+    let f = Fixture::remote_only();
+    f.pair_build("typing", &["--writable"]);
+    assert!(!f.remote_home().join(".hmux/key-removal.json").exists());
+    let gateway = f.typing_gateway();
+    f.pair_build("watch", &[]);
+    assert_gateway_ended(gateway, "watch-only pairing");
+    let watch = read(&f.remote_authorized_keys());
+    assert!(!String::from_utf8_lossy(&watch).contains("--role controller"));
+    f.withdraw("typing");
+    assert_eq!(read(&f.remote_authorized_keys()), watch);
+}
+
+#[test]
+fn on_keeps_an_unchanged_gateway_then_reports_the_watch_only_downgrade() {
+    let f = Fixture::remote_only();
+    f.pair_build("phone", &["--writable"]);
+    let mut gateway = f.typing_gateway();
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    assert!(gateway.try_wait().unwrap().is_none());
+    assert!(!f.remote_home().join(".hmux/key-removal.json").exists());
+    f.pair_phone("watch", &[]);
+    let outcome = f.switch("build", "on", "FAKE_OK");
+    assert_gateway_ended(gateway, "On");
+    assert_eq!(outcome, "connectionsPending");
+    assert_eq!(f.access()["devices"][0]["hosts"][0]["installed"], true);
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    assert!(!line.contains("--role controller"));
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+}
+
+#[test]
+fn on_reports_a_rights_change_in_any_managed_copy_but_ignores_personal_options() {
+    let f = Fixture::remote_only();
+    f.pair_build("phone", &["--writable"]);
+    let path = f.remote_authorized_keys();
+    let typing = std::fs::read_to_string(&path).unwrap();
+    let watch = typing.replace(" --role controller --allow-create", "");
+    let personal = format!("command=\"my gateway\",restrict {}", sample_public_key(9));
+    let removal = f.remote_home().join(".hmux/key-removal.json");
+    let apply = || {
+        let request = serde_json::json!({"version": 2, "entry": typing.trim_end()});
+        let output = f.key_request("apply-authorized-key", &request.to_string());
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    for original in [
+        personal.clone(),
+        format!("{typing}{personal}"),
+        format!(
+            "{}{personal}",
+            typing.replace("hmux-pairing:phone", "other marker")
+        ),
+    ] {
+        std::fs::write(&path, &original).unwrap();
+        let receipt = apply();
+        assert_eq!(receipt["unmanaged"], true);
+        assert!(receipt.get("connections").is_none());
+        assert!(!removal.exists());
+        assert_eq!(
+            read(&path),
+            if original == personal {
+                personal.clone()
+            } else {
+                format!("{typing}{personal}")
+            }
+            .as_bytes()
+        );
+    }
+    std::fs::write(&path, format!("{typing}{watch}{personal}")).unwrap();
+    let receipt = apply();
+    assert_eq!(receipt["version"], 2);
+    assert_eq!(receipt["installed"], true);
+    assert_eq!(receipt["already_present"], false);
+    assert_eq!(receipt["unmanaged"], true);
+    assert!(receipt["connections"].is_string());
+    assert!(removal.exists());
+    assert_eq!(read(&path), format!("{typing}{personal}").as_bytes());
+
+    // A personal copy must not hide the gateway result of a managed rewrite.
+    std::fs::write(&path, format!("{watch}{personal}")).unwrap();
+    assert_eq!(
+        f.switch("build", "on", "FAKE_PENDING_CONNECTION"),
+        "connectionsPending"
+    );
+    assert_eq!(f.access()["devices"][0]["hosts"][0]["unmanaged"], true);
+    assert_eq!(read(&path), format!("{typing}{personal}").as_bytes());
+}
+
+#[test]
+fn on_accepts_a_connection_warning_only_for_a_written_line() {
+    let f = Fixture::remote_only();
+    f.pair_build("phone", &["--writable"]);
+    f.pair_phone("watch", &[]);
+    assert_eq!(
+        f.switch("build", "on", "FAKE_PENDING_CONNECTION"),
+        "connectionsPending"
+    );
+    assert_eq!(
+        f.switch("build", "on", "FAKE_SPURIOUS_CONNECTION"),
+        "unreachable"
+    );
+}
+
+#[test]
+fn withdrawing_ends_the_typing_gateway_even_when_only_the_marker_changed() {
+    let f = Fixture::remote_only();
+    f.pair_build("typing", &["--writable"]);
+    let mut gateway = f.typing_gateway();
+    f.pair_build("other", &["--writable"]);
+    assert!(gateway.try_wait().unwrap().is_none());
+    assert!(!f.remote_home().join(".hmux/key-removal.json").exists());
+    let unchanged = read(&f.remote_authorized_keys());
+    let result = f
+        .command()
+        .args(["pair", "revoke", "typing", "--json"])
+        .output()
+        .unwrap();
+    assert_gateway_ended(gateway, "withdrawal");
+    assert!(result.status.success());
+    assert_eq!(read(&f.remote_authorized_keys()), unchanged);
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let host = &report["hosts"][0];
+    assert_eq!(host["skipped"], false);
+    assert_eq!(host["removed"], false);
+    // A gateway started without sshd cannot verify the transport.
+    assert_eq!(host["connections"], "unchecked");
+    assert!(host["connectionWarning"].is_string());
+}
+
+#[test]
+fn withdrawing_retries_gateway_shutdown_after_the_line_was_already_restored() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    let watch = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &["--writable"]);
+    let lost = f
+        .command()
+        .args(["pair", "revoke", "invite"])
+        .env("FAKE_DROP_REPLY", "yes")
+        .output()
+        .unwrap();
+    assert!(!lost.status.success());
+    assert_eq!(read(&f.remote_authorized_keys()), watch);
+    let removal = f.remote_home().join(".hmux/key-removal.json");
+    let count = || {
+        serde_json::from_slice::<serde_json::Value>(&read(&removal)).unwrap()["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let before = count();
+    let retry = f
+        .command()
+        .args(["pair", "revoke", "invite", "--json"])
+        .env("FAKE_PENDING_CONNECTION", "yes")
+        .output()
+        .unwrap();
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stdout)
+    );
+    assert_eq!(read(&f.remote_authorized_keys()), watch);
+    assert_eq!(
+        count(),
+        before + 1,
+        "retry did not publish a new gateway shutdown"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    let host = &report["hosts"][0];
+    assert_eq!(host["skipped"], false);
+    assert_eq!(host["removed"], false);
+    assert_eq!(host["connections"], "pending");
+    assert!(host["connectionWarning"].is_string());
+}
+
 #[test]
 fn withdrawing_typing_restores_watch_only() {
     let f = Fixture::remote_only();
@@ -2105,6 +2348,70 @@ fn withdrawing_uses_only_the_newest_remaining_installation_on_that_server() {
 }
 
 #[test]
+fn withdrawing_uses_the_newest_possible_installation_when_a_confirmed_one_remains() {
+    let f = Fixture::remote_only();
+    f.pair_build("typing", &["--writable"]);
+    f.pair_build("invite", &["--writable"]);
+    f.pair_watch_with_lost_reply();
+    let watch = read(&f.remote_authorized_keys());
+    f.withdraw("invite");
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    assert!(
+        !line.contains("--role controller"),
+        "withdrawal restored typing after a lost watch-only reply"
+    );
+    assert_eq!(line.as_bytes(), watch);
+}
+
+#[test]
+fn withdrawing_does_not_share_a_key_with_only_an_unconfirmed_pairing() {
+    let f = Fixture::remote_only();
+    f.pair_build("typing", &["--writable"]);
+    f.pair_watch_with_lost_reply();
+    let result = f
+        .command()
+        .args(["pair", "revoke", "typing", "--json"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["hosts"][0]["removed"], true);
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+}
+
+#[test]
+fn withdrawing_retries_with_the_same_rights_when_pairing_times_tie() {
+    let f = Fixture::remote_only();
+    f.pair_build("phone", &["--writable"]);
+    f.pair_build("watch", &[]);
+    f.pair_build("invite", &["--writable"]);
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    for pairing in registry["devices"].as_array_mut().unwrap() {
+        pairing["paired_at_unix_ms"] = serde_json::json!(42);
+    }
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    let lost = f
+        .command()
+        .args(["pair", "revoke", "invite"])
+        .env("FAKE_DROP_REPLY", "yes")
+        .output()
+        .unwrap();
+    assert!(!lost.status.success());
+    let first = read(&f.remote_authorized_keys());
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    registry["devices"].as_array_mut().unwrap().reverse();
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    f.withdraw("invite");
+    assert_eq!(
+        read(&f.remote_authorized_keys()),
+        first,
+        "retry changed rights for tied pairings"
+    );
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    assert_eq!(read(&f.remote_authorized_keys()), first);
+}
+
+#[test]
 fn withdrawing_retries_a_failed_rights_change() {
     let f = Fixture::remote_only();
     f.pair_build("watch", &[]);
@@ -2140,8 +2447,8 @@ fn withdrawing_never_installs_a_missing_line_or_rewrites_a_personal_key() {
         f.withdraw("invite");
         assert_eq!(read(&f.remote_authorized_keys()), contents.as_bytes());
         assert!(
-            !f.remote_home().join(".hmux/key-removal.json").exists(),
-            "a no-op withdrawal published a key removal"
+            f.remote_home().join(".hmux/key-removal.json").exists(),
+            "withdrawal missed open gateways when the managed line was absent"
         );
     }
 }
@@ -2277,9 +2584,9 @@ fn replace_only_distinguishes_a_missing_managed_line_from_an_unchanged_one() {
             receipt["already_present"],
             contents.as_ref() == Some(&entry)
         );
-        assert!(receipt.get("connections").is_none());
+        assert!(receipt["connections"].is_string());
         assert_eq!(std::fs::read_to_string(&path).ok(), contents);
-        assert!(!f.remote_home().join(".hmux/key-removal.json").exists());
+        assert!(f.remote_home().join(".hmux/key-removal.json").exists());
     }
 }
 
