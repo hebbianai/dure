@@ -178,7 +178,16 @@ receipts on stdout with exit code 2; successful evaluations exit 0.
 Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 [Apache License, Version 2.0 (Apache-2.0)](LICENSE).
 
-Message tracking: `dure send NAME --track --json "message"` returns a private
+When a message wakes a terminal agent without an inbox, its Host may hold the
+message until the agent can take it. Follow the printed `dure wait` command
+(`diagnostic.follow` in JSON), or use `--track` to wait for that answer in the
+send itself. The receipt says what happened at send time. `firstPrompt.state`
+says what is known now. `held` means wait, `written` means typed into the
+terminal, and `let_go` means nothing was typed. Follow the instructions to
+send it again if you still want it. `unknown` means nobody heard what happened.
+Dure keeps no copy to resend. An older Host or backend may give no answer.
+
+For an inbox, `dure send NAME --track --json "message"` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
 `[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a

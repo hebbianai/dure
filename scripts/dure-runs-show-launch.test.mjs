@@ -274,3 +274,13 @@ describe("dure runs show says how far a launch got", () => {
     expect(commands(text)).toEqual([]);
   });
 });
+
+it("lists a lost first prompt beside the original launch state", async () => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "let_go", reason: "write_failed" };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
+  const report = await f.collect("list", { rest: ["list"] }, { capabilities: ["agent_spawn.first_prompt.v1"] });
+  expect(report.runs[0]).toMatchObject({ launchState: "prompt_delivery_uncertain", firstPrompt });
+  expect(formatRunsCommand(report)).toContain("Dure couldn't type it");
+  expect(formatRunsCommand(report)).toContain("dure send");
+});

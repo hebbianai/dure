@@ -29,6 +29,7 @@ import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
+import { firstPromptLines } from "./run-first-prompt.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
@@ -99,7 +100,9 @@ List shows recovery (on/off) and current liveness (alive/resting/exited); either
 unknown when its backend cannot report it. These are recovery and liveness in --json.
 An agent that rests was stopped while idle and keeps its conversation; LIVE says for
 how long (restingSinceMs in --json), and a message starts it again where it can.
-launchState describes the original launch, not current process liveness. List is
+launchState describes the original launch, not current process liveness.
+List and show also report what became of a held first prompt (firstPrompt).
+List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
 with a command that selects each candidate. A
@@ -757,8 +760,10 @@ function runsReportText(report, nowMs) {
   ], reference).join("\n");
   if (report.action === "list") return [
     "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
-    ...report.runs.map((entry) =>
-      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+    ...report.runs.flatMap((entry) => [
+      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`,
+      ...firstPromptLines(entry.firstPrompt, { name: listedName(entry), selector: entry.agentId, backendId: report.backendProfileId }),
+    ]),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");

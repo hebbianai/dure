@@ -330,6 +330,7 @@ struct LinkedChild {
     created_at_ms: i64,
     /// Whether its first prompt failed ([`crate::run_links::RunLink`]).
     prompt_failed: bool,
+    held_epoch: Option<String>,
     /// Whether what it reports was read yet, by this control plane or, for a
     /// Chat parent, by an earlier one.
     read: bool,
@@ -707,6 +708,7 @@ async fn refresh_children(
             parent: link.parent,
             created_at_ms: link.created_at_ms,
             prompt_failed: link.prompt_failed,
+            held_epoch: link.held_epoch,
             read: part.is_some(),
             old_news: None,
             delivered: None,
@@ -860,7 +862,11 @@ async fn deliver_outcome(
         .filter(|_| observed.outcome == ChildOutcomeV1::InputRequired)
         .and_then(StartWait::of);
     let limit = match observed.outcome {
-        ChildOutcomeV1::Error if observed.wait.is_some() => None,
+        ChildOutcomeV1::Error
+            if observed.wait.is_some() || observed.marker.starts_with("first_prompt:") =>
+        {
+            None
+        }
         ChildOutcomeV1::Error => {
             // Recovery may continue a chat child while the next try waits for
             // its runtime, so an error not yet told is read again each time.
@@ -1184,10 +1190,44 @@ async fn observe_child(
         // One between runtimes reports once it settles.
         ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
+    let lost = |host: Option<&HmuxSessionInspection>| {
+        if child.held_epoch.as_ref() != Some(&authority.terminal_epoch)
+            || host.is_some_and(|h| h.turn_completed_count().unwrap_or(0) > 0)
+        {
+            return None;
+        }
+        let epoch = &authority.terminal_epoch;
+        let crate::first_prompt::FirstPrompt::LetGo(reason) =
+            state.first_prompts.standing(epoch, host)
+        else {
+            return None;
+        };
+        let words: Value =
+            serde_json::from_str(include_str!("../../../../cli/lib/first-prompt-words.json"))
+                .ok()?;
+        let why = words[json!(reason).as_str()?]
+            .as_str()?
+            .replace("{name}", &child.name);
+        Some(Observation::Outcome(ObservedOutcome {
+            outcome: ChildOutcomeV1::Error,
+            interface: AgentInterface::Terminal,
+            marker: format!("first_prompt:{epoch}"),
+            result: None,
+            diagnostic: Some(format!(
+                "{why}\n\ndure send {} --file PROMPT_FILE",
+                child.agent_id
+            )),
+            cloud_result: None,
+            wait: None,
+        }))
+    };
     // The Host pass recorded this exact Host generation gone (`not_found` or
     // `exited`): treat it as exited instead of retrying forever (#2180). A
     // resumed child gets a new generation that the absence does not name.
     if state.host_absences.archives(&authority) {
+        if let Some(loss) = lost(None) {
+            return Ok(loss);
+        }
         let prior = held
             .filter(|held| held.authority == authority)
             .map(|held| held.inspection);
@@ -1206,9 +1246,12 @@ async fn observe_child(
         Some(held) => held.inspection,
         None => match inspect_terminal(state, &selection, &authority).await? {
             Some(inspection) => inspection,
-            None => return Ok(Observation::Unknown),
+            None => return Ok(lost(None).unwrap_or(Observation::Unknown)),
         },
     };
+    if let Some(loss) = lost(Some(&inspection)) {
+        return Ok(loss);
+    }
     let inspection = &child
         .terminal
         .insert(TerminalReading {
@@ -1575,9 +1618,14 @@ fn chat_outcome(
 /// The outcome a terminal child's Host shows, by its marker, before
 /// [`heard_first`] puts an unheard turn ahead of it. Two inspections that
 /// show the same one tell a parent nothing new.
-fn shown_outcome(inspection: &HmuxSessionInspection) -> Option<String> {
-    classify(inspection)
-        .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection))
+fn shown_outcome(
+    inspection: &HmuxSessionInspection,
+) -> (Option<String>, crate::first_prompt::FirstPrompt) {
+    (
+        classify(inspection)
+            .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection)),
+        inspection.first_prompt(&inspection.terminal_epoch),
+    )
 }
 
 /// The outcome the Host reports, if any. Working, starting and background
@@ -2152,6 +2200,18 @@ mod tests {
             "controllerInputPending": false,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_held_first_prompt_is_listed_again_when_lost_without_an_activity_change() {
+        let mut state = runtime("waiting", "none", "0");
+        state["fresh_prompt"] = json!({"state":"held"});
+        let before = inspection("ready", state.clone());
+        state["fresh_prompt"] = json!({"state":"let_go","reason":"write_failed"});
+        assert_ne!(
+            shown_outcome(&before),
+            shown_outcome(&inspection("ready", state))
+        );
     }
 
     fn runtime(activity: &str, attention: &str, turns: &str) -> serde_json::Value {
@@ -3262,6 +3322,7 @@ mod tests {
             })),
             created_at_ms: 0,
             prompt_failed: false,
+            held_epoch: None,
             read: false,
             old_news: None,
             delivered: None,

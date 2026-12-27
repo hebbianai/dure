@@ -329,7 +329,7 @@ impl AgentInbox {
                 if !at_start && message.hearing == Hearing::NextTurn {
                     own_turn::admits(state, &session).await?;
                 }
-                type_message(state, session, message, at_start, typing).await
+                type_message(state, session, message, at_start, typing, None).await
             }
             Self::Conversation(binding) => {
                 give_input(
@@ -354,8 +354,14 @@ impl AgentInbox {
         self,
         state: &ServiceState,
         message: InboxMessage,
+        prompt: Option<&mut FirstPrompt>,
     ) -> Result<(), BackendDispatchError> {
-        self.deliver_with(state, message, true, None).await
+        match self {
+            Self::Terminal(session) => {
+                type_message(state, session, message, true, None, prompt).await
+            }
+            other => other.deliver_with(state, message, true, None).await,
+        }
     }
 
     /// [`Self::deliver`], then where the Message stands. Only a
@@ -518,7 +524,7 @@ async fn terminal_inbox(state: &ServiceState, session: WorkflowSessionGeneration
 }
 
 /// What the Session's Host says of it now.
-async fn inspect(
+pub(crate) async fn inspect(
     state: &ServiceState,
     session: &AgentSpawnParentV1,
 ) -> Result<HmuxSessionInspection, BackendDispatchError> {
@@ -628,6 +634,7 @@ async fn type_message(
     message: InboxMessage,
     at_start: bool,
     typing: Option<Typing<'_>>,
+    prompt: Option<&mut FirstPrompt>,
 ) -> Result<(), BackendDispatchError> {
     let key = message.ids.input_id.clone();
     let claim = match state.typed_messages.claim(&key) {
@@ -661,7 +668,18 @@ async fn type_message(
         // one, or lets it go. One that can't say which has accepted it, as
         // before a Host could.
         Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
-            match held_prompt(state, &session).await {
+            let answer = held_prompt(state, &session).await;
+            // A send belongs to its caller. Follow just the generation, never
+            // retain its text for the internal Message retry.
+            if let Some(prompt) = prompt {
+                *prompt = answer;
+                claim.keep(TypingOutcome::Accepted);
+                if answer != FirstPrompt::NotSaid {
+                    state.first_prompts.follow(session, HeldFor::Start);
+                }
+                return Ok(());
+            }
+            match answer {
                 FirstPrompt::NotSaid | FirstPrompt::Written => TypingOutcome::Accepted,
                 FirstPrompt::Held | FirstPrompt::LetGo(_) | FirstPrompt::Unknown => {
                     // Followed only once the claim is kept, which the

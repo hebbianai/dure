@@ -213,7 +213,8 @@ dispatch the Run on another account.
 A Claude account that was never signed in stops Claude at its first-run sign-in,
 before it reads anything. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_held` and `startWait.on: "login"`, and Dure holds the prompt
-and types it in once someone has signed in there, so don't send it again.
+and types it in once someone has signed in there. Check `dure runs show` or
+`dure runs list` before sending it again.
 
 A running Claude agent whose sign-in expires mid-conversation stops the same
 way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
@@ -642,8 +643,9 @@ The targets are exclusive, and each rejects the others' flags: with
 allowed, all three of `--task`, `--dispatch` and `--generation` are required,
 and the generation must be a positive integer. `dure workflow delegate` prints
 all three values when it starts a worker. That target completes when the
-worker calls `dure workflow done` for the same three values — see the `dure`
-skill.
+worker calls `dure workflow done` for the same three values. A lost first
+prompt ends the wait with a failure. Check `dure workflow show` for the reason.
+For a child Run, `--children` reports that loss as `launch_failed`.
 
 `wait <agent>` completes on the first Host-reported turn **after** it takes its
 own snapshot, so start it before or right after the `send` it should observe.
@@ -680,6 +682,13 @@ check `dure skills status` for whether this skill reports `outdated`, and run
 the installed CLI.
 
 ## Track a sent message
+
+If the message wakes a terminal without an inbox, `--track` waits for any
+held first prompt instead of returning a file. Without it, follow the printed
+`dure wait` command (`diagnostic.follow`). Check `firstPrompt.state` for
+`held`, `written`, `let_go` with a reason, or `unknown`. Only `let_go` proves
+the message was lost. Dure keeps no copy. Use the suggested send command
+with your own text to send it again.
 
 Use `dure send <agent-or-session> --track --json "message"` for a durable inbox message.
 Use `--workspace ID` with an exact Session ID. This requires an observable managed

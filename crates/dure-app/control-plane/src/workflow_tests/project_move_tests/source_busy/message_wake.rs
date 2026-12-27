@@ -564,3 +564,50 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
     let listed = crate::agent_runtime_resting::list(&rested.state, &body).await;
     assert_eq!(listed.unwrap()["agents"], json!([]));
 }
+
+#[tokio::test]
+async fn a_send_held_at_wake_is_followed_without_typing_it_again() {
+    let mut rested = rested_with("claude", false).await;
+    let prompts = FakePromptDeliverer::new(vec![
+        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+        DeliveryOutcome::Succeed,
+    ]);
+    rested.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let state = &rested.state;
+    let identity =
+        dure_app::agent_runtime_native_launch_identity_v1(&rested.asleep.intent.operation_id);
+    let mut host = query_hmux_sessions(
+        &state.hmux_identity,
+        &["session".into(), "show".into(), identity.session_id.clone()],
+    )
+    .await
+    .unwrap();
+    host["agentRuntimeState"] = json!({"terminal_epoch":"worker-terminal","revision":"1","observed_through_output_seq":"0",
+        "lifecycle":"running","activity":"waiting","attention":"none","attention_id":null,"source":"provider_event",
+        "turn_completed_count":"0","fresh_prompt":{"state":"held"}});
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{}.json", identity.session_id)),
+        host.to_string(),
+    )
+    .unwrap();
+    let body = serde_json::to_value(rested.body("do not keep this")).unwrap();
+    let request = test_request(
+        state,
+        "agent_runtime.wake",
+        &["agent_runtime.wake", "agent_spawn.first_prompt.v1"],
+        body,
+    );
+    let request = serde_json::from_value(request).unwrap();
+    let result = crate::agent_runtime_api::dispatch(state, &request)
+        .await
+        .unwrap();
+    assert_eq!(result["firstPrompt"], json!({"state":"held"}));
+    let loss = crate::first_prompt::FirstPrompt::LetGo(
+        hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt,
+    );
+    assert_eq!(crate::first_prompt::settle_all(state, loss).await, 1);
+    assert_eq!(prompts.requests().len(), 1);
+}

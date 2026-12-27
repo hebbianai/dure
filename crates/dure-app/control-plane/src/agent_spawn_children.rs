@@ -41,6 +41,7 @@ struct Body {
 pub(crate) async fn list(
     state: &ServiceState,
     body: &Value,
+    observe_prompt: bool,
 ) -> Result<Value, BackendDispatchError> {
     let invalid = || BackendDispatchError::terminal("agent_spawn_children_request_invalid");
     let body: Body = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
@@ -73,7 +74,17 @@ pub(crate) async fn list(
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
         run[*field] = parent.clone();
-        if receipt.state == AgentSpawnJournalStateV1::Succeeded {
+        let prompt = if observe_prompt {
+            crate::agent_spawn_apply::first_prompt(state, receipt).await
+        } else {
+            crate::first_prompt::FirstPrompt::NotSaid
+        };
+        if let Some(answer) = prompt.wire() {
+            run["firstPrompt"] = answer;
+        }
+        if receipt.state == AgentSpawnJournalStateV1::Succeeded
+            || prompt == crate::first_prompt::FirstPrompt::Written
+        {
             let settlement = child_result_delivery::settlement(state, &receipt.plan.agent_id).await;
             run["settlement"] = settlement.reading;
             if let Some(outcome_id) = settlement.outcome_id {

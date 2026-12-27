@@ -3051,7 +3051,7 @@ async fn delegate_once(
             .map_err(workflow_store_error)?;
         let receipt = ensure_delegate_once_effective_launch(state, receipt).await?;
         if !delegate_once_needs_progress(&receipt) {
-            return Ok(json!({ "schemaVersion": 1, "receipt": receipt }));
+            return delegation_receipt(state, receipt).await;
         }
         Some(receipt)
     } else {
@@ -3328,6 +3328,10 @@ async fn deliver_delegate_once_prompt(
         Err(failure) => {
             let message = if failure.code == crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
             {
+                state.first_prompts.follow(
+                    session,
+                    first_prompt::HeldFor::Delegation(Box::new(claimed.clone())),
+                );
                 "the agent was not ready to take its prompt; the Host holds it and types it once \
                  the agent can take it, so it must not be sent again"
             } else {
@@ -3341,6 +3345,19 @@ async fn deliver_delegate_once_prompt(
             });
         }
     };
+    record_delegate_prompt(state, claimed, session, outcome).await
+}
+
+async fn record_delegate_prompt(
+    state: &ServiceState,
+    claimed: DelegateOnceReceiptV1,
+    session: WorkflowSessionGenerationV1,
+    outcome: WorkflowPromptDeliveryOutcomeV1,
+) -> Result<DelegateOnceReceiptV1, BackendDispatchError> {
+    let prompt = claimed
+        .prompt_delivery
+        .as_ref()
+        .ok_or("workflow_prompt_receipt_missing")?;
     let recorded_at_ms = now_ms()
         .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
         .max(claimed.updated_at_ms);
@@ -3515,7 +3532,52 @@ async fn show_delegate_once(
         .await
         .map_err(workflow_store_error)?;
     let receipt = ensure_delegate_once_effective_launch(state, receipt).await?;
-    Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
+    delegation_receipt(state, receipt).await
+}
+
+/// A bound worker already started. Only a confirmed loss can settle its
+/// uncertain delivery without inventing the PTY receipt required for a write.
+async fn delegation_receipt(
+    state: &ServiceState,
+    mut receipt: DelegateOnceReceiptV1,
+) -> Result<Value, BackendDispatchError> {
+    use first_prompt::FirstPrompt;
+    let mut answer = FirstPrompt::NotSaid;
+    if let (Some(prompt), Some(session)) = (&receipt.prompt_delivery, &receipt.session) {
+        if prompt.state == WorkflowPromptDeliveryStateV1::Uncertain {
+            answer = state.first_prompts.standing(&session.terminal_epoch, None);
+            if answer == FirstPrompt::NotSaid {
+                let target = dure_app::AgentSpawnParentV1 {
+                    session_id: session.session_id.clone(),
+                    workspace_id: session.workspace_id.clone(),
+                };
+                if let Ok(host) = agent_inbox::inspect(state, &target).await {
+                    answer = host.first_prompt(&session.terminal_epoch);
+                }
+            }
+            if let FirstPrompt::LetGo(reason) = answer {
+                let error_code = json!(reason).as_str().unwrap_or_default().to_owned();
+                receipt = record_delegate_prompt(
+                    state,
+                    receipt.clone(),
+                    session.clone(),
+                    WorkflowPromptDeliveryOutcomeV1::Failed { error_code },
+                )
+                .await?;
+            }
+        } else if let Some(code) = &prompt.error_code {
+            answer = FirstPrompt::of(
+                serde_json::from_value(json!({"state":"let_go","reason":code}))
+                    .ok()
+                    .as_ref(),
+            );
+        }
+    }
+    let mut result = json!({ "schemaVersion": 1, "receipt": receipt });
+    if let Some(value) = answer.wire() {
+        result["firstPrompt"] = value;
+    }
+    Ok(result)
 }
 
 async fn create_existing_session_run(
@@ -4398,6 +4460,28 @@ where
     Box::pin(start())
 }
 
+impl BackendRequest {
+    fn asks_first_prompt(&self) -> bool {
+        self.expected
+            .required_capabilities
+            .iter()
+            .any(|cap| cap == "agent_spawn.first_prompt.v1")
+    }
+}
+
+fn workflow_response(
+    request: &BackendRequest,
+    response: Result<Value, BackendDispatchError>,
+) -> Result<Value, BackendDispatchError> {
+    let mut value = response?;
+    if !request.asks_first_prompt()
+        && let Some(fields) = value.as_object_mut()
+    {
+        fields.remove("firstPrompt");
+    }
+    Ok(value)
+}
+
 async fn dispatch_authorized(
     state: &ServiceState,
     authority: BackendRequestAuthority,
@@ -4701,7 +4785,10 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_spawn_host_check::read(state, &request.body)).await
         }
         agent_spawn_children::OPERATION => {
-            boxed_operation(|| agent_spawn_children::list(state, &request.body)).await
+            boxed_operation(|| {
+                agent_spawn_children::list(state, &request.body, request.asks_first_prompt())
+            })
+            .await
         }
         agent_spawn_parents::OPERATION => {
             let body: agent_spawn_parents::AgentSpawnParentsBodyV1 =
@@ -4911,9 +4998,14 @@ async fn dispatch_authorized(
         "sessions.show" => {
             let body: SessionsShowBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "dure_session_query_invalid".to_string())?;
-            boxed_operation(|| show_session(state, body))
-                .await
-                .map_err(Into::into)
+            let mut result = boxed_operation(|| show_session(state, body)).await?;
+            if request.asks_first_prompt()
+                && let Some(epoch) = result["session"]["terminal_epoch"].as_str()
+                && let Some(answer) = state.first_prompts.standing(epoch, None).wire()
+            {
+                result["firstPrompt"] = answer;
+            }
+            Ok(result)
         }
         "orchestration.invoke" => {
             let body: OrchestrationInvokeBody = serde_json::from_value(request.body.clone())
@@ -4923,7 +5015,18 @@ async fn dispatch_authorized(
         "workflow.delegate_once" => {
             let body: DelegateOnceRequestV1 = serde_json::from_value(request.body.clone())
                 .map_err(|_| "workflow_request_invalid".to_string())?;
-            boxed_operation(|| delegate_once(state, body)).await
+            let response = boxed_operation(|| delegate_once(state, body)).await;
+            match response {
+                Err(error)
+                    if request.asks_first_prompt()
+                        && error.code == workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START =>
+                {
+                    Ok(
+                        json!({"schemaVersion":1, "receipt":error.details.unwrap_or_default()["receipt"],"firstPrompt":{"state":"held"}}),
+                    )
+                }
+                other => workflow_response(request, other),
+            }
         }
         "workflow.delegate_once.complete" => {
             let body: DelegateOnceCompleteBody = serde_json::from_value(request.body.clone())
@@ -4933,7 +5036,10 @@ async fn dispatch_authorized(
         "workflow.delegate_once.show" => {
             let body: DelegateOnceShowBody = serde_json::from_value(request.body.clone())
                 .map_err(|_| "workflow_request_invalid".to_string())?;
-            boxed_operation(|| show_delegate_once(state, body)).await
+            workflow_response(
+                request,
+                boxed_operation(|| show_delegate_once(state, body)).await,
+            )
         }
         _ => Err("backend_operation_unsupported".into()),
     }

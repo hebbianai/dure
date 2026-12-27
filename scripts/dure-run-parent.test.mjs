@@ -1138,3 +1138,17 @@ describe("the children request", () => {
     }
   });
 });
+
+it.each([
+  [{ state: "let_go", reason: "write_failed" }, undefined, "failed", "launch_failed"],
+  [{ state: "unknown" }, undefined, "unknown", "unobservable"],
+  [{ state: "written" }, { state: "turn_completed", turnCompletedCount: "1" }, "completed", "turn_completed"],
+])("a child with a held first prompt reaches %j", async (firstPrompt, settlement, state, childState) => {
+  const launchState = "prompt_delivery_uncertain";
+  const { result, read } = waitOnReported("all", [
+    [run("a", { launchState, firstPrompt: { state: "held" } })],
+    [run("a", { launchState, firstPrompt, settlement })],
+  ]);
+  expect(await result).toMatchObject({ state, observation: { children: [{ launchState, firstPrompt, state: childState }] } });
+  expect(read).toHaveBeenCalledTimes(2);
+});

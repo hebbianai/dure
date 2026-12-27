@@ -4226,3 +4226,79 @@ async fn a_terminal_child_with_an_archived_host_absence_reports_exited_and_stops
         .unwrap();
     assert_eq!(lead.provider.steered().len(), 1);
 }
+
+#[tokio::test]
+async fn a_held_first_prompt_is_listed_and_only_loss_tells_the_parent_even_after_restart() {
+    for said in [
+        json!({"state":"let_go", "reason":"write_failed"}),
+        json!({"state":"written"}),
+        json!({"state":"unknown"}),
+        Value::Null,
+    ] {
+        let (_root, mut state, _, prompts) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed],
+            vec![
+                DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+                DeliveryOutcome::Succeed,
+            ],
+        )
+        .await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let parent = AgentSpawnParentV1 {
+            session_id: PARENT_SESSION.into(),
+            workspace_id: PARENT_WORKSPACE.into(),
+        };
+        let (child, authority, _repository) =
+            spawn_child_with_failed_prompt(&mut state, json!({"parent":parent})).await;
+        report_claude_child(&state, &authority, "3", ("none", None), "0");
+        if said["state"] == "unknown" {
+            crate::first_prompt::settle_all(&state, crate::first_prompt::FirstPrompt::Unknown)
+                .await;
+        } else {
+            super::first_prompt_tests::host_says(&state, &child.plan.agent_id, said.clone()).await;
+        }
+        let page = crate::agent_spawn_children::list(
+            &state,
+            &json!({"schemaVersion":1, "parent":parent}),
+            true,
+        )
+        .await
+        .unwrap();
+        let listed = &page["runs"][0];
+        assert_eq!(listed["launchState"], "prompt_delivery_uncertain");
+        assert_eq!(listed["firstPrompt"], said);
+        let before = prompts.requests().len();
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        for _ in 0..2 {
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+        }
+        let lost = said["state"] == "let_go";
+        assert_eq!(prompts.requests().len(), before + usize::from(lost));
+        if lost {
+            let id = child_result_delivery::interaction_id(
+                &child.operation_id,
+                &ChildParent::Session(parent),
+                &format!("first_prompt:{}", authority.terminal_epoch),
+            );
+            let message = parent_message(&state, &context, &id).await;
+            let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+            assert!(
+                body.contains("Dure couldn't type it") && body.contains("dure send"),
+                "{body}"
+            );
+            state.phone_hub.shutdown().await;
+            state.store.close().await;
+            let (next, _, wakes, _) = reopen_fixture_service_state_with_prompt_observation(
+                &state,
+                state.store.database_path(),
+            )
+            .await;
+            child_result_delivery::tick(&next, &mut ChildResultDeliveries::new(&next))
+                .await
+                .unwrap();
+            assert!(wakes.requests().is_empty());
+        }
+    }
+}

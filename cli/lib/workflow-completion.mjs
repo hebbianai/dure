@@ -1,3 +1,4 @@
+import { askingFirstPrompt, firstPromptLines } from "./run-first-prompt.mjs";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
@@ -355,7 +356,8 @@ export async function readDelegatedWorkflow({
   if (!record(backend?.profile)) {
     fail("workflow_show_backend_invalid");
   }
-  const response = await requestBackend(
+  const asking = askingFirstPrompt(requestBackend);
+  const response = await asking.requestBackend(
     backend.profile,
     {
       body: {
@@ -381,6 +383,7 @@ export async function readDelegatedWorkflow({
     schemaVersion: WORKFLOW_COMPLETION_SCHEMA_VERSION,
     apiVersion: WORKFLOW_COMPLETION_API_VERSION,
     kind: "dure.workflow.show",
+    ...(asking.answer() && { firstPrompt: asking.answer() }),
     profile: {
       id: backend.profile.id,
       transport: backend.profile.transport?.kind,
@@ -416,7 +419,10 @@ export function formatWorkflowCompletion(report) {
 }
 
 export function formatWorkflowReceipt(report) {
-  const header = `${report.taskId} ${report.receipt.status} (${report.dispatchId}, generation ${report.generation})`;
+  const session = report.receipt.session;
+  const header = [`${report.taskId} ${report.receipt.status} (${report.dispatchId}, generation ${report.generation})`,
+    ...firstPromptLines(report.firstPrompt, { name: "The worker", selector: session?.sessionId, workspaceId: session?.workspaceId }),
+  ].join("\n");
   return report.receipt.result === undefined
     ? header
     : `${header}\n${report.receipt.result}`;

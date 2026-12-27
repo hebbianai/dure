@@ -530,3 +530,67 @@ test.each([
   const requests = fs.readFileSync(remote.requestLog, "utf8").trim().split("\n").map(JSON.parse);
   expect(requests.map((request) => request.operation).sort()).toEqual(["agent_spawn.list", "agent_spawn.status", ...reads]);
 });
+
+test.each([
+  [{ state: "let_go", reason: "person_prompt" }, "failed", 1],
+  [{ state: "written" }, "completed", 0],
+  [null, "unknown", 2],
+])("a wait for a held send ends on its own terminal's answer %j", async (answer, state, exitCode) => {
+  const held = snapshot({ runtime: { fresh_prompt: { state: "held" } } });
+  const last = answer ? snapshot({ runtime: { fresh_prompt: answer } }) : { error: { code: "hmux_session_not_found" } };
+  const { result, querySession } = observe([held, last], {
+    args: ["session-1", "--workspace", "workspace-1", "--first-prompt", "terminal-1"],
+  });
+  const report = await result;
+  expect(report).toMatchObject({ state, exitCode, firstPrompt: answer ?? { state: "unknown" } });
+  expect(querySession).toHaveBeenCalledTimes(2);
+  if (exitCode === 1) {
+    expect(report.error.message).toContain("something was typed");
+    expect(report.error.message).toContain("dure send session-1 --workspace workspace-1 --file");
+  }
+  if (exitCode === 2) expect(report.error.message).toContain("may not have received");
+});
+
+test("a second start cannot answer the first prompt wait", async () => {
+  const { result } = observe([snapshot({ runtime: { fresh_prompt: { state: "written" } } })], {
+    args: ["session-1", "--workspace", "workspace-1", "--first-prompt", "old"],
+  });
+  expect(await result).toMatchObject({ state: "unknown", firstPrompt: { state: "unknown" } });
+});
+
+test.each([
+  [{ state: "let_go", reason: "agent_exited" }, "failed", 1],
+  [{ state: "written" }, "completed", 0],
+  [{ state: "unknown" }, "unknown", 2],
+])("a held Run's wait ends with the first prompt %j without changing its receipt", async (answer, state, exitCode) => {
+  const original = { operationId: "op-1", state: "prompt_delivery_uncertain", lastSequence: 1,
+    plan: { agentId: "agent-1", request: { agentName: "worker" } } };
+  const queryRun = sequence([{ receipt: original, firstPrompt: { state: "held" } }, { receipt: original, firstPrompt: answer }]);
+  const { result } = observe([], { args: ["--operation-id", "op-1"], queryRun });
+  expect(await result).toMatchObject({ state, exitCode, firstPrompt: answer, observation: original });
+  expect(queryRun).toHaveBeenCalledTimes(2);
+});
+
+test("a delegated task with a lost first prompt ends without waiting for a result", async () => {
+  const firstPrompt = { state: "let_go", reason: "agent_exited" };
+  const queryTask = sequence([{ receipt: { status: "active", session: {sessionId: "worker", workspaceId: "project"},
+    promptDelivery: { state: "failed", errorCode: "agent_exited" } }, firstPrompt }]);
+  const { result } = observe([], { args: ["--task", "task.a", "--dispatch", "dispatch.a", "--generation", "7"], queryTask });
+  expect(await result).toMatchObject({ state: "failed", exitCode: 1, firstPrompt, error: { code: "wait_task_start_failed" } });
+  expect(queryTask).toHaveBeenCalledTimes(1);
+});
+
+test("a backend that lost the held answer does not leave a task wait running", async () => {
+  const receipt = { status: "active", session: { sessionId: "worker", workspaceId: "project" } };
+  const queryTask = sequence([{ receipt, firstPrompt: { state: "held" } }, { receipt }]);
+  const { result } = observe([], { args: ["--task", "task.a", "--dispatch", "dispatch.a", "--generation", "7"], queryTask });
+  expect(await result).toMatchObject({ state: "unknown", exitCode: 2, firstPrompt: { state: "unknown" } });
+  expect(queryTask).toHaveBeenCalledTimes(2);
+});
+
+test("an exact Host can settle a wait after the backend lost the held answer", async () => {
+  const { result } = observe([{
+    ...snapshot({ runtime: { fresh_prompt: { state: "written" } } }), firstPrompt: { state: "unknown" },
+  }], { args: ["session-1", "--workspace", "workspace-1", "--first-prompt", "terminal-1"] });
+  expect(await result).toMatchObject({ state: "completed", exitCode: 0, firstPrompt: { state: "written" } });
+});

@@ -278,6 +278,12 @@ dure wait --children any --json                 # first child settled
 dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
+The launch receipt stays as it was at send time. For a held first prompt,
+`dure runs list` and `dure wait --children` add `firstPrompt` to the child.
+While held, the child is launching. Once written, wait for the child's work
+as usual. A lost prompt counts as `launch_failed` and uses the existing error
+notice to the parent once. An unknown answer proves neither delivery nor loss.
+
 A child settles when it finished a turn and is idle, needs input or approval,
 exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,
@@ -1678,6 +1684,11 @@ they trust the folder, and the task ends as `start_failed` if they don't;
 `dure wait --task …` covers both. There is no need to send the task again. If you
 do, use the printed `--idempotency-key`, or a second worker starts.
 
+If the Host holds the worker's first prompt, use the printed `dure workflow show`
+or `dure wait --task` command. A lost prompt ends the wait. The worker started,
+so the receipt keeps its session and records the failure under
+`promptDelivery.errorCode`. A write alone doesn't complete a task.
+
 After a timeout or a `workflow_delegate_start_uncertain` failure, run the same
 command again with the printed `--idempotency-key`. With that key, the backend
 returns the original task instead of starting another worker. Without it, a
@@ -1730,7 +1741,14 @@ dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, 
 dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
 
-A plain send's receipt proves only the write to the terminal. An agent stopped
+A waking agent without an inbox can have its first message held. Follow the
+printed `dure wait SESSION --workspace ID --first-prompt EPOCH` command
+(`diagnostic.follow`) or use `--track` to wait in the send itself. There is
+no inbox tracking file in this case. `firstPrompt.state` says `held`, `written`,
+`let_go` with a reason, or `unknown` if nobody heard the outcome. Dure keeps
+no copy. If it was lost, the answer says how to send it again.
+
+An ordinary terminal write proves only that the text reached the terminal. An agent stopped
 at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.

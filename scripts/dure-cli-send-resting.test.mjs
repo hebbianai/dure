@@ -7,7 +7,7 @@ import { matchingAgents } from "../cli/lib/client-registry.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { sessionExitedError } from "../cli/lib/send-target-session.mjs";
 import { limitResetTime } from "../cli/lib/usage-pace.mjs";
-import { SLEEP, refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { SLEEP, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 
 // `dure send` to an agent that rests in its terminal: its backend wakes it for
 // the message, whether the app's Agent list still names the Session it ended
@@ -203,4 +203,67 @@ describe("dure send to a terminal agent that no message wakes", () => {
     expect(c.failures).toEqual(["worker runs now, but did not take the message (agent_inbox_silent). " +
       "Nothing was sent. Send it again."]);
   });
+});
+
+it("names the exact first prompt to follow only for the send the Host held", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  awake.receipt.authority.authority.terminalEpoch = "start-1";
+  const f = restingBackend({ [WAKE]: { ...awake, firstPrompt: { state: "held" } } });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const c = await command(["worker", "hello"], { f });
+  expect(c.printed).toContain("holds");
+  expect(c.printed).toContain("dure wait session-new --workspace workspace-new --first-prompt start-1 --backend local");
+  const json = await command(["worker", "--json", "hello"], { f });
+  expect(JSON.parse(json.printed)).toMatchObject({
+    receipt: { kind: "resting_agent", delivery: "sent" }, firstPrompt: { state: "held" },
+  });
+  expect(json.printed).not.toContain("hello");
+});
+
+it("ends --track when a worker without an inbox gets its held first prompt", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  awake.receipt.authority.authority.terminalEpoch = "terminal-1";
+  const f = restingBackend({ [WAKE]: ({body}) => body.message.kind === "follows"
+    ? refusal("agent_runtime_wake_first_prompt_only") : { ...awake, firstPrompt: { state: "held" } },
+    "sessions.show": () => ({ schemaVersion: 1, session: { ...sessionRow("session-new", "workspace-new"),
+      agentRuntimeState: { terminal_epoch: "terminal-1", revision: "2", observed_through_output_seq: "12",
+        lifecycle: "running", activity: "working", attention: "none", attention_id: null,
+        source: "provider_event", turn_completed_count: "0", fresh_prompt: { state: "written" } } } }),
+  });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const c = await command(["worker", "--track", "--json", "hello"], { f });
+  expect(c.failures).toEqual([]);
+  expect(JSON.parse(c.printed).firstPrompt).toEqual({ state: "written" });
+  expect(c.wakes.map(({body}) => body.message.kind)).toEqual(["follows", "given"]);
+  expect(c.sendTracked).not.toHaveBeenCalled();
+});
+
+it("never bypasses a Run's inbox choice to follow a held first prompt", async () => {
+  const f = restingBackend({ [WAKE]: refusal("agent_runtime_wake_first_prompt_only"),
+    "agent_spawn.list": { schemaVersion: 1, nextCursor: null, runs: [
+      runOf({ agentId: "agent-term", name: "worker", workspaceId: "workspace-new", sendDelivery: "inbox" }),
+    ] },
+  });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const c = await command(["worker", "--track", "hello"], { f });
+  expect(c.wakes.map(({body}) => body.message.kind)).toEqual(["follows"]);
+  expect(c.failures).toHaveLength(1);
+});
+
+it("ends --track on a first prompt loss during the wake", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  const firstPrompt = { state: "let_go", reason: "person_prompt" };
+  const f = restingBackend({ [WAKE]: ({ body }) => body.message.kind === "follows"
+    ? refusal("agent_runtime_wake_first_prompt_only") : { ...awake, firstPrompt } });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const before = process.exitCode;
+  try {
+    const c = await command(["worker", "--track", "--json", "hello"], { f });
+    const report = JSON.parse(c.printed);
+    expect(report).toMatchObject({ ok: false, firstPrompt, receipt: { delivery: "sent" } });
+    expect(report.diagnostic.message).toContain("dure send agent-term --file");
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = before;
+  }
 });

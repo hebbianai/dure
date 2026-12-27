@@ -1,3 +1,4 @@
+import { askingFirstPrompt, firstPromptAnswer } from "./run-first-prompt.mjs";
 import { randomUUID } from "node:crypto";
 import { backendObservesRunConversations, readRunConversation } from "./agent-spawn-query.mjs";
 import { spawnParentFields, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
@@ -73,7 +74,7 @@ function isChildOf(run, parent) {
  * it reports (`outcomeId`); any other Run carries neither. */
 function validSettlement(run) {
   const settlement = run.settlement;
-  if (run.launchState !== "succeeded") return settlement === undefined && run.outcomeId === undefined;
+  if (run.launchState !== "succeeded" && firstPromptAnswer(run.firstPrompt)?.state !== "written") return settlement === undefined && run.outcomeId === undefined;
   if (run.outcomeId !== undefined && !/^[0-9a-f]{32}$/u.test(run.outcomeId)) return false;
   const turn = (value) => value === undefined || value === null || decimal(value);
   return Object.hasOwn(SETTLEMENT_STATES, settlement?.state) &&
@@ -88,8 +89,12 @@ function validSettlement(run) {
  * backend says it stands and the outcome that is. */
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
-  return unfinishedLaunch(run) ??
-    { ...SETTLEMENT_STATES[state], ...detail, ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
+  const firstPrompt = firstPromptAnswer(run.firstPrompt);
+  if (firstPrompt?.state === "held") return { state: "launching", firstPrompt };
+  if (firstPrompt?.state === "let_go") return { state: "launch_failed", firstPrompt };
+  if (firstPrompt?.state === "unknown") return { state: "unobservable", firstPrompt };
+  return (!firstPrompt && unfinishedLaunch(run)) ||
+    { ...SETTLEMENT_STATES[state], ...detail, ...(firstPrompt ? { firstPrompt } : {}), ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
 }
 
 function invalidResponse() {
@@ -118,7 +123,7 @@ export async function readChildren({
   const children = [];
   let after = null;
   for (let page = 0; page < MAX_CHILD_LISTING_PAGES; page += 1) {
-    const response = await requestBackend(backend.profile, {
+    const response = await askingFirstPrompt(requestBackend).requestBackend(backend.profile, {
       requestId: randomUUID(),
       operation: CHILDREN_OPERATION,
       requiredCapabilities: [AGENT_SPAWN_CHILDREN_CAPABILITY],

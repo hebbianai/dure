@@ -1,3 +1,4 @@
+import { askingFirstPrompt, firstPromptAnswer, firstPromptLines } from "./run-first-prompt.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, queryTrackedMessage, readMessageTracking } from "./tracked-message.mjs";
 import { chatInputObserver, chatInputOutcome } from "./chat-input-tracking.mjs";
@@ -32,6 +33,7 @@ import { shortForm, shortIds, wholeSessionId } from "./short-id.mjs";
 const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
   dure wait <agent-or-session> [--workspace ID] [--after-turn N --terminal-epoch ID]
+  dure wait SESSION --workspace ID --first-prompt EPOCH
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
   dure wait --operation-id ID
   dure wait --task ID --dispatch ID --generation N
@@ -55,6 +57,9 @@ in now. This needs a backend with agent_spawn.conversation_observation.v1.
 Rehosting changes the target generation and cannot complete the old wait.
 Response end does not prove a particular prompt was accepted or a task succeeded.
 
+--first-prompt follows just the message held for this start. Written means it
+reached the terminal. A lost prompt ends the wait with the reason and how to
+send it again. An unknown answer does not prove delivery or loss.
 Operation: reads the same dure run/spawn request; success means execution setup and
 prompt delivery completed, not provider response or task completion. Never retries execution.
 Message: reads the private tracking file from 'dure send --track'. Default: inbox observed.
@@ -108,26 +113,27 @@ export function parseWaitArguments(args) {
       message: { type: "string" }, until: { type: "string" }, children: { type: "string" }, after: { type: "string" },
       "operation-id": { type: "string" }, task: { type: "string" }, dispatch: { type: "string" },
       generation: { type: "string" }, workspace: { type: "string" }, backend: { type: "string" },
-      "after-turn": { type: "string" }, "terminal-epoch": { type: "string" },
+      "first-prompt": { type: "string" }, "after-turn": { type: "string" }, "terminal-epoch": { type: "string" },
       timeout: { type: "string", default: "600" }, "deadline-ms": { type: "string", default: "2500" },
       json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) return { help: true };
-  const subject = values.children !== undefined ? "children" : values.message !== undefined ? "message" : values["operation-id"] !== undefined ? "run" : values.task !== undefined ? "task" : "response";
+  const subject = values["first-prompt"] !== undefined ? "first_prompt" : values.children !== undefined ? "children" : values.message !== undefined ? "message" : values["operation-id"] !== undefined ? "run" : values.task !== undefined ? "task" : "response";
   const selectedFields = {
-    message: ["message"], run: ["operation-id"], task: ["task", "dispatch", "generation"],
+    first_prompt: ["workspace", "first-prompt"], message: ["message"], run: ["operation-id"], task: ["task", "dispatch", "generation"],
     response: ["workspace", "after-turn", "terminal-epoch"], children: ["children", "workspace", "after"],
   };
   const allowed = new Set([...selectedFields[subject], "backend", "timeout", "deadline-ms", "json", ...(subject === "message" ? ["until"] : [])]);
   if (Object.keys(values).some((key) => !allowed.has(key)) ||
-      (subject === "children" ? positionals.length > 1 : positionals.length !== (subject === "response" ? 1 : 0))) invalid("Choose exactly one wait target. See dure wait --help.");
+      (subject === "children" ? positionals.length > 1 : positionals.length !== (["response", "first_prompt"].includes(subject) ? 1 : 0))) invalid("Choose exactly one wait target. See dure wait --help.");
   if (subject === "children" && (!CHILDREN_WAIT_MODES.includes(values.children) ||
       (positionals[0] !== undefined && !boundedString(positionals[0])) ||
       (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children next, any or all; --workspace needs a parent Session ID.");
   const childrenAfter = values.after === undefined ? undefined : parseChildrenCursor(values.after);
   if (childrenAfter === null || (childrenAfter && values.children !== "next")) invalid("--after takes observation.cursor from an earlier --children result, with --children next.");
   if (!["response", "message", "children"].includes(subject) && selectedFields[subject].some((key) => !boundedString(values[key]))) invalid("The exact wait target is incomplete.");
+  if (subject === "first_prompt" && !boundedString(positionals[0])) invalid("A first prompt needs its Session ID.");
   if (subject === "response" && (!boundedString(positionals[0]) ||
       ((values["after-turn"] === undefined) !== (values["terminal-epoch"] === undefined)) ||
       (values["after-turn"] !== undefined && (!decimal(values["after-turn"]) || !boundedString(values["terminal-epoch"]))) ||
@@ -145,7 +151,7 @@ export function parseWaitArguments(args) {
     subject, query: positionals[0], workspaceId: values.workspace,
     operationId: values["operation-id"], taskId: values.task, dispatchId: values.dispatch,
     generation: values.generation === undefined ? undefined : Number(values.generation),
-    afterTurn: values["after-turn"], terminalEpoch: values["terminal-epoch"],
+    afterTurn: values["after-turn"], terminalEpoch: values["terminal-epoch"] ?? values["first-prompt"],
     backend: values.backend, backendSpecified: values.backend !== undefined,
     timeoutMs, deadlineMs, json: values.json === true,
   };
@@ -377,12 +383,14 @@ export async function collectWait(options, {
     : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
     : subject === "task" ? { taskId: options.taskId, dispatchId: options.dispatchId, generation: options.generation }
     : { sessionId: options.query, workspaceId: options.workspaceId };
+  if (subject === "first_prompt") target.terminalEpoch = options.terminalEpoch;
+  let firstPrompt;
   let observation = null;
   let latestRevision = -1n;
   let lastError;
   let diagnostic;
   const result = (state, exitCode, code, message) => ({
-    apiVersion: "dure.wait/v1", subject, state, target,
+    apiVersion: "dure.wait/v1", subject, state, target, ...(firstPrompt ? { firstPrompt } : {}),
     ...(subject === "children" && observation ? observation() : { observation }),
     ...(waitBackend()?.profile ? { backendId: waitBackend().profile.id } : {}),
     durationMs: Math.max(0, Math.round(now() - startedAt)), exitCode,
@@ -459,11 +467,15 @@ export async function collectWait(options, {
         continue;
       }
       let report;
+      const asking = askingFirstPrompt(performRequest);
+      const read = { backend, deadlineMs, requestBackend: asking.requestBackend };
       try {
         report = subject === "message" ? await observeMessage({ tracking, backend, hmuxCommand, deadlineMs, signal }) : subject === "run"
-          ? await queryRun({ action: "status", ...target, backend, deadlineMs })
+          ? await queryRun({ action: "status", ...target, ...read })
           : subject === "task"
-            ? await queryTask({ ...target, backend, deadlineMs })
+            ? await queryTask({ ...target, ...read, requestBackend: performRequest })
+            : subject === "first_prompt"
+              ? await querySession({ action: "show", sessionId: target.sessionId, workspaceId: target.workspaceId, hmuxCommand, ...read })
             : watchesConversation()
               ? { conversation: await observeRun({ backend: runs, operationId: target.operationId, deadlineMs }) }
               : await readSession(deadlineMs, observations === 0);
@@ -472,6 +484,41 @@ export async function collectWait(options, {
       }
       if (signal?.aborted) break;
       lastError = report.error;
+      if (["first_prompt", "task", "run"].includes(subject)) {
+        const runtime = report.session?.runtime;
+        const session = report.receipt?.session ?? target;
+        const plan = report.receipt?.plan;
+        const answer = asking.answer() ?? firstPromptAnswer(report.firstPrompt);
+        if (subject === "task" && report.receipt?.status === "completed") {
+          observation = report.receipt;
+          firstPrompt = answer;
+          return result("completed", 0);
+        }
+        if (subject === "first_prompt") {
+          firstPrompt = (runtime?.generation?.terminalEpoch === target.terminalEpoch &&
+            (firstPromptAnswer(runtime.agentRuntimeState?.freshPrompt) ?? answer)) || { state: "unknown" };
+        } else {
+          // An older side never said "held". Losing an answer we were following is different.
+          firstPrompt = answer ?? (report.receipt && firstPrompt?.state === "held" ? { state: "unknown" } : undefined);
+        }
+        if (firstPrompt && (subject === "first_prompt" || report.receipt)) {
+          observation = report.receipt ?? runtime?.agentRuntimeState ?? null;
+          diagnostic = undefined;
+          const lines = firstPromptLines(firstPrompt, {
+            name: plan?.request?.agentName ?? session.sessionId, selector: plan?.agentId ?? session.sessionId,
+            workspaceId: session.workspaceId, backendId: backend?.profile?.id === "local" ? undefined : backend?.profile?.id,
+          }).join("\n");
+          if (firstPrompt.state === "let_go") return result("failed", 1,
+            subject === "task" ? "wait_task_start_failed" : "wait_first_prompt_lost", lines);
+          if (firstPrompt.state === "unknown") return result("unknown", 2, "wait_first_prompt_unknown", lines);
+          if (firstPrompt.state === "written" && subject !== "task") return result("completed", 0);
+          if (firstPrompt.state === "held") {
+            diagnostic = { reason: "first_prompt_held", message: lines };
+            await pause(Math.min(500, Math.max(1, remaining)));
+            continue;
+          }
+        }
+      }
       if (lastError) {
         if (["hmux_session_query_timeout", "backend_transport_timeout"].includes(lastError.code)) {
           await pause(Math.min(500, Math.max(1, options.timeoutMs - (now() - startedAt))));
@@ -506,7 +553,6 @@ export async function collectWait(options, {
         }
       } else if (subject === "task") {
         observation = report.receipt;
-        if (observation.status === "completed") return result("completed", 0);
         if (observation.status === "start_failed") return result("failed", 1, "wait_task_start_failed", "The delegated task could not start.");
       } else if (watchesConversation()) {
         const { conversation } = report;
@@ -598,10 +644,14 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
   }
   const children = report.subject === "children" && Array.isArray(report.observation?.children) ? report.observation.children : [];
   const shown = shortIds(children.map((child) => child.agentId));
-  const childLines = children.map((child) => `  ${child.name}\t${shown(child.agentId)}\t${child.state}\n`).join("");
+  const childLines = children.flatMap((child) => [
+    `  ${child.name}\t${shown(child.agentId)}\t${child.state}\n`,
+    ...firstPromptLines(child.firstPrompt, { name: child.name, selector: child.agentId, backendId: report.backendId }).map(line => `  ${line}\n`),
+  ]).join("");
+  const written = report.firstPrompt?.state === "written" ? firstPromptLines(report.firstPrompt, {})[0] + "\n" : "";
   const nextLine = report.subject === "children" && report.observation?.cursor
     ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`
-    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
+    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${written}${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
   return report.exitCode;
 }

@@ -225,7 +225,10 @@ async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it
         };
         let give = async || {
             let inbox = AgentInbox::of(&state, &recipient).await.unwrap().unwrap();
-            inbox.deliver_at_start(&state, message()).await.unwrap();
+            inbox
+                .deliver_at_start(&state, message(), None)
+                .await
+                .unwrap();
         };
         give().await;
         // Handed on again while the Host holds it, it is not typed twice.
@@ -237,5 +240,51 @@ async fn a_message_without_a_line_is_typed_once_more_when_its_agent_never_got_it
         assert_eq!(requests.len(), typed, "{answer:?}");
         assert_eq!(requests[0].handoff, requests[typed - 1].handoff);
         assert_eq!(requests[0].session, requests[typed - 1].session);
+    }
+}
+
+#[tokio::test]
+async fn a_held_delegation_records_loss_without_making_up_a_write_receipt() {
+    for answer in [
+        FirstPrompt::LetGo(AgentExited),
+        FirstPrompt::Written,
+        FirstPrompt::Unknown,
+        FirstPrompt::NotSaid,
+    ] {
+        let (_root, state, _, prompts) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+        let failure = delegate_once(&state, request()).await.unwrap_err();
+        assert_eq!(
+            failure.code,
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
+        );
+        let task = receipt(failure.details.as_ref().unwrap());
+        assert_eq!(settle_all(&state, answer).await, 1);
+        let show = || {
+            show_delegate_once(
+                &state,
+                DelegateOnceShowBody {
+                    schema_version: 1,
+                    task_id: task.task_id.clone(),
+                    dispatch_id: task.dispatch_id.clone(),
+                    generation: task.generation,
+                },
+            )
+        };
+        let shown = show().await.unwrap();
+        assert_eq!(shown.get("firstPrompt"), answer.wire().as_ref(), "{shown}");
+        let prompt = &shown["receipt"]["promptDelivery"];
+        if matches!(answer, FirstPrompt::LetGo(_)) {
+            assert_eq!(prompt["state"], "failed");
+            assert_eq!(prompt["errorCode"], "agent_exited");
+            state.phone_hub.shutdown().await;
+            state.store.close().await;
+            let (next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
+            assert_eq!(delegate_once(&next, request()).await.unwrap(), shown);
+        } else {
+            assert_eq!(prompt["state"], "uncertain");
+            assert!(prompt.get("evidence").is_none());
+        }
+        assert_eq!(prompts.requests().len(), 1);
     }
 }

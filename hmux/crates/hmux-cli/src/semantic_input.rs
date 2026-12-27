@@ -6,6 +6,11 @@ use hmux_client::{
     ClientError, FreshAgentPromptDelivery, LocalSessionCatalog, SessionClass, SessionSelector,
     TerminalCommandInputReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
+use hmux_client::{
+    FreshPromptProjection, FreshPromptState, LocalSessionObserver, ObserverAttachOptions,
+    ObserverEvent,
+};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 /// `command-input --draft-guard-wait-ms` is available. The guard itself is
@@ -70,18 +75,21 @@ pub(super) struct CommandInputArgs {
     #[arg(long = "key", conflicts_with_all = ["text", "submit"])]
     pub(super) keys: Vec<String>,
 
-    /// QA: send `--text` as a fresh agent's one-shot brief through the
+    /// Send `--text` as a fresh agent's one-shot brief through the
     /// Host's agent-prompt admission as the app's spawn does. After MS
     /// less the receipt margin the Host may hold it until startup finishes.
     #[arg(
         long,
         value_name = "MS",
-        hide = true,
         requires = "expected_fence_json",
         conflicts_with_all = ["keys", "submit", "draft_guard_wait_ms", "over_draft"],
         value_parser = clap::value_parser!(u32).range(1..=60_000)
     )]
     pub(super) fresh_agent_prompt_ms: Option<u32>,
+
+    /// Wait for the Host to say what became of a held first prompt.
+    #[arg(long, requires = "fresh_agent_prompt_ms")]
+    pub(super) wait: bool,
 }
 
 pub(super) fn execute(
@@ -251,11 +259,12 @@ fn send_fresh_agent_prompt(
                     .into(),
             }));
         }
-        Ok(TerminalSurfaceAttachment::connect_local_agent_prompt(
-            catalog, &expected,
-        )?)
+        Ok((
+            TerminalSurfaceAttachment::connect_local_agent_prompt(catalog, &expected)?,
+            expected.workspace_id,
+        ))
     })();
-    let mut surface = match connected {
+    let (mut surface, workspace) = match connected {
         Ok(surface) => surface,
         Err(error) => {
             let code = error
@@ -270,15 +279,20 @@ fn send_fresh_agent_prompt(
     );
     let _ = surface.detach();
     match sent {
-        Ok(delivery) => {
+        Ok(FreshAgentPromptDelivery::Held(held)) => report_prompt(
+            catalog,
+            &args.session,
+            &workspace,
+            held.terminal_epoch(),
+            Some(args.wait),
+            json,
+        ),
+        Ok(FreshAgentPromptDelivery::Written(receipt)) => {
             if json {
-                let receipt = match delivery {
-                    FreshAgentPromptDelivery::Written(receipt) => serde_json::json!({
-                        "state": "written_to_pty",
-                        "agentRuntimeRevision": receipt.admitted_agent_runtime_revision(),
-                    }),
-                    FreshAgentPromptDelivery::Held(_) => serde_json::json!({ "state": "held" }),
-                };
+                let receipt = json!({
+                    "state": "written_to_pty",
+                    "agentRuntimeRevision": receipt.admitted_agent_runtime_revision(),
+                });
                 cli_println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
@@ -297,6 +311,126 @@ fn send_fresh_agent_prompt(
             error.delivery_state(),
         ),
     }
+}
+
+fn follow_prompt(
+    epoch: &str,
+    wait: bool,
+    mut read: impl FnMut() -> Option<(String, Option<FreshPromptProjection>)>,
+) -> Value {
+    while let Some((terminal, prompt)) = read() {
+        if terminal != epoch {
+            break;
+        }
+        let Some(prompt) = prompt else {
+            return Value::Null;
+        };
+        match prompt.state {
+            FreshPromptState::Held if wait => continue,
+            FreshPromptState::Held | FreshPromptState::Written => return json!(prompt),
+            _ if prompt.let_go_reason().is_some() => return json!(prompt),
+            _ => return Value::Null,
+        }
+    }
+    json!({"state":"unknown"})
+}
+
+fn observe_prompt(
+    catalog: &LocalSessionCatalog,
+    session: &str,
+    workspace: &str,
+    epoch: &str,
+    wait: bool,
+) -> Value {
+    let selector = SessionSelector::new(session, Some(workspace.to_owned()));
+    let Ok(mut observer) =
+        LocalSessionObserver::connect(catalog, &selector, ObserverAttachOptions::default())
+    else {
+        return json!({"state":"unknown"});
+    };
+    let mut initial = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .as_deref()
+        .map(|state| (state.terminal_epoch.clone(), state.fresh_prompt));
+    // A show must not wait for the first state frame. Older Hosts may never send one.
+    if initial.is_none() {
+        let _ = observer.detach();
+        return Value::Null;
+    }
+    let answer = follow_prompt(epoch, wait, || {
+        initial.take().or_else(|| {
+            loop {
+                match observer.read_event().ok()?? {
+                    ObserverEvent::AgentRuntimeState(state) => {
+                        return Some((state.terminal_epoch, state.fresh_prompt));
+                    }
+                    ObserverEvent::Exit(_) => return None,
+                    _ => {}
+                }
+            }
+        })
+    });
+    let _ = observer.detach();
+    answer
+}
+
+/// A send keeps its original receipt. A later show reads only the answer.
+pub(super) fn report_prompt(
+    catalog: &LocalSessionCatalog,
+    session: &str,
+    workspace: &str,
+    epoch: &str,
+    send: Option<bool>,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let answer = if send == Some(false) {
+        json!({"state":"held"})
+    } else {
+        observe_prompt(catalog, session, workspace, epoch, send == Some(true))
+    };
+    let mut report = json!({"schemaVersion":1,"ok":true});
+    if send.is_some() {
+        report["receipt"] = json!({"state":"held"});
+    }
+    if !answer.is_null() {
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let target = format!("{} --workspace {}", quote(session), quote(workspace));
+        let follow = match answer["state"].as_str() {
+            Some("held") => Some(format!(
+                "hmux session show {target} --first-prompt {}",
+                quote(epoch)
+            )),
+            Some("written") => None,
+            _ => Some(format!("dure send {target} --file PROMPT_FILE")),
+        };
+        if !json {
+            let words: Value =
+                serde_json::from_str(include_str!("../../../../cli/lib/first-prompt-words.json"))?;
+            let key = answer["reason"]
+                .as_str()
+                .unwrap_or_else(|| answer["state"].as_str().unwrap_or_default());
+            cli_println!(
+                "{}",
+                words[key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .replace("{name}", session)
+            )?;
+            if let Some(line) = &follow {
+                cli_println!("{line}")?;
+            }
+        }
+        report["firstPrompt"] = answer;
+        if let Some(line) = follow {
+            report["diagnostic"] = json!({"follow":line});
+        }
+    }
+    if json {
+        cli_println!("{}", serde_json::to_string_pretty(&report)?)?;
+    }
+    Ok(())
 }
 
 fn command_input_receipt_json(
@@ -453,6 +587,60 @@ mod tests {
     }
 
     #[test]
+    fn a_held_first_prompt_wait_ends_on_its_own_answer_or_a_lost_host() {
+        use hmux_client::{FreshPromptLetGoReason, FreshPromptProjection as Prompt};
+        use serde_json::json;
+        let held = Some(("one".to_string(), Some(Prompt::HELD)));
+        for (last, answer) in [
+            (
+                Some(("one", Some(Prompt::WRITTEN))),
+                json!({"state":"written"}),
+            ),
+            (
+                Some((
+                    "one",
+                    Some(Prompt::let_go(FreshPromptLetGoReason::AgentExited)),
+                )),
+                json!({"state":"let_go", "reason":"agent_exited"}),
+            ),
+            (
+                Some(("two", Some(Prompt::WRITTEN))),
+                json!({"state":"unknown"}),
+            ),
+            (None, json!({"state":"unknown"})),
+            (Some(("one", None)), serde_json::Value::Null),
+        ] {
+            let mut reports = [
+                held.clone(),
+                last.map(|(key, prompt)| (key.to_string(), prompt)),
+            ]
+            .into_iter();
+            let read = || reports.next().expect("the wait must end");
+            assert_eq!(follow_prompt("one", true, read), answer);
+        }
+        let mut reports = [held].into_iter();
+        assert_eq!(
+            follow_prompt("one", false, || reports.next().unwrap()),
+            json!({"state":"held"})
+        );
+    }
+
+    #[test]
+    fn a_held_prompt_can_be_followed_only_with_the_fresh_send() {
+        let mut args = vec!["hmux", "command-input", "-t", "session", "--wait"];
+        assert!(Cli::try_parse_from(&args).is_err());
+        args.extend([
+            "--fresh-agent-prompt-ms",
+            "2000",
+            "--expected-fence-json",
+            "{}",
+            "--text",
+            "hello",
+        ]);
+        Cli::try_parse_from(args).unwrap();
+    }
+
+    #[test]
     fn parses_a_bounded_fresh_agent_prompt_only_with_its_fence() {
         let fence = r#"{"workspace_id":"w"}"#;
         let cli = Cli::try_parse_from([
@@ -579,6 +767,7 @@ mod tests {
                 over_draft: false,
                 keys,
                 fresh_agent_prompt_ms: None,
+                wait: false,
             };
             assert!(
                 execute(args, &catalog, false)

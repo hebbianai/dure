@@ -79,6 +79,7 @@ pub(crate) enum HeldFor {
     /// A new agent's own first prompt. Its Run and its first note in Work are
     /// read with the answer; sending it again is up to whoever started it.
     Start,
+    Delegation(Box<dure_app::DelegateOnceReceiptV1>),
     /// A message in Work, whose line there says what became of it.
     Note(HeldNote),
     /// A Message nobody has a line for.
@@ -229,6 +230,12 @@ async fn settle(state: &ServiceState, held: HeldPrompt, answer: FirstPrompt) {
         .answered(&held.session.terminal_epoch, answer);
     match held.sender {
         HeldFor::Start => {}
+        HeldFor::Delegation(receipt) => {
+            if matches!(answer, FirstPrompt::LetGo(_)) {
+                // A later read can finish the same recording if this backend stops.
+                let _ = crate::delegation_receipt(state, *receipt).await;
+            }
+        }
         HeldFor::Note(note) => note.settle(state, held.session, answer).await,
         HeldFor::Message(message) => message.settle(state, held.session, answer).await,
         HeldFor::Notice(notice) => notice.settle(state, &held.session, answer).await,

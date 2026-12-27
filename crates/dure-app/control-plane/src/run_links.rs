@@ -35,6 +35,7 @@ pub(crate) struct RunLink {
     pub(crate) created_at_ms: i64,
     /// Whether the child's first prompt had failed when its Run was learned.
     pub(crate) prompt_failed: bool,
+    pub(crate) held_epoch: Option<String>,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
@@ -132,6 +133,8 @@ impl RunLinks {
                             parent,
                             created_at_ms: receipt.created_at_ms,
                             prompt_failed: receipt.state != AgentSpawnJournalStateV1::Succeeded,
+                            held_epoch: crate::agent_spawn_apply::session_holding_prompt(&receipt)
+                                .map(|session| session.terminal_epoch),
                             ended_on: None,
                         });
                     }

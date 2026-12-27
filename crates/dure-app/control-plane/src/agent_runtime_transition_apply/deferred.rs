@@ -378,6 +378,21 @@ pub(crate) async fn wake(
     attempt_id: &str,
     body: WakeBodyV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    wake_reporting(
+        state,
+        attempt_id,
+        body,
+        &mut crate::first_prompt::FirstPrompt::NotSaid,
+    )
+    .await
+}
+
+pub(crate) async fn wake_reporting(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: WakeBodyV1,
+    prompt: &mut crate::first_prompt::FirstPrompt,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_journal_revision < 1
     {
@@ -409,7 +424,7 @@ pub(crate) async fn wake(
     }
     if let Some(message) = body.message.clone() {
         let given = matches!(message, WakeMessageV1::Given { .. });
-        let _guard = wake_with_message(state, attempt_id, &body, message, guard).await?;
+        let _guard = wake_with_message(state, attempt_id, &body, message, guard, prompt).await?;
         return inspect_projection_locked(state, body.agent_id)
             .await
             .map_err(|error| {
@@ -497,6 +512,7 @@ async fn wake_with_message(
     body: &WakeBodyV1,
     message: WakeMessageV1,
     mut guard: OwnedMutexGuard<()>,
+    prompt: &mut crate::first_prompt::FirstPrompt,
 ) -> Result<OwnedMutexGuard<()>, crate::BackendDispatchError> {
     use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 
@@ -570,7 +586,7 @@ async fn wake_with_message(
             chat_notice: None,
         };
         let given = if started && tries == 0 {
-            inbox.deliver_at_start(state, message).await
+            inbox.deliver_at_start(state, message, Some(prompt)).await
         } else {
             inbox.deliver(state, message).await
         };
