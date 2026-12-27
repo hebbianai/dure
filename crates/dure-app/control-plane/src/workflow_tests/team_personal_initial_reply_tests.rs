@@ -947,6 +947,14 @@ impl TerminalStart {
         line
     }
 
+    /// What the Work list's row says of the note: that its agent has it, and
+    /// that nobody knows whether it does.
+    async fn row(&self) -> (bool, bool) {
+        let row = &kept_notice_tests::recent(&self.state).await["items"][0];
+        let says = |fact: &str| row.get(fact).is_some();
+        (says("messagesReceived"), says("messagesUnconfirmed"))
+    }
+
     /// What a client that asks reads of the note beside its receipt.
     async fn first_prompt(&self) -> Value {
         let mut wire = orchestration_backend_request(&self.state, "first-prompt", "", Value::Null);
@@ -1038,6 +1046,46 @@ async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
     crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, &run.plan.agent_id).await;
     assert_eq!(start.line().await, "delivery.unconfirmed");
     assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+    assert_eq!(start.row().await, (false, true));
+}
+
+/// The Work list asks no Host. It says of a held note what this backend heard
+/// of the note's Host, as the conversation does under the note.
+#[tokio::test]
+async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+    const WAITS: (bool, bool) = (false, false);
+    for (heard, line, row) in [
+        (
+            FirstPrompt::Unknown,
+            json!("delivery.unconfirmed"),
+            (false, true),
+        ),
+        (FirstPrompt::Written, Value::Null, (true, false)),
+        // Its agent never got it, and nothing sends it again: it waits.
+        (
+            FirstPrompt::LetGo(AgentExited),
+            json!("delivery.agent_exited"),
+            WAITS,
+        ),
+    ] {
+        // Also where the Host can't be asked by now.
+        for answers in [true, false] {
+            let start = TerminalStart::held().await;
+            if answers {
+                start.report("waiting", "none", 0);
+            }
+            assert_eq!(start.row().await, WAITS);
+            let told = start.state.phone_hub.personal_progress.changes();
+            assert_eq!(settle_all(&start.state, heard).await, 1);
+            // An open list reads its row again.
+            assert!(told.has_changed().unwrap(), "{heard:?}");
+            assert_eq!(start.line().await, line, "{heard:?} {answers}");
+            assert_eq!(start.row().await, row, "{heard:?} {answers}");
+        }
+    }
 }
 
 #[tokio::test]
