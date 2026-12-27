@@ -2922,10 +2922,10 @@ describe("Run account switching", () => {
     const f = accountFixture("claude");
     const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
     const restarts = endsWork(f, kept);
-    // The restart fails in the pause that uses up the time.
-    let late = false;
-    parksWhen(f, kept, () => late);
-    const { report } = await waitWithout(f, ["shell-1"], 5, (waited) => { late = restarts.length > 0 && waited >= 5; });
+    // Ctrl-C comes in the pause in which the restart fails.
+    const aborted = new AbortController();
+    parksWhen(f, kept, () => aborted.signal.aborted);
+    const { report } = await waitWithout({ ...f, signal: aborted.signal }, ["shell-1"], 5, () => { if (restarts.length) aborted.abort(); });
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
     expect(formatRunsCommand(report)).toContain("The session did not start again after its background work was ended");
   });
@@ -2954,6 +2954,8 @@ describe("Run account switching", () => {
     const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
     expect(restarts).toHaveLength(1);
+    // The next look sees it, and the command doesn't wait on for its time to run out.
+    expect(report.accountSwitch.waited.waitedMs).toBeLessThan(60_000);
     const text = formatRunsCommand(report);
     expect(text).toContain("The session did not start again after its background work was ended");
     expect(text).toContain("--confirm-restart");
