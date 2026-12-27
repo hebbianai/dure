@@ -18,15 +18,15 @@ const DISCARDED = "agent_spawn_discarded";
 const UNCONFIRMED = "agent_conversation_turn_unconfirmed";
 /** What isn't counted, and why, so that nobody takes the counts for all. */
 const GAPS = {
-  file_attachments: "a file that can't be attached fails in the app, before the backend sees it",
-  server_connections: "a server that can't be reached fails in the app or the CLI, before a backend sees it",
+  file_attachments: "a file that can't be attached mostly fails in the app, before the backend sees it",
+  server_connections: "each program that connects to a server, such as the app or the CLI, fails there by itself",
   disabled_buttons: "a disabled button gets no click",
   refusals_outside_the_backend: "a start or message that the app, the CLI, a phone's hub or the agent's provider refused, or that reached no backend",
   refusals_by_older_releases: "a start stopped outside its stages, or a message, has a record only from the release that began it",
   refused_preview_or_start: "a refused plan doesn't say whether someone wanted the start or only a look at it",
   deciding_release: "only messages and starts stopped outside their stages name it",
   request_origin: "most records don't say whether a person, an agent or Dure itself asked",
-  messages_sent_again: "a message sent again from the app is a new message, so its tries count one by one",
+  tries_under_a_new_key: "a message sent again from the app, and some account switches asked for again, are new requests and count one by one",
 };
 const UNREADABLE = "unreadable_records";
 
@@ -34,8 +34,10 @@ const UNREADABLE = "unreadable_records";
 export function refusalsSince(args) {
   if (args.length === 0) return undefined;
   const [option, date, ...more] = args;
+  // JavaScript reads 2026-02-31 as 3 March.
+  const isDay = (day) => new Date(`${day}T00:00Z`).getUTCDate() === Number(day.slice(8));
   // A day alone begins at midnight here, not in UTC.
-  const at = option === "--since" && more.length === 0 && /^\d{4}-\d{2}-\d{2}(T.+)?$/u.test(date ?? "")
+  const at = option === "--since" && more.length === 0 && /^\d{4}-\d{2}-\d{2}(T.+)?$/u.test(date ?? "") && isDay(date.slice(0, 10))
     ? new Date(date.includes("T") ? date : `${date}T00:00`).getTime() : NaN;
   if (Number.isNaN(at)) throw new Error("diagnostics takes --since with a date such as 2026-12-28 or 2026-12-28T09:30, and no other argument.");
   return at;
@@ -75,7 +77,7 @@ function readStart(state, outcomes) {
   };
 }
 
-function readStarts(store, sinceMs, refusedBefore) {
+function readStarts(store, sinceMs, { starts: refusedBefore, earlier }) {
   const receipts = store.prepare(`
     SELECT operation_id, idempotency_key, state, last_sequence, receipt_json ->> '$.plan.launch.interactionProfile' AS profile
     FROM agent_spawn_receipts WHERE created_at_ms >= ?
@@ -95,6 +97,7 @@ function readStarts(store, sinceMs, refusedBefore) {
   const unplanned = new Map(refusedBefore);
   const starts = receipts.map((receipt) => {
     const link = refusalLink(receipt.idempotency_key);
+    if (earlier.has(link)) return null;
     const before = (refusedBefore.get(link) ?? [])
       .filter((refusal) => !(receipt.profile === "structured_protocol" && fellBackToChat(refusal)));
     unplanned.delete(link);
@@ -286,7 +289,7 @@ export async function inspectLocalRefusals({ storePath, since, now = Date.now(),
       const refused = readRefusals(storePath, sinceMs);
       return summarize({
         actions: [
-          ...readStarts(store, sinceMs, refused.starts), ...transitionActions(transitions),
+          ...readStarts(store, sinceMs, refused), ...transitionActions(transitions),
           ...readSends(store, refused.sends),
         ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),

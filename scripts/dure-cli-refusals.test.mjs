@@ -308,11 +308,26 @@ describe("counting from a day on", () => {
     expect(await records.count()).not.toHaveProperty("since");
   });
 
+  it("leaves out the later tries of a request first refused before it", async () => {
+    const records = store();
+    const send = { operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable" };
+    const both = (line) => [{ ...line, at: NOW - 3 * DAY }, { ...line, at: NOW - DAY }];
+    records.start("planned-later", "retry_required", [failed("workspace_git_timeout")], NOW - DAY);
+    records.refusedBefore(
+      ...both({ ...send, link: "message" }), ...both({ link: "start" }), ...both({ link: refusalLink("key-planned-later") }),
+      // Nothing ties these two together, so the later one counts.
+      ...both({ ...send, link: undefined }),
+    );
+    const since = NOW - 2 * DAY;
+    expect(await records.count({ since })).toMatchObject({ blockedActions: 1, rawRefusals: 1, reliability: { eligible: 0 } });
+    expect(await records.count()).toMatchObject({ blockedActions: 5 });
+  });
+
   it("takes a day, which begins at midnight here, or a time", () => {
     expect(refusalsSince([])).toBeUndefined();
     expect(refusalsSince(["--since", "2026-12-28"])).toBe(new Date(2026, 11, 28).getTime());
     expect(refusalsSince(["--since", "2026-12-28T09:30Z"])).toBe(Date.UTC(2026, 11, 28, 9, 30));
-    for (const args of [["--since"], ["--since", "monday"], ["--since", "2026-13-40"], ["--since", "2026-12-28", "x"], ["x"]]) {
+    for (const args of [["--since"], ["--since", "monday"], ["--since", "2026-13-40"], ["--since", "2026-02-31"], ["--since", "2026-12-28", "x"], ["x"]]) {
       expect(() => refusalsSince(args)).toThrow("--since");
     }
   });
