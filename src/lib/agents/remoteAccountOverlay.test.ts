@@ -22,7 +22,10 @@ import {
 	prepareRemoteAccountLogin,
 	shareSignInWithServer,
 } from "@/lib/agents/remoteAccountOverlay";
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import {
+	serverSignInCanCopy,
+	serverSignInNeeded,
+} from "@/lib/agents/serverSignIn";
 import { t } from "@/lib/i18n";
 import { type AccountProfile, PROVIDERS, type SshHostConfig } from "@/types";
 
@@ -281,12 +284,34 @@ describe("remote account launch preflight", () => {
 		expect(mocks.sshCopyAccount).not.toHaveBeenCalled();
 	});
 
+	it("leaves only signing in on the server when this computer has no sign-in to copy", async () => {
+		mocks.sshPrepareAccountOverlay.mockRejectedValue({
+			code: "remote_credential_unavailable",
+		});
+		mocks.sshCopyAccount.mockRejectedValue(
+			"credential_transfer_unavailable: open Claude credential: No such file",
+		);
+		const refusal = await preflightRemoteAccountLaunch(
+			host,
+			"claude",
+			"/srv/repo",
+			account,
+		).catch((error: unknown) => error);
+		expect(serverSignInNeeded(refusal)).toBe(
+			t("agents.serverSignIn.refusedNothingToCopy", {
+				account: "work",
+				host: "remote",
+			}),
+		);
+		expect(serverSignInCanCopy(refusal)).toBe(false);
+	});
+
 	it("preserves transfer failures without declaring the remote credential ready", async () => {
 		mocks.sshPrepareAccountOverlay.mockRejectedValueOnce({
 			code: "remote_credential_unavailable",
 		});
 		const failure = new Error(
-			"credential_transfer_unavailable: missing local credential",
+			"credential_file_untrusted: the local credential is a link",
 		);
 		mocks.sshCopyAccount.mockRejectedValue(failure);
 		await expect(
@@ -379,6 +404,7 @@ describe("remote account launch preflight", () => {
 		// A pane and a receipt keep only its text.
 		expect(serverSignInNeeded((refusal as Error).message)).toBe(sentence);
 		expect(serverSignInNeeded(String(refusal))).toBe(sentence);
+		expect(serverSignInCanCopy(refusal)).toBe(true);
 		expect(mocks.sshCopyAccount.mock.lastCall?.[4]).toBe(false);
 		// The server was not reported ready.
 		expect(mocks.sshPrepareAccountOverlay).toHaveBeenCalledOnce();

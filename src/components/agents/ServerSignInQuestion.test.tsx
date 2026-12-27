@@ -114,6 +114,12 @@ it("says why a copy failed, starts nothing and still asks", async () => {
 	expect((copy() as HTMLButtonElement).disabled).toBe(false);
 });
 
+it("offers only the server sign-in when there is nothing here to copy", async () => {
+	await show(new ServerSignInNeededError("Work", "build-box", false));
+	expect(screen.getAllByRole("button")).toEqual([signIn()]);
+	expect(screen.queryByText(t("agents.serverSignIn.shared"))).toBeNull();
+});
+
 it("asks nothing after any other failure", async () => {
 	await show(new Error("Permission denied (publickey)"));
 	expect(screen.queryByText(t("agents.serverSignIn.shared"))).toBeNull();

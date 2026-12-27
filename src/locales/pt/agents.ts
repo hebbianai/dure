@@ -616,6 +616,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingOn": "{provider} não está instalado em {server} ou não está no PATH dele. Instale e envie de novo.",
 	"agents.serverSignIn.question": "“{account}” não está com a sessão iniciada em {host}.",
 	"agents.serverSignIn.refused": "“{account}” não está com a sessão iniciada em {host}. Faça login lá ou escolha copiar o login deste computador.",
+	"agents.serverSignIn.refusedNothingToCopy": "“{account}” não está com a sessão iniciada em {host}. Faça login lá.",
 	"agents.serverSignIn.signIn": "Fazer login em {host}",
 	"agents.serverSignIn.copy": "Copiar o login deste computador",
 	"agents.serverSignIn.shared": "Os dois computadores passam a usar o mesmo login, e qualquer um deles pode ser desconectado.",

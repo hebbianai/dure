@@ -8,13 +8,20 @@ import { errorMessage } from "@/lib/payloadGuards";
 import type { AccountProfile, Agent, Project, SshHostConfig } from "@/types";
 
 const CODE = "account_server_sign_in_needed";
-const WORDED = new RegExp(`\\b${CODE}: (.+)$`, "s");
+/** This computer has no sign-in for the account to copy either. */
+const CODE_NOTHING_TO_COPY = "account_server_sign_in_only";
+const WORDED = new RegExp(`\\b(${CODE}|${CODE_NOTHING_TO_COPY}): (.+)$`, "s");
 
 export class ServerSignInNeededError extends Error {
-	readonly code = CODE;
+	readonly code: string;
 
-	constructor(account: string, host: string) {
-		super(`${CODE}: ${t("agents.serverSignIn.refused", { account, host })}`);
+	constructor(account: string, host: string, canCopy = true) {
+		const code = canCopy ? CODE : CODE_NOTHING_TO_COPY;
+		const sentence = canCopy
+			? t("agents.serverSignIn.refused", { account, host })
+			: t("agents.serverSignIn.refusedNothingToCopy", { account, host });
+		super(`${code}: ${sentence}`);
+		this.code = code;
 		this.name = "ServerSignInNeededError";
 	}
 }
@@ -22,7 +29,12 @@ export class ServerSignInNeededError extends Error {
 /** What a person reads of that refusal, from the error or its text; undefined
  * for any other failure. */
 export function serverSignInNeeded(failure: unknown): string | undefined {
-	return WORDED.exec(errorMessage(failure))?.[1];
+	return WORDED.exec(errorMessage(failure))?.[2];
+}
+
+/** Whether that refusal leaves copying this computer's sign-in as a choice. */
+export function serverSignInCanCopy(failure: unknown): boolean {
+	return WORDED.exec(errorMessage(failure))?.[1] === CODE;
 }
 
 /** Which account signs in on which server, and the folder its agent works in. */

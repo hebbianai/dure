@@ -437,6 +437,7 @@ export function StructuredTerminalRecoveryStatus({
 	// pane's named actions, which other agents can run.
 	if (
 		attachRecovery.askServerSignIn &&
+		failedStartCause &&
 		serverSignInNeeded(failedStartCause) &&
 		!checking &&
 		!continuation &&
@@ -444,6 +445,7 @@ export function StructuredTerminalRecoveryStatus({
 	) {
 		return attachRecovery.askServerSignIn({
 			placement,
+			refusal: failedStartCause,
 			start: () => void recoveryAction().catch(() => {}),
 		});
 	}

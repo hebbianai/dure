@@ -5,14 +5,6 @@ const mocks = vi.hoisted(() => ({
 	mountedDockviewEntries: vi.fn(),
 	navigateToPanel: vi.fn(),
 	openAgentPanel: vi.fn(),
-	resumeAgentPanel: vi.fn(),
-}));
-
-vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/sessions/launch/managedAgentFirstStart")
-	>()),
-	resumeAgentPanel: mocks.resumeAgentPanel,
 }));
 
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
@@ -39,6 +31,8 @@ vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
 import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
+import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { useStore } from "@/store";
 import type { Agent, HmuxManagedStopFenceV1, Project } from "@/types";
 
@@ -129,7 +123,6 @@ beforeEach(() => {
 	mocks.mountedDockviewEntries.mockReset();
 	mocks.mountedDockviewEntries.mockReturnValue([]);
 	mocks.navigateToPanel.mockReset();
-	mocks.resumeAgentPanel.mockReset();
 	mocks.openAgentPanel.mockReset();
 	mocks.openAgentPanel.mockReturnValue(true);
 	useStore.setState((state) => ({
@@ -433,18 +426,24 @@ describe("launchDiscoveredRemoteConversationPane", () => {
 		);
 	});
 
-	it("keeps the Agent and opens its pane, which asks, when the server has no sign-in", async () => {
-		mocks.ensureRemoteRuntime.mockRejectedValueOnce(
-			new ServerSignInNeededError("Work", "build-box"),
-		);
+	it("keeps the Agent and leaves a missing server sign-in on its pane, also when opened again", async () => {
+		const refusal = new ServerSignInNeededError("Work", "build-box");
+		const cause = (panelId: string) =>
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-active", panelId))?.reason;
+		mocks.ensureRemoteRuntime.mockRejectedValue(refusal);
+		mocks.openAgentPanel.mockReturnValueOnce("agent:first");
 
 		const agent = await launch();
 
 		expect(useStore.getState().agents).toEqual([agent]);
-		expect(mocks.resumeAgentPanel).toHaveBeenCalledExactlyOnceWith(
-			"desktop-active",
-			agent,
-		);
+		expect(cause("agent:first")).toBe(refusal.message);
+		// One refused start is enough to ask.
+		expect(mocks.ensureRemoteRuntime).toHaveBeenCalledOnce();
+
+		mocks.openAgentPanel.mockReturnValueOnce("agent:again");
+		await expect(launch()).resolves.toEqual(agent);
+		expect(cause("agent:again")).toBe(refusal.message);
+		expect(useStore.getState().agents).toEqual([agent]);
 	});
 
 	it("rolls back its Agent and pane when remote admission is refused", async () => {

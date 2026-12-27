@@ -617,6 +617,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingOn": "{server} 上未安装 {provider}，或它不在 PATH 中。请安装后重新发送。",
 	"agents.serverSignIn.question": "“{account}”尚未在 {host} 上登录。",
 	"agents.serverSignIn.refused": "“{account}”尚未在 {host} 上登录。请在该服务器上登录，或选择将此电脑的登录信息复制过去。",
+	"agents.serverSignIn.refusedNothingToCopy": "“{account}”尚未在 {host} 上登录。请在该服务器上登录。",
 	"agents.serverSignIn.signIn": "在 {host} 上登录",
 	"agents.serverSignIn.copy": "复制此电脑的登录信息",
 	"agents.serverSignIn.shared": "复制后，两台电脑将共用同一个登录，其中任何一台都可能被退出登录。",

@@ -11,7 +11,10 @@ import {
 	prepareRemoteAccountLogin,
 	shareSignInWithServer,
 } from "@/lib/agents/remoteAccountOverlay";
-import type { ServerSignInTarget } from "@/lib/agents/serverSignIn";
+import {
+	type ServerSignInTarget,
+	serverSignInCanCopy,
+} from "@/lib/agents/serverSignIn";
 import { t } from "@/lib/i18n";
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
@@ -23,10 +26,12 @@ import { showErrorToast } from "@/lib/toast";
 function ServerSignInQuestion({
 	target,
 	placement,
+	refusal,
 	start,
 }: {
 	target: ServerSignInTarget;
 	placement: SessionMessagePlacement;
+	refusal: string;
 	start(): void;
 }) {
 	const place = useContext(WorkSignInPlace);
@@ -71,20 +76,22 @@ function ServerSignInQuestion({
 					</Button>
 				}
 			>
-				<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-					<Button
-						size="xs"
-						variant="outline"
-						wrap
-						disabled={busy}
-						onClick={() => void run(copy)}
-					>
-						{t("agents.serverSignIn.copy")}
-					</Button>
-					<p className="min-w-0 flex-1 basis-56 text-xs leading-4 text-muted-foreground">
-						{t("agents.serverSignIn.shared")}
-					</p>
-				</div>
+				{serverSignInCanCopy(refusal) && (
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+						<Button
+							size="xs"
+							variant="outline"
+							wrap
+							disabled={busy}
+							onClick={() => void run(copy)}
+						>
+							{t("agents.serverSignIn.copy")}
+						</Button>
+						<p className="min-w-0 flex-1 basis-56 text-meta text-muted-foreground">
+							{t("agents.serverSignIn.shared")}
+						</p>
+					</div>
+				)}
 			</SessionMessage>
 			{over.dialog}
 		</>
@@ -96,5 +103,6 @@ export const askServerSignIn =
 	(target: ServerSignInTarget) =>
 	(question: {
 		readonly placement: SessionMessagePlacement;
+		readonly refusal: string;
 		readonly start: () => void;
 	}): ReactNode => <ServerSignInQuestion target={target} {...question} />;

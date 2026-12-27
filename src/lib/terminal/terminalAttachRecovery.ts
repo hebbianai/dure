@@ -68,6 +68,8 @@ export interface TerminalAttachRecovery {
 	 * refused because the server has no sign-in for it. `start` tries again. */
 	readonly askServerSignIn?: (question: {
 		readonly placement: "pane" | "card";
+		/** The refusal, which says whether copying is a choice. */
+		readonly refusal: string;
 		readonly start: () => void;
 	}) => ReactNode;
 	/** Offered instead of every way to resume while it is present. */

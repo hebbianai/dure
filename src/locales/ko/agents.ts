@@ -616,6 +616,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingOn": "{server}의 PATH에서 {provider} 설치를 찾을 수 없습니다. 설치한 뒤 다시 보내세요.",
 	"agents.serverSignIn.question": "{host}에서 “{account}” 계정으로 로그인하지 않았어요.",
 	"agents.serverSignIn.refused": "{host}에서 “{account}” 계정으로 로그인하지 않았어요. 그 서버에서 로그인하거나, 이 컴퓨터의 로그인을 복사하도록 선택하세요.",
+	"agents.serverSignIn.refusedNothingToCopy": "{host}에서 “{account}” 계정으로 로그인하지 않았어요. 그 서버에서 로그인하세요.",
 	"agents.serverSignIn.signIn": "{host}에서 로그인",
 	"agents.serverSignIn.copy": "이 컴퓨터의 로그인 복사",
 	"agents.serverSignIn.shared": "복사하면 두 컴퓨터가 로그인 하나를 함께 쓰게 되어, 어느 한쪽이 로그아웃될 수 있어요.",

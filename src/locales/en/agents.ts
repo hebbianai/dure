@@ -618,6 +618,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.install.missingOn": "{provider} isn't installed on {server}, or isn't on its PATH. Install it, then send again.",
 	"agents.serverSignIn.question": "“{account}” isn't signed in on {host}.",
 	"agents.serverSignIn.refused": "“{account}” isn't signed in on {host}. Sign in there, or choose to copy this computer's sign-in to it.",
+	"agents.serverSignIn.refusedNothingToCopy": "“{account}” isn't signed in on {host}. Sign in there.",
 	"agents.serverSignIn.signIn": "Sign in on {host}",
 	"agents.serverSignIn.copy": "Copy this computer's sign-in",
 	"agents.serverSignIn.shared": "Both computers then share one sign-in, and either one can be signed out.",

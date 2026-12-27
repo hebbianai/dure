@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 	ensureRuntime: vi.fn(),
 	ensureDefaults: vi.fn(),
 	openAgentPanel: vi.fn(),
-	resumeAgentPanel: vi.fn(),
+	leaveStartRefusalOnPane: vi.fn(),
 	openTerminalOnDesktop: vi.fn(),
 	withDesktopDockview: vi.fn(),
 	readSshHosts: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
 	beginManagedRuntimeEnsure: mocks.ensureRuntime,
 }));
 vi.mock("@/lib/sessions/launch/managedAgentFirstStart", () => ({
-	resumeAgentPanel: mocks.resumeAgentPanel,
+	leaveStartRefusalOnPane: mocks.leaveStartRefusalOnPane,
 }));
 vi.mock("@/lib/settings/providerLaunchDefaults", () => ({
 	ensureProviderLaunchDefaultsProjection: mocks.ensureDefaults,
@@ -258,6 +258,7 @@ describe("repository quick Add Agent action", () => {
 	});
 
 	it("opens the agent's pane, which asks, when its account has no sign-in on the server", async () => {
+		const refusal = new ServerSignInNeededError("Work", "build-box");
 		mocks.ensureProjectForPath.mockResolvedValue({
 			...project,
 			kind: "ssh",
@@ -265,8 +266,9 @@ describe("repository quick Add Agent action", () => {
 		});
 		mocks.ensureRuntime.mockImplementationOnce(() => ({
 			source: "ssh",
-			receipt: Promise.reject(new ServerSignInNeededError("Work", "build-box")),
+			receipt: Promise.reject(refusal),
 		}));
+		mocks.openAgentPanel.mockReturnValueOnce("agent:remote-1");
 		const position = {
 			referencePanel: "launcher:reserved",
 			direction: "within" as const,
@@ -277,7 +279,11 @@ describe("repository quick Add Agent action", () => {
 		);
 		const agent = expect.objectContaining({ id: "remote-1" });
 		expect(mocks.openAgentPanel).toHaveBeenCalledExactlyOnceWith("space-1", agent, position);
-		expect(mocks.resumeAgentPanel).toHaveBeenCalledExactlyOnceWith("space-1", agent);
+		expect(mocks.leaveStartRefusalOnPane).toHaveBeenCalledExactlyOnceWith(
+			{ desktopId: "space-1", panelId: "agent:remote-1" },
+			agent,
+			refusal,
+		);
 		expect(mocks.showErrorToast).not.toHaveBeenCalled();
 		// The agent there is that click's; the next click is a new one.
 		await act(() =>

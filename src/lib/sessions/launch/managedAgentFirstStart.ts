@@ -15,7 +15,11 @@ import {
 import { isClosedManagedSourceLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
-import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
+import { errorMessage } from "@/lib/payloadGuards";
+import {
+	type PaneLocation,
+	recoverPanesInTurn,
+} from "@/lib/sessions/managed/recoverPanesInTurn";
 import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
 import { useStore } from "@/store";
@@ -211,6 +215,21 @@ async function startShownInPane(
 		},
 	);
 	return started;
+}
+
+/** Leaves why the Agent's start was refused on the pane that now shows it, where
+ * the way on is offered. Starts nothing. */
+export function leaveStartRefusalOnPane(
+	pane: PaneLocation,
+	agent: Agent,
+	refusal: unknown,
+): void {
+	void recoverPanesInTurn([pane], "first_start", async (_pane, fail) => {
+		fail(errorMessage(refusal), {
+			sessionNeverStarted: managedAgentAwaitsFirstStart(agent),
+		});
+		return false;
+	});
 }
 
 /** Starts the Agent's never-created session as its pane shows it, so that a

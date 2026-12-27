@@ -19,7 +19,7 @@ import {
 	isDureProviderConversationRefV1,
 	LOCAL_BACKEND_PROFILE,
 } from "@/lib/ipc/dureProtocolIdentity";
-import { resumeAgentPanel } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { leaveStartRefusalOnPane } from "@/lib/sessions/launch/managedAgentFirstStart";
 import {
 	advanceRemoteManagedAgentRuntime,
 	ensureRemoteManagedAgentRuntime,
@@ -122,15 +122,22 @@ async function resumeRemoteConversationOwner(
 	// A history action explicitly continues this create ledger. Client activity
 	// cannot distinguish a live Host from a lost reply or an exited generation.
 	// A Chat agent has no such ledger: its backend continues it from its pane.
+	let refusal: unknown;
 	const resumed =
 		agent.interactionProfile?.kind === "structured_protocol"
 			? agent
-			: (
-					await advanceRemoteManagedAgentRuntime(
-						agent,
-						REMOTE_BOOTSTRAP_GEOMETRY,
-					)
-				).agent;
+			: await advanceRemoteManagedAgentRuntime(
+					agent,
+					REMOTE_BOOTSTRAP_GEOMETRY,
+				).then(
+					(advanced) => advanced.agent,
+					(cause: unknown) => {
+						// Its pane asks how to sign in on the server.
+						if (!serverSignInNeeded(cause)) throw cause;
+						refusal = cause;
+						return agent;
+					},
+				);
 	const state = useStore.getState();
 	const existing = agentPaneLocations(
 		state.layouts,
@@ -138,11 +145,14 @@ async function resumeRemoteConversationOwner(
 	).find((pane) => pane.agentId === resumed.id);
 	if (existing) {
 		navigateToPanel(existing.desktopId, existing.panelId);
+		if (refusal) leaveStartRefusalOnPane(existing, resumed, refusal);
 		return resumed;
 	}
-	if (!openAgentPanel(desktopId, resumed)) {
+	const panelId = openAgentPanel(desktopId, resumed);
+	if (!panelId) {
 		throw new Error("managed conversation target desktop is not mounted");
 	}
+	if (refusal) leaveStartRefusalOnPane({ desktopId, panelId }, resumed, refusal);
 	return resumed;
 }
 
@@ -403,8 +413,15 @@ export function launchDiscoveredRemoteConversationPane(input: {
 		);
 		if (admission.state === "rejected" && serverSignInNeeded(admission.error)) {
 			// Its pane asks how to sign in on the server, and starts it then.
-			void resumeAgentPanel(desktopId, admission.agent);
-			return admission.agent;
+			const panelId = openAgentPanel(desktopId, admission.agent);
+			if (panelId) {
+				leaveStartRefusalOnPane(
+					{ desktopId, panelId },
+					admission.agent,
+					admission.error,
+				);
+				return admission.agent;
+			}
 		}
 		if (admission.state === "rejected") {
 			await rollbackCreatedAgentRegistration(admission.agent, rollbackEvidence);

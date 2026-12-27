@@ -216,9 +216,18 @@ export async function preflightRemoteAccountLaunch(
 			profileDirectory,
 			sharedSignInChosen,
 		).catch((cause: unknown) => {
-			throw isRefusal(cause, "remote_credential_copy_needs_choice")
-				? new ServerSignInNeededError(account.name, host.name)
-				: cause;
+			if (isRefusal(cause, "remote_credential_copy_needs_choice")) {
+				throw new ServerSignInNeededError(account.name, host.name);
+			}
+			// Nothing here to copy: signing in on the server is the way on. A
+			// copy the person chose says why it failed.
+			if (
+				!sharedSignInChosen &&
+				isRefusal(cause, "credential_transfer_unavailable")
+			) {
+				throw new ServerSignInNeededError(account.name, host.name, false);
+			}
+			throw cause;
 		});
 		return sshPrepareAccountOverlay(
 			hostToOpts(host),

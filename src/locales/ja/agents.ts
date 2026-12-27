@@ -617,6 +617,7 @@ export const agents: Record<string, string> = {
 	"agents.install.missingOn": "{server} に {provider} がインストールされていないか、PATH にありません。インストールしてから、もう一度送信してください。",
 	"agents.serverSignIn.question": "{host}では「{account}」にサインインしていません。",
 	"agents.serverSignIn.refused": "{host}では「{account}」にサインインしていません。サーバーでサインインするか、このコンピューターのサインイン情報をコピーすることを選んでください。",
+	"agents.serverSignIn.refusedNothingToCopy": "{host}では「{account}」にサインインしていません。サーバーでサインインしてください。",
 	"agents.serverSignIn.signIn": "{host}でサインイン",
 	"agents.serverSignIn.copy": "このコンピューターのサインイン情報をコピー",
 	"agents.serverSignIn.shared": "コピーすると2台のコンピューターが1つのサインインを共有し、どちらかがサインアウトされることがあります。",
