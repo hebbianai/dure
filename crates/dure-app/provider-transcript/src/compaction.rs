@@ -3,6 +3,32 @@ use crate::TranscriptFile;
 use serde_json::Value;
 use std::{io, path::Path};
 
+pub const ADVICE_OPENING: &str = "Dure: you may have too much to do. In the last 3 hours ";
+
+/// The terminal inbox types a title and the message. A quotation elsewhere
+/// in a prompt, a tool result or a sidechain isn't a delivery.
+fn typed_advice(record: &Value) -> Option<i64> {
+    if record["type"] != "user" || record["isSidechain"] == true {
+        return None;
+    }
+    let content = &record["message"]["content"];
+    let text = content.as_str().or_else(|| {
+        let first = content.as_array()?.first()?;
+        (first["type"] == "text").then_some(first["text"].as_str()?)
+    })?;
+    let body = if let Some(titled) = text.strip_prefix("Dure · ") {
+        let (title, body) = titled.split_once("\n\n")?;
+        if title.contains('\n') {
+            return None;
+        }
+        body
+    } else {
+        text
+    };
+    body.starts_with(ADVICE_OPENING)
+        .then(|| timestamp(record))?
+}
+
 pub const WINDOW: i64 = 3 * 60 * 60 * 1000;
 const LIMIT: i64 = WINDOW / 4;
 const BLOCK: usize = 64 * 1024;
@@ -109,6 +135,8 @@ pub struct Reader {
     partial: Vec<u8>,
     skipping: bool,
     pub stops: Vec<Stop>,
+    /// Most recent advisory typed into this Claude conversation.
+    pub advice_at: Option<i64>,
     tools: Vec<(i64, usize)>,
 }
 
@@ -225,6 +253,7 @@ impl Reader {
             self.skipping = older.skipping;
         }
         self.start = start;
+        self.advice_at = self.advice_at.max(older.advice_at);
         self.stops.extend(older.stops);
         self.tools.extend(older.tools);
         Ok(bytes)
@@ -239,11 +268,15 @@ impl Reader {
             if part.ends_with(b"\n") {
                 if !self.skipping
                     && let Ok(line) = std::str::from_utf8(&self.partial)
-                    && (line.contains("compact_boundary") || line.contains("tool_use"))
+                    && (line.contains("compact_boundary")
+                        || line.contains("tool_use")
+                        || line.contains(ADVICE_OPENING))
                     && let Ok(record) = serde_json::from_str::<Value>(line)
                 {
                     if let Some(stop) = stop("claude", &record) {
                         self.stops.push(stop);
+                    } else if let Some(at) = typed_advice(&record) {
+                        self.advice_at = self.advice_at.max(Some(at));
                     } else if record["type"] == "assistant"
                         && record["isSidechain"] != true
                         && let Some(at) = timestamp(&record)

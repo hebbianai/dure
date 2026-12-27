@@ -12,8 +12,13 @@ pub(super) fn duration(seconds: i64) -> String {
     }
 }
 
-pub(super) fn agent_notice(r: &Reading, senders: &[messages::Sender], commands: usize) -> String {
-    let count: usize = senders.iter().map(|s| s.count).sum();
+pub(super) fn agent_notice(
+    r: &Reading,
+    senders: &[messages::Sender],
+    count: usize,
+    commands: usize,
+) -> String {
+    use dure_provider_profile::transcript::compaction::ADVICE_OPENING;
     let mut facts = Vec::new();
     if r.count > 0 {
         let times = if r.count == 1 { "time" } else { "times" };
@@ -28,7 +33,10 @@ pub(super) fn agent_notice(r: &Reading, senders: &[messages::Sender], commands: 
     }
     if count > 0 {
         let unit = if count == 1 { "message" } else { "messages" };
-        let got = format!("you got {count} {unit}: {}", messages::description(senders));
+        let got = format!(
+            "you got {count} {unit}: {}",
+            messages::description(senders, count)
+        );
         if r.often_until.is_some() {
             facts.push(got);
         } else {
@@ -40,7 +48,7 @@ pub(super) fn agent_notice(r: &Reading, senders: &[messages::Sender], commands: 
         facts.push(format!("and you ran {commands} {unit} yourself"));
     }
     format!(
-        "Dure: you may have too much to do. In the last 3 hours {}. If part of your work can go on without you, hand it to another agent: `dure skills get dure`, \"When you have too much to do\". Dure won't tell you again in this episode.",
+        "{ADVICE_OPENING}{}. If part of your work can go on without you, hand it to another agent: `dure skills get dure`, \"When you have too much to do\". Dure won't tell you again in this episode.",
         facts.join("; ")
     )
 }
@@ -53,86 +61,121 @@ pub(super) fn notice_prefix(id: &AgentIdV1, conversation: &str) -> String {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Recipient {
-    Agent,
-    Manager,
+pub(super) struct Prior {
+    pub at: i64,
+    pub started: i64,
+    pub agent: bool,
+    pub number: u8,
+    pub outcome: Advice,
 }
 
-/// Recover a previous long-only delivery before switching recipients.
-/// The ordinary input journal is authoritative, even after a restart.
-pub(super) async fn notify(
+/// Consult both journals even when a different rule leads today. The
+/// crossing itself can have left the window, so only the prefix is stable.
+pub(super) async fn previous(
     state: &ServiceState,
     id: &AgentIdV1,
-    episode: &Episode,
-    agent: bool,
-    markdown: String,
-) -> Option<Recipient> {
-    let prefix = notice_prefix(id, &episode.conversation);
-    let start = episode.started;
-    let ids = InboxMessageIds {
-        interaction_id: format!("message.{prefix}{start}"),
-        input_id: format!("{prefix}{start}"),
-    };
+    conversation: &str,
+    chat: Option<&dure_app::AgentInteractionBindingV1>,
+) -> Result<Vec<Prior>, ()> {
+    let prefix = notice_prefix(id, conversation);
     let manager = crate::agent_manager::manager_of(&state.store, id)
         .await
-        .ok()?;
-    if let Some(manager) = &manager
-        && let Some(chat) = state
+        .map_err(|_| ())?;
+    let managing = if let Some(manager) = manager {
+        state
             .agent_conversations
             .service()
-            .binding_for_agent(manager)
+            .binding_for_agent(&manager)
             .await
-            .ok()?
-        && let Ok(input) = dure_app::AgentClientMessageIdV1::new(ids.input_id.clone())
-        && let Some(dure_app::AgentInputReceiptV1::Turn { receipt }) = state
-            .agent_conversations
-            .kept(&chat.interaction_session_id, &input)
-            .await
-            .ok()?
-        && receipt.state == dure_app::AgentTurnEffectStateV1::Accepted
-    {
-        return Some(Recipient::Manager);
-    }
-    let recipient = if agent {
-        id.clone()
+            .map_err(|_| ())?
     } else {
-        crate::agent_manager::run_parent(&state.store, id)
+        None
+    };
+    let mut latest = Vec::new();
+    for (binding, agent) in [(chat, true), (managing.as_ref(), false)] {
+        let Some(binding) = binding else { continue };
+        let session = &binding.interaction_session_id;
+        for key in state
+            .store
+            .latest_inputs_with_prefix(session, &prefix)
             .await
-            .ok()??;
-        let manager = manager?;
-        if !matches!(
-            crate::run_links::child_runtime(state, &manager).await,
-            Ok(crate::run_links::ChildRuntime::Chat(_)
-                | crate::run_links::ChildRuntime::Terminal(..))
-        ) {
-            return None;
+            .map_err(|_| ())?
+        {
+            let suffix = key.strip_prefix(&prefix).ok_or(())?;
+            let (start, number) = suffix.split_once('-').unwrap_or((suffix, "1"));
+            let started = start.parse().map_err(|_| ())?;
+            let number = number.parse().map_err(|_| ())?;
+            let input = dure_app::AgentClientMessageIdV1::new(key).map_err(|_| ())?;
+            let Some(dure_app::AgentInputReceiptV1::Turn { receipt }) = state
+                .agent_conversations
+                .kept(session, &input)
+                .await
+                .map_err(|_| ())?
+            else {
+                continue;
+            };
+            let at = receipt.updated_at_ms;
+            latest.push(Prior {
+                at,
+                started,
+                number,
+                agent,
+                outcome: Advice::from_receipt(&receipt),
+            });
         }
-        manager
-    };
-    let target = ChildParent::Agent {
-        agent_id: recipient,
-        session: None,
-    };
-    let inbox = AgentInbox::of(state, &target).await.ok()??;
-    inbox
-        .advise(
-            state,
-            InboxMessage {
-                ids,
-                title: format!("Dure · {}", id.as_str()),
-                markdown,
-                from: None,
-                hearing: Hearing::NextStep,
-                chat_notice: None,
-            },
-        )
-        .await
-        .then_some(if agent {
-            Recipient::Agent
+    }
+    Ok(latest)
+}
+
+pub(super) struct Delivery {
+    pub ids: InboxMessageIds,
+    pub markdown: String,
+    pub agent: bool,
+    pub refused: Option<dure_app::AgentTurnIdV1>,
+}
+
+impl Delivery {
+    pub async fn send(self, state: &ServiceState, id: &AgentIdV1) -> (Advice, bool) {
+        let recipient = if self.agent {
+            id.clone()
         } else {
-            Recipient::Manager
-        })
+            let Ok(Some(_)) = crate::agent_manager::run_parent(&state.store, id).await else {
+                return (Advice::Wait, false);
+            };
+            let Ok(Some(manager)) = crate::agent_manager::manager_of(&state.store, id).await else {
+                return (Advice::Wait, false);
+            };
+            state.compactions.pending.wait_for(id, &manager);
+            if !matches!(
+                crate::run_links::child_runtime(state, &manager).await,
+                Ok(crate::run_links::ChildRuntime::Chat(_)
+                    | crate::run_links::ChildRuntime::Terminal(..))
+            ) {
+                return (Advice::Wait, true);
+            }
+            manager
+        };
+        let target = ChildParent::Agent {
+            agent_id: recipient,
+            session: None,
+        };
+        let Ok(Some(inbox)) = AgentInbox::of(state, &target).await else {
+            return (Advice::Wait, true);
+        };
+        let terminal = matches!(inbox, AgentInbox::Terminal(_) | AgentInbox::Session(_));
+        let message = InboxMessage {
+            ids: self.ids,
+            title: format!("Dure · {}", id.as_str()),
+            markdown: self.markdown,
+            from: None,
+            hearing: Hearing::NextStep,
+            chat_notice: None,
+        };
+        (
+            inbox.advise(state, message, self.refused.as_ref()).await,
+            terminal,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -159,10 +202,10 @@ mod notice_tests {
             ..Reading::default()
         };
         assert_eq!(
-            agent_notice(&r, &senders, 210),
+            agent_notice(&r, &senders, 42, 210),
             r#"Dure: you may have too much to do. In the last 3 hours you compacted 7 times, 1 h 30 min of it holding you up; you got 42 messages: 18 from roadmap-2662, 11 from the person and 13 from 6 other agents; and you ran 210 commands yourself. If part of your work can go on without you, hand it to another agent: `dure skills get dure`, "When you have too much to do". Dure won't tell you again in this episode."#
         );
         let fast = Reading { held_ms: 0, ..r };
-        assert!(agent_notice(&fast, &[], 0).contains("you compacted 7 times. If part"));
+        assert!(agent_notice(&fast, &[], 0, 0).contains("you compacted 7 times. If part"));
     }
 }

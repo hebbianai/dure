@@ -1104,7 +1104,7 @@ where
     }
 
     /// The turn the conversation runs now on `intent`'s runtime, if any.
-    async fn running_turn(
+    pub(crate) async fn running_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
     ) -> Result<Option<dure_app::AgentTurnIdV1>, AgentConversationApiErrorV1> {

@@ -54,8 +54,12 @@ export function loadSentence(fact: CompactionV1) {
 
 export function loadSenders(fact: CompactionV1) {
 	const { senders, messageCount: count } = fact;
-	if (!senders?.length || !count) return;
-	const [a, b] = senders.slice(0, 2).map((sender) =>
+	if (!senders || !count) return;
+	// Older backends included unregistered senders by that literal name.
+	const known = senders.filter((sender) => sender.name !== "unregistered");
+	const unidentified =
+		count - known.reduce((sum, sender) => sum + sender.count, 0);
+	const parts = known.slice(0, 2).map((sender) =>
 		sender.name === undefined
 			? t("agents.compaction.you", { count: sender.count })
 			: t("agents.compaction.named", {
@@ -63,26 +67,38 @@ export function loadSenders(fact: CompactionV1) {
 					count: sender.count,
 				}),
 	);
-	if (!a) return;
-	const rest = senders.slice(2);
-	let sources = a;
-	if (b && rest.length) {
-		const includesPerson = rest.some((sender) => sender.name === undefined);
-		const c = t(
-			rest.length === 1
-				? includesPerson
-					? "agents.compaction.you"
-					: "agents.compaction.other"
-				: includesPerson
-					? "agents.compaction.otherSenders"
-					: "agents.compaction.others",
-			{
-				count: rest.reduce((sum, sender) => sum + sender.count, 0),
-				k: rest.length,
-			},
+	const rest = known.slice(2);
+	const remaining = rest.reduce((sum, sender) => sum + sender.count, 0);
+	if (unidentified > 0) {
+		parts.push(
+			t("agents.compaction.fromOthers", { count: unidentified + remaining }),
 		);
-		sources = t("agents.compaction.three", { a, b, c });
-	} else if (b) sources = t("agents.compaction.two", { a, b });
+	} else if (rest.length) {
+		const includesPerson = rest.some((sender) => sender.name === undefined);
+		parts.push(
+			t(
+				rest.length === 1
+					? includesPerson
+						? "agents.compaction.you"
+						: "agents.compaction.other"
+					: includesPerson
+						? "agents.compaction.otherSenders"
+						: "agents.compaction.others",
+				{
+					count: remaining,
+					k: rest.length,
+				},
+			),
+		);
+	}
+	const [a, b, c] = parts;
+	if (!a) return;
+	const sources =
+		b && c
+			? t("agents.compaction.three", { a, b, c })
+			: b
+				? t("agents.compaction.two", { a, b })
+				: a;
 	if (fact.line === "messages")
 		return t("agents.compaction.sources", { sources });
 	return t(

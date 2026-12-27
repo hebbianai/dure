@@ -2750,6 +2750,9 @@ async fn apply_agent_spawn_once(
     let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        if applied.plan.request.provider_id.as_str() == "claude" {
+            state.compactions.runtime_changed(&applied.plan.agent_id);
+        }
         // A child started before the update can still have a held note.
         if has_note {
             agent_start::finish_note(state, &applied).await?;

@@ -4388,3 +4388,246 @@ async fn compaction_worker_hears_deliveries_without_a_view_or_another_turn() {
         "Dure: you may have too much to do. In the last 3 hours you got 46 messages: 46 from ops."
     ));
 }
+
+async fn compaction_load(state: &ServiceState, busy: &BusyCoordinator, batch: usize) -> Value {
+    let binding = &busy.coordinator.binding;
+    for n in 0..46 {
+        let intent = crate::agent_inbox::input_intent(
+            binding,
+            format!("dure-send-{batch}-{n}"),
+            "[dure send · from ops] work".into(),
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .deliver_input(&intent, None)
+            .await
+            .unwrap();
+    }
+    json!({"schemaVersion":1,"agentId":binding.agent_id,"dayStartMs":crate::now_ms().unwrap()-60_000})
+}
+
+#[tokio::test]
+async fn compaction_start_pass_waits_for_the_replaced_generation() {
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let busy = BusyCoordinator::start(&state).await;
+    compaction_load(&state, &busy, 0).await;
+    make_fixture_mutation_authority(&mut state);
+    let source = "local-v1-22222222222222222222222222222222";
+    let running =
+        generation_lock::acquire(state.canonical_descriptor_path.parent().unwrap(), source)
+            .unwrap();
+    state.descriptor.activation_source_generation = Some(source.into());
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+    assert!(!state.is_mutation_authority());
+    let state = Arc::new(state);
+    let mut feed = state.agent_runtime_changes.feed();
+    let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(busy.provider.steered().len(), 46);
+    drop(running);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while busy.provider.steered().len() < 47 {
+            feed.next().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    assert_eq!(busy.provider.steered().len(), 47);
+}
+
+#[tokio::test]
+async fn compaction_restart_five_hours_later_replays_crossings_from_the_accepted_notice() {
+    use crate::agent_compaction::{read, report_current_for_test};
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let id = &busy.coordinator.binding.agent_id;
+    let body = compaction_load(&state, &busy, 0).await;
+    read(&state, &body).await.unwrap();
+    report_current_for_test(&state, id).await;
+    let first = read(&state, &body).await.unwrap();
+    assert_eq!(first["compaction"]["toldAgent"], true);
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    for batch in 1..=3 {
+        sqlx::query("UPDATE agent_turn_effects SET updated_at_ms=updated_at_ms-6000000")
+            .execute(&db)
+            .await
+            .unwrap();
+        compaction_load(&state, &busy, batch).await;
+    }
+    state.compactions = Default::default();
+    let restarted = read(&state, &body).await.unwrap();
+    report_current_for_test(&state, id).await;
+    assert_eq!(busy.provider.steered().len(), 4 * 46 + 1);
+    assert_eq!(restarted["compaction"]["toldAgent"], true);
+    assert_eq!(restarted["compaction"]["messageCount"], 92);
+    assert_eq!(
+        restarted["compaction"]["episode"],
+        first["compaction"]["episode"]
+    );
+    sqlx::query("UPDATE agent_turn_effects SET updated_at_ms=updated_at_ms-21600000")
+        .execute(&db)
+        .await
+        .unwrap();
+    compaction_load(&state, &busy, 4).await;
+    state.compactions = Default::default();
+    assert_eq!(
+        read(&state, &body).await.unwrap()["compaction"]["toldAgent"],
+        false
+    );
+    report_current_for_test(&state, id).await;
+    assert_eq!(busy.provider.steered().len(), 5 * 46 + 2);
+}
+
+#[tokio::test]
+async fn compaction_refusal_waits_for_a_new_turn_and_uses_another_id() {
+    use crate::agent_compaction::{read, report_current_for_test};
+    let (_root, state, _, _) = fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let mut busy = BusyCoordinator::start(&state).await;
+    let body = compaction_load(&state, &busy, 0).await;
+    read(&state, &body).await.unwrap();
+    busy.provider.refuse_steers("turn_not_running");
+    let binding = busy.coordinator.binding.clone();
+    let id = &binding.agent_id;
+    report_current_for_test(&state, id).await;
+    *busy.provider.steer_refusal.lock().unwrap() = None;
+    report_current_for_test(&state, id).await;
+    assert_eq!(
+        read(&state, &body).await.unwrap()["compaction"]["toldAgent"],
+        false
+    );
+    busy.end_turn(&state).await;
+    let intent =
+        crate::agent_inbox::input_intent(&binding, "turn-two".into(), "again".into()).unwrap();
+    state
+        .agent_conversations
+        .start_turn_intent(&intent, None)
+        .await
+        .unwrap();
+    report_current_for_test(&state, id).await;
+    assert_eq!(
+        read(&state, &body).await.unwrap()["compaction"]["toldAgent"],
+        true
+    );
+    assert_eq!(busy.provider.steered().len(), 47);
+    assert!(
+        busy.provider
+            .steer_ids
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .ends_with("-2")
+    );
+}
+
+#[tokio::test]
+async fn compaction_uses_current_child_names_and_counts_one_delivery_per_batch() {
+    use dure_app::{AgentNoticeKindV1, AgentNoticePartV1, AgentNoticeV1, ChildOutcomeV1};
+    let (_root, state, _, _) = fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let binding = &busy.coordinator.binding;
+    let child = &busy.child.plan.agent_id;
+    crate::agent_name::set(
+        &state,
+        &json!({"schemaVersion":1,"agentId":child,"name":"editor"}),
+    )
+    .await
+    .unwrap();
+    for n in [1, 5] {
+        let notice = AgentNoticeV1 {
+            kind: AgentNoticeKindV1::ChildResults,
+            parts: (0..n)
+                .map(|i| AgentNoticePartV1 {
+                    agent_id: Some(if i == 0 {
+                        child.clone()
+                    } else {
+                        AgentIdV1::new(format!("helper-{i}")).unwrap()
+                    }),
+                    name: format!("original-{i}"),
+                    outcome: ChildOutcomeV1::TurnCompleted,
+                })
+                .collect(),
+            revision: "3f2a".into(),
+            sender: None,
+            stopped_by: None,
+            provider: None,
+            summary: None,
+        };
+        let intent =
+            crate::agent_inbox::input_intent(binding, format!("children-{n}"), "done".into())
+                .unwrap();
+        state
+            .agent_conversations
+            .deliver_input(&intent, Some(&notice))
+            .await
+            .unwrap();
+    }
+    for name in ["editor", "unregistered"] {
+        let intent = crate::agent_inbox::input_intent(
+            binding,
+            format!("dure-send-{name}"),
+            if name == "unregistered" {
+                "[dure send · unregistered] work".into()
+            } else {
+                format!("[dure send · from {name}] work")
+            },
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .deliver_input(&intent, None)
+            .await
+            .unwrap();
+    }
+    let body =
+        json!({"schemaVersion":1,"agentId":binding.agent_id,"dayStartMs":crate::now_ms().unwrap()});
+    let answer = crate::agent_compaction::read(&state, &body).await.unwrap();
+    assert_eq!(answer["compaction"]["messageCount"], 4);
+    assert_eq!(
+        answer["compaction"]["senders"],
+        json!([{"name":"editor","count":2}])
+    );
+}
+
+#[tokio::test]
+async fn compaction_recovers_the_managers_notice_after_the_first_stop_ages_out() {
+    let (_root, mut state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![]).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let id = &busy.child.plan.agent_id;
+    let now = crate::now_ms().unwrap();
+    crate::agent_compaction::manager_stops_for_test(
+        &state,
+        id,
+        &[now - 14_400_000],
+        now - 14_400_000,
+    )
+    .await;
+    assert_eq!(busy.provider.steered().len(), 1);
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_turn_effects SET updated_at_ms=updated_at_ms-14400000")
+        .execute(&db)
+        .await
+        .unwrap();
+    state.compactions = Default::default();
+    crate::agent_compaction::manager_stops_for_test(
+        &state,
+        id,
+        &[now - 14_400_000, now - 7_200_000, now],
+        now,
+    )
+    .await;
+    assert_eq!(busy.provider.steered().len(), 1);
+}

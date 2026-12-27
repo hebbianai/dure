@@ -10,6 +10,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.sources": "{sources}。",
 	"agents.compaction.named": "来自 {name} 的 {count} 条",
 	"agents.compaction.you": "来自你的 {count} 条",
+	"agents.compaction.fromOthers": "来自其他发送者的 {count} 条",
 	"agents.compaction.otherSenders": "来自其他 {k} 位发送者的 {count} 条",
 	"agents.compaction.others": "来自其他 {k} 个智能体的 {count} 条",
 	"agents.compaction.other": "来自另一个智能体的 {count} 条",

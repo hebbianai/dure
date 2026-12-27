@@ -303,38 +303,62 @@ impl AgentInbox {
     /// An advisory notice is never a reason to start a turn. Use the
     /// NextStep steer alone: when no turn can take it the sender keeps it
     /// for the next turn, rather than putting work in the dispatch queue.
-    pub(crate) async fn advise(self, state: &ServiceState, message: InboxMessage) -> bool {
+    pub(crate) async fn advise(
+        self,
+        state: &ServiceState,
+        message: InboxMessage,
+        refused: Option<&AgentTurnIdV1>,
+    ) -> Advice {
         match &self {
             Self::Conversation(binding) => {
                 let Ok(intent) = input_intent(binding, message.ids.input_id, message.markdown)
                 else {
-                    return false;
+                    return Advice::Wait;
                 };
                 let api = &state.agent_conversations;
-                if api.steer_background_input(&intent).await.is_err() {
-                    return false;
+                if refused.is_some()
+                    && !matches!(api.running_turn(&intent).await,Ok(Some(turn)) if refused!=Some(&turn))
+                {
+                    return Advice::Wait;
                 }
-                matches!(api.kept(&intent.interaction_session_id, &intent.client_message_id).await,
-                    Ok(Some(AgentInputReceiptV1::Turn { receipt }))
-                    if receipt.state == dure_app::AgentTurnEffectStateV1::Accepted)
+                let _ = api.steer_background_input(&intent).await;
+                match api
+                    .kept(&intent.interaction_session_id, &intent.client_message_id)
+                    .await
+                {
+                    Ok(Some(AgentInputReceiptV1::Turn { receipt })) => {
+                        Advice::from_receipt(&receipt)
+                    }
+                    Ok(None) => Advice::Wait,
+                    _ => Advice::Unknown,
+                }
             }
             Self::Terminal(session) | Self::Session(session) => {
                 let target = AgentSpawnParentV1 {
                     workspace_id: session.workspace_id.clone(),
                     session_id: session.session_id.clone(),
                 };
-                if !inspect(state, &target)
-                    .await
-                    .is_ok_and(|now| now.is_agent_working())
-                {
-                    return false;
+                if !inspect(state, &target).await.is_ok_and(|now| {
+                    now.is_agent_working()
+                        && now.agent_runtime_state.is_some_and(|runtime| {
+                            runtime.is_turn_running()
+                                && runtime.attention
+                                    == crate::hmux_session_inspection::AgentRuntimeAttention::None
+                        })
+                }) {
+                    return Advice::Wait;
                 }
                 let typed = matches!(self, Self::Terminal(_)).then(|| message.ids.input_id.clone());
-                self.deliver(state, message).await.is_ok()
-                    && typed
-                        .is_none_or(|key| state.typed_messages.attempt(&key) == Attempt::Accepted)
+                if self.deliver(state, message).await.is_err() {
+                    return Advice::Wait;
+                }
+                if typed.is_some_and(|key| state.typed_messages.attempt(&key) != Attempt::Accepted)
+                {
+                    return Advice::Unknown;
+                }
+                Advice::Accepted
             }
-            Self::Resting(_) => false,
+            Self::Resting(_) => Advice::Wait,
         }
     }
 
@@ -911,6 +935,30 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .as_ref()
                 .and_then(|details| details.get("reasonCode"))
                 .is_some_and(|code| code == "interaction_id_exists"))
+}
+
+/// Only a confirmed refusal allows a new ID. A lost acknowledgement
+/// must not cause a duplicate or tell the person the agent heard it.
+pub(crate) enum Advice {
+    Accepted,
+    Unknown,
+    Refused(AgentTurnIdV1),
+    Wait,
+}
+
+impl Advice {
+    pub(crate) fn from_receipt(receipt: &dure_app::AgentTurnEffectReceiptV1) -> Self {
+        use dure_app::AgentTurnEffectStateV1 as Effect;
+        match receipt.state {
+            Effect::Accepted => Self::Accepted,
+            Effect::Failed
+                if !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()) =>
+            {
+                Self::Refused(receipt.intent.turn_id.clone())
+            }
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[cfg(test)]

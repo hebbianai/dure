@@ -167,7 +167,8 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
 
 async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> {
     let AskedV1 { agent_id, running } = asked;
-    let (selection, authority, runs) = source(state, &agent_id).await?;
+    let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
+    let (selection, authority, runs) = source(observed)?;
     if !records_turn_settings(selection.provider_id.as_str()) {
         return None;
     }
@@ -186,15 +187,13 @@ async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> 
     })
 }
 
-async fn source(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
+fn source(
+    observed: AgentRuntimeObservedV1,
 ) -> Option<(
     AgentRuntimeSelectionV1,
     AgentRuntimeBindingAuthorityV1,
     bool,
 )> {
-    let (observed, _) = read_unwaited(state, agent_id).await.ok()?;
     let rests = observed.resting_since_ms().is_some();
     let (selection, authority, runs) = match observed {
         AgentRuntimeObservedV1::Stable {
@@ -224,8 +223,11 @@ pub(super) struct CurrentConversation {
 }
 
 /// A chat has a delivery journal even before a provider names its file.
-pub(super) async fn current(state: &ServiceState, id: &AgentIdV1) -> Option<CurrentConversation> {
-    let (selection, authority, runs) = source(state, id).await?;
+pub(super) async fn current(
+    state: &ServiceState,
+    observed: AgentRuntimeObservedV1,
+) -> Option<CurrentConversation> {
+    let (selection, authority, runs) = source(observed)?;
     let chat = match &authority {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding.clone()),
         _ if selection.provider_id.as_str() != "claude" => return None,

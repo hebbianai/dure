@@ -67,3 +67,35 @@ it("does not describe the person as another agent when two agents sent more", ()
 		"In that time it got 46 messages: 25 from lead, 19 from engine and 2 from you.",
 	);
 });
+
+it.each(LANGUAGES)(
+	"groups unidentified deliveries without inventing a name in $id",
+	async ({ id }) => {
+		await ensureLangLoaded(id);
+		setLang(id);
+		for (const senders of [[], [{ name: "unregistered", count: 4 }]]) {
+			const line = loadSenders({
+				...fact,
+				line: "messages",
+				messageCount: 4,
+				senders,
+			});
+			expect(line).toContain("4");
+			expect(line).not.toMatch(/unregistered|agents\.compaction|[{}]/);
+			if (id === "en") expect(line).toBe("4 from others.");
+		}
+		if (id === "en")
+			expect(
+				loadSenders({
+					...fact,
+					line: "messages",
+					messageCount: 12,
+					senders: [
+						{ name: "editor", count: 5 },
+						{ count: 3 },
+						{ name: "ops", count: 1 },
+					],
+				}),
+			).toBe("5 from editor, 3 from you and 4 from others.");
+	},
+);

@@ -10,6 +10,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.sources": "{sources}。",
 	"agents.compaction.named": "{name}から{count}件",
 	"agents.compaction.you": "あなたから{count}件",
+	"agents.compaction.fromOthers": "その他の送信者から{count}件",
 	"agents.compaction.otherSenders": "他の送信者{k}人から{count}件",
 	"agents.compaction.others": "他のエージェント{k}人から{count}件",
 	"agents.compaction.other": "他のエージェント1人から{count}件",

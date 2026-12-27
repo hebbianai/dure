@@ -174,3 +174,20 @@ fn counts_main_tool_calls_once_even_across_appends_and_ignores_results() {
     assert_eq!(reader.commands(END), 2);
     assert_eq!(reader.commands(END + WINDOW), 0);
 }
+
+#[test]
+fn only_a_main_user_notice_at_the_start_of_a_prompt_is_a_receipt() {
+    let text = "Dure: you may have too much to do. In the last 3 hours you compacted 6 times.";
+    for (content, sidechain, expected) in [
+        (json!(format!("Dure · helper\n\n{text}")), false, Some(END)),
+        (json!([{"type":"text","text":text}]), false, Some(END)),
+        (json!(text), true, None),
+        (json!(format!("quoted: {text}")), false, None),
+        (json!([{"type":"tool_result","content":text}]), false, None),
+    ] {
+        let mut reader = Reader::default();
+        let line = json!({"type":"user","message":{"content":content},"timestamp":boundary()["timestamp"],"isSidechain":sidechain});
+        reader.append(format!("{line}\n").as_bytes());
+        assert_eq!(reader.advice_at, expected);
+    }
+}

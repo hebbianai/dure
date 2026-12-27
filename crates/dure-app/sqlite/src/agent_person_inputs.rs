@@ -138,6 +138,33 @@ pub struct DeliveredInput {
 }
 
 impl crate::SqliteDomainStore {
+    /// The last accepted notice and the last attempt, if different. A
+    /// later refusal cannot erase an acceptance. Restrict the primary key
+    /// to this session and prefix before ranking the matching effects.
+    pub async fn latest_inputs_with_prefix(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        prefix: &str,
+    ) -> Result<Vec<String>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "WITH matches AS (
+                SELECT client_message_id, state, updated_at_ms FROM agent_turn_effects
+                WHERE interaction_session_id=?1 AND client_message_id>=?2 AND client_message_id<?3
+             )
+             SELECT client_message_id FROM (
+                SELECT * FROM matches WHERE state='accepted'
+                ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1)
+             UNION SELECT client_message_id FROM (
+                SELECT * FROM matches ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1)",
+        )
+        .bind(session.as_str())
+        .bind(prefix)
+        .bind(format!("{prefix}{}", char::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_latest_inputs_with_prefix", e))
+    }
+
     /// Start at the current epoch's tail and page backwards by primary key.
     /// A turn's other rows share its client ID, so join only the input row.
     /// Stop the forward cursor before an in-flight effect. The next pass

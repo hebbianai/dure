@@ -2,9 +2,10 @@
 //! accepted inputs by agent, including conversations without an open view.
 mod messages;
 mod notice;
+mod worker;
 use crate::{
     BackendDispatchError, ServiceState,
-    agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds},
+    agent_inbox::{Advice, AgentInbox, Hearing, InboxMessage, InboxMessageIds},
     agent_turn_model,
     child_result_delivery::ChildParent,
     now_ms,
@@ -15,7 +16,7 @@ use dure_provider_profile::transcript::{
     follow::{self, FollowMessage, FollowPage, FollowSink, FollowedConversation},
     newest_conversation_file,
 };
-use notice::{agent_notice, duration, notice_prefix, notify};
+use notice::{agent_notice, duration, notice_prefix};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +25,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
+use worker::bound;
+pub(super) use worker::run_loop;
 
 pub(super) const OPERATION: &str = "agent_runtime.compaction.v1";
 const PAGE: &str = follow::COMPACTION_PAGE;
@@ -43,7 +46,10 @@ struct Episode {
     figure: i64,
     last_stop: Option<i64>,
     hidden: bool,
-    told: bool,
+    settled: bool,
+    attempts: u8,
+    refused: Option<dure_app::AgentTurnIdV1>,
+    retry_after: Option<i64>,
     told_agent: bool,
 }
 
@@ -68,6 +74,62 @@ fn first_crossing(stops: &[Stop], arrivals: &[i64], now: i64) -> i64 {
 }
 
 impl Episode {
+    fn record(&mut self, agent: bool, number: u8, outcome: Advice) {
+        match outcome {
+            Advice::Accepted => {
+                self.settled = true;
+                self.told_agent = agent;
+            }
+            Advice::Unknown => self.settled = true,
+            Advice::Refused(turn) => {
+                self.attempts = number;
+                self.refused = Some(turn);
+                self.settled = number >= 3;
+            }
+            Advice::Wait => {}
+        }
+    }
+
+    /// Replay the union of the rules' active intervals from the receipt.
+    /// Three full hours below all three limits separate two episodes.
+    fn restore(&mut self, prior: notice::Prior, stops: &[Stop], arrivals: &[i64], now: i64) {
+        let mut intervals = Vec::new();
+        for group in arrivals.windows(46) {
+            if group[45] < group[0] + WINDOW {
+                intervals.push((group[45], group[0] + WINDOW));
+            }
+        }
+        let mut recent: Vec<_> = stops
+            .iter()
+            .copied()
+            .filter(|s| s.end <= now && s.end > prior.at - WINDOW)
+            .collect();
+        recent.sort_unstable_by_key(|s| s.end);
+        for (i, stop) in recent.iter().enumerate() {
+            // If an older stop contributes, frequency already lasts
+            // through that contribution, until the sixth newest expires.
+            if let Some(until) = measure(&recent[i.saturating_sub(5)..=i], stop.end, stop.end).until
+            {
+                intervals.push((stop.end, until));
+            }
+        }
+        intervals.sort_unstable();
+        let mut until = prior.at;
+        for (start, end) in intervals {
+            if start >= until + WINDOW {
+                return;
+            }
+            until = until.max(end);
+        }
+        if now >= until + WINDOW {
+            return;
+        }
+        self.until = until;
+        self.started = prior.started;
+        self.key = format!("{}:{}", self.conversation, self.started);
+        self.record(prior.agent, prior.number, prior.outcome);
+    }
+
     #[cfg(test)]
     fn observe(&mut self, conversation: &str, stops: &[Stop], now: i64) {
         self.update(conversation, stops, &[], now);
@@ -98,7 +160,10 @@ impl Episode {
             if self.key.is_empty() || latest >= self.until + WINDOW {
                 self.started = first_crossing(stops, arrivals, now);
                 self.key = format!("{conversation}:{}", self.started);
-                self.told = false;
+                self.settled = false;
+                self.attempts = 0;
+                self.refused = None;
+                self.retry_after = None;
                 self.told_agent = false;
                 self.hidden = false;
             }
@@ -138,7 +203,7 @@ impl Episode {
         self.line(now).is_some()
     }
     fn needs_notice(&self, now: i64) -> bool {
-        self.rule(now).is_some() && !self.told
+        self.rule(now).is_some() && !self.settled
     }
 }
 
@@ -146,7 +211,9 @@ impl Episode {
 enum Change {
     Append,
     Report,
+    Retry,
     Bind,
+    State,
     Ended,
 }
 
@@ -154,9 +221,44 @@ enum Change {
 struct Pending {
     agents: Mutex<BTreeMap<AgentIdV1, Change>>,
     ready: Notify,
+    waiting: Mutex<BTreeMap<AgentIdV1, AgentIdV1>>,
 }
 
 impl Pending {
+    /// Recheck a waiting manager's subjects when the manager takes
+    /// a new input. There is no queue entry to wake a resting recipient.
+    fn changed(&self, id: &AgentIdV1) {
+        self.mark(id, Change::State);
+        self.retry(id);
+    }
+
+    fn retry(&self, id: &AgentIdV1) {
+        for (subject, target) in self
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            if target == id {
+                self.mark(subject, Change::Retry);
+            }
+        }
+    }
+
+    fn wait_for(&self, id: &AgentIdV1, recipient: &AgentIdV1) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), recipient.clone());
+    }
+
+    fn forget(&self, id: &AgentIdV1) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+    }
+
     fn mark(&self, id: &AgentIdV1, change: Change) {
         let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = agents.entry(id.clone()).or_insert(change);
@@ -191,6 +293,7 @@ struct Track {
     chat: Option<dure_app::AgentInteractionBindingV1>,
     messages: messages::Messages,
     live: bool,
+    recovered: bool,
 }
 impl Drop for Track {
     fn drop(&mut self) {
@@ -205,21 +308,76 @@ impl Track {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct TerminalState {
+    generation: String,
+    conversation: Option<String>,
+    lifecycle: crate::hmux_session_inspection::AgentRuntimeLifecycle,
+    running: bool,
+    attention: crate::hmux_session_inspection::AgentRuntimeAttention,
+    turns: String,
+}
+
 #[derive(Default)]
 pub(super) struct Compactions {
+    terminals: Mutex<BTreeMap<AgentIdV1, TerminalState>>,
     tracks: Mutex<BTreeMap<AgentIdV1, Arc<AsyncMutex<Track>>>>,
     pending: Arc<Pending>,
 }
 
 impl Compactions {
+    /// Reuse the provider conversation pass. Revisions and output
+    /// sequence numbers alone never retry a terminal delivery.
+    pub(super) fn terminal(&self, reading: &crate::host_pass::HostReading) {
+        let id = &reading.agent_id;
+        let current = TerminalState {
+            generation: reading.terminal_epoch().into(),
+            conversation: reading.authority.binding.provider_conversation_id.clone(),
+            lifecycle: reading.runtime.lifecycle,
+            running: reading.runtime.is_turn_running(),
+            attention: reading.runtime.attention,
+            turns: reading.reported["turn_completed_count"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        let previous = self
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), current.clone());
+        if previous.as_ref() == Some(&current) {
+            return;
+        }
+        if previous.is_some() {
+            self.pending.retry(id);
+        }
+        if previous.is_none_or(|p| {
+            p.generation != current.generation || p.conversation != current.conversation
+        }) || self.existing(id).is_some_and(|slot| {
+            slot.try_lock()
+                .is_ok_and(|t| t.follow.is_none() && t.chat.is_none())
+        }) {
+            self.pending.mark(id, Change::Bind);
+        }
+    }
+
+    fn existing(&self, id: &AgentIdV1) -> Option<Arc<AsyncMutex<Track>>> {
+        self.tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
     /// A fresh observation from child delivery. Repeated observations of
     /// the same live conversation do not touch the Host or the transcript.
     pub(super) fn observed(&self, id: &AgentIdV1, conversation: Option<&str>) {
         let Some(conversation) = conversation else {
             return;
         };
-        let slot = self.track(id);
-        if let Ok(track) = slot.try_lock()
+        if let Some(slot) = self.existing(id)
+            && let Ok(track) = slot.try_lock()
             && track.conversation == conversation
             && track.follow.is_some()
         {
@@ -229,7 +387,7 @@ impl Compactions {
     }
 
     pub(super) fn runtime_changed(&self, id: &AgentIdV1) {
-        self.pending.mark(id, Change::Bind);
+        self.pending.changed(id);
     }
 
     fn track(&self, id: &AgentIdV1) -> Arc<AsyncMutex<Track>> {
@@ -242,76 +400,20 @@ impl Compactions {
     }
 }
 
-/// A Run was discovered, its conversation changed or its file grew.
-pub(super) async fn run_loop(state: Arc<ServiceState>) {
-    let pending = &state.compactions.pending;
-    let accepted = pending.clone();
-    state
-        .agent_conversations
-        .service()
-        .on_accepted_input(move |id| accepted.mark(id, Change::Bind));
-    if state.is_mutation_authority()
-        && let Ok(agents) = state.store.possible_chat_agents().await
-    {
-        for agent in agents {
-            pending.mark(&agent.agent_id, Change::Bind);
-        }
-    }
-    loop {
-        pending.ready.notified().await;
-        let changed = std::mem::take(
-            &mut *pending
-                .agents
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        if !state.is_mutation_authority() {
-            continue;
-        }
-        for (id, change) in changed {
-            let track = state.compactions.track(&id);
-            let mut track = track.lock().await;
-            if change == Change::Ended {
-                track.follow = None;
-            }
-            if change >= Change::Bind && !track.bind(&state, &id, true).await {
-                if change == Change::Ended {
-                    state.agent_runtime_changes.announce(&id);
-                }
-                continue;
-            }
-            let Ok(now) = now_ms() else { continue };
-            let changed = track.update(&state, now, change != Change::Append).await;
-            if changed || change == Change::Ended {
-                state.agent_runtime_changes.announce(&id);
-            }
-            if track.live
-                && (changed
-                    || change != Change::Append
-                    || (track.chat.is_none() && track.episode.rule(now) == Some("often")))
-                && track.report(&state, &id, now).await
-            {
-                state.agent_runtime_changes.announce(&id);
-            }
-        }
-    }
-}
-
 impl Track {
-    async fn bind(&mut self, state: &ServiceState, id: &AgentIdV1, live_only: bool) -> bool {
-        let Some(agent_turn_model::CurrentConversation {
+    async fn bind(
+        &mut self,
+        state: &ServiceState,
+        id: &AgentIdV1,
+        current: agent_turn_model::CurrentConversation,
+        live_only: bool,
+    ) -> bool {
+        let agent_turn_model::CurrentConversation {
             selection,
             id: conversation,
             runs: live,
             chat,
-        }) = agent_turn_model::current(state, id).await
-        else {
-            // A transition need not be a new conversation. Keep the two
-            // decisions until a different conversation is observed.
-            self.live = false;
-            self.unfollow();
-            return false;
-        };
+        } = current;
         if !live {
             self.live = false;
             self.unfollow();
@@ -369,7 +471,28 @@ impl Track {
         true
     }
 
-    async fn update(&mut self, state: &ServiceState, now: i64, refresh: bool) -> bool {
+    async fn update(
+        &mut self,
+        state: &ServiceState,
+        id: &AgentIdV1,
+        now: i64,
+        refresh: bool,
+    ) -> bool {
+        let cold = !self.recovered;
+        let mut prior = Vec::new();
+        if cold {
+            let Ok(previous) =
+                notice::previous(state, id, &self.conversation, self.chat.as_ref()).await
+            else {
+                return false;
+            };
+            prior = previous;
+        }
+        let replay_from = prior
+            .iter()
+            .map(|p| p.at - WINDOW)
+            .min()
+            .unwrap_or(now - WINDOW);
         let since = self
             .day_start
             .unwrap_or(now)
@@ -379,52 +502,97 @@ impl Track {
         if !self.path.as_os_str().is_empty() {
             let reader = self.reader.clone();
             let path = self.path.clone();
-            changed = tokio::task::spawn_blocking(move || {
-                reader
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .read(&path, since)
-                    .is_ok_and(|r| r.changed)
+            let start = since.min(replay_from);
+            let terminal = cold && self.chat.is_none();
+            let result = tokio::task::spawn_blocking(move || {
+                let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
+                let read = reader.read(&path, start)?;
+                if terminal && !reader.stops.is_empty() {
+                    // Search back through connected windows only on a cold
+                    // read. Reader::read extends the same bounded tail.
+                    let mut edge = start;
+                    while reader.advice_at.is_none_or(|at| at - WINDOW < edge)
+                        && reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
+                    {
+                        // Even when the first block contained the whole
+                        // episode, the reader set older stops aside. Bring
+                        // them back to the receipt's window in one read.
+                        edge = reader.advice_at.map_or(edge - WINDOW, |at| at - WINDOW);
+                        let extension = reader.read(&path, edge)?;
+                        if extension.bytes == 0 && reader.advice_at.is_none() {
+                            break;
+                        }
+                    }
+                }
+                Ok::<_, std::io::Error>(read.changed)
             })
-            .await
-            .unwrap_or(false);
+            .await;
+            let Ok(Ok(news)) = result else {
+                return false;
+            };
+            changed = news;
         }
-        if (changed || refresh)
+        let mut earlier = Vec::new();
+        if (changed || refresh || cold)
             && let Some(binding) = &self.chat
         {
-            let prefix = notice_prefix(&binding.agent_id, &self.conversation);
-            changed |= self.messages.read(state, binding, now, &prefix).await;
+            let Some((news, times)) = self.messages.read(state, binding, now, replay_from).await
+            else {
+                return false;
+            };
+            earlier = times;
+            changed |= news;
         }
-        if changed || refresh {
+        if changed || refresh || cold {
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
-            self.episode.update(
-                &self.conversation,
-                &reader.stops,
-                &self.messages.times(),
-                now,
-            );
-            if self.episode.needs_notice(now)
-                && self
-                    .messages
-                    .heard
-                    .is_some_and(|at| at + WINDOW > self.episode.started)
-            {
-                self.episode.told = true;
-                self.episode.told_agent = true;
+            let times = self.messages.times();
+            self.episode
+                .update(&self.conversation, &reader.stops, &times, now);
+            if cold {
+                if self.chat.is_none()
+                    && let Some(at) = reader.advice_at
+                    && at <= now
+                {
+                    prior.push(notice::Prior {
+                        at,
+                        started: at,
+                        agent: true,
+                        number: 1,
+                        outcome: Advice::Accepted,
+                    });
+                }
+                // A receipt takes precedence over another attempt that the
+                // previous backend made later in the same episode.
+                prior.sort_by_key(|p| (matches!(p.outcome, Advice::Accepted), p.at));
+                earlier.extend(times);
+                for receipt in prior {
+                    self.episode.restore(receipt, &reader.stops, &earlier, now);
+                }
+                self.recovered = true;
             }
         }
         changed
     }
 
-    async fn report(&mut self, state: &ServiceState, id: &AgentIdV1, now: i64) -> bool {
-        if !self.episode.needs_notice(now) {
-            return false;
+    fn delivery(&self, id: &AgentIdV1, now: i64, state_change: bool) -> Option<notice::Delivery> {
+        if !self.episode.needs_notice(now)
+            || self
+                .episode
+                .retry_after
+                .is_some_and(|at| !state_change || now < at)
+        {
+            return None;
         }
         let agent = self.episode.rule(now) != Some("long");
         let markdown = if agent {
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
             let r = measure(&reader.stops, now, now);
-            agent_notice(&r, &self.messages.breakdown(), reader.commands(now))
+            agent_notice(
+                &r,
+                &self.messages.breakdown(),
+                self.messages.count(),
+                reader.commands(now),
+            )
         } else {
             format!(
                 "This agent spent {} of the last 3 hours compacting its conversation instead of working.\n\nCompact with a short summary when the turn ends: `dure send {} -- \"{COMMAND}\"`",
@@ -432,15 +600,57 @@ impl Track {
                 id.as_str()
             )
         };
-        if let Some(recipient) = notify(state, id, &self.episode, agent, markdown).await {
-            self.episode.told = true;
-            self.episode.told_agent = recipient == notice::Recipient::Agent;
-            return true;
+        let prefix = notice_prefix(id, &self.episode.conversation);
+        let mut input_id = format!("{prefix}{}", self.episode.started);
+        if self.episode.attempts > 0 {
+            input_id.push_str(&format!("-{}", self.episode.attempts + 1));
         }
-        false
+        let ids = InboxMessageIds {
+            interaction_id: format!("message.{input_id}"),
+            input_id,
+        };
+        Some(notice::Delivery {
+            ids,
+            markdown,
+            agent,
+            refused: self.episode.refused.clone(),
+        })
     }
 }
 
+async fn report_current(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    slot: &AsyncMutex<Track>,
+    now: i64,
+    state_change: bool,
+) -> bool {
+    let track = slot.lock().await;
+    let Some(delivery) = track.delivery(id, now, state_change) else {
+        return false;
+    };
+    let key = track.episode.key.clone();
+    let number = track.episode.attempts + 1;
+    let agent = delivery.agent;
+    drop(track);
+    state.compactions.pending.forget(id);
+    let (outcome, terminal) = delivery.send(state, id).await;
+    let mut track = slot.lock().await;
+    if track.episode.key != key {
+        return false;
+    }
+    let episode = &mut track.episode;
+    episode.record(agent, number, outcome);
+    if episode.settled {
+        state.compactions.pending.forget(id);
+    } else if terminal {
+        if agent {
+            state.compactions.pending.wait_for(id, id);
+        }
+        episode.retry_after = Some(now + 300_000);
+    }
+    episode.settled
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -462,17 +672,16 @@ pub(super) async fn read(
         })
         .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_inspect_request_invalid"))?;
     let id = &request.agent_id;
-    let slot = state.compactions.track(id);
-    let mut track = slot.lock().await;
     let mut answer = json!({"schemaVersion":1});
-    if !track.bind(state, id, false).await {
+    let Some(slot) = bound(state, id, false, false).await else {
         return Ok(answer);
-    }
+    };
+    let mut track = slot.lock().await;
     track.day_start = Some(request.day_start_ms);
-    if track.update(state, now, true).await {
+    if track.update(state, id, now, true).await {
         state.agent_runtime_changes.announce(id);
     }
-    if track.live && track.episode.needs_notice(now) {
+    if track.live && track.episode.retry_after.is_none() && track.episode.needs_notice(now) {
         state.compactions.pending.mark(id, Change::Report);
     }
     if let Some(key) = request.hide_episode
@@ -531,13 +740,8 @@ pub(super) async fn read(
 
 #[cfg(test)]
 pub(super) async fn report_current_for_test(state: &ServiceState, id: &AgentIdV1) {
-    state
-        .compactions
-        .track(id)
-        .lock()
-        .await
-        .report(state, id, now_ms().unwrap())
-        .await;
+    let slot = state.compactions.track(id);
+    report_current(state, id, &slot, now_ms().unwrap(), false).await;
 }
 
 #[cfg(test)]
@@ -553,7 +757,8 @@ pub(super) async fn report_for_test(state: &ServiceState, id: &AgentIdV1) {
         }],
         now,
     );
-    track.report(state, id, now).await;
+    drop(track);
+    report_current(state, id, &state.compactions.track(id), now, false).await;
 }
 
 #[cfg(test)]
@@ -573,7 +778,7 @@ mod tests {
         memory.observe("chat", &[first], end);
         assert!(memory.shows(end));
         assert!(memory.needs_notice(end));
-        memory.told = true;
+        memory.settled = true;
         memory.hide(&memory.key.clone());
         assert!(!memory.shows(end));
         assert!(!memory.shows(until));
@@ -591,7 +796,7 @@ mod tests {
         memory.observe("chat", &[next], next.end);
         assert!(memory.shows(next.end));
         assert!(memory.needs_notice(next.end));
-        memory.told = true;
+        memory.settled = true;
         memory.hide(&memory.key.clone());
         memory.observe("fresh", &[next], next.end);
         assert!(memory.shows(next.end));
@@ -637,7 +842,7 @@ mod load_tests {
         let arrivals = vec![now; 46];
         memory.update("chat", &events, &arrivals, now);
         assert_eq!(memory.line(now), Some("messages"));
-        memory.told = true;
+        memory.settled = true;
         let key = memory.key.clone();
         memory.hide(&key);
         events.extend(
@@ -656,4 +861,83 @@ mod load_tests {
         assert_eq!(memory.line(next), Some("messages"));
         assert!(memory.needs_notice(next));
     }
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+    #[test]
+    fn a_terminal_retry_needs_a_state_change_after_five_minutes() {
+        let now = 10 * WINDOW;
+        let mut track = Track::default();
+        track.episode.update("work", &[], &[now; 46], now);
+        let id = AgentIdV1::new("worker").unwrap();
+        track.episode.retry_after = Some(now + 300_000);
+        assert!(track.delivery(&id, now + 299_999, true).is_none());
+        assert!(track.delivery(&id, now + 300_000, false).is_none());
+        assert!(track.delivery(&id, now + 300_000, true).is_some());
+        track.episode.record(true, 1, Advice::Unknown);
+        assert!(!track.episode.told_agent);
+        assert!(track.delivery(&id, now + 300_001, true).is_none());
+    }
+
+    #[test]
+    fn three_refusals_settle_an_episode_without_claiming_delivery() {
+        let now = 10 * WINDOW;
+        let mut episode = Episode::default();
+        episode.update("work", &[], &[now; 46], now);
+        for n in 1..=3 {
+            let turn = dure_app::AgentTurnIdV1::new(format!("turn-{n}")).unwrap();
+            episode.record(true, n, Advice::Refused(turn));
+            assert_eq!(episode.needs_notice(now), n < 3);
+            assert!(!episode.told_agent);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_id_never_acquires_a_track() {
+        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let request =
+            json!({"schemaVersion":1,"agentId":"absent","dayStartMs":now_ms().unwrap()-1});
+        read(&state, &request).await.unwrap();
+        assert!(state.compactions.tracks.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn manager_stops_for_test(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    ends: &[i64],
+    now: i64,
+) {
+    let slot = state.compactions.track(id);
+    let mut track = slot.lock().await;
+    track.conversation = "test".into();
+    track.reader.lock().unwrap().stops = ends
+        .iter()
+        .map(|&end| Stop {
+            end,
+            start: end - 3_600_000,
+        })
+        .collect();
+    track.update(state, id, now, true).await;
+    drop(track);
+    report_current(state, id, &slot, now, false).await;
+}
+
+#[cfg(test)]
+pub(super) async fn verify_unblocked_for_test(state: &ServiceState, id: &AgentIdV1) {
+    let other = AgentIdV1::new("another").unwrap();
+    let slot = state.compactions.track(&other);
+    slot.lock().await.conversation = "second".into();
+    state.compactions.pending.mark(&other, Change::Report);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while slot.lock().await.episode.conversation != "second" {
+            tokio::task::yield_now().await;
+        }
+        assert!(state.compactions.track(id).try_lock().is_ok());
+    })
+    .await
+    .expect("another agent can report while the first terminal is blocked");
 }

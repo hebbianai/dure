@@ -10,6 +10,7 @@ export const agents: Record<string, string> = {
 	"agents.compaction.sources": "{sources}.",
 	"agents.compaction.named": "{name}에게서 {count}개",
 	"agents.compaction.you": "나에게서 {count}개",
+	"agents.compaction.fromOthers": "그 외 발신자에게서 {count}개",
 	"agents.compaction.otherSenders": "다른 발신자 {k}명에게서 {count}개",
 	"agents.compaction.others": "다른 에이전트 {k}명에게서 {count}개",
 	"agents.compaction.other": "다른 에이전트 1명에게서 {count}개",

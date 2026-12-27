@@ -228,3 +228,119 @@ async fn compaction_reuses_the_runtime_inspection_error_on_a_bad_clock() {
     .unwrap_err();
     assert_eq!(error.code, "agent_runtime_inspect_request_invalid");
 }
+
+#[tokio::test]
+async fn compaction_start_pass_follows_unmanaged_terminals_without_a_view() {
+    let (root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let now = crate::now_ms().unwrap();
+    append_records(
+        root.path(),
+        &[json!({"type":"system","subtype":"compact_boundary",
+        "timestamp":chrono::DateTime::from_timestamp_millis(now).unwrap().to_rfc3339(),
+        "compactMetadata":{"durationMs":20}})],
+    );
+    let state = std::sync::Arc::new(state);
+    let mut feed = state.agent_runtime_changes.feed();
+    let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(8), feed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    worker.abort();
+}
+
+#[tokio::test]
+async fn compaction_restart_recognizes_the_typed_notice_in_claudes_record() {
+    terminal_restart(&[5, 3, 1]).await;
+    terminal_restart(&[10, 8, 6, 4, 2]).await;
+}
+
+async fn terminal_restart(ages: &[i64]) {
+    let (root, _destination, state) = claude_agent(None).await;
+    let now = crate::now_ms().unwrap();
+    for &hours in ages {
+        let at = chrono::DateTime::from_timestamp_millis(now - hours * 3_600_000)
+            .unwrap()
+            .to_rfc3339();
+        let boundary = json!({"type":"system","subtype":"compact_boundary","timestamp":at,"compactMetadata":{"durationMs":20}});
+        append_records(root.path(), &vec![boundary; 6]);
+        if hours == ages[0] {
+            append_records(
+                root.path(),
+                &[
+                    json!({"type":"user","timestamp":at,"message":{"role":"user",
+                "content":"Dure · coordinator-1\n\nDure: you may have too much to do. In the last 3 hours you compacted 6 times."}}),
+                ],
+            );
+        }
+    }
+    let body = json!({"schemaVersion":1,"agentId":"coordinator-1","dayStartMs":now});
+    let answer = crate::agent_compaction::read(&state, &body).await.unwrap();
+    assert_eq!(answer["compaction"]["line"], "often");
+    assert_eq!(answer["compaction"]["toldAgent"], true);
+}
+
+#[tokio::test]
+async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view() {
+    let (root, _destination, mut state) = claude_agent(None).await;
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({"activity":"working","attention":"input_required","attention_id":"question-1"}),
+        false,
+        None,
+    );
+    let path = &state.hmux_identity.executable_path;
+    let script = fs::read_to_string(path).unwrap();
+    let gate = root.path().join("block");
+    let calls = root.path().join("calls");
+    write_fixture_executable(
+        path,
+        format!(
+            "#!/bin/sh\necho attempt >> '{}'\nwhile test -f '{}'; do sleep 0.05; done\n{}",
+            calls.display(),
+            gate.display(),
+            script
+        ),
+    );
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        path,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+    make_fixture_mutation_authority(&mut state);
+    let now = crate::now_ms().unwrap();
+    let boundary = json!({"type":"system","subtype":"compact_boundary","timestamp":chrono::DateTime::from_timestamp_millis(now).unwrap().to_rfc3339(),"compactMetadata":{"durationMs":20}});
+    append_records(root.path(), &vec![boundary.clone(); 5]);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let state = std::sync::Arc::new(state);
+    let mut feed = state.agent_runtime_changes.feed();
+    state.compactions.runtime_changed(&id);
+    let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
+    let wait = std::time::Duration::from_secs(8);
+    tokio::time::timeout(wait, feed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let attempts = || fs::read_to_string(&calls).unwrap().lines().count();
+    let before = attempts();
+    fs::write(&gate, "").unwrap();
+    append_records(root.path(), std::slice::from_ref(&boundary));
+    tokio::time::timeout(wait, async {
+        while attempts() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    crate::agent_compaction::verify_unblocked_for_test(&state, &id).await;
+    fs::remove_file(&gate).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let after = attempts();
+    append_records(root.path(), &[boundary]);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(attempts(), after);
+    worker.abort();
+}

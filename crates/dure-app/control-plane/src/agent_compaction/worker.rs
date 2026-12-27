@@ -1,0 +1,147 @@
+//! Bind live conversations and drain coalesced changes independently per agent.
+use super::*;
+
+/// A Run was discovered, its conversation changed or its file grew.
+pub(crate) async fn run_loop(state: Arc<ServiceState>) {
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let pending = &state.compactions.pending;
+    let accepted = pending.clone();
+    state
+        .agent_conversations
+        .service()
+        .on_accepted_input(move |id| accepted.changed(id));
+    state.wait_for_mutation_authority().await;
+    if let Ok(agents) = state.store.possible_chat_agents().await {
+        for agent in agents {
+            pending.mark(&agent.agent_id, Change::Bind);
+        }
+    }
+    let mut after = None;
+    while let Ok(page) = state
+        .store
+        .agent_native_terminal_agents(after.as_ref(), 128)
+        .await
+    {
+        for agent in &page {
+            pending.mark(&agent.agent_id, Change::Bind);
+        }
+        if page.len() < 128 {
+            break;
+        }
+        after = page.last().map(|a| a.agent_id.clone());
+    }
+
+    // At most one job and one coalesced mark per Agent. A Host can take
+    // seconds to answer. Other Agents and the person's view stay free.
+    let binding = tokio::sync::Semaphore::new(8);
+    let mut jobs = FuturesUnordered::new();
+    let mut active = std::collections::BTreeSet::new();
+    loop {
+        tokio::select! {
+            ()=pending.ready.notified()=>{},
+            Some(id)=jobs.next(),if !jobs.is_empty()=>{active.remove(&id);}
+        }
+        state.wait_for_mutation_authority().await;
+        let mut changes = pending
+            .agents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        changes.retain(|id, change| {
+            if !active.insert(id.clone()) {
+                return true;
+            }
+            jobs.push(process(&state, id.clone(), *change, &binding));
+            false
+        });
+    }
+}
+
+async fn process(
+    state: &ServiceState,
+    id: AgentIdV1,
+    change: Change,
+    binding: &tokio::sync::Semaphore,
+) -> AgentIdV1 {
+    let slot = if change >= Change::Bind {
+        let _permit = binding.acquire().await.expect("binding slots stay open");
+        bound(state, &id, true, change == Change::Ended).await
+    } else {
+        state.compactions.existing(&id)
+    };
+    let Some(slot) = slot else {
+        if change == Change::Ended {
+            state.agent_runtime_changes.announce(&id);
+        }
+        return id;
+    };
+    let Ok(now) = now_ms() else {
+        return id;
+    };
+    let mut track = slot.lock().await;
+    let changed = track
+        .update(state, &id, now, change != Change::Append)
+        .await;
+    if changed || change == Change::Ended {
+        state.agent_runtime_changes.announce(&id);
+    }
+    let report = track.live && (changed || change != Change::Append);
+    drop(track);
+    if report
+        && report_current(
+            state,
+            &id,
+            &slot,
+            now,
+            matches!(change, Change::Retry | Change::State),
+        )
+        .await
+    {
+        state.agent_runtime_changes.announce(&id);
+    }
+    id
+}
+
+/// Allocate only after observing an actual conversation. A transition or
+/// an unreadable binding may still lead back to this same conversation.
+pub(super) async fn bound(
+    state: &ServiceState,
+    id: &AgentIdV1,
+    live_only: bool,
+    ended: bool,
+) -> Option<Arc<AsyncMutex<Track>>> {
+    let (observed, _) = crate::agent_runtime_projection::read_unwaited(state, id)
+        .await
+        .ok()?;
+    if observed.is_removed() {
+        state
+            .compactions
+            .tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        state.compactions.pending.forget(id);
+        state
+            .compactions
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        return None;
+    }
+    let Some(current) = agent_turn_model::current(state, observed).await else {
+        if let Some(slot) = state.compactions.existing(id) {
+            let mut track = slot.lock().await;
+            track.live = false;
+            track.unfollow();
+        }
+        return None;
+    };
+    let slot = state.compactions.track(id);
+    let mut track = slot.lock().await;
+    if ended {
+        track.follow = None;
+    }
+    let found = track.bind(state, id, current, live_only).await;
+    drop(track);
+    found.then_some(slot)
+}
