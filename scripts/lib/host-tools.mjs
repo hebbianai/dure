@@ -62,7 +62,11 @@ export function appHostTools(lists) {
   return Object.fromEntries(fs.readdirSync(lists).sort()
     .map((triple) => [triple, path.join(lists, triple, "download.json")])
     .filter(([, file]) => fs.existsSync(file))
-    .map(([triple, file]) => [triple, JSON.parse(fs.readFileSync(file, "utf8")).files]));
+    .map(([triple, file]) => {
+      // The app would use these and never download.
+      if (fs.existsSync(path.join(lists, triple, "bin"))) throw new Error(`host_tools_still_carried: ${triple}`);
+      return [triple, JSON.parse(fs.readFileSync(file, "utf8")).files];
+    }));
 }
 
 /** The lists a finished Debian package carries, by platform. The Linux build
