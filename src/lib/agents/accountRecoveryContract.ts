@@ -266,12 +266,12 @@ const GROUP_ACCOUNT_NEEDS = [
 ] as const;
 export type RecoveryGroupAccountNeed = (typeof GROUP_ACCOUNT_NEEDS)[number];
 
-export interface RecoveryRefusedTarget {
+interface RecoveryRefusedTarget {
 	readonly account: string;
 	readonly reason: string;
 }
 
-export interface RecoveryGroupAccountStatus {
+interface RecoveryGroupAccountStatus {
 	readonly accountId: string;
 	readonly account: string;
 	readonly needs: RecoveryGroupAccountNeed;
