@@ -6,10 +6,10 @@
  *
  * Each kind is applied by the function the desktop's own menus call
  * (`setAgentNotificationsMuted` for the mute, `writeAgentRecoveryPin` for the
- * pin), so a setting changed from the phone is saved, shown and honoured
- * exactly like one changed here. The table has one entry per kind in
- * `HUB_AGENT_SETTING_KINDS`, so a new kind without an owner here does not
- * compile. An owner that fails, such as a pin whose backend does not answer,
+ * pin, the stopped agent's card for going on with another model), so a
+ * setting changed from the phone is saved, shown and honoured exactly like one
+ * changed here. The table has one entry per kind of `HubAgentSetting`, so a
+ * new kind without an owner here does not compile. An owner that fails, such as a pin whose backend does not answer,
  * is reported as not applied, and the phone may ask again.
  */
 
@@ -19,9 +19,9 @@ import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRun
 import type {
 	HubAgentSetting,
 	HubAgentSettingDispatch,
-	HubAgentSettingKind,
 	HubAgentSettingReply,
 } from "@/lib/hub/agentSettingWire";
+import { pressModelOffer } from "@/lib/hub/modelOffers";
 import { errorMessage } from "@/lib/payloadGuards";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -33,7 +33,7 @@ type AgentSettingOwner<Setting extends HubAgentSetting> = (
 ) => unknown;
 
 const AGENT_SETTING_OWNERS: {
-	readonly [Kind in HubAgentSettingKind]: AgentSettingOwner<
+	readonly [Kind in HubAgentSetting["kind"]]: AgentSettingOwner<
 		Extract<HubAgentSetting, { kind: Kind }>
 	>;
 } = {
@@ -47,6 +47,9 @@ const AGENT_SETTING_OWNERS: {
 	},
 	notifications_muted: (agent, { muted }) =>
 		setAgentNotificationsMuted(agent.id, muted),
+	// Settles once pressed: the change may take longer than a phone waits, and
+	// the agent's row says what comes of it.
+	go_on_with_model: (agent, seen) => pressModelOffer(agent.id, seen),
 };
 
 async function applied({

@@ -13,15 +13,16 @@
 //! Each setting is the same round trip: name the agent, set one value, hear
 //! whether it was applied. A closed [`AgentSetting`] lets the next setting add
 //! a kind instead of another request, sink and round trip. A desktop lists
-//! the kinds it applies on each row (`SessionPresentation::agent_settings`),
-//! so a phone never sends a kind the desktop cannot read: an unknown kind
-//! fails the whole greeting.
+//! the kinds it applies on each row (`SessionPresentation::agent_settings`,
+//! and `go_on_with_model` for the model it offers), so a phone never sends a
+//! kind the desktop cannot read: an unknown kind fails the whole greeting.
 //!
 //! # Why no press name
 //!
 //! A setting carries the value it sets, never a toggle, so a retry after a
 //! lost answer sets the same value again. Unlike `StartAgent`, it needs no
-//! `action_id`.
+//! `action_id`. [`AgentSetting::GoOnWithModel`] also tells the agent to go
+//! on; it names the stop it answers, and an agent is told once for a stop.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
 use crate::versioned::{Document, DocumentError};
@@ -43,6 +44,11 @@ pub enum AgentSetting {
     /// recovery waits for the reset instead of moving it to another account.
     /// The same pin as `dure runs recovery` and the desktop's account menu.
     RecoveryPinned { pinned: bool },
+    /// Change an agent that a limit stopped to the `model` its row offers
+    /// (`SessionPresentation::go_on_with_model`), then tell it to go on from
+    /// that `stop` (#4621). `applied` says the desktop took the press; the
+    /// row says what comes of it, since the agent may have to start again.
+    GoOnWithModel { stop: String, model: String },
 }
 
 /// Why a desktop did not apply a setting. The phone words each one itself;
@@ -155,6 +161,15 @@ mod tests {
             (
                 AgentSetting::RecoveryPinned { pinned: false },
                 serde_json::json!({ "kind": "recovery_pinned", "pinned": false }),
+            ),
+            (
+                AgentSetting::GoOnWithModel {
+                    stop: "turn-4".into(),
+                    model: "gemini-4-neon".into(),
+                },
+                serde_json::json!({
+                    "kind": "go_on_with_model", "stop": "turn-4", "model": "gemini-4-neon",
+                }),
             ),
         ] {
             assert_eq!(serde_json::to_value(&setting).unwrap(), wire);

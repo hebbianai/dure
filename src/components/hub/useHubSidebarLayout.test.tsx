@@ -8,6 +8,7 @@ import type { ProviderConversationRecord } from "@/lib/agents/providerConversati
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { offerModel } from "@/lib/hub/modelOffers";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -838,6 +839,24 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
 		expect(sent()).toBe(resetsAtMs);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
+		expect(sent()).toBeUndefined();
+	});
+
+	it("sends the model a stopped agent can go on with, only while it is in error (#4621)", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnWithModel;
+		const offer = { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
+		expect(sent()).toBeUndefined();
+		let withdraw = () => {};
+		act(() => { withdraw = offerModel(agent.id, { offer, run: () => {} }); });
+		expect(sent()).toEqual(offer);
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
+		expect(sent()).toEqual(offer);
+		act(() => withdraw());
 		expect(sent()).toBeUndefined();
 	});
 

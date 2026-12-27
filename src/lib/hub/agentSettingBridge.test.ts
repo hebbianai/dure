@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
 import type { HubAgentSettingDispatch } from "@/lib/hub/agentSettingWire";
+import { offerModel } from "@/lib/hub/modelOffers";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -66,6 +67,31 @@ describe("answerHubAgentSetting", () => {
 			detail: "This computer has no such agent",
 		});
 		expect(useStore.getState().agents).toBe(before);
+	});
+
+	it("presses the model its row offers once, not again while the change is under way (#4621)", async () => {
+		const run = vi.fn();
+		const offer = { group: "Claude", stop: "turn-4", model: "neon", name: "Neon" };
+		const report = vi.fn(async () => true);
+		const press = () => answerHubAgentSetting({
+			request_id: "agent-setting-0",
+			agent_id: agent.id,
+			setting: { kind: "go_on_with_model", stop: "turn-4", model: "neon" },
+		}, report);
+		const before = offerModel(agent.id, { offer, run });
+		await press();
+		const withdraw = offerModel(agent.id, { offer: { ...offer, moving: true }, run });
+		// The offer it replaced is withdrawn late.
+		before();
+		await press();
+		expect(run).toHaveBeenCalledOnce();
+		expect(report.mock.calls).toEqual([
+			["agent-setting-0", { applied: true }],
+			["agent-setting-0", { applied: true }],
+		]);
+		withdraw();
+		await press();
+		expect(report).toHaveBeenLastCalledWith("agent-setting-0", expect.objectContaining({ applied: false, code: "apply_failed" }));
 	});
 
 	describe("keeping an agent on its account", () => {
