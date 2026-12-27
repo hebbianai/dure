@@ -51,10 +51,18 @@ mod checkpointed_retry;
 use checkpointed_retry::CheckpointedRetryFixture;
 #[path = "managed_create_reconcile/exact_close.rs"]
 mod exact_close;
+#[path = "managed_create_reconcile/fixture_provider_life.rs"]
+mod fixture_provider_life;
+#[path = "support/held_program.rs"]
+mod held_program;
+use held_program::{HeldPrograms, run_until_let_go};
 #[path = "managed_create_reconcile/host_exit_before_ready.rs"]
 mod host_exit_before_ready;
 #[path = "managed_create_reconcile/observed_conversation.rs"]
 mod observed_conversation;
+#[path = "managed_create_reconcile/paused_launch.rs"]
+mod paused_launch;
+use paused_launch::PausedLaunch;
 #[path = "managed_create_reconcile/prepared_request.rs"]
 mod prepared_request;
 #[path = "support/published_process.rs"]
@@ -81,30 +89,24 @@ fn is_successor_edge_shard_name(name: &str) -> bool {
 #[test]
 #[ignore = "launched as the deterministic provider by managed-create reconcile tests"]
 fn managed_create_reconcile_fixture_provider() {
-    if let Some(root) = std::env::var_os(FIXTURE_STATE_DIR_ENV) {
-        let root = std::path::Path::new(&root);
-        fs::write(root.join("provider-spawns"), b"x").unwrap();
-        if root.join("survive-host").exists() {
-            // SAFETY: a test that outlives its Host's PTY closure retires this
-            // exact fixture process itself.
-            assert_ne!(
-                unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) },
-                libc::SIG_ERR
-            );
-        }
-        let hold_open = root.join("hold-open");
-        if hold_open.exists() {
-            while hold_open.try_exists().unwrap() {
-                thread::sleep(Duration::from_millis(10));
-            }
-        } else {
-            thread::sleep(Duration::from_secs(1));
-        }
-        return;
+    let root = std::env::var_os(FIXTURE_STATE_DIR_ENV)
+        .expect("the fixture provider requires its isolated state directory");
+    let root = std::path::Path::new(&root);
+    fs::write(root.join("provider-spawns"), b"x").unwrap();
+    if root.join("survive-host").exists() {
+        // SAFETY: a test that outlives its Host's PTY closure retires this
+        // exact fixture process itself.
+        assert_ne!(
+            unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) },
+            libc::SIG_ERR
+        );
     }
-    thread::sleep(Duration::from_secs(1));
+    run_until_let_go(root);
 }
 
+/// Records its start in its state folder, then runs until the `HeldPrograms`
+/// of that folder lets it go. With none it ends at once: a test that expects
+/// its session to run needs one.
 fn fixture_provider_command() -> Vec<String> {
     vec![
         std::env::current_exe()
@@ -142,7 +144,7 @@ fn run_crashing_managed_create(
 fn crashed_prepacket_create(
     suffix: &str,
 ) -> (
-    tempfile::TempDir,
+    (tempfile::TempDir, HeldPrograms),
     std::path::PathBuf,
     std::path::PathBuf,
     ManagedCreateRequest,
@@ -150,6 +152,7 @@ fn crashed_prepacket_create(
     ProcessDescriptor,
 ) {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let provider_spawns = state.path().join("provider-spawns");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
@@ -212,7 +215,7 @@ fn crashed_prepacket_create(
         "the regression requires the prepacket discovery cut"
     );
     (
-        state,
+        (state, programs),
         discovery_root,
         provider_spawns,
         request,
@@ -836,6 +839,7 @@ fn provider_argument_named_like_the_runtime_option_survives_the_gate() {
 #[test]
 fn host_exit_after_release_marker_cannot_exec_the_provider() {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let provider_spawns = state.path().join("provider-spawns");
     let release_observed = state.path().join("provider-release-observed");
@@ -848,16 +852,9 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
         "fixture",
         PermissionMode::Default,
         &cwd,
-        vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            // Outlives every wait below, so a provider that ran cannot pass for
-            // one that never started by ending on its own.
-            format!(
-                "printf x > \"$FIXTURE_STATE_DIR/provider-spawns\"; sleep {}",
-                STATE_WAIT.as_secs() * 2
-            ),
-        ],
+        // Held, so a provider that ran cannot pass for one that never started
+        // by ending on its own.
+        programs.shell("printf x > \"$FIXTURE_STATE_DIR/provider-spawns\"", &[]),
         24,
         80,
     )
@@ -870,7 +867,7 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
         .unwrap(),
     )
     .unwrap();
-    let mut broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+    let broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .arg("--no-autostart")
         .arg(MANAGED_CREATE_BROKER_SUBCOMMAND)
         .current_dir(&cwd)
@@ -887,8 +884,9 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    write_json_frame(broker.stdin.as_mut().unwrap(), &request).unwrap();
-    drop(broker.stdin.take());
+    let mut launch = PausedLaunch::new(broker, &discovery_root, &request);
+    write_json_frame(launch.broker.stdin.as_mut().unwrap(), &request).unwrap();
+    drop(launch.broker.stdin.take());
 
     let deadline = Instant::now() + STATE_WAIT;
     while !release_observed.exists() {
@@ -938,10 +936,10 @@ fn host_exit_after_release_marker_cannot_exec_the_provider() {
             libc::kill(provider_session, libc::SIGKILL);
         }
     }
-    if broker.try_wait().unwrap().is_none() {
-        broker.kill().unwrap();
+    if launch.broker.try_wait().unwrap().is_none() {
+        launch.broker.kill().unwrap();
     }
-    broker.wait().unwrap();
+    launch.broker.wait().unwrap();
     assert!(
         !provider_survived,
         "the provider survived its Host across the release-to-exec boundary"
@@ -1691,7 +1689,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
             .unwrap(),
         )
         .unwrap();
-        let mut broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        let broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .arg("--no-autostart")
             .arg(MANAGED_CREATE_BROKER_SUBCOMMAND)
             .current_dir(&cwd)
@@ -1702,12 +1700,13 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        write_json_frame(broker.stdin.as_mut().unwrap(), &request).unwrap();
-        drop(broker.stdin.take());
+        let mut launch = PausedLaunch::new(broker, &discovery_root, &request);
+        write_json_frame(launch.broker.stdin.as_mut().unwrap(), &request).unwrap();
+        drop(launch.broker.stdin.take());
 
         while !cut_marker.exists() {
             assert!(
-                broker.try_wait().unwrap().is_none(),
+                launch.broker.try_wait().unwrap().is_none(),
                 "managed create broker exited before {phase}"
             );
             thread::sleep(Duration::from_millis(10));
@@ -1787,7 +1786,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
 
         let broker_deadline = Instant::now() + STATE_WAIT;
         loop {
-            if broker.try_wait().unwrap().is_some() {
+            if launch.broker.try_wait().unwrap().is_some() {
                 break;
             }
             assert!(
@@ -1802,9 +1801,7 @@ fn chain_stop_converges_every_precheckpoint_host_cut_without_releasing_provider(
 #[test]
 fn terminal_identity_advance_persists_one_successor_before_target_create() {
     let state = tempfile::tempdir().unwrap();
-    // The successor must outlive every replay below, however slow the machine:
-    // its provider runs until this directory goes.
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let provider_spawns = state.path().join("provider-spawns");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
@@ -2146,6 +2143,7 @@ fn chain_stop_closes_a_successor_edge_left_unborn_by_advance_crash() {
 #[test]
 fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let request = ManagedCreateRequest::new(
@@ -2171,12 +2169,14 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
     creator.create(request.clone()).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         request.session_id(),
     );
 
+    programs.hold();
     let (cut, response) = run_managed_create_advance(
         &discovery_root,
         &cwd,
@@ -2189,11 +2189,12 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     assert_eq!(edges.len(), 1);
     let first_successor = &edges[0]["successor"];
     let first_session = first_successor["sessionId"].as_str().unwrap();
+    programs.let_go();
     wait_for_exited(&discovery_root, request.workspace_id(), first_session);
 
-    // Keep the final successor live across the root replay check so the
-    // fixture's 1-second default sleep cannot expire and trigger a third advance.
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    // The final successor stays live across the root replay check: an exited
+    // one would trigger a third advance.
+    programs.hold();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("a root retry must traverse and retire the Exited successor");
@@ -2219,7 +2220,7 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
         advanced.receipt().generation_fence()
     );
 
-    fs::remove_file(state.path().join("hold-open")).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
@@ -2230,6 +2231,7 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
 #[test]
 fn cleanup_claim_projects_closed_as_typed_advance_authority_without_allocating() {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let request = ManagedCreateRequest::new(
@@ -2266,6 +2268,7 @@ fn cleanup_claim_projects_closed_as_typed_advance_authority_without_allocating()
         )
         .unwrap();
     assert!(matches!(claimed, ManagedCreateChainResolution::Existing(_)));
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
@@ -2291,6 +2294,7 @@ fn cleanup_claim_projects_closed_as_typed_advance_authority_without_allocating()
 #[test]
 fn chain_stop_follows_an_admitted_successor_tail() {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let request = ManagedCreateRequest::new(
@@ -2316,12 +2320,13 @@ fn chain_stop_follows_an_admitted_successor_tail() {
     let runtime = std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"));
     let creator = ManagedSessionCreator::new(runtime).with_discovery_root(&discovery_root);
     creator.create(request.clone()).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         request.session_id(),
     );
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    programs.hold();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .unwrap();
@@ -2357,6 +2362,7 @@ fn chain_stop_follows_an_admitted_successor_tail() {
 #[test]
 fn chain_stop_from_successor_completes_ancestor_stop_journal() {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let request = ManagedCreateRequest::new(
@@ -2382,6 +2388,7 @@ fn chain_stop_from_successor_completes_ancestor_stop_journal() {
     let runtime = std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"));
     let creator = ManagedSessionCreator::new(runtime).with_discovery_root(&discovery_root);
     creator.create(request.clone()).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
@@ -2412,7 +2419,7 @@ fn chain_stop_from_successor_completes_ancestor_stop_journal() {
     );
     assert_eq!(cut.code(), Some(86));
     assert!(response.is_none());
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    programs.hold();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .unwrap();
@@ -2474,7 +2481,7 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
     fs::create_dir(&discovery_root).unwrap();
     fs::set_permissions(&discovery_root, fs::Permissions::from_mode(0o700)).unwrap();
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let programs = HeldPrograms::new(state.path());
     let workspace_id = "capacity-preflight-workspace";
     let tail_index = CHAIN_LIMIT - 1;
     let tail_request = ManagedCreateRequest::new(
@@ -2646,7 +2653,7 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
         "capacity refusal must precede exact stop of the sole live tail provider",
     );
 
-    fs::remove_file(state.path().join("hold-open")).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         tail_request.workspace_id(),
@@ -2666,7 +2673,7 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
     let overflow_request = tail_request
         .retarget_identity("capacity-overflow-create", &overflow_session_id)
         .unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    programs.hold();
     let overflow = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root)
         .create(overflow_request.clone())
@@ -2700,7 +2707,7 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
         "retained-chain capacity refusal must not touch the provider past the limit",
     );
 
-    fs::remove_file(state.path().join("hold-open")).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         overflow_request.workspace_id(),
@@ -2711,6 +2718,7 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
 #[test]
 fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge() {
     let state = tempfile::tempdir().unwrap();
+    let programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let request = ManagedCreateRequest::new(
@@ -2824,6 +2832,7 @@ fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge()
         panic!("the owning advance broker must consume its reserved successor")
     };
     assert_eq!(created.session_id(), first_session);
+    programs.let_go();
     wait_for_exited(&discovery_root, request.workspace_id(), &first_session);
     assert_eq!(
         successor_edges(&discovery_root).len(),
@@ -2831,7 +2840,7 @@ fn reserved_successor_rejects_root_takeover_and_one_advance_allocates_one_edge()
         "one invocation must allocate only its reserved edge"
     );
 
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    programs.hold();
     let advanced = creator
         .create_or_reconcile_and_advance(request)
         .expect("the next explicit call must continue from the durable edge");
@@ -2869,19 +2878,18 @@ fn corrupted_successor_cycle_fails_closed_without_retry_hop_limits() {
     .unwrap();
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
-    // Every provider is held until its launch has answered. The fixture's
-    // 1-second default can end first on a loaded machine, and that launch fails.
-    let hold_open = state.path().join("hold-open");
-    fs::write(&hold_open, b"1").unwrap();
+    // Every provider is held until its launch has answered: a launch whose
+    // provider ended first fails.
+    let programs = HeldPrograms::new(state.path());
     creator.create(request.clone()).unwrap();
-    fs::remove_file(&hold_open).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         request.session_id(),
     );
 
-    fs::write(&hold_open, b"1").unwrap();
+    programs.hold();
     let (cut, response) = run_managed_create_advance(
         &discovery_root,
         &cwd,
@@ -2896,14 +2904,14 @@ fn corrupted_successor_cycle_fails_closed_without_retry_hop_limits() {
         .as_str()
         .unwrap()
         .to_string();
-    fs::remove_file(&hold_open).unwrap();
+    programs.let_go();
     wait_for_exited(
         &discovery_root,
         request.workspace_id(),
         &first_successor_session,
     );
 
-    fs::write(&hold_open, b"1").unwrap();
+    programs.hold();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("the exited first successor must reserve a second edge");
@@ -2969,10 +2977,9 @@ fn completed_legacy_no_conversation_exited_generation_advances_with_crash_replay
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
     // The source is held until its create has answered, then ends.
-    let hold_open = state.path().join("hold-open");
-    fs::write(&hold_open, b"1").unwrap();
+    let programs = HeldPrograms::new(state.path());
     let source = creator.create(request.clone()).unwrap();
-    fs::remove_file(&hold_open).unwrap();
+    programs.let_go();
     let source_fence = source.receipt().generation_fence().unwrap().clone();
     wait_for_exited(
         &discovery_root,
@@ -3028,8 +3035,8 @@ fn completed_legacy_no_conversation_exited_generation_advances_with_crash_replay
 
     // Only a successor that still runs replays: the next advance goes past one
     // that has exited, as `root_retry_advances_past_an_exited_successor_after_create_response_loss`
-    // proves. The fixture's 1-second default can end before the replay looks.
-    fs::write(&hold_open, b"1").unwrap();
+    // proves.
+    programs.hold();
     let first = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("the exact retry must finish the durable successor");
@@ -3068,6 +3075,7 @@ fn completed_legacy_no_conversation_exited_generation_advances_with_crash_replay
 fn gc_preserves_completed_exited_sources_until_explicit_advance() {
     for with_conversation in [true, false] {
         let state = tempfile::tempdir().unwrap();
+        let programs = HeldPrograms::new(state.path());
         let discovery_root = state.path().join("discovery");
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
         let suffix = if with_conversation {
@@ -3113,6 +3121,7 @@ fn gc_preserves_completed_exited_sources_until_explicit_advance() {
         let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .with_discovery_root(&discovery_root);
         creator.create(request.clone()).unwrap();
+        programs.let_go();
         wait_for_exited(
             &discovery_root,
             request.workspace_id(),
@@ -3137,6 +3146,7 @@ fn gc_preserves_completed_exited_sources_until_explicit_advance() {
 
         apply_aggressive_gc(&discovery_root);
 
+        programs.hold();
         let advanced = creator
             .create_or_reconcile_and_advance(request)
             .expect("GC must preserve exact Exited evidence through explicit retirement");
@@ -3150,6 +3160,7 @@ fn gc_preserves_completed_exited_sources_until_explicit_advance() {
 #[test]
 fn crash_after_unverified_reservation_converges_on_exact_retry() {
     let state = tempfile::tempdir().unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let provider_spawns = state.path().join("provider-spawns");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
@@ -3322,7 +3333,7 @@ fn prepared_reconcile_preserves_a_live_pre_ledger_generation_and_writer_claim() 
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let conversation =
         ProviderConversationIdentitySeed::new("fixture", "conversation-live").unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let request = ManagedCreateRequest::new(
         "pre-ledger-create",
         "pre-ledger-session",
@@ -3475,6 +3486,7 @@ fn absent_identity_reconcile_is_a_non_creating_typed_miss() {
 #[test]
 fn prepared_failure_reconcile_terminalizes_only_the_old_logical_identity() {
     let state = tempfile::tempdir().unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let fault_marker = state.path().join("pre-spawn-fault");
     let provider_spawns = state.path().join("provider-spawns");
@@ -3580,17 +3592,9 @@ fn provider_environment_policy_upgrade_replays_one_exact_successor() {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let provider_starts = state.path().join("provider-starts");
-        let hold_open = state.path().join("hold-open");
-        fs::write(&hold_open, b"1").unwrap();
+        let programs = HeldPrograms::new(state.path());
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let command = vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "printf '%s\\n' \"$$\" >> \"$1\"; while [ -e \"$2\" ]; do sleep 0.02; done".into(),
-            "--".into(),
-            provider_starts.to_string_lossy().into_owned(),
-            hold_open.to_string_lossy().into_owned(),
-        ];
+        let command = programs.shell("printf '%s\\n' \"$$\" >> \"$1\"", &[&provider_starts]);
         let source = ManagedCreateRequest::new(
             format!("policy-upgrade-{suffix}-create"),
             format!("policy-upgrade-{suffix}-session"),
@@ -3694,7 +3698,7 @@ fn provider_environment_policy_upgrade_replays_one_exact_successor() {
             ManagedCreateIdentityResolution::Retired
         ));
 
-        fs::remove_file(&hold_open).unwrap();
+        programs.let_go();
         wait_for_exact_process_absence(&successor_process, "upgraded policy provider");
     }
 }
@@ -3704,7 +3708,7 @@ fn completed_active_different_digest_advances_with_exact_source_fence() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let original = ManagedCreateRequest::new(
         "legacy-policy-create",
         "legacy-policy-session",
@@ -3742,7 +3746,7 @@ fn completed_active_different_digest_advances_with_exact_source_fence() {
 
     let changed_state = state.path().join("changed-provider-state");
     fs::create_dir(&changed_state).unwrap();
-    fs::write(changed_state.join("hold-open"), b"1").unwrap();
+    let _changed_programs = HeldPrograms::new(&changed_state);
     let changed_policy = original
         .clone()
         .with_provider_state_environment(
@@ -3905,7 +3909,7 @@ fn explicit_replace_current_advances_an_identical_launch_policy() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let programs = HeldPrograms::new(state.path());
     let request = ManagedCreateRequest::new(
         "resume-replace-create",
         "resume-replace-session",
@@ -3970,7 +3974,7 @@ fn explicit_replace_current_advances_an_identical_launch_policy() {
     );
     drop(replayed);
     drop(first);
-    fs::remove_file(state.path().join("hold-open")).unwrap();
+    programs.let_go();
 }
 
 #[test]
@@ -3978,7 +3982,7 @@ fn explicit_replace_current_attempts_a_target_when_the_source_is_absent() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let programs = HeldPrograms::new(state.path());
     let request = ManagedCreateRequest::new(
         "resume-absent-create",
         "resume-absent-session",
@@ -4039,7 +4043,7 @@ fn explicit_replace_current_attempts_a_target_when_the_source_is_absent() {
     );
     drop(replayed);
     drop(first);
-    fs::remove_file(state.path().join("hold-open")).unwrap();
+    programs.let_go();
 }
 
 #[test]
@@ -4047,7 +4051,7 @@ fn explicit_replace_current_replays_a_ready_target_across_launch_policy_drift() 
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let programs = HeldPrograms::new(state.path());
     let request = ManagedCreateRequest::new(
         "resume-policy-create",
         "resume-policy-session",
@@ -4114,7 +4118,7 @@ fn explicit_replace_current_replays_a_ready_target_across_launch_policy_drift() 
     );
     drop(replayed);
     drop(first);
-    fs::remove_file(state.path().join("hold-open")).unwrap();
+    programs.let_go();
 }
 
 #[test]
@@ -4142,10 +4146,13 @@ fn assert_writer_claim_after_successor_persist_is_nonterminal(
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let source_state = state.path().join("toctou-source");
     let target_state = state.path().join("toctou-target");
-    for directory in [&source_state, &target_state] {
+    let competitor_state = state.path().join("toctou-competitor");
+    for directory in [&source_state, &target_state, &competitor_state] {
         fs::create_dir(directory).unwrap();
-        fs::write(directory.join("hold-open"), b"1").unwrap();
     }
+    let _source_programs = HeldPrograms::new(&source_state);
+    let _target_programs = HeldPrograms::new(&target_state);
+    let competitor_programs = HeldPrograms::new(&competitor_state);
     let source = ManagedCreateRequest::new(
         "toctou-source-create",
         "toctou-source-session",
@@ -4219,7 +4226,6 @@ fn assert_writer_claim_after_successor_persist_is_nonterminal(
         ));
     }
 
-    let competitor_exit = state.path().join("toctou-competitor-exit");
     let competitor = ManagedCreateRequest::new(
         "toctou-competitor-create",
         "toctou-competitor-session",
@@ -4227,13 +4233,7 @@ fn assert_writer_claim_after_successor_persist_is_nonterminal(
         "fixture",
         PermissionMode::Default,
         &cwd,
-        vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "while [ ! -f \"$1\" ]; do sleep 0.02; done".into(),
-            "--".into(),
-            competitor_exit.to_string_lossy().into_owned(),
-        ],
+        competitor_programs.shell(":", &[]),
         24,
         80,
     )
@@ -4260,7 +4260,7 @@ fn assert_writer_claim_after_successor_persist_is_nonterminal(
     assert_eq!(successor_edges(&discovery_root).len(), 1);
     assert_eq!(successor_edges(&discovery_root)[0]["successor"], successor);
 
-    fs::write(&competitor_exit, b"exit").unwrap();
+    competitor_programs.let_go();
     wait_for_exited(
         &discovery_root,
         competitor.workspace_id(),
@@ -4294,7 +4294,7 @@ fn active_different_digest_missing_discovery_preserves_source_without_successor(
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let source = ManagedCreateRequest::new(
         "missing-discovery-create",
         "missing-discovery-session",
@@ -4317,7 +4317,7 @@ fn active_different_digest_missing_discovery_preserves_source_without_successor(
     .unwrap();
     let changed_state = state.path().join("missing-discovery-target");
     fs::create_dir(&changed_state).unwrap();
-    fs::write(changed_state.join("hold-open"), b"1").unwrap();
+    let _changed_programs = HeldPrograms::new(&changed_state);
     let changed = source
         .clone()
         .with_provider_state_environment(

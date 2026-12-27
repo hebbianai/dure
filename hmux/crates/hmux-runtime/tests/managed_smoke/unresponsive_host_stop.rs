@@ -327,7 +327,7 @@ fn fenced_stop_retires_an_unanswering_host_whose_provider_left_a_detached_proces
     let stopped = fenced_stop_after_provider_exit(
         &state,
         "gone-detached",
-        detaching_provider(&published),
+        detaching_provider(&published, state.path()),
         Some(&published),
         true,
     );

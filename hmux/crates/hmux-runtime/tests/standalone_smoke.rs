@@ -53,6 +53,9 @@ use terminal_state_protocol::{
     encode_record_for_minor, input_intent, input_receipt, resize_receipt, terminal_state_record,
 };
 
+#[path = "support/held_shell.rs"]
+mod held_shell;
+use held_shell::held_shell;
 #[path = "../../hmux-host/src/terminal_replay/view_projection/random_output.rs"]
 mod random_output;
 #[path = "support/smoke_waits.rs"]
@@ -775,22 +778,24 @@ mod provider_exit {
             "log",
             Some(("HMUX_RUNTIME_TEST_EXIT_FAULT", fault)),
         );
-        let fixture = IdleRetirementFixture::create_with_runtime(
-            &state,
-            "exit-fault",
-            vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                if fault == "held_terminal" {
-                    // A child in its own session keeps the terminal open past the drain.
-                    "printf old; read -r line; setsid sleep 4 & sleep 0.2; printf private-output; exit 23"
-                } else {
-                    "printf old; read -r line; printf private-output; exit 23"
-                }
-                .into(),
-            ],
-            &runtime,
-        );
+        let mut command = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            if fault == "held_terminal" {
+                // A child in its own session keeps the terminal open past the drain.
+                "printf old; read -r line; setsid \"$@\" & while [ ! -e \"$0\" ]; do sleep 0.02; done; printf private-output; exit 23"
+            } else {
+                "printf old; read -r line; printf private-output; exit 23"
+            }
+            .into(),
+        ];
+        if fault == "held_terminal" {
+            let holds_terminal = state.path().join("holds-terminal");
+            command.push(holds_terminal.to_string_lossy().into_owned());
+            command.extend(held_shell(state.path(), ": > \"$1\"", &[&holds_terminal]));
+        }
+        let fixture =
+            IdleRetirementFixture::create_with_runtime(&state, "exit-fault", command, &runtime);
         let descriptor = &fixture.descriptor;
         let root = DiscoveryRoot::open(&root_path).unwrap();
         let found = root
@@ -1165,7 +1170,8 @@ fn structured_shared_writer_accepts_semantic_input_without_a_controller_lease() 
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "IFS= read -r line; printf 'STRUCTURED_INPUT:%s\\n' \"$line\"; sleep 10".into(),
+            // The second read ends with the session.
+            "IFS= read -r line; printf 'STRUCTURED_INPUT:%s\\n' \"$line\"; read -r _".into(),
         ],
     );
     let connection = fixture
@@ -5329,7 +5335,9 @@ fn standalone_structured_osc52_fixture_provider() {
     std::thread::sleep(Duration::from_millis(10));
     output.write_all(b"\x1b\\").unwrap();
     output.flush().unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    loop {
+        std::thread::park();
+    }
 }
 
 #[test]
@@ -9183,11 +9191,11 @@ fn verified_recipe_recovers_a_ready_manifest_after_abrupt_host_loss() {
             StandaloneCreateRequest::new(
                 &cwd,
                 Some("reboot-recovery-smoke".into()),
-                vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "printf 'recovery-ready:%s\\n' \"$HMUX_SESSION_ID\"; sleep 15".into(),
-                ],
+                held_shell(
+                    state.path(),
+                    "printf 'recovery-ready:%s\\n' \"$HMUX_SESSION_ID\"",
+                    &[],
+                ),
                 29,
                 91,
             )
@@ -9534,7 +9542,7 @@ fn verified_recipe_recovery_waits_for_new_transport_handshake() {
             StandaloneCreateRequest::new(
                 &cwd,
                 Some("recovery-readiness-smoke".into()),
-                vec!["/bin/sh".into(), "-c".into(), "sleep 15".into()],
+                held_shell(state.path(), ":", &[]),
                 29,
                 91,
             )
