@@ -87,12 +87,7 @@ pub(super) fn fields(line: &[u8]) -> Option<(&[u8], Key<'_>)> {
     let end = loop {
         let (i, byte) = bytes.next()?;
         match byte {
-            b'\\'
-                if quoted
-                    && bytes
-                        .peek()
-                        .is_some_and(|(_, b)| matches!(**b, b'"' | b'\\')) =>
-            {
+            b'\\' if quoted && bytes.peek().is_some_and(|(_, b)| **b == b'"') => {
                 bytes.next();
             }
             b'"' => quoted = !quoted,
@@ -123,20 +118,23 @@ pub(super) fn is_restricted(line: &str) -> bool {
     let Some((options, _)) = fields(line.as_bytes()) else {
         return false;
     };
-    let Some(command) = entry::forced_command_of(line) else {
-        return false;
-    };
-    options == entry::pairing_options(&command).as_bytes()
+    std::str::from_utf8(options).is_ok_and(restricted_options)
 }
 
-/// Pairings can have different gateway flags. Also accept the recorded
-/// option field itself for a pairing with a custom forced command.
-fn managed(options: &[u8], recorded: &[u8]) -> bool {
+pub(super) fn restricted_options(options: &str) -> bool {
+    entry::forced_command_of(options)
+        .is_some_and(|command| options == entry::pairing_options(&command))
+}
+
+/// Match complete option fields. A controller without allow-create was
+/// the default writable pairing before September 2026.
+fn managed(options: &[u8], recorded: &[u8], others: &[String]) -> bool {
     if options.is_empty() {
         return false;
     }
     options == recorded
-        || [(false, false), (false, true), (true, true)]
+        || others.iter().any(|text| text.as_bytes() == options)
+        || [(false, false), (false, true), (true, false), (true, true)]
             .iter()
             .any(|&(write, create)| {
                 let command = hmux_client::gateway_invocation::pairing_invocation(write, create);
@@ -144,40 +142,50 @@ fn managed(options: &[u8], recorded: &[u8]) -> bool {
             })
 }
 
-/// Drops every pairing line with the same key as `entry`, leaving all other lines in order.
-///
-/// Returns `None` when the entry was not present, so a caller can tell "already
-/// revoked" from "revoked now" instead of reporting a no-op as a success.
-pub(crate) fn remove_entry(existing: &[u8], entry: &str) -> Option<Vec<u8>> {
-    let (recorded, key) = fields(entry.as_bytes())?;
-    let mut kept: Vec<u8> = Vec::with_capacity(existing.len());
-    let mut removed = false;
-    for line in terminated_lines(existing) {
-        if fields(line_content(line))
-            .is_some_and(|(options, other)| other == key && managed(options, recorded))
-        {
-            removed = true;
-            continue;
+/// Unparseable lines can prevent a claim of absence, never authorize a
+/// deletion. A comment or a different parsed key does neither.
+fn matching_options<'a>(existing: &'a [u8], key: Key<'a>) -> impl Iterator<Item = &'a [u8]> {
+    terminated_lines(existing).filter_map(move |line| {
+        let line = line_content(line).trim_ascii_start();
+        if line.starts_with(b"#") {
+            return None;
         }
-        kept.extend_from_slice(line);
-    }
-    removed.then_some(kept)
+        match fields(line) {
+            Some((options, other)) => (other == key).then_some(options),
+            None => line
+                .split(u8::is_ascii_whitespace)
+                .any(|word| word == key.data)
+                .then_some(&line[..0]),
+        }
+    })
 }
 
 fn contains_entry(existing: &[u8], entry: &str) -> bool {
-    matching_options(existing, entry).next().is_some()
+    fields(entry.as_bytes())
+        .is_some_and(|(_, key)| matching_options(existing, key).next().is_some())
 }
 
-fn matching_options<'a>(
-    existing: &'a [u8],
-    entry: &'a str,
-) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
-    let target = fields(entry.as_bytes());
-    terminated_lines(existing).filter_map(move |line| {
-        let (recorded, key) = target?;
-        let (options, other) = fields(line_content(line))?;
-        (other == key).then_some((options, recorded))
-    })
+/// Remove all managed copies in one edit. During pairing, put the new
+/// restrictions at the first copy's position, keeping its line ending.
+fn remove_entry(existing: &[u8], entry: &str, others: &[String], replace: bool) -> Option<Vec<u8>> {
+    let (recorded, key) = fields(entry.as_bytes())?;
+    let mut kept = Vec::with_capacity(existing.len());
+    let mut removed = false;
+    for line in terminated_lines(existing) {
+        let content = line_content(line);
+        if fields(content)
+            .is_some_and(|(options, other)| other == key && managed(options, recorded, others))
+        {
+            if replace && !removed {
+                kept.extend_from_slice(entry.as_bytes());
+                kept.extend_from_slice(&line[content.len()..]);
+            }
+            removed = true;
+        } else {
+            kept.extend_from_slice(line);
+        }
+    }
+    (removed && kept != existing).then_some(kept)
 }
 
 /// Splits into lines that still carry their own terminator, so reassembling by
@@ -216,13 +224,13 @@ pub(crate) enum AppliedChange {
 /// Where a home directory's `authorized_keys` lives, and how to edit it safely.
 pub(crate) struct AuthorizedKeysFile {
     path: PathBuf,
+    secondary: PathBuf,
 }
 
 impl AuthorizedKeysFile {
     pub(crate) fn in_home(home: &Path) -> Self {
-        Self {
-            path: home.join(".ssh").join("authorized_keys"),
-        }
+        let [path, secondary] = Self::read_by_sshd_by_default(home);
+        Self { path, secondary }
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -232,48 +240,73 @@ impl AuthorizedKeysFile {
     /// Every file sshd reads an account's keys from unless it is set up to
     /// read them elsewhere: this one, and the older second file beside it.
     pub(crate) fn read_by_sshd_by_default(home: &Path) -> [PathBuf; 2] {
-        let file = Self::in_home(home).path;
+        let file = home.join(".ssh").join("authorized_keys");
         let second = file.with_file_name("authorized_keys2");
         [file, second]
     }
 
-    /// Appends `entry` under an exclusive lock, atomically, preserving mode.
-    pub(crate) fn append(&self, entry: &str) -> io::Result<AppliedChange> {
+    /// A switch never replaces an existing key. Pairing must update its
+    /// restrictions in place, since sshd takes the first matching line.
+    pub(crate) fn append(
+        &self,
+        entry: &str,
+        others: &[String],
+        pairing: bool,
+    ) -> io::Result<AppliedChange> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, None)?;
         let existing = read_optional(&self.path)?;
-        match append_entry(&existing, entry) {
-            AppendOutcome::AlreadyPresent => {
-                let unmanaged = matching_options(&existing, entry)
-                    .any(|(options, recorded)| !managed(options, recorded));
-                Ok(if unmanaged {
-                    AppliedChange::Unmanaged
-                } else {
-                    AppliedChange::AlreadyPresent
-                })
+        let secondary = contains_entry(&read_optional(&self.secondary)?, entry);
+        let (recorded, key) =
+            fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
+        let mut matches = matching_options(&existing, key);
+        let first = matches.next();
+        let personal = |options: &[u8]| !managed(options, recorded, others);
+        let unmanaged = if pairing {
+            first.map_or(secondary, personal)
+        } else {
+            secondary || first.is_some_and(personal) || matches.any(personal)
+        };
+        let edit = if pairing && first.is_some() {
+            remove_entry(&existing, entry, others, true)
+        } else if secondary {
+            None
+        } else {
+            match append_entry(&existing, entry) {
+                AppendOutcome::AlreadyPresent => None,
+                AppendOutcome::Appended(contents) => Some(contents),
             }
-            AppendOutcome::Appended(contents) => {
-                self.replace_contents(&directory, &contents)?;
-                Ok(AppliedChange::Written)
-            }
+        };
+        if let Some(contents) = &edit {
+            self.replace_contents(&directory, contents)?;
         }
+        Ok(if unmanaged {
+            AppliedChange::Unmanaged
+        } else if edit.is_some() {
+            AppliedChange::Written
+        } else {
+            AppliedChange::AlreadyPresent
+        })
     }
 
     /// Removes `entry` under the same lock and the same atomicity.
     pub(crate) fn remove<T>(
         &self,
         entry: &str,
+        others: &[String],
         deadline: Instant,
         after: impl FnOnce() -> T,
     ) -> io::Result<(AppliedChange, T)> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
         let existing = read_optional(&self.path)?;
-        let removed = remove_entry(&existing, entry);
+        let secondary = contains_entry(&read_optional(&self.secondary)?, entry);
+        let removed = remove_entry(&existing, entry, others, false);
         if let Some(contents) = &removed {
             self.replace_contents(&directory, contents)?;
         }
-        let change = if contains_entry(removed.as_deref().unwrap_or(&existing), entry) {
+        let change = if secondary || contains_entry(removed.as_deref().unwrap_or(&existing), entry)
+        {
             AppliedChange::Unmanaged
         } else if removed.is_some() {
             AppliedChange::Written
@@ -429,13 +462,20 @@ mod tests {
     #[test]
     fn removing_an_entry_leaves_the_other_lines_in_order() {
         let existing = format!("first AAAA a\n{ENTRY}\nlast AAAA b\n").into_bytes();
-        let removed = remove_entry(&existing, ENTRY).expect("the entry was present");
+        let removed = remove_entry(&existing, ENTRY, &[], false).expect("the entry was present");
         assert_eq!(removed, b"first AAAA a\nlast AAAA b\n");
     }
 
     #[test]
     fn removing_an_absent_entry_reports_absence_rather_than_rewriting() {
-        assert!(remove_entry(b"first AAAA a\n", ENTRY).is_none());
+        assert!(remove_entry(b"first AAAA a\n", ENTRY, &[], false).is_none());
+    }
+
+    #[test]
+    fn openssh_skips_only_a_quote_after_a_backslash() {
+        let line = r#"command="a\\" x" ssh-ed25519 AAAA"#;
+        assert_eq!(fields(line.as_bytes()).unwrap().0, br#"command="a\\" x""#);
+        assert_eq!(entry::forced_command_of(line).unwrap(), r#"a\" x"#);
     }
 
     #[test]
@@ -456,7 +496,7 @@ mod tests {
             ENTRY.replace(" phone", " changed")
         );
         assert_eq!(
-            remove_entry(lines.as_bytes(), ENTRY).unwrap(),
+            remove_entry(lines.as_bytes(), ENTRY, &[], false).unwrap(),
             other.as_bytes()
         );
         assert_eq!(
@@ -476,9 +516,9 @@ mod tests {
     fn removal_publishes_after_the_key_is_out_and_before_unlocking() {
         let home = tempfile::tempdir().unwrap();
         let file = AuthorizedKeysFile::in_home(home.path());
-        file.append(ENTRY).unwrap();
+        file.append(ENTRY, &[], false).unwrap();
         let (_, published) = file
-            .remove(ENTRY, Instant::now(), || {
+            .remove(ENTRY, &[], Instant::now(), || {
                 assert!(std::fs::read(file.path()).unwrap().is_empty());
                 let other = File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
                 assert!(other.try_lock_exclusive().is_err());
@@ -501,8 +541,14 @@ mod tests {
             std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o640)).unwrap();
         }
 
-        assert_eq!(file.append(ENTRY).unwrap(), AppliedChange::Written);
-        assert_eq!(file.append(ENTRY).unwrap(), AppliedChange::AlreadyPresent);
+        assert_eq!(
+            file.append(ENTRY, &[], false).unwrap(),
+            AppliedChange::Written
+        );
+        assert_eq!(
+            file.append(ENTRY, &[], false).unwrap(),
+            AppliedChange::AlreadyPresent
+        );
 
         let after = std::fs::read(file.path()).unwrap();
         assert!(after.starts_with(&existing));

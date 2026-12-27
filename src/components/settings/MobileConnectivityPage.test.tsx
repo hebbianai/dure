@@ -146,7 +146,10 @@ describe("Direct server access for a paired phone", () => {
 		fireEvent.click(toggle);
 		expect(screen.getByText(t("settings.mobile.access.removing"))).toBeTruthy();
 		expect(toggle.getAttribute("aria-checked")).toBe("true");
-		expect((toggle as HTMLButtonElement).disabled).toBe(true);
+		expect(toggle.getAttribute("aria-disabled")).toBe("true");
+		expect((toggle as HTMLButtonElement).disabled).toBe(false);
+		fireEvent.click(toggle);
+		expect(mobilePairingSetAccess).toHaveBeenCalledTimes(1);
 		await act(async () => pending.resolve("unreachable"));
 		expect(screen.getByText(t("settings.mobile.access.unreachable"))).toBeTruthy();
 		expect(toggle.getAttribute("aria-checked")).toBe("true");
@@ -206,6 +209,69 @@ describe("Direct server access for a paired phone", () => {
 		await act(async () => onMobilePairingAccess.mock.calls[0][0]());
 		expect((await build()).getAttribute("aria-checked")).toBe("false");
 		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	});
+
+	it.each([false, true])("offers removal of an uncertain key on reload with last state %s", async (installed) => {
+		const records = listed(installed ? ["build"] : []);
+		records[0].hosts[0].unconfirmed = true;
+		mobilePairingAccess.mockResolvedValue(records);
+		open();
+		const toggle = await build();
+		const row = within(toggle.closest("li")!);
+		expect(toggle.getAttribute("aria-checked")).toBe(String(installed));
+		expect(row.getByText(t("settings.mobile.access.mayRemain"))).toBeTruthy();
+		expect(row.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+		const remove = row.getByRole("button", { name: t("common.remove") });
+		mobilePairingSetAccess.mockResolvedValue("removed");
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		fireEvent.click(remove);
+		await waitFor(() => expect(row.queryByRole("button", { name: t("common.retry") })).toBeNull());
+		expect(mobilePairingSetAccess.mock.calls).toEqual([["one", "build", false]]);
+	});
+
+	it("keeps focus on the switch and returns retry focus to it when the retry succeeds", async () => {
+		mobilePairingAccess.mockResolvedValue(listed(["build"]));
+		const first = reply();
+		const second = reply();
+		mobilePairingSetAccess.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+		open();
+		const toggle = await build();
+		toggle.focus();
+		fireEvent.click(toggle);
+		expect(document.activeElement).toBe(toggle);
+		await act(async () => first.resolve("unreachable"));
+		expect(document.activeElement).toBe(toggle);
+		const retry = screen.getByRole("button", { name: t("common.retry") });
+		retry.focus();
+		fireEvent.click(retry);
+		expect([toggle, retry]).toContain(document.activeElement);
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		await act(async () => second.resolve("removed"));
+		expect(document.activeElement).toBe(toggle);
+	});
+
+	it("shows a personal key notice from the pairing record without moving the switch", async () => {
+		const records = listed(["build"]);
+		records[0].hosts[0].unmanaged = true;
+		mobilePairingAccess.mockResolvedValue(records);
+		open();
+		expect((await build()).getAttribute("aria-checked")).toBe("true");
+		expect(screen.getByText(t("settings.mobile.access.unmanaged"))).toBeTruthy();
+	});
+
+	it.each([
+		["identityChanged", "settings.mobile.access.identityChanged", true],
+		["notSent", "settings.mobile.access.notSent", false],
+		["unreachable", "settings.mobile.access.unconfirmed", false],
+	] as const)("explains %s without guessing that a switch changed", async (outcome, message, installed) => {
+		mobilePairingAccess.mockResolvedValue(listed(installed ? ["build"] : []));
+		mobilePairingSetAccess.mockResolvedValue(outcome);
+		open();
+		const toggle = await build();
+		fireEvent.click(toggle);
+		await screen.findByText(t(message));
+		expect(toggle.getAttribute("aria-checked")).toBe(String(installed));
+		expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 	});
 
 	it("does not ask for keys without servers", async () => {

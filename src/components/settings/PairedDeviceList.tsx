@@ -176,6 +176,7 @@ function AccessRow({
 	read: () => Promise<void>;
 }) {
 	const status = useId();
+	const toggle = useRef<HTMLButtonElement>(null);
 	const [pending, setPending] = useState<boolean>();
 	const [reply, setReply] = useState<{
 		enabled: boolean;
@@ -184,6 +185,9 @@ function AccessRow({
 	const running = pending !== undefined;
 	const change = async (enabled: boolean) => {
 		if (disabled || running) return;
+		// The action links disappear during the request. Keep keyboard
+		// focus on the persistent control without stealing it on completion.
+		toggle.current?.focus({ preventScroll: true });
 		setPending(enabled);
 		setReply(undefined);
 		try {
@@ -199,17 +203,20 @@ function AccessRow({
 	const { installed, unmanaged, unconfirmed } = access;
 	// Another window can finish a failed request. A retry must never
 	// become the opposite change when the registry refreshes.
-	const outcome = reply?.enabled !== installed || reply?.outcome === "connectionsPending"
+	const outcome = unconfirmed || reply?.enabled !== installed || reply?.outcome === "connectionsPending"
 		? reply?.outcome : undefined;
 	const retry = !running && (outcome === "unreachable" || outcome === "failed" ||
-		(outcome === undefined && unconfirmed));
+		outcome === "identityChanged" || outcome === "notSent" || unconfirmed);
 	let message: string | undefined;
 	if (running) message = t(pending ? "settings.mobile.access.adding" : "settings.mobile.access.removing");
 	else if (outcome === "update") message = t("settings.mobile.pair.updateRuntime");
 	else if (outcome === "updateRequired") message = t("settings.mobile.access.updateServer");
 	else if (outcome === "failed") message = t("settings.mobile.access.failed");
-	else if (outcome === "unreachable" && installed) message = t("settings.mobile.access.unreachable");
-	else if (outcome === "unreachable" || unconfirmed) message = t("settings.mobile.access.unconfirmed");
+	else if (outcome === "identityChanged") message = t("settings.mobile.access.identityChanged");
+	else if (outcome === "notSent") message = t("settings.mobile.access.notSent");
+	else if (outcome === "unreachable" && reply?.enabled) message = t("settings.mobile.access.unconfirmed");
+	else if (unconfirmed) message = t("settings.mobile.access.mayRemain");
+	else if (outcome === "unreachable") message = t("settings.mobile.access.unreachable");
 	else if (installed && (unmanaged || outcome === "unmanaged")) message = t("settings.mobile.access.unmanaged");
 	else if (!installed && outcome === "connectionsPending") message = t("settings.mobile.access.connections");
 
@@ -220,19 +227,27 @@ function AccessRow({
 				{server.account && <> <HostNameText text={server.account} className="text-muted-foreground" /></>}
 				<div role="status" id={status} className={cn("text-xs", running ? "text-muted-foreground" : "text-status-warn")}>
 					{message}
+					{unconfirmed && !running && (
+						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(false)}>
+							{t("common.remove")}
+						</Button>
+					)}
 					{retry && (
-						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(reply?.enabled ?? true)}>
+						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(reply?.enabled ?? !installed)}>
 							{t("common.retry")}
 						</Button>
 					)}
 				</div>
 			</div>
 			<Switch
-				className="mt-0.5"
+				ref={toggle}
+				className="mt-0.5 aria-disabled:cursor-not-allowed"
 				checked={installed}
 				aria-label={server.label}
 				aria-describedby={message ? status : undefined}
-				disabled={disabled || running}
+				disabled={disabled}
+				aria-disabled={disabled || running}
+				aria-busy={running}
 				onCheckedChange={change}
 			/>
 		</li>
