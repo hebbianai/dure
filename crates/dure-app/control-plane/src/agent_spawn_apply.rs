@@ -1744,7 +1744,7 @@ fn native_launch(
     }
 }
 
-fn structured_binding(
+pub(crate) fn structured_binding(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<&AgentInteractionBindingV1, String> {
     receipt

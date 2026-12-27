@@ -3,8 +3,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use SteerPolicy::{Background, Direct, Work};
 use TurnCommand::{Start, Steer};
-use Unanswered::{Refused, Unconfirmed};
 use dure_app::{
     AgentCompletePendingAnswerV1, AgentCompleteTurnEffectV1, AgentHistoryHydrationAuthorityV1,
     AgentHistorySnapshotReceiptV1, AgentHistorySnapshotV1, AgentInputOriginV1,
@@ -17,6 +17,7 @@ use dure_app::{
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
     AgentTurnEffectStateV1, DomainStoreErrorV1,
 };
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -78,7 +79,7 @@ fn steer_unsupported() -> AgentProviderCommandErrorV1 {
 pub(crate) const STEER_UNANSWERED: &str = "steer_unanswered";
 
 /// The error of a steer that left Dure and got no answer: its provider may
-/// have taken it. [`Unanswered`] says what it is recorded as.
+/// have taken it. [`SteerPolicy`] says what it is recorded as.
 pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new(
         STEER_UNANSWERED,
@@ -86,22 +87,24 @@ pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
     )
 }
 
-/// What a steer that got no answer is recorded as (#4301).
+/// Who can send again after a refused or unanswered steer (#4301).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Unanswered {
+pub(crate) enum SteerPolicy {
     /// Unconfirmed: the store queues no copy and nothing sends it again by
     /// itself. Whoever sent the message is shown that it may not have
     /// arrived, and decides.
-    Unconfirmed,
+    Direct,
+    /// Work queues a refusal but leaves an unconfirmed send to the person.
+    Work,
     /// A refusal, so the input is queued again. Nobody would send Dure's own
     /// input again, nor one that waited in the queue after its sender was
     /// answered.
-    Refused,
+    Background,
 }
 
-impl Unanswered {
+impl SteerPolicy {
     fn records(self, error: AgentProviderCommandErrorV1) -> AgentProviderCommandErrorV1 {
-        if self == Self::Unconfirmed && error.code == STEER_UNANSWERED {
+        if self != Background && error.code == STEER_UNANSWERED {
             AgentProviderCommandErrorV1::new(
                 dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
                 format!(
@@ -127,7 +130,7 @@ pub enum ReservedInput {
 #[derive(Clone, Copy)]
 enum TurnCommand {
     Start(ReservedInput),
-    Steer(Unanswered),
+    Steer(SteerPolicy),
 }
 
 /// A live bridge can keep a command running after its caller leaves.
@@ -136,6 +139,7 @@ enum TurnCommand {
 pub struct TurnReplies {
     owner: std::sync::OnceLock<std::sync::Weak<dyn AgentProviderCommands>>,
     pub(crate) refresh: tokio::sync::Notify,
+    pub(crate) ended: tokio::sync::watch::Sender<()>,
     starting: tokio::sync::watch::Sender<Option<(dure_app::AgentTimelineActiveTurnV1, Instant)>>,
 }
 
@@ -841,7 +845,7 @@ where
             // Its sender was answered when it was queued, so nobody waits
             // for this steer.
             return self
-                .execute_turn(provider, prepared, None, Steer(Refused))
+                .execute_turn(provider, prepared, None, Steer(Background))
                 .await
                 .map(Some);
         }
@@ -989,22 +993,37 @@ where
                     until,
                 )));
             }
+            // A background steer waits for both the caller's deadline and
+            // the turn's end, in either order, even if the caller leaves.
+            let deadline = tokio::time::sleep_until(until).shared();
+            let wait = deadline.clone();
             let task = tokio::spawn(async move {
                 service
-                    .send_turn(owner.as_ref(), &binding, &input, None, command)
+                    .send_turn(
+                        owner.as_ref(),
+                        &binding,
+                        &input,
+                        None,
+                        command,
+                        Some(deadline),
+                    )
                     .await
             });
             // #2976: only the original response settles this prepared effect.
             // A replay sees uncertainty and never sends a second command.
-            let Ok(result) = timeout_at(until, task).await else {
-                prepared.state = AgentTurnEffectStateV1::Uncertain;
-                return Ok(prepared);
+            let result = tokio::select! {
+                biased;
+                done = task => done,
+                _ = wait => {
+                    prepared.state = AgentTurnEffectStateV1::Uncertain;
+                    return Ok(prepared);
+                }
             };
             result.map_err(|_| {
                 AgentProviderCommandErrorV1::new("connection_closed", "app-server disconnected")
             })?
         } else {
-            self.send_turn(provider, &binding, intent, admission, command)
+            self.send_turn(provider, &binding, intent, admission, command, None)
                 .await
         }
     }
@@ -1016,14 +1035,29 @@ where
         intent: &AgentStartTurnIntentV1,
         admission: Option<&Admission>,
         command: TurnCommand,
+        deadline: Option<futures_util::future::Shared<tokio::time::Sleep>>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1> {
         let probing = admission.and_then(Admission::quiet).is_some();
         let (outcome, committed) = match command {
-            Steer(unanswered) => (
+            Steer(Background)
+                if let Some((replies, _)) = provider.turn_replies()
+                    && let Some(wait) = deadline.clone() =>
+            {
+                let mut end = replies.ended.subscribe();
+                let result = tokio::select! {
+                    biased;
+                    reply = provider.steer_turn(binding, intent) => reply,
+                    _ = async { let _ = end.changed().await; wait.await } => {
+                        Err(steer_unanswered(binding.provider_id.as_str()))
+                    }
+                };
+                (result, None)
+            }
+            Steer(policy) => (
                 provider
                     .steer_turn(binding, intent)
                     .await
-                    .map_err(|e| unanswered.records(e)),
+                    .map_err(|e| policy.records(e)),
                 None,
             ),
             Start(source) if admission.is_some() => {
@@ -1050,7 +1084,7 @@ where
             Ok(value) => (AgentTurnEffectStateV1::Accepted, value.clone()),
             Err(error) => (AgentTurnEffectStateV1::Failed, error.receipt()),
         };
-        let deferred = admission.map(|a| {
+        let mut deferred = admission.map(|a| {
             let failure = outcome.as_ref().err();
             let busy = failure.is_some_and(|e| e.code == "cloud_thread_busy");
             a.answered(busy || (probing && failure.is_some()));
@@ -1064,6 +1098,21 @@ where
             };
             dure_app::AgentTurnAdmission { retry, rows }
         });
+        // A direct sender already heard "unconfirmed". Keep the provider's
+        // late refusal on their message without closing the running turn.
+        if matches!(command, Steer(Direct))
+            && deadline.is_some_and(|wait| wait.peek().is_some())
+            && let Err(error) = &outcome
+            && error.code != dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        {
+            deferred = Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![dure_app::AgentTimelineItemBodyV1::Error {
+                    code: "agent_conversation_provider_failed".into(),
+                    message: error.detail.clone(),
+                }],
+            });
+        }
         let completion = AgentCompleteTurnEffectV1 {
             schema_version: intent.schema_version,
             interaction_session_id: intent.interaction_session_id.clone(),
@@ -1073,15 +1122,16 @@ where
             provider_receipt: Some(receipt),
             updated_at_ms: now_ms()?,
         };
-        let completed = if matches!(command, Steer(Refused)) && provider.turn_replies().is_some() {
-            self.store
-                .complete_agent_background_steer(&completion)
-                .await?
-        } else {
-            self.store
-                .complete_agent_turn_effect_with_admission(&completion, deferred)
-                .await?
-        };
+        let completed =
+            if matches!(command, Steer(Background | Work)) && provider.turn_replies().is_some() {
+                self.store
+                    .complete_agent_background_steer(&completion)
+                    .await?
+            } else {
+                self.store
+                    .complete_agent_turn_effect_with_admission(&completion, deferred)
+                    .await?
+            };
         if outcome.is_err() && matches!(command, Steer(_)) {
             self.announce_queue_change(&intent.interaction_session_id)
                 .await;
@@ -1114,17 +1164,15 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
-        self.steer_turn_from(provider, intent, origin, None).await
+        self.steer_turn_from(provider, intent, origin, Direct).await
     }
 
-    /// [`Self::steer_turn`], with the steered row kept as Dure's `notice`
-    /// when the input is one.
     pub(crate) async fn steer_turn_from<P>(
         &self,
         provider: &P,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        policy: SteerPolicy,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
     where
         P: AgentProviderCommands + ?Sized,
@@ -1132,12 +1180,9 @@ where
         if !provider.steers() {
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
-        let prepared = self
-            .store
-            .record_agent_steer_intent_from(intent, origin, notice)
-            .await?;
+        let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
         // Someone sent this message and is shown what became of it.
-        self.execute_turn(provider, prepared, None, Steer(Unconfirmed))
+        self.execute_turn(provider, prepared, None, Steer(policy))
             .await
     }
 
@@ -1162,7 +1207,7 @@ where
             .record_agent_background_steer_intent_from(intent, notice)
             .await?;
         // Dure's own input: nobody would send it again.
-        self.execute_turn(provider, prepared, None, Steer(Refused))
+        self.execute_turn(provider, prepared, None, Steer(Background))
             .await
     }
 

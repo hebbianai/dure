@@ -974,16 +974,19 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        self.steer_input_from(intent, origin, None).await
+        self.steer_input_from(
+            intent,
+            origin,
+            crate::agent_conversation::SteerPolicy::Direct,
+        )
+        .await
     }
 
-    /// [`Self::steer_input`], with the turn's row kept as Dure's `notice`
-    /// when the input is one.
-    async fn steer_input_from(
+    pub(crate) async fn steer_input_from(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        notice: Option<&dure_app::AgentNoticeV1>,
+        policy: crate::agent_conversation::SteerPolicy,
     ) -> Result<InputState, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -1001,7 +1004,7 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn_from(commands.as_ref(), &steer, origin, notice)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, policy)
                     .await;
             }
         }

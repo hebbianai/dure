@@ -467,3 +467,153 @@ async fn a_silent_idle_pi_releases_the_queue_for_a_replacement() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn attach_recovers_abandoned_effects_only() {
+    use dure_app::{AgentInputOriginV1, AgentQueuedTurnStore, AgentTimelineStore};
+    if let Ok(path) = std::env::var("DURE_EFFECT_TEST_DATABASE") {
+        let store = SqliteDomainStore::open(path).await.unwrap();
+        let binding =
+            serde_json::from_str(&std::env::var("DURE_EFFECT_TEST_BINDING").unwrap()).unwrap();
+        let start = conformance_support::turn_intent(&binding, "start", "Start");
+        store.record_agent_turn_intent(&start, None).await.unwrap();
+        let steer = |name| {
+            let mut msg = conformance_support::turn_intent(&binding, name, name);
+            msg.turn_id = start.turn_id.clone();
+            msg
+        };
+        store
+            .record_agent_background_steer_intent_from(&steer("background"), None)
+            .await
+            .unwrap();
+        store
+            .record_agent_steer_intent(&steer("sender"), None)
+            .await
+            .unwrap();
+        store
+            .record_agent_steer_intent(&steer("person"), Some(AgentInputOriginV1::Person))
+            .await
+            .unwrap();
+        let queued = conformance_support::turn_intent(&binding, "queued", "person");
+        store
+            .queue_agent_input(
+                &queued,
+                Some(AgentInputOriginV1::Person),
+                dure_app::AgentQueuedInputRouteV1::Sent,
+            )
+            .await
+            .unwrap();
+        store
+            .prepare_queued_agent_steer(
+                &binding.interaction_session_id,
+                &binding.runtime,
+                now_ms().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        return;
+    }
+    let f = chat_fixture(Codex, None, None).await;
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("attach_recovers_abandoned_effects_only")
+        .env("DURE_EFFECT_TEST_DATABASE", f.manager.store.database_path())
+        .env(
+            "DURE_EFFECT_TEST_BINDING",
+            serde_json::to_string(&f.binding).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    let intent = |name| conformance_support::turn_intent(&f.binding, name, name);
+    let mut live = intent("live");
+    live.turn_id = intent("start").turn_id;
+    f.manager
+        .store
+        .record_agent_steer_intent(&live, None)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        f.manager
+            .attach_existing_runtime(&f.selection, &f.binding)
+            .await
+            .unwrap();
+        for (name, expected) in [
+            ("live", State::Prepared),
+            ("background", State::Failed),
+            ("start", State::Uncertain),
+            ("person", State::Uncertain),
+            ("queued", State::Uncertain),
+            ("sender", State::Uncertain),
+        ] {
+            let effect = f
+                .manager
+                .store
+                .agent_input_effect(
+                    &f.binding.interaction_session_id,
+                    &intent(name).client_message_id,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(effect.state, expected, "{name}");
+        }
+        assert_eq!(f.queued().await, 1);
+        assert_eq!(f.asked("turn/steer"), 0);
+    }
+}
+
+#[tokio::test]
+async fn late_direct_steer_refusal_is_visible_without_resending() {
+    let chat = Chat::attached(Codex).await;
+    chat.api
+        .start_turn_intent(&chat.intent, None)
+        .await
+        .unwrap();
+    chat.f.held.send_replace(Some("turn/steer"));
+    let second = conformance_support::turn_intent(&chat.f.binding, "two", "second");
+    let mut body = json!(second);
+    body.as_object_mut().unwrap().remove("runtime");
+    let api = chat.api.clone();
+    let task = tokio::spawn(async move {
+        api.dispatch(DELIVER_INPUT_OPERATION, &body)
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    timeout(PROCESS_WAIT, chat.f.wait_asked("turn/steer"))
+        .await
+        .unwrap();
+    pass(31).await;
+    assert_eq!(task.await.unwrap()["delivery"], "unconfirmed");
+    chat.f.refused.send_replace(Some("turn/steer"));
+    chat.f.held.send_replace(None);
+    timeout(PROCESS_WAIT, async {
+        while chat
+            .f
+            .manager
+            .store
+            .agent_input_effect(&second.interaction_session_id, &second.client_message_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            != State::Failed
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(chat.f.queued().await, 0);
+    assert_eq!(chat.f.asked("turn/steer"), 1);
+    let page =
+        conformance_support::page(&chat.f.manager.conversation_service, &chat.f.binding).await;
+    assert_eq!(page.active_turn.unwrap().turn_id, chat.intent.turn_id);
+    assert!(page.rows.iter().any(|row|row.item.client_message_id.as_ref()==Some(&second.client_message_id) &&
+        matches!(&row.item.body,dure_app::AgentTimelineItemBodyV1::Error{message,..} if message.contains("refused"))));
+}

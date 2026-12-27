@@ -857,6 +857,16 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
+    fn recover_agent_turn_effects<'a>(
+        &'a self,
+        binding: &'a dure_app::AgentInteractionBindingV1,
+        at_ms: i64,
+    ) -> DomainStoreFuture<'a, ()> {
+        Box::pin(agent_timeline::recover_turn_effects(
+            &self.pool, binding, at_ms,
+        ))
+    }
+
     fn complete_agent_background_steer<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,

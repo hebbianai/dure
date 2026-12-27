@@ -550,6 +550,71 @@ pub(crate) struct CutTurn {
     pub(crate) stopped: bool,
 }
 
+// While prepared, the otherwise empty receipt slot is private to the store.
+// A process nonce distinguishes a reattach from a new backend, even on the
+// same runtime. A direct CLI send and background input can both lack origin.
+static OWNER: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
+    use std::hash::BuildHasher;
+    std::hash::RandomState::new().hash_one(std::process::id()) as i64
+});
+
+pub(crate) async fn recover_turn_effects(
+    pool: &SqlitePool,
+    binding: &AgentInteractionBindingV1,
+    at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let error = |e| map_sqlx("recover_agent_turn_effects", e);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(error)?;
+    validate_current_runtime(&mut tx, &binding.interaction_session_id, &binding.runtime).await?;
+    settle_prepared_on(&mut tx, binding, at_ms, false, true).await?;
+    tx.commit().await.map_err(error)
+}
+
+async fn settle_prepared_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    at_ms: i64,
+    replacing: bool,
+    continues: bool,
+) -> Result<(), DomainStoreErrorV1> {
+    let session = &binding.interaction_session_id;
+    let rows = sqlx::query_as::<_, (String, String)>(
+        r#"
+        UPDATE agent_turn_effects SET
+          state = CASE WHEN ?6 AND json_extract(provider_receipt_json, '$.owner') IS NOT ?7
+                         AND json_extract(provider_receipt_json, '$.background') = 1
+                       THEN 'failed' ELSE 'uncertain' END,
+          provider_receipt_json = NULL, updated_at_ms = MAX(updated_at_ms, ?4)
+        WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3
+          AND state = 'prepared' AND (?5 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?7)
+        RETURNING client_message_id, state
+        "#,
+    )
+    .bind(session.as_str())
+    .bind(&binding.runtime.runtime_generation)
+    .bind(&binding.runtime.provider_epoch)
+    .bind(at_ms)
+    .bind(replacing)
+    .bind(continues)
+    .bind(*OWNER)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| map_sqlx("recover_agent_turn_effects", e))?;
+    for (id, state) in rows {
+        if state == "failed" {
+            let id = AgentClientMessageIdV1::new(id)
+                .map_err(|e| corrupt_identifier("client_message_id", e))?;
+            if let Some(effect) = turn_effect_on(connection, session, &id).await? {
+                crate::agent_queued_steer::requeue_refused_on(
+                    connection, true, binding, &effect, at_ms,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn replace_runtime(
     pool: &SqlitePool,
     replacement: &AgentRuntimeReplacementV1,
@@ -709,23 +774,14 @@ async fn replace_runtime_on(
         )
         .await?;
     }
-    sqlx::query(
-        r#"
-        UPDATE agent_turn_effects
-        SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?4)
-        WHERE interaction_session_id = ?1
-          AND runtime_generation = ?2
-          AND provider_epoch = ?3
-          AND state = 'prepared'
-        "#,
+    settle_prepared_on(
+        connection,
+        &current,
+        replacement.replaced_at_ms,
+        true,
+        !opens_timeline,
     )
-    .bind(replacement.interaction_session_id.as_str())
-    .bind(&replacement.source.runtime_generation)
-    .bind(&replacement.source.provider_epoch)
-    .bind(replacement.replaced_at_ms)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
+    .await?;
     sqlx::query("DELETE FROM agent_timeline_live_text WHERE interaction_session_id = ?1")
         .bind(replacement.interaction_session_id.as_str())
         .execute(&mut *connection)
@@ -3316,7 +3372,13 @@ async fn record_steer_intent_with_policy_on(
             interaction_session_id, client_message_id, runtime_generation,
             provider_epoch, turn_id, intent_json, state, provider_receipt_json,
             timeline_sequence, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', NULL, ?7, ?8)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared',
+            json_object('owner', ?9, 'background', ?10 OR EXISTS (
+                SELECT 1 FROM agent_queued_turns
+                WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'dispatched'
+                  AND NOT EXISTS (SELECT 1 FROM agent_person_inputs
+                                  WHERE interaction_session_id = ?1 AND client_message_id = ?2)
+            )), ?7, ?8)
         "#,
     )
     .bind(intent.interaction_session_id.as_str())
@@ -3327,6 +3389,8 @@ async fn record_steer_intent_with_policy_on(
     .bind(encode("agent_turn_intent", intent)?)
     .bind(timeline_cursor.sequence)
     .bind(intent.requested_at_ms)
+    .bind(*OWNER)
+    .bind(yield_to_person_turn)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
@@ -3447,7 +3511,7 @@ pub(crate) async fn prepare_start_on(
             interaction_session_id, client_message_id, runtime_generation,
             provider_epoch, turn_id, intent_json, state, provider_receipt_json,
             timeline_sequence, updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', NULL, ?7, ?8)
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared', json_object('owner', ?9), ?7, ?8)
         "#,
     )
     .bind(intent.interaction_session_id.as_str())
@@ -3458,6 +3522,7 @@ pub(crate) async fn prepare_start_on(
     .bind(encode("agent_turn_intent", intent)?)
     .bind(timeline_cursor.sequence)
     .bind(intent.requested_at_ms)
+    .bind(*OWNER)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("record_agent_turn_intent", error))?;
@@ -4755,7 +4820,9 @@ pub(crate) async fn turn_effect_on(
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
     let row = sqlx::query(
         r#"
-        SELECT intent_json, state, provider_receipt_json, timeline_sequence, updated_at_ms
+        SELECT intent_json, state,
+               CASE WHEN state != 'prepared' THEN provider_receipt_json END AS provider_receipt_json,
+               timeline_sequence, updated_at_ms
         FROM agent_turn_effects
         WHERE interaction_session_id = ?1 AND client_message_id = ?2
         "#,

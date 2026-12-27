@@ -6,6 +6,7 @@ use std::path::Path;
 use dure_app::{
     AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentSpawnJournalReceiptV1,
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
+    AgentTurnEffectStateV1,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -533,8 +534,8 @@ pub(crate) fn is_note_delivery(delivery: &DeliveryId) -> bool {
 }
 
 /// The journal owns this delivery only when both the start identity and
-/// the delivery match and the terminal actually launched.
-pub(crate) async fn terminal_note(
+/// the delivery match and a runtime actually launched.
+pub(crate) async fn start_note(
     state: &ServiceState,
     agent: &AgentIdV1,
     delivery: &DeliveryId,
@@ -550,9 +551,44 @@ pub(crate) async fn terminal_note(
             matches!(
                 stage.evidence,
                 dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { .. }
+                    | dure_app::AgentSpawnStageEvidenceV1::StructuredLaunch { .. }
             )
         }))
     .then_some(receipt)
+}
+
+/// The spawn journal records the handoff once. Only the original
+/// prompt's effect can resolve an unconfirmed handoff afterwards.
+pub(crate) async fn structured_prompt(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<(
+    dure_app::AgentTurnIdV1,
+    dure_app::AgentClientMessageIdV1,
+    AgentTurnEffectStateV1,
+)> {
+    let (turn, id) = dure_app::structured_prompt_identity(&receipt.operation_id)?;
+    if receipt.completed.iter().any(|stage| {
+        matches!(&stage.evidence,
+            dure_app::AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
+                turn_id, client_message_id, ..
+            } if turn_id == &turn && client_message_id == &id)
+    }) {
+        return Some((turn, id, AgentTurnEffectStateV1::Accepted));
+    }
+    let binding = crate::agent_spawn_apply::structured_binding(receipt).ok()?;
+    let effect = state
+        .store
+        .agent_input_effect(&binding.interaction_session_id, &id)
+        .await
+        .ok()??;
+    let status = if dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()) {
+        AgentTurnEffectStateV1::Uncertain
+    } else {
+        effect.state
+    };
+    (effect.intent.turn_id == turn && effect.intent.client_message_id == id)
+        .then_some((turn, id, status))
 }
 
 pub(crate) async fn finish_note(

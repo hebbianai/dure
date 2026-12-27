@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use agent_orchestration::domain::SenderOrigin;
-use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
+use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentTurnEffectStateV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::{ConversationKind, Delivery, DeliveryState};
 use dure_team::host::{Answer, Command, Query};
@@ -166,7 +166,7 @@ pub(super) async fn finish_with_read_limit(
     let Some(first) = candidates.first() else {
         return Ok(Finished::default());
     };
-    let deliveries = opened
+    let mut deliveries = opened
         .message_deliveries(
             first.conversation.clone(),
             candidates.iter().map(|message| message.seq).collect(),
@@ -178,7 +178,7 @@ pub(super) async fn finish_with_read_limit(
     };
     let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
     // Receipt can be proven even while a first turn is still running.
-    let initial = held_start(state, agent, &deliveries, may_have_finished, deadline).await?;
+    let initial = held_start(state, agent, &mut deliveries, may_have_finished, deadline).await?;
     if !may_have_finished {
         return Ok(result);
     }
@@ -297,11 +297,11 @@ pub(super) async fn finish_with_read_limit(
 async fn held_start(
     state: &ServiceState,
     agent: &AgentIdV1,
-    deliveries: &[Delivery],
+    deliveries: &mut [Delivery],
     may_have_finished: bool,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Option<(turn::Source, u64)>, Failure> {
-    let Some(note) = deliveries.iter().find(|delivery| {
+    let Some(note) = deliveries.iter_mut().find(|delivery| {
         delivery.agent.as_str() == agent.as_str()
             && agent_start::is_note_delivery(&delivery.id)
             && (delivery.state == DeliveryState::Held
@@ -310,10 +310,30 @@ async fn held_start(
         return Ok(None);
     };
     let Some(receipt) =
-        read_before(deadline, agent_start::terminal_note(state, agent, &note.id)).await?
+        read_before(deadline, agent_start::start_note(state, agent, &note.id)).await?
     else {
         return Ok(None);
     };
+    if crate::agent_spawn_apply::structured_binding(&receipt).is_ok() {
+        if note.state == DeliveryState::Held
+            && let Some((_, _, status)) =
+                read_before(deadline, agent_start::structured_prompt(state, &receipt)).await?
+        {
+            match status {
+                AgentTurnEffectStateV1::Accepted => {
+                    agent_start::finish_note(state, &receipt)
+                        .await
+                        .map_err(|_| Failure::Unreadable)?;
+                    note.state = DeliveryState::Taken;
+                }
+                AgentTurnEffectStateV1::Failed => agent_start::drop_note(state, &receipt)
+                    .await
+                    .map_err(|_| Failure::Unreadable)?,
+                _ => {}
+            }
+        }
+        return Ok(None);
+    }
     if note.state == DeliveryState::Taken
         && receipt.state != dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
     {
@@ -682,7 +702,9 @@ async fn initial_note(
     }) {
         return Ok(None);
     }
-    Ok(received_initial(&receipt, turn).then_some(message.seq))
+    Ok(received_initial(state, &receipt, turn)
+        .await
+        .then_some(message.seq))
 }
 
 /// One source rule for automatic replies and answer-only alerts. The initial
@@ -713,7 +735,7 @@ pub(crate) async fn answers_a_work_message(
     else {
         return Ok(false);
     };
-    if !received_initial(&receipt, turn) {
+    if !received_initial(state, &receipt, turn).await {
         return Ok(false);
     }
     crate::agent_start::note_exists(state, &receipt)
@@ -721,7 +743,8 @@ pub(crate) async fn answers_a_work_message(
         .map_err(|error| unavailable(error.code))
 }
 
-fn received_initial(
+async fn received_initial(
+    state: &ServiceState,
     receipt: &dure_app::AgentSpawnJournalReceiptV1,
     turn: &turn::Completed,
 ) -> bool {
@@ -735,20 +758,16 @@ fn received_initial(
                 turn.initial_prompt_digest.as_ref(),
             );
     }
-    receipt.completed.iter().any(|stage| match &stage.evidence {
-        AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
-            turn_id,
-            client_message_id,
-            ..
-        } => {
-            turn.chat_turn_id.as_ref() == Some(turn_id)
-                && turn.inputs.iter().any(|input| {
-                    input.taken
-                        && input.client_message_id.as_deref() == Some(client_message_id.as_str())
-                })
-        }
-        _ => false,
-    })
+    let Some((id, client, AgentTurnEffectStateV1::Accepted)) =
+        agent_start::structured_prompt(state, receipt).await
+    else {
+        return false;
+    };
+    turn.chat_turn_id.as_ref() == Some(&id)
+        && turn
+            .inputs
+            .iter()
+            .any(|input| input.taken && input.client_message_id.as_deref() == Some(client.as_str()))
 }
 
 fn unavailable(error: impl std::fmt::Display) -> PersonalError {

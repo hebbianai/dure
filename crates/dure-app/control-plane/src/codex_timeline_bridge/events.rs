@@ -664,7 +664,9 @@ where
         }
         self.commit(method, params, mutations).await?;
         if method == "turn/completed" {
-            self.active_turn.lock().await.take();
+            let mut active = self.active_turn.lock().await;
+            active.take();
+            self.replies.ended.send_replace(());
         }
         Ok(())
     }

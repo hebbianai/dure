@@ -816,6 +816,16 @@ where
                 )
                 .await?;
             attach_progress::reached(AttachStep::Register);
+            if attached.commands.turn_replies().is_some()
+                && self
+                    .store
+                    .recover_agent_turn_effects(&attached.binding, now_ms()?)
+                    .await
+                    .is_err()
+            {
+                attached.handler.abort();
+                return Err(unavailable());
+            }
             if self
                 .runtime_registry
                 .register(attached.binding.clone(), Arc::clone(&attached.commands))

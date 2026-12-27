@@ -2152,3 +2152,140 @@ async fn old_order_from_another_computer_leaves_notices_and_questions_unread() {
     assert_eq!(row["lastReadSeq"], 4);
     assert_eq!(row["asking"], 1);
 }
+
+async fn late_work_start(accepted: bool) {
+    use dure_app::{
+        AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
+        AgentTurnEffectStateV1,
+    };
+    let (_root, mut state, _, _) = backend().await;
+    let provider = crate::workflow_tests::schedule_runtime_tests::late_prompt::install(&mut state);
+    let state = Arc::new(state);
+    let mut request = note("late", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    let task = tokio::spawn({
+        let state = state.clone();
+        async move { start(&state, request).await.unwrap() }
+    });
+    tokio::time::timeout(HANG_DEADLINE, provider.first.notified())
+        .await
+        .unwrap();
+    clock_advances(Duration::from_secs(31)).await;
+    let sent = task.await.unwrap();
+    let run = recorded(&state, "late").await;
+    let agent = &run.plan.agent_id;
+    let (turn, id) = dure_app::structured_prompt_identity(&run.operation_id).unwrap();
+    let conversation = sent["conversation"]["conversation"].clone();
+    let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
+    let page = || messages(&state, conversation.clone());
+    let finish = || personal_replies::finish(&state, &opened, &home, agent, true);
+    assert_eq!(sent["receipt"]["state"], "prompt_delivery_uncertain");
+    assert!(!finish().await.unwrap().posted);
+    assert_eq!(
+        page().await[0]["notDelivered"][0]["limit"],
+        "delivery.unconfirmed"
+    );
+    provider.accept.store(accepted, Ordering::SeqCst);
+    provider.closed.notify_one();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent)
+        .await
+        .unwrap()
+        .unwrap();
+    eventually(async || {
+        state
+            .store
+            .agent_input_effect(&binding.interaction_session_id, &id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            != AgentTurnEffectStateV1::Prepared
+    })
+    .await
+    .unwrap();
+    assert!(!finish().await.unwrap().posted);
+    let deliveries = opened
+        .message_deliveries(
+            serde_json::from_value(conversation.clone()).unwrap(),
+            vec![1],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        deliveries[0].state,
+        if accepted {
+            DeliveryState::Taken
+        } else {
+            DeliveryState::Dropped
+        }
+    );
+    assert_eq!(recorded(&state, "late").await.state, run.state);
+    if !accepted {
+        assert_eq!(
+            page().await[0]["notDelivered"][0]["limit"],
+            "delivery.failed"
+        );
+        return;
+    }
+    let mut chat = children::ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let row = |mut row: AgentTimelineMutationV1| {
+        let AgentTimelineMutationV1::Append { item } = &mut row else {
+            unreachable!()
+        };
+        item.turn_id = Some(turn.clone());
+        item.client_message_id = Some(id.clone());
+        item.created_at_ms = now_ms().unwrap();
+        row
+    };
+    chat.commit(
+        &state,
+        vec![row(chat.message(
+            "reply",
+            AgentTimelineMessageRoleV1::Assistant,
+            "The release notes are ready.",
+        ))],
+    )
+    .await;
+    let progress = personal_ops::dispatch(
+        &state,
+        "team.personal_query",
+        &json!({
+            "schemaVersion":1,
+            "query":{"read":"timeline","conversation":conversation,"range":"latest","limit":50}
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        progress["answer"]["with"]["progress"].is_object(),
+        "{progress}"
+    );
+    chat.commit(
+        &state,
+        vec![row(chat.lifecycle(
+            "end",
+            AgentTimelineLifecycleStateV1::TurnCompleted,
+        ))],
+    )
+    .await;
+    assert!(finish().await.unwrap().posted);
+    assert!(!finish().await.unwrap().posted);
+    assert_eq!(page().await[1]["body"], "The release notes are ready.");
+}
+
+#[tokio::test]
+async fn late_work_start_acceptance() {
+    late_work_start(true).await;
+}
+#[tokio::test]
+async fn late_work_start_refusal() {
+    late_work_start(false).await;
+}

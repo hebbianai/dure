@@ -1898,6 +1898,13 @@ pub trait AgentTimelineStore: Send + Sync {
         notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
+    /// Resolve commands a previous backend left open before admitting new input.
+    fn recover_agent_turn_effects<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        at_ms: i64,
+    ) -> DomainStoreFuture<'a, ()>;
+
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,

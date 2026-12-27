@@ -172,14 +172,13 @@ impl FakePi {
                         tokio::time::resume();
                         continue;
                     }
-                    if request["method"] == "get_state"
-                        && std::mem::take(&mut session.lock().unwrap().miss_read)
-                    {
+                    if request["method"] == "get_state" && session.lock().unwrap().miss_read {
                         tokio::time::pause();
                         tokio::time::advance(std::time::Duration::from_secs(31)).await;
                         tokio::task::yield_now().await;
                         tokio::time::advance(std::time::Duration::from_secs(2)).await;
                         tokio::time::resume();
+                        session.lock().unwrap().miss_read = false;
                         continue;
                     }
                     let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
@@ -931,6 +930,10 @@ async fn an_unanswered_permission_refreshes_the_list_without_another_change_even
     assert_eq!(receipt.state, AgentPendingAnswerStateV1::Uncertain);
     // The first refresh also misses its 30-second deadline.
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
+        // Advancing Pi's clock would also expire a concurrent SQLite pool wait.
+        while pi.session().miss_read {
+            tokio::task::yield_now().await;
+        }
         while !newest_page(&service, &binding)
             .await
             .pending_requests

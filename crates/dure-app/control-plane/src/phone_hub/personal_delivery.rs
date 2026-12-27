@@ -331,11 +331,21 @@ async fn waiting<'a>(
     for delivery in deliveries {
         if !agent_start::is_note_delivery(&delivery.id) {
             ordinary.push(delivery);
-        } else if delivery.state == DeliveryState::Held
-            && let Some(receipt) = agent_start::terminal_note(state, &agent, &delivery.id).await
-            && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
+        } else if matches!(delivery.state, DeliveryState::Held | DeliveryState::Dropped)
+            && let Some(receipt) = agent_start::start_note(state, &agent, &delivery.id).await
         {
-            note = Some((delivery, receipt));
+            if let Some((_, _, status)) = agent_start::structured_prompt(state, &receipt).await {
+                match status {
+                    AgentTurnEffectStateV1::Accepted => {}
+                    AgentTurnEffectStateV1::Failed => waits.push((delivery, "delivery.failed")),
+                    _ => waits.push((delivery, UNCONFIRMED)),
+                }
+            } else if delivery.state == DeliveryState::Held
+                && agent_spawn_apply::structured_binding(&receipt).is_err()
+                && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
+            {
+                note = Some((delivery, receipt));
+            }
         }
     }
     if note.is_none() && ordinary.is_empty() {
@@ -549,10 +559,12 @@ pub(crate) async fn annotate(
     }
     let mut recipients = BTreeMap::<_, Vec<_>>::new();
     for delivery in &deliveries {
-        if matches!(
+        if (matches!(
             delivery.state,
             DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
-        ) && let Ok(agent) = AgentIdV1::new(delivery.agent.as_str())
+        ) || delivery.state == DeliveryState::Dropped
+            && agent_start::is_note_delivery(&delivery.id))
+            && let Ok(agent) = AgentIdV1::new(delivery.agent.as_str())
         {
             recipients.entry(agent).or_default().push(delivery);
         }

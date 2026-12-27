@@ -10,6 +10,9 @@ enum Reply {
     Refused,
     Disconnected,
     Stopped,
+    Work,
+    EndFirst,
+    DeadlineFirst,
 }
 
 async fn check(child: bool, reply: Reply) {
@@ -21,6 +24,14 @@ async fn check(child: bool, reply: Reply) {
     let listener = tokio::net::UnixListener::bind(&path).unwrap();
     let (release, released) = tokio::sync::oneshot::channel();
     let (seen, id) = tokio::sync::oneshot::channel();
+    let completed = json!({"method":"turn/completed","params":{
+        "threadId":binding.provider_conversation_ref,
+        "turn":{"id":"running","status":"completed","items":[]}
+    }});
+    let ended = matches!(reply, Reply::EndFirst | Reply::DeadlineFirst);
+    let (settled, after_settlement) = tokio::sync::oneshot::channel();
+    let store = state.store.clone();
+    let target = binding.clone();
     let peer = tokio::spawn(async move {
         let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
             .await
@@ -39,6 +50,32 @@ async fn check(child: bool, reply: Reply) {
                     .unwrap(),
                 )
                 .unwrap();
+                let end = Message::Text(completed.to_string().into());
+                if matches!(reply, Reply::EndFirst) {
+                    socket.send(end.clone()).await.unwrap();
+                    while crate::agent_conversation_outcome::read_tail(&store, &target, 1)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .active_turn
+                        .is_some()
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                    let id = AgentClientMessageIdV1::new(
+                        request["params"]["clientUserMessageId"].as_str().unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        store
+                            .agent_input_effect(&target.interaction_session_id, &id)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .state,
+                        AgentTurnEffectStateV1::Prepared
+                    );
+                }
                 tokio::time::pause();
                 tokio::time::advance(Duration::from_secs(31)).await;
                 tokio::time::resume();
@@ -53,7 +90,13 @@ async fn check(child: bool, reply: Reply) {
                         assert_eq!(stop["method"], "turn/interrupt");
                         response = json!({"id":stop["id"],"result":{}});
                     }
-                    Reply::Refused => {
+                    Reply::EndFirst | Reply::DeadlineFirst => {
+                        if matches!(reply, Reply::DeadlineFirst) {
+                            socket.send(end).await.unwrap();
+                        }
+                        after_settlement.await.unwrap();
+                    }
+                    Reply::Refused | Reply::Work => {
                         response =
                             json!({"id":request["id"],"error":{"code":-32600,"message":"refused"}})
                     }
@@ -63,6 +106,18 @@ async fn check(child: bool, reply: Reply) {
                     .send(Message::Text(response.to_string().into()))
                     .await
                     .unwrap();
+                if ended {
+                    let next: Value = serde_json::from_str(
+                        socket.next().await.unwrap().unwrap().to_text().unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(next["method"], "after");
+                    let ack = json!({"id":next["id"],"result":true});
+                    socket
+                        .send(Message::Text(ack.to_string().into()))
+                        .await
+                        .unwrap();
+                }
                 assert!(socket.next().await.is_none(), "a second steer");
                 return;
             }
@@ -79,7 +134,7 @@ async fn check(child: bool, reply: Reply) {
     let bridge = Arc::new(
         crate::codex_timeline_bridge::CodexTimelineBridge::new(
             binding.clone(),
-            client,
+            client.clone(),
             binding.provider_conversation_ref.clone().unwrap(),
             root.path().into(),
             None,
@@ -127,7 +182,11 @@ async fn check(child: bool, reply: Reply) {
                 title: "Message".into(),
                 markdown: "A message".into(),
                 from: None,
-                hearing: Hearing::NextStep,
+                hearing: if matches!(reply, Reply::Work) {
+                    Hearing::PersonsTurn
+                } else {
+                    Hearing::NextStep
+                },
                 chat_notice: None,
             },
         )
@@ -144,18 +203,55 @@ async fn check(child: bool, reply: Reply) {
             "1",
         );
     }
-    for _ in 0..2 {
-        if child {
-            child_result_delivery::tick(&state, &mut deliveries)
+    if matches!(reply, Reply::Work) {
+        hand().await.unwrap();
+        let id = id.await.unwrap();
+        let read =
+            || crate::phone_hub::personal_delivery::read_chat_input(&state, &binding, id.as_str());
+        assert_eq!(
+            read().await.unwrap().effect.unwrap().state,
+            AgentTurnEffectStateV1::Prepared
+        );
+        release.send(()).unwrap();
+        eventually(async || {
+            state
+                .store
+                .agent_input_effect(session, &id)
                 .await
-                .unwrap();
-            let parts = notices().await.unwrap();
-            assert!(parts[0].heard.is_none());
-            assert!(parts[0].pending.is_some());
-        } else {
-            assert_eq!(hand().await.unwrap_err().code, "agent_inbox_silent");
+                .unwrap()
+                .unwrap()
+                .state
+                == AgentTurnEffectStateV1::Failed
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(read().await.unwrap().input, Some(AgentInputReceiptV1::Queued { receipt })
+                if receipt.state == AgentQueuedTurnStateV1::Queued)
+        );
+        assert_eq!(busy.queue(&state).await.len(), 1);
+        hand().await.unwrap();
+        assert_eq!(busy.queue(&state).await.len(), 1);
+        handler.abort();
+        peer.abort();
+        return;
+    }
+    if matches!(reply, Reply::EndFirst) {
+        hand().await.unwrap_err();
+    } else {
+        for _ in 0..2 {
+            if child {
+                child_result_delivery::tick(&state, &mut deliveries)
+                    .await
+                    .unwrap();
+                let parts = notices().await.unwrap();
+                assert!(parts[0].heard.is_none());
+                assert!(parts[0].pending.is_some());
+            } else {
+                assert_eq!(hand().await.unwrap_err().code, "agent_inbox_silent");
+            }
+            assert!(busy.queue(&state).await.is_empty());
         }
-        assert!(busy.queue(&state).await.is_empty());
     }
     let id = id.await.unwrap();
     release.send(()).unwrap();
@@ -180,25 +276,47 @@ async fn check(child: bool, reply: Reply) {
             .unwrap();
     }
     let taken = matches!(reply, Reply::Accepted);
-    tokio::time::timeout(HANG_DEADLINE, async {
-        loop {
-            if let Some(AgentInputReceiptV1::Turn { receipt }) =
-                state.store.inspect_agent_input(session, &id).await.unwrap()
-                && receipt.state
-                    == if taken {
-                        AgentTurnEffectStateV1::Accepted
-                    } else {
-                        AgentTurnEffectStateV1::Failed
-                    }
-                && (taken || !busy.queue(&state).await.is_empty())
-            {
-                break;
+    tokio::time::timeout(
+        if ended {
+            Duration::from_secs(4)
+        } else {
+            HANG_DEADLINE
+        },
+        async {
+            loop {
+                if let Some(AgentInputReceiptV1::Turn { receipt }) =
+                    state.store.inspect_agent_input(session, &id).await.unwrap()
+                    && receipt.state
+                        == if taken {
+                            AgentTurnEffectStateV1::Accepted
+                        } else {
+                            AgentTurnEffectStateV1::Failed
+                        }
+                    && (taken || !busy.queue(&state).await.is_empty())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-    })
+        },
+    )
     .await
     .unwrap();
+    if ended {
+        settled.send(()).unwrap();
+        // A subsequent round trip proves the late acceptance was consumed.
+        assert_eq!(client.request("after", json!({})).await.unwrap(), true);
+        assert_eq!(
+            state
+                .store
+                .agent_input_effect(session, &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentTurnEffectStateV1::Failed
+        );
+    }
     for _ in 0..2 {
         if child {
             child_result_delivery::tick(&state, &mut deliveries)
@@ -262,4 +380,19 @@ async fn inbox_stop_while_steering() {
 #[tokio::test]
 async fn child_result_stop_while_steering() {
     check(true, Reply::Stopped).await;
+}
+
+#[tokio::test]
+async fn late_work_steer_refusal_waits_once() {
+    check(false, Reply::Work).await;
+}
+
+#[tokio::test]
+async fn late_background_steer_after_turn_end() {
+    check(false, Reply::EndFirst).await;
+}
+
+#[tokio::test]
+async fn late_background_steer_before_turn_end() {
+    check(false, Reply::DeadlineFirst).await;
 }

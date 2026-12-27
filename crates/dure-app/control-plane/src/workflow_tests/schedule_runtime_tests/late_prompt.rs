@@ -4,11 +4,12 @@ use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 use dure_app::{AgentSpawnJournalStateV1, AgentStartTurnIntentV1};
 
 #[derive(Default)]
-struct Starts {
+pub(in crate::workflow_tests) struct Starts {
+    pub(in crate::workflow_tests) accept: AtomicBool,
     replies: TurnReplies,
     count: AtomicUsize,
-    closed: Notify,
-    first: Notify,
+    pub(in crate::workflow_tests) closed: Notify,
+    pub(in crate::workflow_tests) first: Notify,
 }
 
 impl AgentProviderCommands for Starts {
@@ -25,6 +26,9 @@ impl AgentProviderCommands for Starts {
             if self.count.fetch_add(1, Ordering::SeqCst) == 0 {
                 self.first.notify_one();
                 self.closed.notified().await;
+                if self.accept.load(Ordering::SeqCst) {
+                    return Ok(json!({}));
+                }
                 return Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
                     "connection_closed",
                     "closed",
@@ -135,10 +139,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ScheduledChat {
     }
 }
 
-#[tokio::test]
-async fn an_unanswered_first_prompt_frees_the_schedule_loop_and_close() {
-    let (root, mut state, _, _) = fixture(Vec::new()).await;
-    prepare_project(&root, &state).await;
+pub(in crate::workflow_tests) fn install(state: &mut ServiceState) -> Arc<Starts> {
     state.agent_providers =
         Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
     let commands = Arc::new(Starts::default());
@@ -155,6 +156,14 @@ async fn an_unanswered_first_prompt_frees_the_schedule_loop_and_close() {
         )
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
+    commands
+}
+
+#[tokio::test]
+async fn an_unanswered_first_prompt_frees_the_schedule_loop_and_close() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    prepare_project(&root, &state).await;
+    let commands = install(&mut state);
     for id in ["first", "second"] {
         let request: SchedulePutRequestV1 = serde_json::from_value(json!({
             "schemaVersion": 1, "scheduleId": id, "expectedRevision": 0,

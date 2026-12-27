@@ -33,6 +33,7 @@ use dure_app::{
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
+use crate::agent_conversation::SteerPolicy;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::agent_runtime_transition_apply::deferred;
 use crate::child_result_delivery::ChildParent;
@@ -830,7 +831,10 @@ async fn give_input(
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {
             let person = Some(dure_app::AgentInputOriginV1::Person);
-            match conversations.steer_input(&intent, person).await {
+            match conversations
+                .steer_input_from(&intent, person, SteerPolicy::Work)
+                .await
+            {
                 Ok(steered) => conversations
                     .queue_unsteered(
                         &intent,

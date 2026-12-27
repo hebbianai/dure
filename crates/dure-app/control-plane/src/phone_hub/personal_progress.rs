@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalStore as _, AgentSpawnStageEvidenceV1, AgentTimelineItemBodyV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTurnEffectStateV1,
+    AgentIdV1, AgentSpawnJournalStore as _, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTurnEffectStateV1,
 };
 use dure_hub_protocol::notice::check_kept_notice_text;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
@@ -527,15 +527,8 @@ async fn initial_chat_input_id(
     {
         return None;
     }
-    receipt
-        .completed
-        .iter()
-        .find_map(|stage| match &stage.evidence {
-            AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
-                client_message_id, ..
-            } => Some(client_message_id.as_str().to_owned()),
-            _ => None,
-        })
+    let (_, id, status) = crate::agent_start::structured_prompt(state, &receipt).await?;
+    (status == AgentTurnEffectStateV1::Accepted).then(|| id.to_string())
 }
 
 fn extract_active_turn_progress(
