@@ -718,14 +718,14 @@ pub(super) async fn load_or_admit_with_activation(
                             &effective_permission,
                         )
                     {
-                        return Err(refuse_occupied_or(
+                        return Err(Box::pin(refuse_occupied_or(
                             state,
                             activation,
                             &source,
                             target_provider.as_ref(),
                             &target_execution_profile,
                             refusal,
-                        )
+                        ))
                         .await);
                     }
                     kept_busy = Some(refusal);
@@ -854,14 +854,14 @@ pub(super) async fn load_or_admit_with_activation(
                                     {
                                         kept_busy = Some(refusal);
                                     } else {
-                                        return Err(refuse_occupied_or(
+                                        return Err(Box::pin(refuse_occupied_or(
                                             state,
                                             activation,
                                             &source,
                                             target_provider.as_ref(),
                                             &target_execution_profile,
                                             refusal,
-                                        )
+                                        ))
                                         .await);
                                     }
                                 }
@@ -1101,6 +1101,9 @@ pub(super) async fn load_or_admit_with_activation(
 /// (missing, unreadable, stale, etc.) keeps the busy refusal so unknown status
 /// never blocks early (#3530). Skipped for deferred/hibernation activations and
 /// `TargetActivation::AtRest`, whose reader inspects the busy reason directly.
+///
+/// Callers box it: held in place, its folder check would add to the stack of
+/// every admission, and the deepest one overflowed a 2 MiB thread.
 async fn refuse_occupied_or(
     state: &ServiceState,
     activation: TargetActivation,

@@ -36,7 +36,10 @@ export function sessionInboxMayExist(error) {
 // reports retry_same.
 const TERMINAL_REFUSALS = Object.freeze({
   agent_goal_interaction_profile_unsupported:
-    "This agent runs a native CLI (for example a provider terminal started by dure run or a pane), and Dure goals continue only a structured conversation such as the app's chat. Goals are unavailable for this agent: tell the user, keep the work in this conversation, and do not resend agent_goal_put; retrying cannot succeed.",
+    "This agent runs in a terminal (native CLI), and Dure goals go on only in Chat (a structured conversation). " +
+    "You cannot start a new goal or set one active here, but if this agent already has a goal you can still mark it " +
+    "complete or paused with agent_goal_put. To continue an active goal, a person can switch this agent back to Chat; " +
+    "do not switch it yourself or resend the same request, as retrying cannot succeed.",
   agent_goal_conversation_not_found:
     "The backend has no conversation for this agentId, so it cannot store a goal for it. Use the agent ID from the Dure conversation context or run receipt; retrying the same request cannot succeed.",
   orchestration_interaction_profile_unsupported:

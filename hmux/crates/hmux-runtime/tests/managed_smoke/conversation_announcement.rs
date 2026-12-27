@@ -232,17 +232,19 @@ fn a_fresh_observer_sees_a_manual_compaction_and_no_finished_turn() {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let observer = fixture.observer();
-            let state = observer
+            // The first report may not have reached the Host yet either.
+            let visible = observer
                 .attachment()
                 .initial_snapshot
                 .agent_runtime_state
                 .as_ref()
-                .unwrap();
-            assert_eq!(state.activity, hmux_client::AgentRuntimeActivity::Waiting);
-            assert_eq!(state.turn_completed_count, "0");
-            let visible = state.compacting_since_unix_ms.is_some();
+                .map(|state| {
+                    assert_eq!(state.activity, hmux_client::AgentRuntimeActivity::Waiting);
+                    assert_eq!(state.turn_completed_count, "0");
+                    state.compacting_since_unix_ms.is_some()
+                });
             observer.detach().unwrap();
-            if visible == (name == "begin") {
+            if visible == Some(name == "begin") {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "{name}");

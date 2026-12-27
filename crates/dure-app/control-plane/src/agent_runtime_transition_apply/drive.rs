@@ -1,6 +1,8 @@
 use super::*;
 use crate::agent_runtime_stop_boundary::log_kept;
-use dure_app::{AgentLastStartV1, AgentStartCauseV1};
+use dure_app::{
+    AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL, AgentGoalStore, AgentLastStartV1, AgentStartCauseV1,
+};
 
 /// Drives what a journal holds. `cause` is what starts the Agent (#3249): None
 /// for a caller that finishes a change without knowing who asked for it.
@@ -197,6 +199,26 @@ pub(super) async fn drive_prepared(
                 .await
                 {
                     Ok(committed) => {
+                        if committed.intent.target_interaction_profile
+                            == AgentInteractionProfileV1::NativeCli
+                            && committed.intent.source.interaction_profile
+                                != AgentInteractionProfileV1::NativeCli
+                            && state
+                                .store
+                                .agent_goal(&agent_id)
+                                .await
+                                .ok()
+                                .flatten()
+                                .is_some_and(|goal| {
+                                    goal.detail.as_deref()
+                                        == Some(AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL)
+                                })
+                        {
+                            let _ = state
+                                .agent_conversations
+                                .publish_goal_change(&agent_id)
+                                .await;
+                        }
                         if let (Some(cause), Some(target)) = (cause, &committed.target_authority) {
                             crate::agent_last_start::note(
                                 &state.store,
