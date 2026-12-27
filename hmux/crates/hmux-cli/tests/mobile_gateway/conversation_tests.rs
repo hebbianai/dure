@@ -277,6 +277,52 @@ fn texts(answer: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
+fn the_gateway_relays_only_state_and_conversation_identity_for_an_agent() {
+    use hmux_host::local_protocol::{
+        AGENT_RUNTIME_STATE_CAPABILITY, AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+        PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    };
+    let fixture = AgentFixture::start();
+    fixture.report(AgentRuntimeActivity::Waiting, false);
+    let mut relay = RelayClient::spawn(&fixture.discovery_root, SESSION, "observer");
+    let facts = [
+        AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+        AGENT_RUNTIME_STATE_CAPABILITY,
+        PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+    ];
+    let mut requested = facts.to_vec();
+    requested.extend([
+        "future_agent_fact_v1",
+        "shared_terminal_input",
+        "terminal_input_intent_v1",
+    ]);
+    relay.send(hello(fixture.fence(), AttachMode::Observer, &requested), 1);
+    let FrameBody::HelloAck(ack) = relay.next_body() else {
+        panic!("state-only attach was refused");
+    };
+    assert_eq!(ack.actual_fence, fixture.fence());
+    assert_eq!(ack.selected_capabilities.len(), facts.len());
+    for fact in facts {
+        assert!(ack.selected_capabilities.iter().any(|c| c == fact), "{fact}");
+    }
+    let FrameBody::AgentRuntimeState(seed) = relay.next_body() else {
+        panic!("expected the current state without a terminal seed");
+    };
+    let FrameBody::ProviderConversationIdentity(identity) = relay.next_body() else {
+        panic!("expected the conversation identity");
+    };
+    assert_eq!(identity.conversation_id, CONVERSATION);
+    assert_eq!(identity.fence, fixture.fence());
+    fixture.report(AgentRuntimeActivity::Waiting, true);
+    let FrameBody::AgentRuntimeState(next) = relay.next_body() else {
+        panic!("expected the completed turn");
+    };
+    assert!(next.revision > seed.revision);
+    assert_eq!(next.turn_completed_count, seed.turn_completed_count + 1);
+    relay.send(FrameBody::Detach(Detach { reason: None }), 2);
+}
+
+#[test]
 fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
     let fixture = AgentFixture::start();
     let answer = fixture.ask(None);

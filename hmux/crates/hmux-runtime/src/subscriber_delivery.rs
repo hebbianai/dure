@@ -1109,14 +1109,47 @@ mod tests {
             assert_eq!(records[0], batch.records[0]);
             wire_bytes += 4 + records[0].len();
         }
-        eprintln!(
-            "10,000,000 PTY bytes: viewport wire bytes {wire_bytes}, state queue bytes {}",
-            observer.queue().queued_accounted_bytes()
-        );
+        assert_eq!(observer.queue().queued_accounted_bytes(), 0);
         assert!(wire_bytes > 0);
         assert!(observer.deliver(&mut PreparedFrame::new(snapshot())));
         assert!(observer.deliver_structured(&terminal_barrier_batch(true)));
         observer.close();
+        assert!(observer.queue().pop().is_none());
+    }
+
+    #[test]
+    fn a_replacement_state_follows_the_intervening_conversation_identity() {
+        use hmux_host::local_protocol::{
+            ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+        };
+        let observer = state_delivery(SnapshotProjection::new(true, true));
+        let FrameBody::ScreenSnapshot(snapshot) = snapshot() else {
+            unreachable!()
+        };
+        let mut state = snapshot.agent_runtime_state.unwrap();
+        let identity =
+            FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+                fence: snapshot.fence,
+                revision: 2,
+                observed_through_output_seq: state.observed_through_output_seq,
+                provider_id: "codex".into(),
+                conversation_id: "second".into(),
+                source: ProviderConversationIdentitySource::ProviderEvent,
+            });
+        assert!(observer.deliver(&mut PreparedFrame::new(FrameBody::AgentRuntimeState(
+            state.clone()
+        ))));
+        assert!(observer.deliver(&mut PreparedFrame::new(identity.clone())));
+        state.revision += 1;
+        let latest = FrameBody::AgentRuntimeState(state);
+        assert!(observer.deliver(&mut PreparedFrame::new(latest.clone())));
+        observer.close();
+        for expected in [identity, latest] {
+            let Some(OutboundRecord::Json(actual)) = observer.queue().pop() else {
+                panic!("missing identity or state");
+            };
+            assert_eq!(*actual, expected);
+        }
         assert!(observer.queue().pop().is_none());
     }
 

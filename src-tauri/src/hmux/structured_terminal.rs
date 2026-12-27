@@ -1339,9 +1339,10 @@ fn attach_surface<E>(
     connect_writer: impl FnMut() -> Result<LocalConnection, E>,
     client_error: impl Fn(&E) -> Option<&ClientError>,
 ) -> Result<(AttachedStream, Option<u32>), E> {
-    if let Some(options) = access.runtime_state_options(capabilities) {
-        return connect_state(options)
-            .map(|connection| (AttachedStream::RuntimeState(Box::new(connection)), None));
+    if let Some(connection) =
+        access.connect_runtime_state(capabilities, connect_state, &client_error)?
+    {
+        return Ok((AttachedStream::RuntimeState(Box::new(connection)), None));
     }
     let fitted = if matches!(access, RequestedTerminalSurfaceAccess::Writer) {
         attach_fitted_terminal_surface(attach, connect_writer, client_error)?
@@ -1761,6 +1762,89 @@ mod tests {
 
         assert_eq!(serialized["backendCommandUs"], 42_000);
         assert_eq!(serialized["maxCells"], 80_000);
+    }
+
+    #[test]
+    fn an_older_gateway_ack_falls_back_only_for_the_missing_delivery_mode() {
+        use hmux_client::transport::{AttachedTransport, FrameWriter, TransportInterrupt};
+        use hmux_session_protocol::{
+            transport::memory::MemoryEndpoint, AuthorizationPosture, FrameCodec, FrameLimits,
+            HelloAck, LifecycleState, ProcessProof, WireFrame, AGENT_RUNTIME_STATE_CAPABILITY,
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY, PROTOCOL_V1,
+        };
+        #[derive(Debug)]
+        struct Noop;
+        impl TransportInterrupt for Noop {
+            fn interrupt(&self) {}
+        }
+
+        for selected in [
+            AGENT_RUNTIME_STATE_CAPABILITY,
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+        ] {
+            let fence = provider_conversation_identity_projection().fence;
+            let (reader, mut peer) = MemoryEndpoint::pair();
+            let ack = WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 1,
+                body: FrameBody::HelloAck(HelloAck {
+                    selected_version: PROTOCOL_V1,
+                    selected_capabilities: vec![selected.into()],
+                    actual_fence: fence.clone(),
+                    host_build_version: "test".into(),
+                    lifecycle: LifecycleState::Observing,
+                    host_process: ProcessProof {
+                        process_id: 10,
+                        start_marker: "host-start".into(),
+                    },
+                    provider_process: None,
+                    earliest_retained_output_seq: 1,
+                    current_output_seq: 1,
+                    controller_generation: 1,
+                    authorization_posture: AuthorizationPosture::StandaloneLocalOwner,
+                }),
+            };
+            let codec = FrameCodec::new(FrameLimits::default());
+            peer.write_frame(&codec.encode(&ack).unwrap()).unwrap();
+            let transport = AttachedTransport::relayed(
+                Box::new(reader),
+                Box::new(MemoryEndpoint::pair().0),
+                Arc::new(Noop),
+            );
+            let mut viewports = 0;
+            let result = attach_surface(
+                RequestedTerminalSurfaceAccess::Semantic,
+                &[AGENT_RUNTIME_STATE_ONLY_CAPABILITY.into()],
+                |options| {
+                    LocalConnection::attach_over_transport(transport, fence, "test".into(), options)
+                        .map_err(AttachError::Session)
+                },
+                || {
+                    viewports += 1;
+                    Err(AttachError::Session(ClientError::ProtocolVersionMismatch))
+                },
+                || panic!("semantic access never resizes"),
+                |error| match error {
+                    AttachError::Session(error) => Some(error),
+                    AttachError::Ssh(_) => None,
+                },
+            );
+            if selected == AGENT_RUNTIME_STATE_CAPABILITY {
+                assert_eq!(viewports, 1);
+                assert!(matches!(
+                    result,
+                    Err(AttachError::Session(ClientError::ProtocolVersionMismatch))
+                ));
+            } else {
+                assert_eq!(viewports, 0);
+                assert!(matches!(
+                    result,
+                    Err(AttachError::Session(ClientError::MissingCapability {
+                        capability: AGENT_RUNTIME_STATE_CAPABILITY,
+                    }))
+                ));
+            }
+        }
     }
 
     #[test]

@@ -193,6 +193,33 @@ impl RequestedTerminalSurfaceAccess {
         })
     }
 
+    pub(crate) fn connect_runtime_state<E>(
+        self,
+        capabilities: &[String],
+        connect: impl FnOnce(hmux_client::ConnectionOptions) -> Result<LocalConnection, E>,
+        client_error: impl Fn(&E) -> Option<&ClientError>,
+    ) -> Result<Option<LocalConnection>, E> {
+        let Some(options) = self.runtime_state_options(capabilities) else {
+            return Ok(None);
+        };
+        match connect(options) {
+            Ok(connection) => Ok(Some(connection)),
+            // Older gateways list the Host's capabilities verbatim, then
+            // omit the unsupported delivery mode from their own HelloAck.
+            Err(error)
+                if matches!(
+                    client_error(&error),
+                    Some(ClientError::MissingCapability {
+                        capability: hmux_session_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+                    })
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn surface_access(self) -> TerminalSurfaceAccess {
         match self {
             Self::Semantic | Self::Alerts | Self::Hidden | Self::ReadOnly => {

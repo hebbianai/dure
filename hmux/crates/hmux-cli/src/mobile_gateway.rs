@@ -2720,7 +2720,7 @@ where
         FirstDocument::Frame => {}
     }
 
-    let hello = match codec
+    let mut hello = match codec
         .decode_payload_for_dispatch(&opening)
         .and_then(DecodedFrame::into_valid)
     {
@@ -2836,26 +2836,9 @@ where
     // controller — observed as 11 -> 13 on a request the gateway went on to
     // refuse. Anything added to this function must be classified as
     // Hello-decidable and placed above the attach, or explained below it.
-    let attach_role = match admit_relayed_hello(&hello, role, &local_fence) {
-        Ok(attach_role) => attach_role,
-        Err(refusal) => return Err(refuse(&sink, refusal)),
-    };
-    let terminal_selection = match admit_relayed_terminal_capabilities(&hello, role) {
-        Ok(selection) => selection,
-        Err(refusal) => return Err(refuse(&sink, refusal)),
-    };
-    if terminal_selection.runtime_state_only
-        && !descriptor
-            .lists_capability(hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
-    {
-        return Err(refuse(
-            &sink,
-            GatewayRefusal::new(
-                ErrorCode::UnsupportedCapability,
-                "the Host does not offer runtime state delivery",
-            ),
-        ));
-    }
+    let (attach_role, terminal_selection) =
+        admit_relayed_attach(&mut hello, role, &local_fence, &descriptor)
+            .map_err(|refusal| refuse(&sink, refusal))?;
     let host_agent_prompt_posture = select_managed_agent_prompt_capability(
         AttachMode::Observer,
         descriptor.session_class == hmux_client::SessionClass::Managed,
@@ -3349,6 +3332,28 @@ impl RelayedAgentPromptOffer {
     fn offers_legacy_lane(self) -> bool {
         self.preferred == Some(AgentPromptCapabilitySelection::LegacyFresh) || self.legacy_fallback
     }
+}
+
+fn admit_relayed_attach(
+    hello: &mut Hello,
+    role: GatewayRole,
+    local_fence: &SessionFence,
+    descriptor: &SessionDescriptor,
+) -> Result<(LocalAttachRole, RelayedTerminalSelection), GatewayRefusal> {
+    use hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY;
+    hello.restrict_runtime_state_capabilities();
+    let attach_role = admit_relayed_hello(hello, role, local_fence)?;
+    let selection = admit_relayed_terminal_capabilities(hello, role)?;
+    if selection.runtime_state_only
+        && !descriptor.lists_capability(AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+    {
+        return Err(GatewayRefusal::new(
+            ErrorCode::UnsupportedCapability,
+            "the Host does not offer runtime state delivery",
+        )
+        .with_required_capability(AGENT_RUNTIME_STATE_ONLY_CAPABILITY));
+    }
+    Ok((attach_role, selection))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -7028,6 +7033,52 @@ mod tests {
                 agent_identity: true,
                 runtime_state: false,
                 identity: true,
+            }
+        );
+    }
+
+    #[test]
+    fn state_relay_requires_host_support_and_ignores_unserved_requests() {
+        use hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY;
+        let mut descriptor = catalog_descriptor(None);
+        descriptor.capabilities = vec![AGENT_RUNTIME_STATE_CAPABILITY.into()];
+        let request = hello(
+            AttachMode::Observer,
+            &[
+                AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+                AGENT_RUNTIME_STATE_CAPABILITY,
+                "future_agent_fact_v1",
+                "shared_terminal_input",
+                "terminal_input_intent_v1",
+                "terminal_viewport_projection_v1",
+                "agent_prompt_v1",
+            ],
+        );
+        let admit = |descriptor: &SessionDescriptor| {
+            admit_relayed_attach(
+                &mut request.clone(),
+                GatewayRole::Controller,
+                &fence(),
+                descriptor,
+            )
+        };
+        let refusal = admit(&descriptor).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::UnsupportedCapability);
+        assert_eq!(
+            refusal.required_capability.as_deref(),
+            Some(AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+        );
+        descriptor
+            .capabilities
+            .push(AGENT_RUNTIME_STATE_ONLY_CAPABILITY.into());
+        let (role, selection) = admit(&descriptor).unwrap();
+        assert_eq!(role, LocalAttachRole::Observer);
+        assert_eq!(
+            selection,
+            RelayedTerminalSelection {
+                runtime_state: true,
+                runtime_state_only: true,
+                ..Default::default()
             }
         );
     }

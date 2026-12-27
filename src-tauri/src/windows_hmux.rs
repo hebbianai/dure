@@ -820,18 +820,22 @@ impl WindowsHmuxState {
             }
         };
         let descriptor = session.descriptor().clone();
-        let options = access
-            .runtime_state_options(&descriptor.capabilities)
-            .unwrap_or_else(|| {
-                TerminalSurfaceAttachment::connection_options(access.surface_access(), None)
-            });
-        let connection = session
-            .connect_with_options(options)
+        let state_connection = access
+            .connect_runtime_state(
+                &descriptor.capabilities,
+                |options| session.connect_with_options(options),
+                |error| Some(error),
+            )
             .map_err(StructuredTerminalAttachFailure::from)?;
-        let surface = if connection.attach_replay() == &hmux_client::AttachReplay::RuntimeStateOnly
-        {
+        let surface = if let Some(connection) = state_connection {
             AttachedStream::RuntimeState(Box::new(connection))
         } else {
+            let connection = session
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    access.surface_access(),
+                    None,
+                ))
+                .map_err(StructuredTerminalAttachFailure::from)?;
             AttachedStream::Viewport(Box::new(
                 TerminalSurfaceAttachment::from_connection(connection)
                     .map_err(StructuredTerminalAttachFailure::from)?,

@@ -1754,47 +1754,31 @@ fn drain_console(
         .map_err(|_| "output_drain")?
 }
 
-// The synchronous channel has no in-place replacement operation. A queued
-// record owns one slot until the writer takes it, before any blocking I/O.
-#[derive(Default)]
-struct PendingRuntimeState {
-    revision: Option<u64>,
-    record: Option<Box<FrameBody>>,
-}
+type RuntimeStateSlot = Arc<Mutex<pending_runtime_state::PendingRuntimeState<Box<FrameBody>>>>;
 
-impl PendingRuntimeState {
-    fn offer(
-        slot: &Arc<Mutex<Self>>,
-        state: &hmux_host::local_protocol::AgentRuntimeStateProjection,
-    ) -> Option<WindowsOutboundRecord> {
-        let mut pending = slot.lock().unwrap_or_else(|error| error.into_inner());
-        // A publication that raced the attach can already be in its seed.
-        if pending
-            .revision
-            .is_some_and(|revision| revision >= state.revision)
-        {
-            return None;
-        }
-        pending.revision = Some(state.revision);
-        let record = Box::new(FrameBody::AgentRuntimeState(state.clone()));
-        pending
-            .record
-            .replace(record)
-            .is_none()
-            .then(|| WindowsOutboundRecord::RuntimeState(Arc::clone(slot)))
-    }
+fn offer_runtime_state(
+    slot: &RuntimeStateSlot,
+    state: &hmux_host::local_protocol::AgentRuntimeStateProjection,
+) -> Option<WindowsOutboundRecord> {
+    slot.lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .offer(
+            state.revision,
+            Box::new(FrameBody::AgentRuntimeState(state.clone())),
+        )
+        .map(|position| WindowsOutboundRecord::RuntimeState(Arc::clone(slot), position))
 }
 
 enum WindowsOutboundRecord {
     Control(Box<FrameBody>),
-    RuntimeState(Arc<Mutex<PendingRuntimeState>>),
+    RuntimeState(RuntimeStateSlot, u64),
     TerminalStateBatch(Vec<Vec<u8>>),
 }
 
 #[derive(Clone)]
 struct WindowsSubscriber {
     sender: mpsc::SyncSender<WindowsOutboundRecord>,
-    runtime_state_only: Option<Arc<Mutex<PendingRuntimeState>>>,
+    runtime_state_only: Option<RuntimeStateSlot>,
     provider_conversation_identity: bool,
     interrupt: Arc<dyn TransportInterrupt>,
     surface: Option<Arc<Mutex<WindowsTerminalSurface>>>,
@@ -1985,7 +1969,7 @@ impl WindowsServerState {
                 let record = if let Some(slot) = &subscriber.runtime_state_only {
                     match &body {
                         FrameBody::AgentRuntimeState(state) => {
-                            let Some(record) = PendingRuntimeState::offer(slot, state) else {
+                            let Some(record) = offer_runtime_state(slot, state) else {
                                 continue;
                             };
                             record
@@ -1993,6 +1977,9 @@ impl WindowsServerState {
                         FrameBody::ProviderConversationIdentity(_)
                             if subscriber.provider_conversation_identity =>
                         {
+                            slot.lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .identity_queued();
                             WindowsOutboundRecord::Control(Box::new(body.clone()))
                         }
                         FrameBody::Exit(_) => {
@@ -2701,7 +2688,7 @@ fn serve_client(
     token: &str,
 ) -> Result<()> {
     let frame = first.into_valid()?;
-    let FrameBody::Hello(hello) = frame.body else {
+    let FrameBody::Hello(mut hello) = frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let writer = transport.writer();
@@ -2749,6 +2736,7 @@ fn serve_client(
         )?;
         return Ok(());
     }
+    hello.restrict_runtime_state_capabilities();
     if !hello.valid_runtime_state_request() {
         send_body(
             &codec,
@@ -3057,13 +3045,14 @@ fn serve_client(
         if let Some(slot) = &state_slot {
             let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
             if let Some(runtime) = inspection.agent_runtime_state
-                && let Some(record) = PendingRuntimeState::offer(slot, runtime)
+                && let Some(record) = offer_runtime_state(slot, runtime)
             {
                 sender.send(record)?;
             }
             if provider_conversation_identity
                 && let Some(identity) = inspection.provider_conversation_identity
             {
+                lock(slot)?.identity_queued();
                 sender.send(WindowsOutboundRecord::Control(Box::new(
                     FrameBody::ProviderConversationIdentity(identity.clone()),
                 )))?;
@@ -3112,12 +3101,11 @@ fn serve_client(
                 WindowsOutboundRecord::Control(body) => {
                     (send_body(&codec, &writer, frame_id, *body), 1)
                 }
-                WindowsOutboundRecord::RuntimeState(slot) => {
+                WindowsOutboundRecord::RuntimeState(slot, position) => {
                     let Some(body) = slot
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .record
-                        .take()
+                        .take(position)
                     else {
                         continue;
                     };

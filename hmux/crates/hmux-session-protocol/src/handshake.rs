@@ -83,18 +83,29 @@ impl Hello {
                 && self
                     .requested_capabilities
                     .iter()
-                    .any(|c| c == crate::AGENT_RUNTIME_STATE_CAPABILITY)
-                && self.requested_capabilities.iter().all(|c| {
-                    matches!(
-                        c.as_str(),
-                        crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY
-                            | crate::AGENT_RUNTIME_STATE_CAPABILITY
-                            | crate::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY
-                            | crate::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY
-                            | crate::AGENT_IDENTITY_PROJECTION_CAPABILITY
-                            | crate::WORKING_DIRECTORY_FRAME_CAPABILITY
-                    )
-                }))
+                    .any(|c| c == crate::AGENT_RUNTIME_STATE_CAPABILITY))
+    }
+
+    /// Ignore unserved names before making decisions about terminal access,
+    /// control, or connection priority on the Host or relay.
+    pub fn restrict_runtime_state_capabilities(&mut self) {
+        if self.requests_runtime_state_only() {
+            self.requested_capabilities
+                .retain(|c| Self::runtime_state_capability(c));
+        }
+    }
+
+    #[must_use]
+    pub fn runtime_state_capability(capability: &str) -> bool {
+        matches!(
+            capability,
+            crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY
+                | crate::AGENT_RUNTIME_STATE_CAPABILITY
+                | crate::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY
+                | crate::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY
+                | crate::AGENT_IDENTITY_PROJECTION_CAPABILITY
+                | crate::WORKING_DIRECTORY_FRAME_CAPABILITY
+        )
     }
 }
 

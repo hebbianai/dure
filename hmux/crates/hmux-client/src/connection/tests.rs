@@ -2119,6 +2119,12 @@ fn runtime_state_only_commits_at_ack_and_advances_without_a_viewport() {
     .unwrap();
     assert_eq!(connection.attach_replay(), &AttachReplay::RuntimeStateOnly);
     assert!(connection.initial_snapshot().is_none());
+    assert!(matches!(
+        connection.require_initial_snapshot(),
+        Err(ClientError::InconsistentStream {
+            reason: "This attach has no seeding snapshot"
+        })
+    ));
     assert!(connection.initial_terminal_state().is_none());
     assert!(connection.terminal_projection_handle().is_err());
     assert!(connection.terminal_input_writer_capability().is_none());
