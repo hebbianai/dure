@@ -2615,7 +2615,7 @@ mod native {
         let candidate = |unfinished_attempt| {
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
-                provider_id: provider(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt,
                 recovers: true,
                 reads_quota_groups: false,
@@ -3493,7 +3493,7 @@ mod native {
             candidates,
             vec![crate::NativeRecoveryCandidateV1 {
                 agent_id: agent(),
-                provider_id: provider(),
+                provider_id: interaction_binding().provider_id,
                 unfinished_attempt: true,
                 recovers: true,
                 reads_quota_groups: false,
