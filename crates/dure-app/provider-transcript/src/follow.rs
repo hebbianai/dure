@@ -39,6 +39,10 @@ use crate::{file_identity, reads_appended};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
+/// Backend observations share watches but never take a view's slot.
+pub const COMPACTION_PAGE: &str = "#compaction";
+const MAX_COMPACTION_FOLLOWS: usize = 128;
+
 /// The most follows a process holds at once, across its windows and its
 /// phones.
 const MAX_FOLLOWS: usize = 64;
@@ -390,7 +394,18 @@ impl Registry {
                 "the page that asked for this follow has reloaded",
             ));
         }
-        if self.paths.len() >= MAX_FOLLOWS {
+        let backend = self
+            .followed
+            .values()
+            .flat_map(|file| file.subscribers.values())
+            .filter(|s| s.window == COMPACTION_PAGE)
+            .count();
+        let full = if page.window == COMPACTION_PAGE {
+            backend >= MAX_COMPACTION_FOLLOWS
+        } else {
+            self.paths.len() - backend >= MAX_FOLLOWS
+        };
+        if full {
             return Err(FollowError::new(
                 "transcript_follow_capacity",
                 "this process already follows as many transcripts as it can",

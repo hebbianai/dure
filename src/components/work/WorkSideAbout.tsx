@@ -1,3 +1,5 @@
+import { CompactionToday } from "@/components/agents/chat/CompactionLine";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { Clock3 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
@@ -233,6 +235,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					<Fact label={t("work.side.about.agent")}>
 						{PROVIDERS[agent.provider].label}
 					</Fact>
+					<CompactionToday profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
 					{launch.facts.model && (
 						<Fact label={t("agents.chat.modelLabel")}>
 							<LaunchFactValue

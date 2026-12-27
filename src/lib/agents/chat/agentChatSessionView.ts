@@ -188,6 +188,7 @@ interface AgentChatSessionActions {
 	/** Sends the latest failed turn's own message again, at most once for
 	 * that failure (`canResendFailedTurn`). */
 	resendFailedTurn(): Promise<void>;
+	queueMessage?(input: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

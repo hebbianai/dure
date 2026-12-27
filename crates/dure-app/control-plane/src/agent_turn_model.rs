@@ -167,7 +167,34 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
 
 async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> {
     let AskedV1 { agent_id, running } = asked;
-    let (observed, _) = read_unwaited(state, &agent_id).await.ok()?;
+    let (selection, authority, runs) = source(state, &agent_id).await?;
+    if !records_turn_settings(selection.provider_id.as_str()) {
+        return None;
+    }
+    let run = match conversation(state, &selection, &authority, runs, running).await {
+        Some(conversation) => latest_run(state, &selection, conversation).await,
+        None => None,
+    };
+    Some(AgentTurnModelV1 {
+        agent_id,
+        differs: run.as_ref().is_some_and(|run| differs(&selection, run)),
+        selected: SelectedV1 {
+            model: selection.model,
+            effort: selection.effort,
+        },
+        latest_turn: run.map(LatestTurnV1::from),
+    })
+}
+
+async fn source(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Option<(
+    AgentRuntimeSelectionV1,
+    AgentRuntimeBindingAuthorityV1,
+    bool,
+)> {
+    let (observed, _) = read_unwaited(state, agent_id).await.ok()?;
     let rests = observed.resting_since_ms().is_some();
     let (selection, authority, runs) = match observed {
         AgentRuntimeObservedV1::Stable {
@@ -186,22 +213,20 @@ async fn read(state: &ServiceState, asked: AskedV1) -> Option<AgentTurnModelV1> 
             return None;
         }
     };
-    if !records_turn_settings(selection.provider_id.as_str()) {
+    Some((selection, authority, runs))
+}
+
+/// The same binding and provider conversation for both transcript readers.
+pub(super) async fn current(
+    state: &ServiceState,
+    id: &AgentIdV1,
+) -> Option<(AgentRuntimeSelectionV1, String, bool)> {
+    let (selection, authority, runs) = source(state, id).await?;
+    if selection.provider_id.as_str() != "claude" {
         return None;
     }
-    let run = match conversation(state, &selection, &authority, runs, running).await {
-        Some(conversation) => latest_run(state, &selection, conversation).await,
-        None => None,
-    };
-    Some(AgentTurnModelV1 {
-        agent_id,
-        differs: run.as_ref().is_some_and(|run| differs(&selection, run)),
-        selected: SelectedV1 {
-            model: selection.model,
-            effort: selection.effort,
-        },
-        latest_turn: run.map(LatestTurnV1::from),
-    })
+    let conversation = conversation(state, &selection, &authority, runs, None).await?;
+    Some((selection, conversation, runs))
 }
 
 /// The conversation the Agent runs now: a running terminal's as its Host says,

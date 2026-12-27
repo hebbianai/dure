@@ -167,3 +167,52 @@ async fn a_request_for_too_many_agents_is_refused() {
         "agent_runtime_inspect_request_invalid"
     );
 }
+
+#[tokio::test]
+async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midnight() {
+    use crate::agent_compaction::{OPERATION, run_loop};
+    let (root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = std::sync::Arc::new(state);
+    let now = crate::now_ms().unwrap();
+    let append = |end, ms: i64| {
+        let at = chrono::DateTime::from_timestamp_millis(end)
+            .unwrap()
+            .to_rfc3339();
+        append_records(
+            root.path(),
+            &[json!({
+                "type":"system","subtype":"compact_boundary","timestamp":at,
+                "compactMetadata":{"durationMs":ms}
+            })],
+        );
+    };
+    let mut request = orchestration_backend_request(&state, "compaction", "", Value::Null);
+    request.operation = OPERATION.into();
+    request.expected.required_capabilities = vec![OPERATION.into()];
+    request.body =
+        json!({"schemaVersion":1, "agentId":"coordinator-1","dayStartMs":now - 25 * 60_000});
+    append(now - 26 * 60_000, 25 * 60_000);
+    let first = dispatch(&state, &request).await.unwrap();
+    assert_eq!(first["compaction"]["heldSeconds"], 1500);
+    assert_eq!(first["compaction"]["todayCount"], 0);
+    assert_eq!(first["compaction"]["showLine"], false);
+
+    let mut feed = state.agent_runtime_changes.feed();
+    let worker = tokio::spawn(run_loop(state.clone()));
+    append(now, 24 * 60_000);
+    tokio::time::timeout(std::time::Duration::from_secs(5), feed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let answer = dispatch(&state, &request).await.unwrap();
+    let fact = &answer["compaction"];
+    assert_eq!(fact["showLine"], true);
+    assert_eq!(fact["heldSeconds"], 2940);
+    assert_eq!(fact["todayCount"], 1);
+    assert_eq!(fact["todaySeconds"], 1440);
+    request.body["hideEpisode"] = fact["episode"].clone();
+    let hidden = dispatch(&state, &request).await.unwrap();
+    assert_eq!(hidden["compaction"]["showLine"], false);
+    worker.abort();
+}

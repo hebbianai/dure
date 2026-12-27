@@ -20,6 +20,7 @@ const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+const COMPACTION: &str = "agent_runtime.compaction.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
@@ -379,7 +380,12 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY | CONVERSATION_HOLDER
+                ONLY_HERE
+                    | CLOUD
+                    | FOLDER_QUESTIONS
+                    | MOVE_AVAILABILITY
+                    | COMPACTION
+                    | CONVERSATION_HOLDER
             ) && enabled_in_build(capability)
         })
 }
@@ -712,6 +718,7 @@ mod tests {
             super::REMOTE_CLOUD,
             super::FOLDER_QUESTIONS,
             super::MOVE_AVAILABILITY,
+            super::COMPACTION,
             super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",

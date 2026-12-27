@@ -4226,3 +4226,22 @@ async fn a_terminal_child_with_an_archived_host_absence_reports_exited_and_stops
         .unwrap();
     assert_eq!(lead.provider.steered().len(), 1);
 }
+
+#[tokio::test]
+async fn a_running_manager_hears_the_compaction_and_command_once() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let id = &busy.child.plan.agent_id;
+    for _ in 0..2 {
+        crate::agent_compaction::report_for_test(&state, id).await;
+        crate::agent_compaction::report_for_test(&state, &busy.coordinator.binding.agent_id).await;
+    }
+    let steers = busy.provider.steered();
+    assert_eq!(steers.len(), 1);
+    assert!(steers[0].contains("This agent spent 1 h 30 min of the last 3 hours compacting its conversation instead of working."));
+    assert!(steers[0].contains(&format!(
+        "dure send {} -- \"/compact Summarize briefly:",
+        id.as_str()
+    )));
+}

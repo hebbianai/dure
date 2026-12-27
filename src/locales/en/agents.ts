@@ -1,6 +1,16 @@
 import { sessionExitEnglish } from "../../../cli/lib/contracts/agent-session-exit.mjs";
 
 export const agentsEnglishTranslations: Record<string, string> = {
+	"agents.compaction.hide": "Hide",
+	"agents.compaction.line": "This agent spent {duration} of the last 3 hours compacting its conversation instead of working.",
+	"agents.compaction.action": "Compact with a short summary",
+	"agents.compaction.title": "Compact with a short summary?",
+	"agents.compaction.body": "The summary keeps the goal, open work and the files changed, and leaves out the other details of the conversation. The agent can't recall those details afterwards.",
+	"agents.compaction.confirm": "Compact",
+	"agents.compaction.cancel": "Don't compact",
+	"agents.compaction.waiting": "Starts when the agent finishes its current turn.",
+	"agents.compaction.today": "Compacting today: {count} times · {duration}",
+	"agents.compaction.once": "Compacting today: 1 time · {duration}",
 	"agents.clearName.backendOutdated": "Update Dure on the computer running this agent to clear its name.",
 	"agents.progress.unconfirmed": "Progress unconfirmed",
 	"agents.progress.unconfirmedDescription": "No new activity signal has been received for 5 minutes. The agent may still be thinking or generating a long tool call. This does not confirm a stall. Check its output before deciding to interrupt.",

@@ -237,7 +237,7 @@ impl From<RunParent> for RowManager {
 }
 
 /// The parent an Agent's Run recorded, if any.
-async fn run_parent(
+pub(super) async fn run_parent(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<RunParent>, BackendDispatchError> {

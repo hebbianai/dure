@@ -1,3 +1,5 @@
+import { NativeCompaction } from "@/components/agents/chat/CompactionLine";
+import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgentChat";
 import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
@@ -159,6 +161,12 @@ export function NativeAgentChatComposer({
 						/>
 					)}
 					{notices}
+					<NativeCompaction
+						agent={agent}
+						runtime={runtime}
+						profile={nativeAgentPromptBackendProfileId(agent)}
+						disabled={sending || chatDraft.moving}
+					/>
 					{error && (
 						<ChatAlert
 							className="mb-2 items-center"

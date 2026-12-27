@@ -1,3 +1,5 @@
+import { CompactionInMainConversation } from "@/components/agents/chat/CompactionLine";
+import { WorkCompaction } from "@/components/work/WorkCompaction";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { WorkAccount } from "@/components/work/WorkAccount";
@@ -330,6 +332,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				)}
 			</section>
 			{agent && side?.open && (
+				<CompactionInMainConversation value={!!row.direct}>
 				<WorkSide
 					key={row.key}
 					rowKey={row.key}
@@ -357,6 +360,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
 				/>
+				</CompactionInMainConversation>
 			)}
 		</WorkConversationArea>
 	);
@@ -862,6 +866,9 @@ function DirectTimeline({
 				<KeptClear className="flex flex-col">
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
+					{!failedStart && row.agent && (
+						<WorkCompaction key={row.key} profile={profile} agent={row.agent.app} />
+					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}
 					{!failedStart?.folderDeclined && (
 						<TeamComposer

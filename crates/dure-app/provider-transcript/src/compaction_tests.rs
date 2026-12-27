@@ -1,0 +1,145 @@
+use super::*;
+use serde_json::json;
+use std::io::{Seek, Write};
+
+const END: i64 = 1_800_000_000_000;
+
+fn stopped(seconds: i64) -> Stop {
+    Stop {
+        end: END,
+        start: END - seconds * 1000,
+    }
+}
+
+#[test]
+fn strictly_more_than_a_quarter_and_only_inside_the_window() {
+    let read = |seconds| measure(&[stopped(seconds)], END, END - WINDOW);
+    assert_eq!(read(2700).until, None);
+    assert_eq!(read(2701).until, Some(END + WINDOW - 2_700_000));
+    let across = Stop {
+        start: END - WINDOW - 90_000,
+        end: END - WINDOW + 15_000,
+    };
+    let reading = measure(&[across, stopped(2700)], END, END - WINDOW);
+    assert_eq!(reading.held_ms, 2_715_000);
+    assert_eq!(reading.until, Some(END + 15_000));
+    assert_eq!(
+        measure(&[across, stopped(2700)], END + 15_000, END).until,
+        None
+    );
+}
+
+#[test]
+fn forty_fast_compactions_are_quiet_and_today_begins_on_the_persons_clock() {
+    let stops: Vec<_> = (0..40)
+        .map(|i| Stop {
+            start: END - i * 60_000 - 10_000,
+            end: END - i * 60_000,
+        })
+        .collect();
+    let reading = measure(&stops, END, END - 65_000);
+    assert_eq!(reading.until, None);
+    assert_eq!((reading.today_count, reading.today_ms), (2, 15_000));
+    assert_eq!(measure(&stops, END + 5000, END + 1).today_count, 0);
+}
+
+fn boundary() -> serde_json::Value {
+    json!({"type":"system","subtype":"compact_boundary","isSidechain":false,
+        "timestamp":"2027-01-15T08:00:00Z","compactMetadata":{"trigger":"auto","durationMs":2701000}})
+}
+
+#[test]
+fn only_main_foreground_boundaries_with_a_duration_count() {
+    assert_eq!(stop("claude", &boundary()), Some(stopped(2701)));
+    let mut record = boundary();
+    record["compactMetadata"]["precomputed"] = json!(true);
+    assert_eq!(stop("claude", &record), None);
+    let mut record = boundary();
+    record["isSidechain"] = json!(true);
+    assert_eq!(stop("claude", &record), None);
+    let mut record = boundary();
+    record["compactMetadata"]["durationMs"] = json!(null);
+    assert_eq!(stop("claude", &record), None);
+    for (provider, record) in [
+        (
+            "codex",
+            json!({"type":"compacted","timestamp":boundary()["timestamp"],"payload":{"message":"summary","replacement_history":[]}}),
+        ),
+        (
+            "pi",
+            json!({"type":"compaction","timestamp":boundary()["timestamp"],"summary":"summary","tokensBefore":1234}),
+        ),
+    ] {
+        assert_eq!(stop(provider, &record), None);
+    }
+}
+
+#[test]
+fn follows_only_new_bytes_including_a_split_boundary_and_resets_on_replacement() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let line = format!("{}\n", boundary());
+    write!(file, "{}{}", line, &line[..22]).unwrap();
+    let mut reader = Reader::default();
+    let mut read = || reader.read(file.path(), END - WINDOW).unwrap();
+    assert_eq!(read().bytes, line.len() + 22);
+    assert_eq!(read().bytes, 0);
+    assert_eq!(reader.stops.len(), 1);
+    write!(file, "{}", &line[22..]).unwrap();
+    assert_eq!(
+        reader.read(file.path(), END - WINDOW).unwrap().bytes,
+        line.len() - 22
+    );
+    assert_eq!(reader.stops.len(), 2);
+    let mut replacement = tempfile::NamedTempFile::new().unwrap();
+    writeln!(replacement, "{}", " ".repeat(line.len() * 3)).unwrap();
+    replacement.persist(file.path()).unwrap();
+    reader.read(file.path(), END - WINDOW).unwrap();
+    assert!(reader.stops.is_empty());
+}
+
+#[test]
+fn a_gigabyte_read_stops_at_an_old_record_or_at_the_byte_bound() {
+    for old in [true, false] {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file_mut().set_len(1 << 30).unwrap();
+        file.as_file_mut().seek(std::io::SeekFrom::End(0)).unwrap();
+        if old {
+            writeln!(file, "\n{{\"timestamp\":\"2020-01-01T00:00:00Z\"}}").unwrap();
+        }
+        writeln!(file, "\n{}", boundary()).unwrap();
+        let mut reader = Reader::default();
+        let read = reader.read(file.path(), END - WINDOW).unwrap();
+        assert_eq!(read.bytes, if old { BLOCK } else { MAX_BYTES });
+        assert_eq!(reader.stops, [stopped(2701)]);
+    }
+}
+
+#[test]
+fn opening_about_after_a_headless_read_extends_history_without_rereading_the_tail() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut early = boundary();
+    early["timestamp"] = json!("2027-01-15T02:00:00Z");
+    writeln!(file, "{early}\n{}", " ".repeat(BLOCK)).unwrap();
+    writeln!(file, "{early}\n{}", boundary()).unwrap();
+    let mut reader = Reader::default();
+    let first = reader.read(file.path(), END - WINDOW).unwrap();
+    assert_eq!(first.bytes, BLOCK);
+    assert_eq!(reader.stops.len(), 1);
+    let more = reader.read(file.path(), END - 8 * 3_600_000).unwrap();
+    assert_eq!(
+        first.bytes + more.bytes,
+        file.as_file().metadata().unwrap().len() as usize
+    );
+    assert_eq!(reader.stops.len(), 3);
+    // Two viewers on different clocks must not invalidate one another.
+    assert!(!more.changed);
+    let later = reader.read(file.path(), END - WINDOW).unwrap();
+    assert_eq!((later.bytes, later.changed), (0, false));
+    let earlier = reader.read(file.path(), END - 8 * 3_600_000).unwrap();
+    assert_eq!((earlier.bytes, earlier.changed), (0, false));
+    assert_eq!(reader.stops.len(), 3);
+    assert_eq!(
+        reader.read(file.path(), END - 8 * 3_600_000).unwrap().bytes,
+        0
+    );
+}

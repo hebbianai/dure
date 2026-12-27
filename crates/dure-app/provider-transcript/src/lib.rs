@@ -19,6 +19,7 @@ mod backend_page;
 mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
+pub mod compaction;
 mod conversation_summary;
 pub mod final_turn;
 pub use final_turn::provider_final_response;
@@ -661,11 +662,14 @@ pub fn activity_page_from_file(
 /// name (one renamed over it). Its device and inode, or its volume and file
 /// index on Windows; comparable within one process.
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
+    Ok(handle_identity(&same_file::Handle::from_path(path)?))
+}
+
+fn handle_identity(handle: &same_file::Handle) -> String {
     use std::hash::{Hash, Hasher};
-    let handle = same_file::Handle::from_path(path)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     handle.hash(&mut hasher);
-    Ok(format!("{:016x}", hasher.finish()))
+    format!("{:016x}", hasher.finish())
 }
 
 fn activity_window(

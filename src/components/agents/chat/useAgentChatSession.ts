@@ -163,6 +163,10 @@ export function useAgentChatSession(
 			controller
 				? controller.send(input, restore, editOf)
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
+		queueMessage: (input: string) =>
+			controller
+				? controller.queueMessage(input)
+				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		resendFailedTurn: () =>
 			controller
 				? controller.resendFailedTurn()

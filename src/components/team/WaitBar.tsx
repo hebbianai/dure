@@ -20,13 +20,19 @@ export function WaitBar({
 	children,
 }: {
 	slot: string;
-	tone?: keyof typeof TONE;
+	tone?: keyof typeof TONE | "quiet";
 	action?: { readonly label: string; run(): void };
 	/** Several lines: the sign stands beside the first, and the caller marks
 	 * which of them is the status. */
 	stacked?: boolean;
 	children: ReactNode;
 }) {
+	if (tone === "quiet")
+		return (
+			<div data-slot={slot} className="flex shrink-0 items-start gap-2 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground @2xl/chat:px-4">
+				{children}
+			</div>
+		);
 	const bar = cn(BAR, stacked ? "items-start" : "items-center");
 	const body = (
 		<>
