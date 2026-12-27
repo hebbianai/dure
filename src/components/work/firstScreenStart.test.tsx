@@ -190,8 +190,9 @@ afterEach(() => {
 });
 
 const MODEL = "gpt-5.6-sol";
-/** Whether the message box offers a choice of permissions. */
-const offersChoice = () => !(screen.getByLabelText(t("agents.chat.permissionLabel")) as HTMLButtonElement).disabled;
+/** Whether the message box offers a choice of models. */
+const offersChoice = () =>
+	!(screen.getByRole("combobox", { name: new RegExp(`^${t("agents.chat.modelLabel")}`) }) as HTMLButtonElement).disabled;
 
 it("shows no failure while the backend takes 30 s to answer, then the right values by itself", async () => {
 	const tell = backendStart();
@@ -251,8 +252,10 @@ it("shows the error once the start failed, and heals when a later attempt works"
 	await act(() => vi.advanceTimersByTimeAsync(10_000));
 	expect(screen.getAllByRole("button", { name: t("common.retry") }).length).toBeGreaterThan(0);
 	expect(shown()).toContain(t("agents.runtime.launchSelectionUnavailable"));
-	// About doesn't call a model that nobody read Auto.
-	expect(shown()).not.toContain(t("agents.quickDispatch.autoModel"));
+	// The values can't be chosen, but they can be asked for again.
+	expect(offersChoice()).toBe(false);
+	for (const retry of screen.getAllByRole("button", { name: t("common.retry") }))
+		expect((retry as HTMLButtonElement).disabled).toBe(false);
 	await act(() => vi.advanceTimersByTimeAsync(60_000));
 	await tell("up");
 	expect(failures()).toEqual([]);

@@ -533,7 +533,6 @@ export function AgentLaunchSelectionSurfaceControls({
 						size="xs"
 						variant="ghost"
 						className="h-5 shrink-0"
-						disabled={busy}
 						onClick={() => void run({ kind: "retry_hydration" })}
 					>
 						{t("common.retry")}
