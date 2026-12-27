@@ -63,7 +63,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.recovery.providerOff": "{provider}: 已关闭",
 	"settings.backends.recovery.providerOffRunning": "{provider}: 已关闭（{count} 个运行中）",
 	"agents.recovery.exhausted": "没有可用的允许账户。请选择一个账户以继续。",
-	"agents.recovery.heldOutsideGroup": "其他允许的账户与 {account} 不在同一恢复组中，因此此对话保留在 {account}。请选择一个账户以继续。",
+	"agents.recovery.heldOutsideGroup": "恢复组设置使此对话保留在 {account}。请选择一个账户以继续。",
 	"agents.recovery.chooseAccountToContinue": "请选择一个账户以继续。",
 	"agents.recovery.notInGroupWith": "{target} 与 {source} 不在同一组中。",
 	"agents.recovery.groupAccounts": "同组账户：{accounts}。",

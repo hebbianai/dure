@@ -84,13 +84,13 @@ describe("mobile message resolution", () => {
 		[
 			"en",
 			"Waiting until {time} on Work (no other account in its organization)",
-			"Waiting until {time} on Work (no other account in its recovery group)",
+			"Waiting until {time} on Work (kept on this account by recovery groups)",
 			"Waiting until {time} on Default account",
 		],
 		[
 			"ko",
 			"{time}까지 Work 계정에서 대기 (같은 조직 계정 없음)",
-			"{time}까지 Work 계정에서 대기 (같은 복구 그룹 계정 없음)",
+			"{time}까지 Work 계정에서 대기 (복구 그룹 설정으로 이 계정에 유지)",
 			"{time}까지 기본 계정에서 대기",
 		],
 	] as const)("says why a waiting agent stays on its account in %s", (language, organization, outsideGroup, pinned) => {

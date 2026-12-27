@@ -76,10 +76,10 @@ const HELD_TEXT: Readonly<
 /** That the agent rests and for how long (#3928), or what its recovery does by itself, in the desktop's words: when
  * it continues after its usage limit resets (the time alone today, with the
  * weekday on another day) and, when recovery keeps it on its account, which
- * account and, for another organization, why; or that it is switching
- * account; undefined when the note says neither. The time comes first, so a
- * narrow row cuts the account or the reason, never the time. A pin is the
- * row's lock (`homeSessionRow.ts`), not words. */
+ * account and why; or that it is switching account; undefined when the note
+ * says neither. The time leads the sentence, and a stopped Work row shows the
+ * whole line without clamping. A pin is the row's lock (`homeSessionRow.ts`),
+ * not words. */
 export function recoveryText(
 	note: AgentRecoveryNote,
 	nowMs: number,

@@ -66,7 +66,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.recovery.providerOff": "{provider}: Off",
 	"settings.backends.recovery.providerOffRunning": "{provider}: Off ({count} running)",
 	"agents.recovery.exhausted": "No allowed account is available. Choose an account to continue.",
-	"agents.recovery.heldOutsideGroup": "Other allowed accounts aren't in a recovery group with {account}, so this conversation stays on {account}. Choose an account to continue.",
+	"agents.recovery.heldOutsideGroup": "Recovery groups keep this conversation on {account}. Choose an account to continue.",
 	"agents.recovery.chooseAccountToContinue": "Choose an account to continue.",
 	"agents.recovery.notInGroupWith": "{target} isn't in a group with {source}.",
 	"agents.recovery.groupAccounts": "Accounts in its group: {accounts}.",

@@ -609,7 +609,7 @@ export const ko: Record<string, string> = {
   "talk.delivery.other": "아직 {agent}에게 전해지지 않았습니다.",
   "home.row.continuesAt": "{time}에 이어서 진행",
   "home.row.limitReached": "한도 도달 · {time}에 초기화",
-  "home.row.heldOutsideGroup": "{time}까지 {account} 계정에서 대기 (같은 복구 그룹 계정 없음)",
+  "home.row.heldOutsideGroup": "{time}까지 {account} 계정에서 대기 (복구 그룹 설정으로 이 계정에 유지)",
   "home.row.heldOtherOrganization": "{time}까지 {account} 계정에서 대기 (같은 조직 계정 없음)",
   "home.row.heldPinned": "{time}까지 {account} 계정에서 대기",
   "home.row.heldUnlisted": "{time}까지 {account} 계정에서 대기 (이 계정은 복구 목록에 없음)",

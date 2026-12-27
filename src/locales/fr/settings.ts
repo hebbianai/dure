@@ -63,7 +63,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.recovery.providerOff": "{provider} : désactivée",
 	"settings.backends.recovery.providerOffRunning": "{provider} : désactivée ({count} en cours)",
 	"agents.recovery.exhausted": "Aucun compte autorisé n’est disponible. Choisissez un compte pour continuer.",
-	"agents.recovery.heldOutsideGroup": "Les autres comptes autorisés ne sont pas dans un groupe de récupération avec {account} : cette conversation reste sur {account}. Choisissez un compte pour continuer.",
+	"agents.recovery.heldOutsideGroup": "Les groupes de récupération maintiennent cette conversation sur {account}. Choisissez un compte pour continuer.",
 	"agents.recovery.chooseAccountToContinue": "Choisissez un compte pour continuer.",
 	"agents.recovery.notInGroupWith": "{target} n’est pas dans un groupe avec {source}.",
 	"agents.recovery.groupAccounts": "Comptes dans son groupe : {accounts}.",

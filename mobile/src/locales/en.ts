@@ -894,7 +894,7 @@ export const en: Record<string, string> = {
   "team.question.newerDure": "A newer Dure can answer this",
   "home.row.continuesAt": "Continues at {time}",
   "home.row.limitReached": "Limit reached · resets at {time}",
-  "home.row.heldOutsideGroup": "Waiting until {time} on {account} (no other account in its recovery group)",
+  "home.row.heldOutsideGroup": "Waiting until {time} on {account} (kept on this account by recovery groups)",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",
   "home.row.heldUnlisted": "Waiting until {time} on {account} (this account isn't on your recovery list)",

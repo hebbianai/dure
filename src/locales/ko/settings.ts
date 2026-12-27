@@ -63,7 +63,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.recovery.providerOff": "{provider}: 꺼짐",
 	"settings.backends.recovery.providerOffRunning": "{provider}: 꺼짐 ({count}개 실행 중)",
 	"agents.recovery.exhausted": "사용 가능한 허용 계정이 없습니다. 계정을 선택해 계속하세요.",
-	"agents.recovery.heldOutsideGroup": "허용된 다른 계정이 {account}와 같은 복구 그룹에 없어 이 대화는 {account}에 남아 있습니다. 계속하려면 계정을 선택하세요.",
+	"agents.recovery.heldOutsideGroup": "복구 그룹 설정으로 이 대화는 {account}에 남아 있습니다. 계속하려면 계정을 선택하세요.",
 	"agents.recovery.chooseAccountToContinue": "계속하려면 계정을 선택하세요.",
 	"agents.recovery.notInGroupWith": "{target} 계정은 {source}와 같은 그룹에 없습니다.",
 	"agents.recovery.groupAccounts": "같은 그룹 계정: {accounts}.",

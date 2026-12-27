@@ -29,6 +29,9 @@ interface Agent {
 	readonly resetsIn?: number;
 	/** Its computer continues it by itself in this many minutes. */
 	readonly continuesIn?: number;
+	/** Why recovery keeps it on its account beside `continuesIn`. */
+	readonly heldReason?: string;
+	readonly heldAccount?: string;
 	/** Its computer moves it to another account. */
 	readonly switching?: boolean;
 	readonly ended?: boolean;
@@ -286,6 +289,8 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
 			...(agent.continuesIn ? { continuesAtMs: now + agent.continuesIn * MINUTE } : {}),
+			...(agent.heldReason ? { heldReason: agent.heldReason } : {}),
+			...(agent.heldAccount ? { heldAccount: agent.heldAccount } : {}),
 			...(agent.switching ? { switchingAccount: true } : {}),
 			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
@@ -351,6 +356,23 @@ export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error", resetsIn: 95 },
 	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
+};
+
+/** Agents held on their account by recovery groups (#4643), including a long
+ * account name on a row with a conversation so the full sentence wraps cleanly. */
+export const RECOVERY_GROUP: Readonly<Record<string, Partial<Agent>>> = {
+	"billing-lead": {
+		state: "error",
+		continuesIn: 115,
+		heldReason: "outside_group",
+		heldAccount: "Personal Max (client-portal@example.com)",
+	},
+	"docs-lead": {
+		state: "error",
+		continuesIn: 180,
+		heldReason: "outside_group",
+		heldAccount: "Client A",
+	},
 };
 
 /** Agents that stopped (#4550): on a fault, on one with unread words, at a

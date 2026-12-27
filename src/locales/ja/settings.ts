@@ -63,7 +63,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.recovery.providerOff": "{provider}: オフ",
 	"settings.backends.recovery.providerOffRunning": "{provider}: オフ（{count}件実行中）",
 	"agents.recovery.exhausted": "利用できる許可済みアカウントがありません。アカウントを選択して続行してください。",
-	"agents.recovery.heldOutsideGroup": "他の許可済みアカウントは {account} と同じ復旧グループにないため、この会話は {account} に残ります。アカウントを選択して続行してください。",
+	"agents.recovery.heldOutsideGroup": "復旧グループの設定により、この会話は {account} に残ります。アカウントを選択して続行してください。",
 	"agents.recovery.chooseAccountToContinue": "アカウントを選択して続行してください。",
 	"agents.recovery.notInGroupWith": "{target} は {source} と同じグループにありません。",
 	"agents.recovery.groupAccounts": "同じグループのアカウント: {accounts}。",
