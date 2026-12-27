@@ -14,7 +14,7 @@ use crate::private_record;
 
 const LIMITS: &str = "limit-notices.json";
 const ANSWERS: &str = "answer-alerts.json";
-const MAX_IDS: usize = 2048;
+pub(super) const MAX_IDS: usize = 2048;
 
 type Ids = BTreeMap<String, i64>;
 
