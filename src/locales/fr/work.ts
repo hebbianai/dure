@@ -13,7 +13,7 @@ export const work: Record<string, string> = {
 	"work.limit.again": "Réessayez dans un instant.",
 	"work.limit.unknown": "Impossible de confirmer le déplacement. Vérifiez Travail avant de réessayer.",
 	"work.title": "Travail",
-	"work.list.empty": "Aucun agent pour l’instant. Les agents que vous lancez dans n’importe quel projet apparaissent ici.",
+	"work.list.empty": "Aucun agent pour l’instant. Les agents que vous lancez apparaissent ici.",
 	"work.list.starting": "Un agent démarre. Il apparaîtra ici dès qu'il sera prêt.",
 	"work.list.startingOn": "Un agent démarre sur {host}. Il apparaîtra ici dès qu'il sera prêt.",
 	"work.row.section": "Section",

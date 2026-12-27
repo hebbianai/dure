@@ -770,3 +770,19 @@ describe("memoized Work row day rollover and language changes", () => {
 		}
 	});
 });
+
+describe("WorkConversationList empty state", () => {
+	it("shows clear empty-list copy that does not assume the user already has a project", () => {
+		const previousLang = currentLang();
+		setLang("en");
+		listed.rows = [];
+		try {
+			render(<WorkConversationList />);
+			const empty = screen.getByText("No agents yet. Agents you start appear here.");
+			expect(empty).toBeTruthy();
+			expect(empty.textContent).not.toContain("in any project");
+		} finally {
+			setLang(previousLang);
+		}
+	});
+});

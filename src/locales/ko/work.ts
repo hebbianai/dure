@@ -13,7 +13,7 @@ export const work: Record<string, string> = {
 	"work.limit.again": "잠시 후 다시 시도하세요.",
 	"work.limit.unknown": "이동 결과를 확인하지 못했습니다. 다시 시도하기 전에 작업을 확인하세요.",
 	"work.title": "작업",
-	"work.list.empty": "아직 에이전트가 없습니다. 어느 프로젝트에서든 시작한 에이전트가 여기에 나타납니다.",
+	"work.list.empty": "아직 에이전트가 없습니다. 시작한 에이전트가 여기에 나타납니다.",
 	"work.list.starting": "에이전트를 시작하는 중입니다. 준비되면 여기에 나타납니다.",
 	"work.list.startingOn": "{host}에서 에이전트를 시작하는 중입니다. 준비되면 여기에 나타납니다.",
 	"work.row.section": "섹션",

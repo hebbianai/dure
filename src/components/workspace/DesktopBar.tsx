@@ -57,22 +57,48 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
 } from "@/lib/terminal/renderer/terminalFont";
 
-/** 터미널 폰트 크기 컨트롤 (⌘+/⌘- 와 동일 값) */
+function formatTooltipWithShortcut(
+  label: string,
+  keys: readonly string[],
+): string {
+  const shortcut = formatShortcutLabels(keys);
+  return shortcut ? `${label} (${shortcut})` : label;
+}
+
+/** Workspace and terminal text-size control synced with font shortcuts. */
 function FontSizeControl() {
-  const { size, setSize } = useFontSizeControlState();
-  const label = t("workspace.desktopBar.terminalFontSize");
+  const { size, setSize, decreaseKeys, resetKeys, increaseKeys } =
+    useFontSizeControlState();
+  const groupLabel = t("workspace.desktopBar.terminalFontSize");
+  const decreaseLabel = t("workspace.desktopBar.decreaseFontSize");
+  const resetLabel = t("workspace.desktopBar.resetFontSize");
+  const increaseLabel = t("workspace.desktopBar.increaseFontSize");
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <div className="flex items-center gap-1 font-mono text-[11.5px] text-muted-foreground">
-          <button type="button"
+    <div
+      role="group"
+      aria-label={groupLabel}
+      className="flex items-center gap-1 font-mono text-[11.5px] text-muted-foreground"
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={decreaseLabel}
             className="rounded px-0.5 hover:bg-glass-tint-hover hover:text-foreground"
             onClick={() => setSize((n) => n - 1)}
           >
             A-
           </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" description={groupLabel}>
+          {formatTooltipWithShortcut(decreaseLabel, decreaseKeys)}
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
           <button
             type="button"
+            aria-label={`${resetLabel} (${size})`}
             // A fixed 4ch slot: "9" and "13.5" measure the same, so A+ never slides
             // as the value changes (owner report 2026-09-10).
             className="min-w-[4ch] text-center tabular-nums hover:text-foreground"
@@ -80,16 +106,27 @@ function FontSizeControl() {
           >
             {size}
           </button>
-          <button type="button"
+        </TooltipTrigger>
+        <TooltipContent side="bottom" description={groupLabel}>
+          {formatTooltipWithShortcut(resetLabel, resetKeys)}
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={increaseLabel}
             className="rounded px-0.5 hover:bg-glass-tint-hover hover:text-foreground"
             onClick={() => setSize((n) => n + 1)}
           >
             A+
           </button>
-        </div>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
-    </Tooltip>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" description={groupLabel}>
+          {formatTooltipWithShortcut(increaseLabel, increaseKeys)}
+        </TooltipContent>
+      </Tooltip>
+    </div>
   );
 }
 
@@ -134,7 +171,10 @@ export function DesktopBar() {
     reorderSpace,
     tabOrder,
     spaceVisits,
+    newSpaceKeys,
   } = useDesktopBarState();
+  const newSpaceLabel = t("common.newDesktop");
+  const newSpaceTooltip = formatTooltipWithShortcut(newSpaceLabel, newSpaceKeys);
   const manualReorder = allowsManualReorder(tabOrder);
   const visibleDesktops = useMemo(
     () => desktopStripTabs(spaces, tabOrder, spaceVisits),
@@ -624,11 +664,11 @@ export function DesktopBar() {
               />
             </div>
           ) : (
-            <Titled title={t("workspace.desktopBar.newDesktop")}>
+            <Titled title={newSpaceTooltip}>
               <button
                 type="button"
                 className={desktopAddButtonClass}
-                aria-label={t("workspace.desktopBar.newDesktop")}
+                aria-label={newSpaceLabel}
                 onClick={beginNewDesktop}
               >
                 <Plus className="size-3.5" />
