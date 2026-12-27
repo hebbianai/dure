@@ -89,7 +89,7 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 			current = false;
 		};
 	}, []);
-	const local = profiles.find((profile) => profile.id === backendId)?.kind === "local";
+	const local = backendId === "local" || profiles.some((profile) => profile.id === backendId && profile.kind === "local");
 	// App accounts are offered only on this computer's backend, where the app
 	// registers them.
 	const choicesOf = (next: RecoverySettingsSnapshot | undefined) =>
@@ -246,6 +246,9 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 		saving: !!savingFor[key],
 		ready: snapshot !== undefined,
 		save,
+		retryFailed: () => {
+			if (backendId) for (const id of failed) void refreshBackendLogins(backendId, id);
+		},
 		refresh: () => {
 			setError();
 			if (backendId) void refreshBackendLogins(backendId, provider);

@@ -57,6 +57,19 @@ it("names expired sign-ins with no usage windows once without also saying not re
 		capturedAt: null, lastCheck: { checkedAt: now - 10, error: "claude_usage_login_expired" },
 	}));
 	const rows = [{ blocked: false, use: expired }, { blocked: false, use: expired }];
-	expect(accountAttention(rows)).toBe("2 sign-ins expired");
+	expect(accountAttention(rows)).toEqual(["2 sign-ins expired"]);
 	expect(accountUsageSummary(rows, undefined)).toBeUndefined();
+});
+
+it("never counts expired credentials as room even while their window is current", () => {
+	setLang("en");
+	const window = { capturedAt: now - 90, fiveHour: { usedPercent: 20, resetsAt: now + 600 } };
+	const good = agentAccountUsage("claude", "desk", now, null, reading(window));
+	const expired = agentAccountUsage("claude", "desk", now, null, reading({
+		...window, lastCheck: { checkedAt: now - 30, error: "claude_usage_login_expired" },
+	}));
+	const rows = [good, expired].map((use) => ({ blocked: false, use }));
+	expect(accountUsageSummary(rows, undefined)).toBe("1 of 2 have room");
+	expect(accountUsageSummary([rows[1]], undefined)).toBeUndefined();
+	expect(accountUsageSummary([], expired)).toBeUndefined();
 });

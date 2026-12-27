@@ -3,7 +3,7 @@ import type { AccountUse } from "@/lib/settings/agentAccountUsage";
 import { cn } from "@/lib/utils";
 
 export function AccountUsageSummary({ use }: { use: AccountUse }) {
-	if (!use || (use.expired && !use.lines.length)) return null;
+	if (!use || use.expired) return null;
 	if (!use.lines.length) return <span className="text-xs text-muted-foreground">{t("settings.agents.unread")}</span>;
 	return (
 		<span className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-xs text-muted-foreground">

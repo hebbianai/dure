@@ -350,7 +350,7 @@ export function SettingsDialog({
                     <Disclosure key={id} label={title} data-section={id}
                       open={route === id}
                       onOpenChange={open => {
-                        if (open !== (route === id)) show({ route: open ? id : "agents" });
+                        if (open !== (route === id)) show({ route: open ? id : "agents", server });
                       }}
                       summaryClassName="text-sm" bodyClassName="mt-4 flex flex-col gap-4">
                       {route === id && body()}

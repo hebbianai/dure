@@ -72,6 +72,7 @@ interface AccountLogin {
 	/** Whether a launch on this computer finds the login signed in, as its
 	 * backend observed it; null or absent when that is not known. */
 	signedIn?: boolean | null;
+	expired?: boolean;
 	onSignIn: () => void;
 	first?: boolean;
 }
@@ -82,7 +83,7 @@ interface AccountLogin {
  *  place of the stale usage and its note. The active login says what that
  *  costs, since new agents start on it. */
 function useAccountLoginParts(
-	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, onSignIn, first }: AccountLogin,
+	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, expired, onSignIn, first }: AccountLogin,
 	active: boolean,
 	items?: AccountMenuItems,
 ): {
@@ -99,11 +100,11 @@ function useAccountLoginParts(
 		onIdentity?.(account?.id ?? `system:${provider}`, refused);
 	}, [account?.id, provider, refused, onIdentity]);
 	const signedOut = !issue && (refused || signedIn === false);
-	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
+	const actions = useAccountActions(home, name, signedOut || expired ? undefined : onSignIn, identity, items);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
 	const reserve = !detail && actions.pending && !actions.signInNote;
-	if (!signedOut)
+	if (!signedOut && !expired)
 		// On first open, hold the address slot until both reads finish.
 		// A returning warning already reserves its own space.
 		return {
@@ -114,11 +115,11 @@ function useAccountLoginParts(
 		};
 	return {
 		...actions,
-		desc: active ? (
+		desc: signedOut && active ? (
 			<span className="whitespace-normal font-medium text-status-warn">{t("settings.accounts.activeSignedOut")}</span>
 		) : (
 			<>
-				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
+				<span className="text-status-warn">{t(signedOut ? "agents.status.signedOut" : "settings.agents.signInExpired")}</span>
 				{detail && ` · ${detail}`}
 			</>
 		),
@@ -357,21 +358,25 @@ export function AccountsPage({
 		cli.status(p).key === "installed" ||
 		cli.status(p).key === "unusable" ||
 		accounts.some((a) => a.provider === p);
-	const visible = !local ? rule.supportedProviders : embedded ? providers.filter(listed) : providers;
+	const installed = embedded ? providers.filter(listed) : providers;
+	const visible = local ? installed : rule.supportedProviders;
+	const accountsTarget = target?.route === "accounts" || target?.route === "providers";
+	const destinations = target?.server && target.server !== "local" ? rule.supportedProviders : installed;
 	const remaining = providers.filter((p) => !listed(p));
 	const mixed = available.some((p) => skip[p]) && available.some((p) => PROVIDERS[p].skipPermFlag && !skip[p]);
 	const initial =
 		target?.provider ??
 		(target?.part === "actions" ? accounts[0]?.provider : undefined) ??
 		(target?.part === "reset" ? providers.find(supportsLimitResetContinuation) : undefined) ??
-		((target?.route === "accounts" || target?.route === "providers") && target.part !== "install" && target.part !== "installed"
-			? (visible.find(supportsAccounts) ?? visible[0] ?? remaining[0])
+		(accountsTarget && target.part !== "install" && target.part !== "installed"
+			? (destinations.find(supportsAccounts) ?? destinations[0] ?? remaining[0])
 			: undefined);
 	// Apply a new link before the dialog scrolls and focuses its target.
 	// A sibling fold changing route leaves the current provider alone.
 	const [previous, setPrevious] = useState<typeof target>();
 	if (previous !== target) {
 		setPrevious(target);
+		if (accountsTarget || target?.part || target?.provider) rule.setBackendId(target.server ?? "local");
 		if (initial) setOpened(initial);
 	}
 	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
@@ -432,7 +437,7 @@ export function AccountsPage({
 					</>
 				);
 				const blocked = !!missing || signedOut.has(a.id) || reading?.signedIn === false;
-				return { a, reading, use, issue, remove, old, blocked, missing, group: blocked ? 1 : use?.full ? 2 : 0 };
+				return { a, reading, use, issue, remove, old, blocked, missing, group: blocked || use?.expired ? 1 : use?.full ? 2 : 0 };
 			})
 			.sort((a, b) => a.group - b.group || (a.use?.used ?? -1) - (b.use?.used ?? -1));
 		const system = t("agents.account.defaultCli");
@@ -450,10 +455,8 @@ export function AccountsPage({
 		const attention = accountAttention(logins, local && !active ? { blocked: systemOut, use: own } : undefined);
 		const shown = !embedded || opened === provider;
 		const selected = rule.supportedProviders.includes(provider) && opened === provider;
-		const single = selected && logins.length === 1;
-		const recoveryRule = embedded && selected && (
-			<RecoveryRule state={rule} single={single} expanded={!local || !!target?.server || target?.part === "reset"} />
-		);
+		const notices = local ? cli.attention(provider) : [];
+		const crowded = attention.length + notices.length > 1;
 		const summary = accountUsageSummary(logins, systemOut ? undefined : own, local && !active);
 		return (
 			<section
@@ -489,18 +492,21 @@ export function AccountsPage({
 											</Titled>
 										</span>
 									)}
-									{attention && <span className="text-status-warn">{attention}</span>}
+									{attention.length > 0 && <span className="text-status-warn">{attention.join(" · ")}</span>}
 									{local && mixed && skip[provider] && <span>{t("agents.chat.permissionSkip")}</span>}
-									{local &&
-										cli.attention(provider).map((text) => (
-											<span key={text} className="text-status-warn">
-												{text}
-											</span>
-										))}
+									{notices.map((text) => (
+										<span key={text} className="text-status-warn">
+											{text}
+										</span>
+									))}
 									{rule.failed.has(provider) && (
 										<span className="text-status-warn">{t("settings.backends.status.unreachable")}</span>
 									)}
-									{summary && <span className="ml-auto text-muted-foreground">{summary}</span>}
+									{summary && (
+										<span className={cn("ml-auto text-muted-foreground", crowded && logins.length > 1 && "hidden @lg:inline")}>
+											{summary}
+										</span>
+									)}
 								</>
 							)}
 						</span>
@@ -516,6 +522,7 @@ export function AccountsPage({
 									name: system,
 									onIdentity,
 									usage: <AccountUsageSummary use={own} />,
+									expired: own?.expired,
 									usageNote: own?.note,
 									onSignIn: () => signIn(provider, system),
 								}}
@@ -569,6 +576,7 @@ export function AccountsPage({
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
 												usage: <AccountUsageSummary use={use} />,
+												expired: use?.expired,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),
 											}}
@@ -649,14 +657,11 @@ export function AccountsPage({
 								: t("settings.accounts.separationUnsupported")}
 						</span>
 					)}
-					{(!local || !single) && recoveryRule}
+					{embedded && selected && (
+						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
+					)}
 					{local && manageable && (
 						<>
-							{single && embedded && (
-								<p className="text-xs text-muted-foreground" data-slot="account-recovery-settings">
-									{t("settings.recovery.secondAccount")}
-								</p>
-							)}
 							<Button
 								data-part="add"
 								variant="outline"
@@ -719,7 +724,7 @@ export function AccountsPage({
 										))}
 								</Disclosure>
 							)}
-							{cli.details(provider, single && recoveryRule)}
+							{cli.details(provider)}
 						</>
 					)}
 				</Disclosure>
@@ -765,7 +770,17 @@ export function AccountsPage({
 					</>
 				)}
 				<div data-section="providers" key={rule.backendId}>
-					{offline ? <Alert>{t("settings.backends.status.unreachable")}</Alert> : visible.map(renderProvider)}
+					{offline ? (
+						<Alert
+							action={
+								<Button size="sm" variant="outline" onClick={rule.retryFailed}>
+									{t("settings.backends.remove.tryAgain")}
+								</Button>
+							}
+						>
+							{t("settings.agents.offline", { computer: rule.server })}
+						</Alert>
+					) : visible.map(renderProvider)}
 					{!visible.length && (
 						<p role="status" className="text-xs text-muted-foreground">
 							{cli.scan === "loading"

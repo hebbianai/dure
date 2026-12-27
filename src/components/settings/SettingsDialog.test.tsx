@@ -448,11 +448,18 @@ it("selects a server, reports failed registries and ignores late local answers",
   const select = await screen.findByRole("combobox", { name: t("settings.recovery.server") });
   fireEvent.keyDown(select, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "work-server" }));
-  await screen.findByText(t("settings.backends.status.unreachable"));
+  const message = t("settings.agents.offline", { computer: "work-server" });
+  await screen.findByText(message);
   resolve({ profiles: [], providerId: "claude", policy: null, routeAuthority: { profileId: "local" } });
   await waitFor(() => expect(installationHasNoRows()).toBe(true));
   expect(screen.getByText(t("settings.general.defaultAgentPane.title"))).toBeTruthy();
-  expect(screen.getByText(t("settings.backends.status.unreachable"))).toBeTruthy();
+  expect(screen.getByText(message)).toBeTruthy();
+  reads.get.mockImplementation(async (profileId, providerId) => ({
+    providerId, profiles: [], policy: null, routeAuthority: { profileId }, agentRan: null,
+  }));
+  fireEvent.click(screen.getByRole("button", { name: t("settings.backends.remove.tryAgain") }));
+  await waitFor(() => expect(providerRow("codex")).toBeTruthy());
+  await waitFor(() => expect(screen.queryByText(message)).toBeNull());
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   function installationHasNoRows() {
     return document.querySelector("section[data-provider]") === null;
@@ -490,4 +497,33 @@ it("keeps matching section labels on a server and explains where its launch defa
   expect(installed.closest("[data-part=installed]")?.contains(picker)).toBe(true);
   expect(await screen.findByText(t("settings.agents.remoteDefaults", { computer: "work-server" }))).toBeTruthy();
   expect(document.querySelector("[data-part=permissions]")).toBeNull();
+});
+
+it.each([
+  ["settings.agents.permissions", "[data-part=permissions]"],
+  ["settings.accounts.add", "[data-part=add]"],
+  ["settings.providers.rawFiles.title", "[data-provider-details]"],
+  ["update", "[data-provider=codex] [data-provider-details]"],
+])("returns from a selected server to the local %s destination", async (key, selector) => {
+  const view = render(<SettingsDialog initialPage="agents" onClose={vi.fn()} />);
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const select = await screen.findByRole("combobox", { name: t("settings.recovery.server") });
+  fireEvent.keyDown(select, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "work-server" }));
+  await screen.findByText(t("settings.agents.remoteDefaults", { computer: "work-server" }));
+  if (key === "update") {
+    fireEvent.click(screen.getByText(t("settings.stats.title")));
+    await waitFor(() => expect(document.querySelector("[data-section=usage]")?.hasAttribute("open")).toBe(true));
+    expect(select.textContent).toContain("work-server");
+    view.rerender(<SettingsDialog initialPage="providers" initialProvider="codex" onClose={vi.fn()} />);
+    await waitFor(() => expect(document.querySelector(selector)?.hasAttribute("open")).toBe(true));
+  } else {
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    fireEvent.change(input, { target: { value: t(key) } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(document.activeElement?.closest(selector)).toBeTruthy());
+  }
+  expect(document.querySelector(selector)?.closest("details:not([open])")).toBeNull();
+  expect(select.textContent).toContain(t("common.backend.thisComputer"));
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });

@@ -1,6 +1,6 @@
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { useStore } from "@/store";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -404,7 +404,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
       messages.push(t("settings.agents.hookTrust"));
     return messages;
   }
-  function details(provider: Provider, children?: ReactNode) {
+  function details(provider: Provider) {
     const spec = PROVIDERS[provider];
     const preflight = preflights[provider];
     const display = preflightDisplay(preflight);
@@ -423,7 +423,6 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
           setExpanded(current => open ? provider : current === provider ? undefined : current);
         }}
         bodyClassName="mt-3 flex flex-col gap-4">
-        {children}
         {expanded === provider && <>
           <SettingRow
             title="CLI"

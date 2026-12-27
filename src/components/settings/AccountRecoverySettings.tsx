@@ -9,7 +9,7 @@ import type { useAccountRecoverySettings } from "@/components/settings/useAccoun
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
+import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -26,10 +26,9 @@ function formatRunningAgentNames(agents: readonly Agent[]): string {
 	return remaining > 0 ? `${shown} +${remaining}` : shown;
 }
 
-export function RecoveryRule({ state, expanded, single }: {
+export function RecoveryRule({ state, expanded }: {
 	state: ReturnType<typeof useAccountRecoverySettings>;
 	expanded?: boolean;
-	single?: boolean;
 }) {
 	const [editing, setEditing] = useState(!!expanded);
 	const busy = state.loading || state.saving;
@@ -96,12 +95,141 @@ export function RecoveryRule({ state, expanded, single }: {
 			</Button>
 		</div>
 	);
-	// Waiting for a reset is independent of moving to another account.
-	const error = state.error && <Alert>{state.error}</Alert>;
-	if (single && state.backendId === "local") return <>{error}{reset}{actions}</>;
+	const hasAccounts = state.options.length > 0;
+	const editor = (hasAccounts || reset) && (
+		<Disclosure
+			label={hasAccounts ? t("settings.recovery.accounts") : `${t("settings.recovery.continueAfterReset")} · ${state.server}`}
+			open={editing}
+			onOpenChange={setEditing}
+			bodyClassName="mt-3 flex flex-col gap-3"
+		>
+			{reset}
+			{state.ready && state.defaultLoginAgents.length > 0 && (
+				<p
+					data-slot="recovery-default-login-agents"
+					className={cn("text-xs", defaultAgentsProtected ? "text-muted-foreground" : "text-status-warn")}
+				>
+					{t(defaultAgentsProtected ? "settings.recovery.defaultLoginProtected" : "settings.recovery.defaultLoginRunning", {
+						count: state.defaultLoginAgents.length,
+						names: formatRunningAgentNames(state.defaultLoginAgents),
+					})}
+				</p>
+			)}
+			{state.ready && (
+				<div className="space-y-2">
+					{hasUnselected && observations.length > 1 && (
+						<Button size="xs" variant="ghost" disabled={busy} onClick={state.allowAll}>
+							{t("settings.recovery.allowAll")}
+						</Button>
+					)}
+					{observations.map((observation) => {
+						const { choice, runningAgents } = observation;
+						const expired = observation.usage?.expired;
+						const signInAgain = signIn.actions?.again(choice, expired);
+						const named = accountChoiceName(choice);
+						// Unnamed logins differ by their IDs, also to a screen reader.
+						const account = {
+							id: choice.id,
+							name: named.name,
+							label: named.id ? `${named.name} ${named.id}` : named.name,
+						};
+						return (
+							<div
+								key={account.id}
+								data-slot="recovery-account-row"
+								className="flex items-start gap-2 rounded-md px-1 py-1 text-sm"
+							>
+								<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+									<div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
+										<label className="flex min-w-0 items-center gap-2">
+											<input
+												type="checkbox"
+												checked={state.selected.includes(account.id)}
+												disabled={busy}
+												onChange={(event) =>
+													state.setSelected((current) =>
+														event.target.checked ? [...current, account.id] : current.filter((id) => id !== account.id),
+													)
+												}
+											/>
+											<span className="[overflow-wrap:anywhere]">{account.name}</span>
+											{named.id && (
+												<span className="font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{named.id}</span>
+											)}
+										</label>
+										<span className="flex min-w-0 flex-wrap items-center gap-2">
+											{state.remote &&
+												(observation.signedIn === false || expired ? (
+													<span className="text-status-warn">{t(expired ? "settings.agents.signInExpired" : "agents.status.signedOut")}</span>
+												) : (
+													<AccountUsageSummary use={observation.usage} />
+												))}
+											{signInAgain && (
+												<Button
+													size="xs"
+													variant="outline"
+													disabled={busy}
+													aria-label={t("agents.chat.recovery.signInTo", {
+														account: account.label,
+													})}
+													onClick={signInAgain}
+												>
+													{t("agents.chat.recovery.signIn")}
+												</Button>
+											)}
+										</span>
+									</div>
+									{observation.usage?.note && (
+										<span className="pl-5 text-meta text-muted-foreground">{observation.usage.note.label}</span>
+									)}
+									{runningAgents.length > 0 && (
+										<span data-slot="recovery-account-running" className="pl-5 text-meta text-muted-foreground">
+											{t("settings.recovery.runningAgents", {
+												count: runningAgents.length,
+												names: formatRunningAgentNames(runningAgents),
+											})}
+										</span>
+									)}
+								</div>
+								{state.options.length > 1 && state.selected.includes(account.id) && (
+									<span className="flex shrink-0 items-center">
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											disabled={busy || state.selected.indexOf(account.id) === 0}
+											aria-label={t("settings.recovery.moveUp", {
+												account: account.label,
+											})}
+											onClick={() => move(account.id, -1)}
+										>
+											<ArrowUp />
+										</Button>
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											disabled={busy || state.selected.indexOf(account.id) === state.selected.length - 1}
+											aria-label={t("settings.recovery.moveDown", {
+												account: account.label,
+											})}
+											onClick={() => move(account.id, 1)}
+										>
+											<ArrowDown />
+										</Button>
+									</span>
+								)}
+							</div>
+						);
+					})}
+				</div>
+			)}
+			{hasUnselected && <p className="text-xs text-muted-foreground">{t("settings.recovery.excluded")}</p>}
+			{hasAccounts && <p className="text-xs text-muted-foreground">{t("settings.recovery.orderHint")}</p>}
+			{actions}
+		</Disclosure>
+	);
 	return (
 		<div className="space-y-3" data-slot="account-recovery-settings">
-			{!single && (
+			{hasAccounts && (
 				<SettingRow title={t("settings.recovery.title")} desc={state.ready && state.enabled ? `${scope} · ${allowed}` : scope}>
 					<Switch
 						checked={state.ready && state.enabled}
@@ -114,153 +242,22 @@ export function RecoveryRule({ state, expanded, single }: {
 					/>
 				</SettingRow>
 			)}
-			{!single && <p className="text-xs text-muted-foreground">{t("settings.recovery.description")}</p>}
-			{error}
-			<Disclosure
-				label={t(single ? "settings.accounts.title" : "settings.recovery.accounts")}
-				open={editing}
-				onOpenChange={setEditing}
-				bodyClassName="mt-3 flex flex-col gap-3"
-			>
-				{!single && reset}
-				{!single && state.ready && state.defaultLoginAgents.length > 0 && (
-					<p
-						data-slot="recovery-default-login-agents"
-						className={cn("text-xs", defaultAgentsProtected ? "text-muted-foreground" : "text-status-warn")}
-					>
-						{t(defaultAgentsProtected ? "settings.recovery.defaultLoginProtected" : "settings.recovery.defaultLoginRunning", {
-							count: state.defaultLoginAgents.length,
-							names: formatRunningAgentNames(state.defaultLoginAgents),
-						})}
-					</p>
-				)}
-				{state.ready && (
-					<div className="space-y-2">
-						<div className="flex shrink-0 items-center gap-1">
-							{hasUnselected && observations.length > 1 && (
-								<Button size="xs" variant="ghost" disabled={busy} onClick={state.allowAll}>
-									{t("settings.recovery.allowAll")}
-								</Button>
-							)}
-							{signIn.actions && (
-								<Button size="xs" variant="outline" disabled={busy} onClick={signIn.actions.add}>
-									<Plus />
-									{t("agents.account.add")}
-								</Button>
-							)}
-						</div>
-						{single && signIn.actions && <p className="text-xs text-muted-foreground">{t("settings.recovery.secondAccount")}</p>}
-						{observations.length === 0 && <p className="text-xs text-muted-foreground">{t("settings.recovery.empty")}</p>}
-						{observations.map((observation) => {
-							const { choice, runningAgents } = observation;
-							const signInAgain = signIn.actions?.again(choice);
-							const named = accountChoiceName(choice);
-							// Unnamed logins differ by their IDs, also to a screen reader.
-							const account = {
-								id: choice.id,
-								name: named.name,
-								label: named.id ? `${named.name} ${named.id}` : named.name,
-							};
-							return (
-								<div
-									key={account.id}
-									data-slot="recovery-account-row"
-									className="flex items-start gap-2 rounded-md px-1 py-1 text-sm"
-								>
-									<div className="flex min-w-0 flex-1 flex-col gap-0.5">
-										<div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
-											<label className="flex min-w-0 items-center gap-2">
-												{!single && (
-													<input
-														type="checkbox"
-														checked={state.selected.includes(account.id)}
-														disabled={busy}
-														onChange={(event) =>
-															state.setSelected((current) =>
-																event.target.checked ? [...current, account.id] : current.filter((id) => id !== account.id),
-															)
-														}
-													/>
-												)}
-												<span className="[overflow-wrap:anywhere]">{account.name}</span>
-												{named.id && (
-													<span className="font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{named.id}</span>
-												)}
-											</label>
-											<span className="flex min-w-0 flex-wrap items-center gap-2">
-												{state.remote &&
-													(observation.signedIn === false ? (
-														<span className="text-status-warn">{t("agents.status.signedOut")}</span>
-													) : (
-														<AccountUsageSummary use={observation.usage} />
-													))}
-												{signInAgain && (
-													<Button
-														size="xs"
-														variant="outline"
-														disabled={busy}
-														aria-label={t("agents.chat.recovery.signInTo", {
-															account: account.label,
-														})}
-														onClick={signInAgain}
-													>
-														{t("agents.chat.recovery.signIn")}
-													</Button>
-												)}
-											</span>
-										</div>
-										{observation.usage?.note && (
-											<span className="pl-5 text-meta text-muted-foreground">{observation.usage.note.label}</span>
-										)}
-										{runningAgents.length > 0 && (
-											<span data-slot="recovery-account-running" className="pl-5 text-meta text-muted-foreground">
-												{t("settings.recovery.runningAgents", {
-													count: runningAgents.length,
-													names: formatRunningAgentNames(runningAgents),
-												})}
-											</span>
-										)}
-									</div>
-									{!single && state.selected.includes(account.id) && (
-										<span className="flex shrink-0 items-center">
-											<Button
-												variant="ghost"
-												size="icon-xs"
-												disabled={busy || state.selected.indexOf(account.id) === 0}
-												aria-label={t("settings.recovery.moveUp", {
-													account: account.label,
-												})}
-												onClick={() => move(account.id, -1)}
-											>
-												<ArrowUp />
-											</Button>
-											<Button
-												variant="ghost"
-												size="icon-xs"
-												disabled={busy || state.selected.indexOf(account.id) === state.selected.length - 1}
-												aria-label={t("settings.recovery.moveDown", {
-													account: account.label,
-												})}
-												onClick={() => move(account.id, 1)}
-											>
-												<ArrowDown />
-											</Button>
-										</span>
-									)}
-								</div>
-							);
-						})}
-					</div>
-				)}
-				{!single && hasUnselected && <p className="text-xs text-muted-foreground">{t("settings.recovery.excluded")}</p>}
-				{!single && <p className="text-xs text-muted-foreground">{t("settings.recovery.orderHint")}</p>}
-				{single ? (
-					<Disclosure label={t("common.details")} bodyClassName="space-y-3">
-						{reset}
-						{actions}
-					</Disclosure>
-				) : actions}
-			</Disclosure>
+			{state.error && <Alert>{state.error}</Alert>}
+			{hasAccounts && (
+				<p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+					{state.options.length === 1
+						? t("settings.recovery.oneAccount", { account: accountChoiceLabel(state.options[0]) })
+						: t("settings.recovery.description")}
+				</p>
+			)}
+			{editor}
+			{state.ready && !hasAccounts && <p className="text-xs text-muted-foreground">{t("settings.recovery.addFirst")}</p>}
+			{signIn.actions && (
+				<Button size="sm" variant="outline" disabled={busy} onClick={signIn.actions.add}>
+					<Plus />
+					{t("agents.account.add")}
+				</Button>
+			)}
 			{signIn.dialog}
 		</div>
 	);

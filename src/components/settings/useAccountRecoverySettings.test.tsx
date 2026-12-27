@@ -13,11 +13,13 @@ import type { RecoverySettingsSnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
 import { RecoveryRule } from "./AccountRecoverySettings";
+import { servedLogin } from "@/test/loginUsageFixture";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import { setLang } from "@/lib/i18n";
 
-function TestRule({initialBackendId}:{initialBackendId?:string}) {
-	const state=useAccountRecoverySettings({backendId:initialBackendId,provider:"codex"});
-	return <RecoveryRule state={state} expanded/>;
+function TestRule({ initialBackendId, provider = "codex" }: { initialBackendId?: string; provider?: "claude" | "codex" }) {
+	const state = useAccountRecoverySettings({ backendId: initialBackendId, provider });
+	return <RecoveryRule state={state} expanded />;
 }
 
 const mocks = vi.hoisted(() => ({
@@ -562,4 +564,23 @@ it("counts one chosen account and explains that excluded accounts stay put", asy
 	fireEvent.click(screen.getByRole("switch", { name: /Automatic account recovery/ }));
 	expect(screen.getByText(/1 chosen account$/)).toBeTruthy();
 	expect(screen.getByText(/an account you leave out stays on that account/i)).toBeTruthy();
+});
+
+it("offers sign-in on the server for an expired login instead of its current window", async () => {
+	const now = Date.now() / 1000;
+	const usage = parseLoginUsage(servedLogin("one", {
+		capturedAt: now - 120,
+		fiveHour: { usedPercent: 36, resetsAt: now + 600 },
+		lastCheck: { checkedAt: now - 60, error: "claude_usage_login_expired" },
+	}).usage);
+	mocks.get.mockResolvedValue({
+		...snapshot("team", "claude"),
+		profiles: [{ schemaVersion: 1, providerId: "claude", referenceId: "claude-one", credentialGeneration: "generation-one" }],
+		logins: new Map([["generation-one", { signedIn: true, usage }]]),
+	});
+	render(<TestRule initialBackendId="team" provider="claude" />);
+	expect(await screen.findByText("Sign-in expired")).toBeTruthy();
+	expect(screen.queryByText(/36%|Not checked since/)).toBeNull();
+	fireEvent.click(screen.getByRole("button", { name: "Sign in to “one” again…" }));
+	expect(mocks.signIn.mock.calls[0][0]).toMatchObject({ profileId: "team", directory: "claude-one", again: true });
 });

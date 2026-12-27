@@ -470,7 +470,7 @@ describe("AccountsPage", () => {
 		expect(within(claudeSection as HTMLElement).getByText("31%")).toBeTruthy();
 	});
 
-	it("says when an expired login's windows reset and since when its usage was not checked", async () => {
+	it("offers sign-in instead of stale usage or reset times for expired credentials", async () => {
 		const nowSec = Math.floor(Date.now() / 1000);
 		const capturedAt = nowSec - 5 * 86_400;
 		const resetAt = nowSec - 7_200;
@@ -510,19 +510,15 @@ describe("AccountsPage", () => {
 		render(<AccountsPage />);
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
 		const row = screen.getByText("idle").closest('[role="radio"]') as HTMLElement;
-		// The weekly windows reset together, so one line says when.
-		expect(
-			row.querySelector('[data-slot="account-usage-summary"]')?.textContent,
-		).toBe(t("usage.reset.weeklyLimitsAt", { time: at(resetAt) }));
+		expect(row.querySelector('[data-slot="account-usage-summary"]')).toBeNull();
 		expect(row.querySelector('[data-slot="account-usage-separate-limit"]')).toBeNull();
 		expect(row.textContent).not.toContain("%");
 		expect(row.textContent).not.toContain(t("usage.status.noneObserved"));
-		expect(
-			(await within(row).findByText(
-				t("usage.account.notCheckedSince", { time: at(capturedAt) }),
-			)).dataset.slot,
-		).toBe("account-usage-note");
-		// What renews it is said once, as the note's tooltip.
+		expect(row.textContent).not.toContain(t("usage.account.notCheckedSince", { time: at(capturedAt) }));
+		expect(row.querySelector('[data-slot="account-usage-note"]')).toBeNull();
+		expect(within(row).getByText(t("settings.agents.signInExpired")).classList.contains("text-status-warn")).toBe(true);
+		fireEvent.click(within(row).getByRole("button", { name: signInTitle("claude", "idle") }));
+		expect(await screen.findByRole("dialog", { name: signInTitle("claude", "idle") })).toBeTruthy();
 		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 	});
 
@@ -1619,22 +1615,32 @@ it.each(["claude", "codex", "antigravity"] as const)(
 	},
 );
 
-it("shows the second-account offer instead of automatic recovery and keeps reset continuation in Details", async () => {
+it("lets a person see and disable automatic recovery from System login to their only account", async () => {
 	const account = { id: "desk", name: "Desk", provider: "claude" as const, dir: "/tmp/desk" };
 	useStore.setState({ accounts: [account], activeAccounts: { claude: "desk" } });
+	const profile = { schemaVersion: 1, providerId: "claude", referenceId: "desk", credentialGeneration: "desk-gen" };
 	useBackendLoginRegistriesMock.mockReturnValue(new Map([
-		["claude", { providerId: "claude", routeAuthority: { profileId: "local" }, profiles: [], policy: null }],
+		["claude", { providerId: "claude", routeAuthority: { profileId: "local" }, profiles: [profile],
+			policy: { revision: 4, enabled: true, accounts: [{ profile, name: "Desk" }], continueAfterReset: true } }],
 	]));
 	render(<AccountsPage embedded target={{ route: "accounts", provider: "claude" }} />);
 	const section = screen.getByText(PROVIDERS.claude.label).closest("section")!;
 	const usual = within(section);
-	expect(usual.queryByRole("switch", { name: t("settings.recovery.title") })).toBeNull();
-	expect(usual.getByText(t("settings.recovery.secondAccount"))).toBeTruthy();
-	const reset = usual.getByRole("switch", { name: t("settings.recovery.continueAfterReset") });
-	expect(reset.closest("[data-provider-details]")).toBeTruthy();
+	const toggle = await usual.findByRole("switch", { name: t("settings.recovery.title"), checked: true });
+	expect(usual.getByText(t("settings.recovery.oneAccount", { account: "Desk" }))).toBeTruthy();
+	expect(recoveryPut).not.toHaveBeenCalled();
+	fireEvent.click(toggle);
+	const reset = usual.getByRole("switch", { name: t("settings.recovery.continueAfterReset"), checked: true });
+	expect(reset.closest("[data-slot=account-recovery-settings]")).toBeTruthy();
+	recoveryPut.mockResolvedValue({ enabled: false, accounts: [{ profile, name: "Desk" }], continueAfterReset: true });
+	fireEvent.click(usual.getByRole("button", { name: t("common.save") }));
+	await waitFor(() => expect(recoveryPut).toHaveBeenCalledWith(
+		expect.objectContaining({ enabled: false, expectedRevision: 4, continueAfterReset: true }),
+		expect.objectContaining({ profileId: "local" }),
+	));
 	fireEvent.click(usual.getByText(t("settings.accounts.add")));
 	expect(usual.getByPlaceholderText(t("settings.accounts.namePlaceholder"))).toBeTruthy();
-	expect(recoveryPut).not.toHaveBeenCalled();
+	expect(recoveryPut).toHaveBeenCalledTimes(1);
 });
 
 it("names signed-out and expired logins once each and leaves limits and renewed logins out of attention", async () => {
@@ -1690,7 +1696,7 @@ it("leaves a self-resetting limit out of attention and explains recovery before 
 	}
 });
 
-it("keeps a remote computer's only login and Add account without offering to switch to itself", async () => {
+it("offers recovery from System login and Add account on a server with one account", async () => {
 	const profile = { providerId: "codex", referenceId: "codex-Office", credentialGeneration: "north" };
 	useBackendLoginRegistriesMock.mockReturnValue(new Map([
 		["codex", { providerId: "codex", routeAuthority: { profileId: "studio" }, profiles: [profile], policy: null }],
@@ -1700,7 +1706,23 @@ it("keeps a remote computer's only login and Add account without offering to swi
 	const remote = within(section);
 	expect(await remote.findByText("Office")).toBeTruthy();
 	expect(await remote.findByRole("button", { name: t("agents.account.add") })).toBeTruthy();
-	expect(remote.queryByRole("switch", { name: t("settings.recovery.title") })).toBeNull();
-	expect(remote.queryByRole("checkbox")).toBeNull();
-	expect(remote.getByText(t("settings.recovery.secondAccount"))).toBeTruthy();
+	expect(remote.getByRole("switch", { name: t("settings.recovery.title") })).toBeTruthy();
+	expect(remote.getByRole("checkbox", { name: "Office" })).toBeTruthy();
+	expect(remote.getByText(t("settings.recovery.oneAccount", { account: "Office" }))).toBeTruthy();
+});
+
+it.each([
+	["claude", true],
+	["kimi", false],
+] as const)("offers Add account without a recovery switch for an empty %s list", async (provider, offersReset) => {
+	useStore.setState({ accounts: [], activeAccounts: {}, installedAgents: [provider] });
+	useBackendLoginRegistriesMock.mockReturnValue(new Map([
+		[provider, { providerId: provider, routeAuthority: { profileId: "local" }, profiles: [], policy: null }],
+	]));
+	render(<AccountsPage embedded target={{ route: "accounts", provider }} />);
+	const area = within(screen.getByText(PROVIDERS[provider].label).closest("section")!);
+	expect(await area.findByText(t("settings.recovery.addFirst"))).toBeTruthy();
+	expect(area.queryByRole("switch", { name: t("settings.recovery.title") })).toBeNull();
+	expect(area.getByRole("button", { name: t("settings.accounts.add") })).toBeTruthy();
+	expect(area.queryAllByText(t("settings.recovery.continueAfterReset"), { exact: false }).length > 0).toBe(offersReset);
 });

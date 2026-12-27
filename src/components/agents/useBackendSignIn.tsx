@@ -11,9 +11,9 @@ import { PROVIDERS, type Provider } from "@/types";
 /** Signing accounts in on a remote backend, as an accounts list offers it. */
 export interface BackendSignInActions {
 	add(): void;
-	/** Signs `account` in again; undefined unless it is signed out there and
+	/** Signs `account` in again; undefined unless signed out or expired there and
 	 * its folder is known, so a sign-in never lands in another account. */
-	again(account: AccountChoice): (() => void) | undefined;
+	again(account: AccountChoice, expired?: boolean): (() => void) | undefined;
 }
 
 /** What a list of a remote backend's accounts offers to sign in there, and
@@ -67,8 +67,8 @@ export function useBackendSignIn({
 		open,
 		actions: {
 			add: () => open(),
-			again: (account) => {
-				if (account.reading?.signedIn !== false) return undefined;
+			again: (account, expired) => {
+				if (!expired && account.reading?.signedIn !== false) return undefined;
 				const directory = backend.loginDirectory?.(account.id);
 				return canSignInDirectory(provider, directory)
 					? () => open({ name: accountChoiceLabel(account), directory })

@@ -13,7 +13,6 @@ import {
 	accountLimitLines,
 	withInlineReset,
 	separateLimitView,
-	uncheckedUsageNote,
 	usageDurationLabel,
 	usageWindowLabel,
 } from "@/lib/usage/usageLabels";
@@ -40,6 +39,9 @@ export function agentAccountUsage(
 		report && !observed
 			? providerAccountMeter(provider, report, id, undefined, now, model)
 			: registeredLoginMeter(usage ?? null, now, model);
+	const captured = usage?.capturedAtMs && usage.capturedAtMs / 1000;
+	const expired = !!(meter?.unchecked ?? uncheckedUsage(accountUsageCheck(usage ?? null), captured ?? null));
+	if (expired) return { lines: [], expired, used: -1, full: false };
 	const general = usage && loginGeneralLimits(usage, now);
 	const five = general?.usedPercent ?? (meter?.window === "5h" ? meter.pct : null);
 	const week =
@@ -79,19 +81,11 @@ export function agentAccountUsage(
 			for (const line of separate) lines.push({ ...line, separate: true });
 		}
 	}
-	const captured = usage?.capturedAtMs && usage.capturedAtMs / 1000;
 	const ago = captured && now - captured > USAGE_OBSERVATION_FRESH_FOR_SECONDS ? usageDurationLabel(fmtAgo(captured, now)) : null;
-	const unchecked = meter?.unchecked ?? uncheckedUsage(accountUsageCheck(usage ?? null), captured ?? null);
-	const expired = !!unchecked;
-	const note = unchecked
-		? uncheckedUsageNote(unchecked, now, currentLang())
-		: ago && lines.length
-			? { label: t("settings.agents.readAgo", { ago }), hint: "" }
-			: undefined;
+	const note = ago && lines.length ? { label: t("settings.agents.readAgo", { ago }), hint: "" } : undefined;
 	if (!lines.length && !usage && report === undefined) return;
 	if (
 		!lines.length &&
-		!expired &&
 		usage &&
 		!usage.fiveHour &&
 		!usage.weekly &&
@@ -131,7 +125,7 @@ export function accountAttention(
 		signedOut && t("settings.agents.signedOut", { count: signedOut }),
 		expired && t(expired === 1 ? "settings.agents.expiredOne" : "settings.agents.expired", { count: expired }),
 		missing && t(missing === 1 ? "settings.agents.folderOne" : "settings.agents.folders", { count: missing }),
-	].filter(Boolean).join(" · ");
+	].filter(Boolean);
 }
 
 export function accountUsageSummary(
