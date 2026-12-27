@@ -1,3 +1,4 @@
+import { ownerOnly } from "./owner-file.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -72,7 +73,7 @@ function validChatInputTracking(value) {
  * Chat agent's conversation input's (apiVersion CHAT_INPUT_TRACKING). */
 export function readMessageTracking(file) {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > 32768 || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
+  if (!stat.isFile() || stat.size > 32768 || !ownerOnly(stat, process.platform, stat.uid)) throw new Error("Message tracking requires a private regular receipt file (mode 0600).");
   const value = JSON.parse(fs.readFileSync(file, "utf8"));
   if (value.apiVersion === CHAT_INPUT_TRACKING && validChatInputTracking(value)) return value;
   if (value.apiVersion !== "dure.message-tracking/v1" || !value.session || !value.query ||

@@ -1,5 +1,4 @@
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,7 +8,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { localEndpoint, nodeProgram, program, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -75,10 +75,7 @@ function catalog(root) {
         default: true,
         transport: {
           kind: "local",
-          endpoint: {
-            kind: "unix_socket",
-            path: join(root, "backend/control-plane.sock"),
-          },
+          endpoint: localEndpoint(join(root, "backend/control-plane.sock"), "local-v1-11111111111111111111111111111111", root),
         },
         auth: { kind: "peer" },
         trust: { kind: "local_peer" },
@@ -125,7 +122,6 @@ function fixture() {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const config = join(root, "backend-profiles.json");
   writeFileSync(config, JSON.stringify(catalog(root)), { mode: 0o600 });
-  chmodSync(config, 0o600);
   return {
     environment: {
       DURE_CONTROL_PLANE_BIN: join(root, "missing-control-plane"),
@@ -139,26 +135,25 @@ function fixture() {
 // exercised is the generic request path other commands still share.
 describe("backend profile selection", () => {
   it("binds the Hmux writer to the canonical Dure home", () => {
+    const home = join(temporaryRoot(), "dure");
     expect(
       defaultHmuxDiscoveryRoot({
-        DURE_HOME: "/isolated/dure",
+        DURE_HOME: home,
         HOME: "/ambient/home",
         XDG_STATE_HOME: "/ambient/state",
       }),
-    ).toBe("/isolated/dure/state/hmux-hosts");
+    ).toBe(join(home, "state", "hmux-hosts"));
     expect(defaultHmuxDiscoveryRoot({ HOME: "/isolated/home" })).toBe(
-      "/isolated/home/.dure/state/hmux-hosts",
+      join(windows ? homedir() : "/isolated/home", ".dure", "state", "hmux-hosts"),
     );
   });
 
   it("binds distinct Hmux CLI and runtime identities with a canonical discovery root", () => {
     const root = temporaryRoot();
-    const executable = join(root, "hmux");
-    const runtimeExecutable = join(root, "hmux-runtime");
-    writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    writeFileSync(runtimeExecutable, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    chmodSync(executable, 0o700);
-    chmodSync(runtimeExecutable, 0o700);
+    const executable = join(root, program("hmux"));
+    const runtimeExecutable = join(root, program("hmux-runtime"));
+    writeFileSync(executable, "query fixture", { mode: 0o700 });
+    writeFileSync(runtimeExecutable, "runtime fixture", { mode: 0o700 });
     const dureHome = join(root, "dure");
 
     const identity = resolveHmuxToolchainIdentity({
@@ -169,11 +164,11 @@ describe("backend profile selection", () => {
     });
 
     expect(identity.discoveryRoot).toBe(
-      realpathSync(join(dureHome, "state/hmux-hosts")),
+      realpathSync.native(join(dureHome, "state/hmux-hosts")),
     );
-    expect(identity.executablePath).toBe(realpathSync(executable));
+    expect(identity.executablePath).toBe(realpathSync.native(executable));
     expect(identity.runtimeExecutablePath).toBe(
-      realpathSync(runtimeExecutable),
+      realpathSync.native(runtimeExecutable),
     );
     expect(existsSync(identity.discoveryRoot)).toBe(true);
     expect(() =>
@@ -199,7 +194,7 @@ describe("backend profile selection", () => {
         HMUX_DISCOVERY_ROOT: explicit,
         PATH: "",
       }).discoveryRoot,
-    ).toBe(realpathSync(explicit));
+    ).toBe(realpathSync.native(explicit));
     expect(() =>
       resolveHmuxToolchainIdentity({
         DURE_HMUX_BIN: executable,
@@ -225,7 +220,8 @@ describe("backend profile selection", () => {
 
     expect(selection.profile.id).toBe("remote");
     expect(selection.managedLocal).toBe(false);
-    expect(existsSync(join(root, "backend"))).toBe(false);
+    if (windows) expect(readdirSync(join(root, "backend"))).toEqual(["local-names"]);
+    else expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
   it("keeps an environment-selected remote profile independent from local", async () => {
@@ -237,7 +233,8 @@ describe("backend profile selection", () => {
 
     expect(selection.profile.id).toBe("remote");
     expect(selection.managedLocal).toBe(false);
-    expect(existsSync(join(root, "backend"))).toBe(false);
+    if (windows) expect(readdirSync(join(root, "backend"))).toEqual(["local-names"]);
+    else expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
   it("persists one exact successor per source generation", () => {
@@ -293,13 +290,14 @@ describe("backend profile selection", () => {
     const path = join(root, "backend", "replacement-intents", `${source.generation}.json`);
     // Whether a process serves the generation an intent names.
     const answering = (name, status) => {
-      const executable = join(root, name);
-      writeFileSync(executable, `#!/bin/sh\n[ "$1" = await-generation-stopped ] || exit 64\nexit ${status}\n`, { mode: 0o755 });
-      return executable;
+      const executable = join(root, program(name));
+      const environment = { ...process.env };
+      nodeProgram(executable, 'process.exit(process.argv[2] === "await-generation-stopped" ? ' + status + ' : 64);', environment);
+      return { executable, environment };
     };
     const runs = answering("runs", 1);
     const stopped = answering("stopped", 0);
-    const intent = (release, executable, now = Date.now()) => {
+    const intent = (release, { executable, environment }, now = Date.now()) => {
       const bin = join(root, "versions", release, "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "dure-control-plane"), "");
@@ -308,7 +306,7 @@ describe("backend profile selection", () => {
         bundle: { app: { schemaVersion: 1, channel: "stable" } },
       }));
       return ensureLocalBackendReplacementIntent({
-        root, executable, environment: process.env, sourceDescriptor: source, sourceGeneration: source.generation, now: () => now,
+        root, executable, environment, sourceDescriptor: source, sourceGeneration: source.generation, now: () => now,
         targetBuildId: CONTROL_PLANE_BUILD_ID,
         targetControlPlaneIdentity: {
           executablePath: join(bin, "dure-control-plane"), executableDevice: "8", executableInode: "9",
@@ -328,7 +326,11 @@ describe("backend profile selection", () => {
     // Its new backend may not hold its lock yet right after the intent.
     expect(() => intent("0.2.9", stopped)).toThrowError(expect.objectContaining({ code: "recovering" }));
     // Its update ended before the switch, and nothing can be read of another.
-    expect(recorded()).not.toEqual(intent("0.2.9", stopped, Date.now() + 15_000));
+    if (windows) {
+      expect(() => intent("0.2.9", stopped, newer.createdAtMs + 19_999))
+        .toThrowError(expect.objectContaining({ code: "recovering" }));
+    }
+    expect(recorded()).not.toEqual(intent("0.2.9", stopped, newer.createdAtMs + (windows ? 20_000 : 15_000)));
     writeFileSync(path, "{", { mode: 0o600 });
     expect(intent("0.2.10", runs).target).toEqual(first.target);
     expect(readdirSync(join(root, "backend", "replacement-intents"))).toEqual([`${source.generation}.json`]);
@@ -487,7 +489,8 @@ describe("backend profile selection", () => {
       running: false,
     })).toBeNull();
 
-    const executable = join(root, "fake-generation-lock");
+    const executable = join(root, program("fake-generation-lock"));
+    const environment = { ...process.env };
     const retry = () => ensureLocalBackendReplacementIntent({
       root,
       sourceDescriptor: {
@@ -498,12 +501,12 @@ describe("backend profile selection", () => {
       targetBuildId: named.targetBuildId,
       targetControlPlaneIdentity: remountedControlPlane,
       targetHmuxIdentity: remountedHmux,
-      executable,
+      executable, environment,
     });
-    writeFileSync(executable, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    nodeProgram(executable, "process.exit(1);", environment);
     expect(retry).toThrowError(expect.objectContaining({ code: "recovering" }));
     expect(replacementIntentForDescriptor({ ...named, targetDescriptor: staged })).toEqual(intent);
-    writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+    nodeProgram(executable, "process.exit(0);", environment);
     const retried = retry();
     expect(retried.target.generation).toBe(intent.target.generation);
     expect(retried.target.controlPlaneIdentity.executableDevice).toBe("88");
@@ -518,23 +521,19 @@ describe("replacement control plane commands", () => {
   };
 
   /** A control plane that records its arguments and exits with `status`. */
-  function controlPlane(root, status) {
-    const executable = join(root, "dure-control-plane");
-    writeFileSync(
-      executable,
-      `#!/bin/sh\nprintf '%s\\n' "$@" > '${join(root, "arguments")}'\nexit ${status}\n`,
-    );
-    chmodSync(executable, 0o700);
-    return executable;
-  }
-
   function activate(root, status, requireSourceStopped) {
+    const executable = join(root, program("dure-control-plane"));
+    const environment = { ...process.env };
+    nodeProgram(executable, `
+      require("node:fs").writeFileSync(${JSON.stringify(join(root, "arguments"))}, process.argv.slice(2).join("\\n"));
+      process.exit(${status});
+    `, environment);
     activateStagedTarget({
-      executable: controlPlane(root, status),
+      executable,
       root,
       intent,
       requireSourceStopped,
-      environment: process.env,
+      environment,
     });
     return readFileSync(join(root, "arguments"), "utf8").trim().split("\n");
   }

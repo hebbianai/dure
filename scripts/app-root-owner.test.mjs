@@ -59,13 +59,19 @@ function scratch() {
 function openRoot() {
   const root = join(scratch(), "dure");
   mkdirSync(root);
-  chmodSync(root, 0o755);
+  if (unix) chmodSync(root, 0o755);
   return root;
 }
 
 const mode = (path) => statSync(path).mode & 0o777;
 
-describe.skipIf(!unix)("ensureAppRoot", () => {
+it("refuses a root that is not a folder", () => {
+  const root = join(scratch(), ".dure");
+  writeFileSync(root, "not a folder");
+  expect(() => ensureAppRoot(root)).toThrow(expect.objectContaining({ code: "dure_root_not_a_folder" }));
+});
+
+describe.skipIf(!unix)("ensureAppRoot (Unix modes and uids)", () => {
   it("creates a missing root, and the folders above it, owner-only", () => {
     const root = join(scratch(), "profiles", "dure");
     expect(ensureAppRoot(root)).toBe("created");
@@ -98,12 +104,6 @@ describe.skipIf(!unix)("ensureAppRoot", () => {
       expect.objectContaining({ code: "dure_root_foreign_owner" }),
     );
     expect(mode(root)).toBe(0o755);
-  });
-
-  it("refuses a root that is not a folder", () => {
-    const root = join(scratch(), ".dure");
-    writeFileSync(root, "not a folder");
-    expect(() => ensureAppRoot(root)).toThrow(expect.objectContaining({ code: "dure_root_not_a_folder" }));
   });
 
   it("refuses a link to a folder another account owns, and changes nothing there", () => {
@@ -318,7 +318,7 @@ describe("ensureAppRoot on Windows", () => {
     const paths = new Map([[root, "C:\\Users\\person\\.dure"]]);
     expect(ensureAppRoot(root, windows(never, paths))).toBe("kept");
     const link = join(scratch(), ".dure");
-    symlinkSync(root, link);
+    symlinkSync(root, link, unix ? undefined : "junction");
     paths.set(link, "c:\\USERS\\PERSON\\AppData\\Local\\dure");
     expect(ensureAppRoot(link, windows(never, paths))).toBe("linked");
   });
@@ -339,7 +339,7 @@ describe("ensureAppRoot on Windows", () => {
       refused("dure_root_foreign_owner"),
     );
     const link = join(scratch(), ".dure");
-    symlinkSync(theirs, link);
+    symlinkSync(theirs, link, unix ? undefined : "junction");
     paths.set(link, paths.get(theirs));
     expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_foreign_owner"));
 
@@ -379,13 +379,13 @@ describe("ensureAppRoot on Windows", () => {
 
   it("leaves a link to nothing, and refuses a link to a file", () => {
     const dangling = join(scratch(), ".dure");
-    symlinkSync(join(dangling, "..", "gone"), dangling);
+    symlinkSync(join(dangling, "..", "gone"), dangling, unix ? undefined : "junction");
     expect(ensureAppRoot(dangling, windows(never))).toBe("linked");
 
     const file = join(scratch(), "file");
     writeFileSync(file, "");
     const link = join(scratch(), ".dure");
-    symlinkSync(file, link);
+    symlinkSync(file, link, unix ? undefined : "junction");
     const paths = new Map([[link, "C:\\Users\\person\\file"]]);
     expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_not_a_folder"));
   });
@@ -452,7 +452,7 @@ describe("ensureAppRoot on Windows", () => {
   });
 });
 
-describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
+describe.skipIf(!unix)("dure doctor's Dure folder row (Unix modes and uids)", () => {
   it("is fine for a private root and a missing one", () => {
     const root = join(scratch(), "dure");
     expect(appRootDependency({ DURE_HOME: root }).ok).toBe(true);
@@ -487,7 +487,7 @@ describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
 });
 
 /** Each CLI path that can create the root keeps it private on the way. */
-describe.skipIf(!unix)("every CLI path that can create the root", () => {
+describe.skipIf(!unix)("every CLI path that can create the root (Unix modes and uids)", () => {
   it("the local backend's home, before its own owner-only check", async () => {
     const root = openRoot();
     // No backend to start here: the home is made private on the way to it.

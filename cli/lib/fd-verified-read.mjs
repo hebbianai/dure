@@ -1,25 +1,61 @@
-import { fstatSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { ownerOnly } from "./owner-file.mjs";
 
-/**
- * Read the full contents of an already-open file descriptor and re-verify the
- * file's identity afterwards.
- *
- * TOCTOU contract: `before` must be the `fstatSync(descriptor, { bigint: true })`
- * snapshot the caller already validated (file type, size bounds, ownership)
- * on this exact descriptor — validation and read share one open descriptor,
- * so a path swap after the caller's checks cannot redirect the read. The read
- * is bounded by that snapshot: the buffer is one byte larger than
- * `before.size` so a concurrently grown file overshoots the expected byte
- * count instead of silently truncating. After the read, the descriptor is
- * fstat-ed again and `dev`/`ino`/`size`/`mtimeNs`/`ctimeNs` must all be
- * unchanged and the bytes read must equal `before.size`; otherwise the
- * content was mutated mid-read and is rejected.
- *
- * Returns the UTF-8 text on success, or `null` when the identity re-check
- * fails. Callers must treat `null` as a concurrent-change failure, never as
- * content. I/O errors from read/fstat propagate to the caller unchanged.
- */
+/** Read one bounded record. On Windows, where O_NOFOLLOW is absent, always
+ * compare the directory entry with the open file before and after reading.
+ * Catalogs also require those comparisons on Unix. */
+export function readVerifiedOwnerBytes(path, maximum, {
+  platform = process.platform, noFollow, refuse, attempts = 1,
+}) {
+  const windows = platform === "win32";
+  const checkPath = windows || !!noFollow;
+  const same = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && (!windows || a.nlink === b.nlink);
+  function safe(stat) {
+    // A publisher links the finished file before removing its staging name.
+    if (windows && stat.nlink === 2n) return false;
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1n || !ownerOnly(stat, platform)) refuse("unsafe");
+    if (stat.size > BigInt(maximum)) refuse("too_large");
+    return true;
+  }
+
+  function readOnce() {
+    const entry = checkPath && lstatSync(path, { bigint: true });
+    if (entry && !safe(entry)) return null;
+    const flag = noFollow ? noFollow() : windows ? 0 : constants.O_NOFOLLOW ?? 0;
+    const fd = openSync(path, constants.O_RDONLY | flag | (constants.O_CLOEXEC ?? 0));
+    try {
+      const before = fstatSync(fd, { bigint: true });
+      if (!safe(before) || (entry && !same(entry, before))) return null;
+      const bytes = readVerifiedDescriptorBytes(fd, before);
+      if (checkPath) {
+        const after = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        if (!after || !same(before, after) || (windows && !ownerOnly(after, platform))) return null;
+      }
+      return bytes;
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  for (let attempt = 1; ; attempt++) {
+    const bytes = readOnce();
+    if (bytes) return bytes;
+    if (attempt >= (windows ? 6 : attempts)) refuse("changed");
+    if (windows) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** (attempt - 1));
+  }
+}
+
+/** Read through the same descriptor the caller validated for type, size
+ * and ownership with fstatSync({ bigint: true }). Read one extra byte to
+ * detect growth. A changed identity, timestamp or byte count returns null,
+ * never partial content. I/O errors propagate. */
 export function readVerifiedDescriptorText(descriptor, before) {
+  return readVerifiedDescriptorBytes(descriptor, before)?.toString("utf8") ?? null;
+}
+
+/** The same verified read for binary records and strict UTF-8 decoders. */
+export function readVerifiedDescriptorBytes(descriptor, before) {
   const buffer = Buffer.alloc(Number(before.size) + 1);
   let offset = 0;
   while (offset < buffer.length) {
@@ -34,24 +70,13 @@ export function readVerifiedDescriptorText(descriptor, before) {
     offset += count;
   }
   if (!unchangedSince(descriptor, before, offset)) return null;
-  return buffer.subarray(0, offset).toString("utf8");
+  return buffer.subarray(0, offset);
 }
 
 const LINE_CHUNK_BYTES = 64 * 1024;
 
-/**
- * Read an already-open descriptor line by line, under the same TOCTOU
- * contract as `readVerifiedDescriptorText`: `before` is the caller's
- * validated snapshot, and the file's identity is checked again at the end.
- * Only the current line is held. `onLine` receives each line's UTF-8 text
- * without its newline, or `null` for a line longer than `maxLineBytes`,
- * which is skipped. It may return `false` to stop early.
- *
- * Returns `"read"` when every line was read and the identity still holds,
- * `"stopped"` when `onLine` stopped it, or `null` when the content changed
- * while it was read: the caller must then discard what `onLine` saw. I/O
- * errors propagate to the caller unchanged.
- */
+/** The same identity check for positional reads. Pass null for an overlong
+ * line. Returning false stops the scan. Discard all lines on a null result. */
 export function readVerifiedDescriptorLines(descriptor, before, onLine, { maxLineBytes }) {
   const chunk = Buffer.alloc(LINE_CHUNK_BYTES);
   const expected = Number(before.size);

@@ -2,19 +2,18 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { ownerDirectory, ownerOnly, retryOwnerWrite } from "./owner-file.mjs";
+import { environmentValue } from "./program-launch.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
 
 // Small JSON caches under <DURE_HOME>/cache/<namespace>. They only save work:
 // an entry that is missing, not the user's own, oversized or unreadable is a
 // miss, and a write replaces the entry atomically or not at all.
 
-function ownerOnly(stat) {
-  return stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
-}
-
 function dureHome(environment) {
-  return environment.DURE_HOME
-    ? path.resolve(environment.DURE_HOME)
+  const root = environmentValue(environment, "DURE_HOME");
+  return root
+    ? path.resolve(root)
     : path.join(homedir(), ".dure");
 }
 
@@ -33,7 +32,7 @@ function ensureOwnerDirectories(directory) {
       if (error?.code !== "EEXIST") throw error;
     }
     const stat = fs.lstatSync(candidate);
-    if (stat.isSymbolicLink() || !stat.isDirectory() || !ownerOnly(stat)) {
+    if (!ownerDirectory(stat)) {
       throw new Error("Dure cache directory is unsafe");
     }
   }
@@ -68,11 +67,11 @@ export function writeOwnerCacheJson(pathname, value, maximumBytes) {
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
-    fs.renameSync(temporary, pathname);
+    retryOwnerWrite(() => fs.renameSync(temporary, pathname));
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
     try {
-      fs.unlinkSync(temporary);
+      retryOwnerWrite(() => fs.unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
@@ -94,7 +93,7 @@ export function pruneOwnerCacheFiles(written, matches, beforeMs) {
     const file = path.join(directory, name);
     try {
       const stat = fs.lstatSync(file);
-      if (stat.isFile() && ownerOnly(stat) && stat.mtimeMs < beforeMs) fs.unlinkSync(file);
+      if (stat.isFile() && ownerOnly(stat) && stat.mtimeMs < beforeMs) retryOwnerWrite(() => fs.unlinkSync(file));
     } catch {
       // Another writer may have removed this entry already.
     }

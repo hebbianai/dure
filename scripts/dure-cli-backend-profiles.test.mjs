@@ -1,3 +1,4 @@
+import { address, localEndpoint, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -11,7 +12,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -111,7 +112,7 @@ function localProfile(overrides = {}) {
     default: true,
     transport: {
       kind: "local",
-      endpoint: { kind: "unix_socket", path: "/run/dure/backend.sock" },
+      endpoint: localEndpoint("/run/dure/backend.sock"),
     },
     auth: { kind: "peer" },
     trust: { kind: "local_peer" },
@@ -159,9 +160,16 @@ function catalog(profiles = [remoteProfile(), localProfile()]) {
 
 function writeCatalog(root, value = catalog(), mode = 0o600) {
   mkdirSync(root, { recursive: true });
+  if (windows) {
+    for (const profile of value.profiles) {
+      if (profile.transport.kind === "local") {
+        profile.transport.endpoint = localEndpoint(null, profile.expected.generation, root);
+      }
+    }
+  }
   const configPath = join(root, BACKEND_PROFILES_FILE);
   writeFileSync(configPath, JSON.stringify(value), { mode });
-  chmodSync(configPath, mode);
+  if (!windows) chmodSync(configPath, mode);
   return configPath;
 }
 
@@ -313,10 +321,24 @@ function writeSshReferenceCatalog(root, profileIds) {
   return paths;
 }
 
+function expectSshRefusal(result, remote) {
+  expect(result.status, result.stderr).toBe(2);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    kind: "dure.backend_profiles.test_error",
+    error: { code: "backend_transport_reference_unavailable" },
+  });
+  if (remote) expect(existsSync(remote.logPath)).toBe(false);
+}
+
 function installSshPreflightFixture(root) {
   const bin = join(root, "bin");
   const logPath = join(root, "ssh-preflight.jsonl");
   mkdirSync(bin, { recursive: true });
+  // Windows must refuse before dialing, even with a program on PATH.
+  if (windows) {
+    writeFileSync(join(bin, "ssh.exe"), "cannot run");
+    return { bin, logPath };
+  }
   const sshPath = join(bin, "ssh");
   writeFileSync(
     sshPath,
@@ -373,7 +395,7 @@ async function listen(server, socketPath) {
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
-  chmodSync(socketPath, 0o600);
+  if (!windows) chmodSync(socketPath, 0o600);
 }
 
 async function closeServer(server) {
@@ -414,7 +436,7 @@ describe("Dure backend profiles", () => {
     });
     expect(projected[0].transport.endpoint.id).toMatch(/^e_[a-f0-9]{16}$/);
     expect(projected[1].transport.endpoint.id).toMatch(/^e_[a-f0-9]{16}$/);
-    expect(output).not.toContain("/run/dure/backend.sock");
+    expect(output).not.toContain(JSON.stringify(address(parsed.profiles[0])).slice(1, -1));
     expect(output).not.toContain("credential-profile:remote-build");
     expect(output).not.toContain("known-hosts-profile:remote-build");
     expect(output).not.toMatch(/\b(?:pane|layout|focus|token)\b/i);
@@ -533,7 +555,7 @@ describe("Dure backend profiles", () => {
     ],
     [
       "relative endpoint",
-      (value) => (value.profiles[1].transport.endpoint.path = "relative.sock"),
+      (value) => (value.profiles[1].transport.endpoint[windows ? "name" : "path"] = "relative.sock"),
       "backend_profiles_endpoint_invalid",
     ],
     [
@@ -681,7 +703,13 @@ describe("Dure backend profiles", () => {
     });
   });
 
-  it("rejects missing, symlinked, non-owner-readable, and oversized files", () => {
+  it.skipIf(windows)("rejects a group-readable catalog (Unix mode bits)", () => {
+    const configPath = writeCatalog(temporaryRoot());
+    chmodSync(configPath, 0o644);
+    expectCode(() => loadBackendProfiles({ configPath }), "backend_profiles_config_unsafe");
+  });
+
+  it("rejects missing, linked and oversized files", () => {
     const root = temporaryRoot();
     const missingPath = join(root, "missing.json");
     expectCode(
@@ -690,15 +718,9 @@ describe("Dure backend profiles", () => {
     );
 
     const configPath = writeCatalog(root);
-    chmodSync(configPath, 0o644);
-    expectCode(
-      () => loadBackendProfiles({ configPath }),
-      "backend_profiles_config_unsafe",
-    );
-
-    chmodSync(configPath, 0o600);
     const linkPath = join(root, "profiles-link.json");
-    symlinkSync(configPath, linkPath);
+    if (windows) symlinkSync(temporaryRoot(), linkPath, "junction");
+    else symlinkSync(configPath, linkPath);
     expectCode(
       () => loadBackendProfiles({ configPath: linkPath }),
       "backend_profiles_config_unsafe",
@@ -707,7 +729,7 @@ describe("Dure backend profiles", () => {
     writeFileSync(configPath, "x".repeat(MAX_BACKEND_PROFILES_READ_BYTES + 1), {
       mode: 0o600,
     });
-    chmodSync(configPath, 0o600);
+    if (!windows) chmodSync(configPath, 0o600);
     expectCode(
       () => loadBackendProfiles({ configPath }),
       "backend_profiles_config_too_large",
@@ -737,7 +759,7 @@ describe("Dure backend profiles", () => {
 
   it("fails closed when the platform cannot provide no-follow opens", () => {
     expectCode(
-      () => requireBackendProfileNoFollowFlag(0),
+      () => requireBackendProfileNoFollowFlag(0, "linux"),
       "backend_profiles_config_untrusted_platform",
     );
   });
@@ -748,7 +770,7 @@ describe("Dure backend profiles", () => {
     writeFileSync(configPath, Buffer.from([0x7b, 0x22, 0xc3, 0x28, 0x22, 0x7d]), {
       mode: 0o600,
     });
-    chmodSync(configPath, 0o600);
+    if (!windows) chmodSync(configPath, 0o600);
 
     expectCode(
       () => loadBackendProfiles({ configPath }),
@@ -766,7 +788,7 @@ describe("Dure backend profiles", () => {
     const { marker, preload } = installSideEffectFence(root);
     const fencedEnvironment = {
       DURE_PROFILE_SIDE_EFFECT_MARKER: marker,
-      NODE_OPTIONS: `--require=${preload}`,
+      NODE_OPTIONS: `--require=${JSON.stringify(preload.replaceAll("\\", "/"))}`,
     };
 
     const firstList = runCli(root, ["profiles", "list", "--json"], fencedEnvironment);
@@ -853,6 +875,13 @@ describe("Dure backend profiles", () => {
 
     const listed = runCli(root, ["profiles", "list", "--json"]);
     expect(listed.status, listed.stderr).toBe(0);
+    if (windows) {
+      expect(JSON.parse(listed.stdout).profiles.map(({ hostKeysPinned }) => hostKeysPinned)).toEqual([null, null, null]);
+      for (const id of ["remote-a", "remote-b", "remote-c"]) {
+        expectSshRefusal(runCli(root, ["profiles", "test", id, "--json"]));
+      }
+      return;
+    }
     expect(
       JSON.parse(listed.stdout).profiles.map(({ id, hostKeysPinned }) => [id, hostKeysPinned]),
     ).toEqual([
@@ -914,6 +943,12 @@ describe("Dure backend profiles", () => {
     expect(pinnedInstance(root, profile)).toEqual({ instanceId: shared.instanceId, release: shared.release });
     expect(pinnedInstance(root, { ...profile, expected: { generation: "later" } })).toBeNull();
     const resolve = () => resolveBackendSshReferencesFromEnvironment(sshProfileReferences(profile), environment);
+    if (windows) {
+      expect(resolve).toThrow(expect.objectContaining({ code: "backend_transport_reference_unavailable" }));
+      expect(projectBackendProfile(profile)).toEqual(projectBackendProfile({ ...profile, ssh: undefined }));
+      expect(readFileSync(configPath, "utf8")).toBe(original);
+      return;
+    }
     const material = resolve();
     expect(material.route).toEqual({ sshConfigAlias: "build-box" });
     expect(material.hostKeys()).toEqual(["ssh-ed25519 fixture-remote-b"]);
@@ -937,7 +972,9 @@ describe("Dure backend profiles", () => {
     writeFileSync(join(root, "backend-ssh-routes.json"), "invalid", { mode: 0o600 });
     expect(() => resolveBackendSshReferencesFromEnvironment(
       sshProfileReferences(profile), { DURE_HOME: root },
-    )).toThrow(expect.objectContaining({ code: "backend_transport_host_key_not_pinned" }));
+    )).toThrow(expect.objectContaining({
+      code: windows ? "backend_transport_reference_unavailable" : "backend_transport_host_key_not_pinned",
+    }));
   });
 
   it("tests a folded profile through the SSH stub without consulting side files or exposing paths", () => {
@@ -951,8 +988,9 @@ describe("Dure backend profiles", () => {
     const remote = installSshPreflightFixture(root);
     const result = runCli(root, ["profiles", "test", profile.id, "--json"], {
       DURE_PROFILE_TEST_LOG: remote.logPath,
-      PATH: `${remote.bin}:${process.env.PATH}`,
+      PATH: `${remote.bin}${delimiter}${process.env.PATH}`,
     });
+    if (windows) return expectSshRefusal(result, remote);
     expect(result.status, result.stderr).toBe(0);
     const observation = JSON.parse(readFileSync(remote.logPath, "utf8"));
     expect(observation.matchedMaterial).toBe(true);
@@ -992,10 +1030,11 @@ describe("Dure backend profiles", () => {
       ["profiles", "test", "--backend", "remote-b", "--json"],
       {
         DURE_PROFILE_TEST_LOG: remote.logPath,
-        PATH: `${remote.bin}:${process.env.PATH}`,
+        PATH: `${remote.bin}${delimiter}${process.env.PATH}`,
       },
     );
 
+    if (windows) return expectSshRefusal(result, remote);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       schemaVersion: 1,
@@ -1045,11 +1084,10 @@ describe("Dure backend profiles", () => {
 
   it("tests a local socket profile without app or backend bootstrap", async () => {
     const root = temporaryRoot();
-    const socketPath = join(root, "profile-test.sock");
     const profile = localProfile({
       transport: {
         kind: "local",
-        endpoint: { kind: "unix_socket", path: socketPath },
+        endpoint: localEndpoint(join(root, "profile-test.sock")),
       },
       expected: {
         backendId: "local-backend",
@@ -1088,7 +1126,7 @@ describe("Dure backend profiles", () => {
         );
       });
     });
-    await listen(server, socketPath);
+    await listen(server, address(profile));
 
     try {
       const result = await runCliAsync(root, [
@@ -1144,7 +1182,7 @@ describe("Dure backend profiles", () => {
       DURE_PROFILE_TEST_LOG: remote.logPath,
       DURE_PROFILE_TEST_MODE: mode,
       DURE_PROFILE_TEST_SECRET: secret,
-      PATH: `${remote.bin}:${process.env.PATH}`,
+      PATH: `${remote.bin}${delimiter}${process.env.PATH}`,
     });
 
     expect(result.status).toBe(2);
@@ -1154,8 +1192,9 @@ describe("Dure backend profiles", () => {
       kind: "dure.backend_profiles.test_error",
       status: "failed",
       profile: { id: "remote-a", transport: "ssh" },
-      error: { code },
+      error: { code: windows ? "backend_transport_reference_unavailable" : code },
     });
+    if (windows) expect(existsSync(remote.logPath)).toBe(false);
     expect(result.stdout).not.toContain(paths["remote-a"].identityFile);
     expect(result.stdout).not.toContain(paths["remote-a"].knownHostsFile);
     expect(result.stdout).not.toContain(secret);
@@ -1174,7 +1213,7 @@ describe("Dure backend profiles", () => {
       ["profiles", "test", "remote-a", "--json"],
       {
         DURE_PROFILE_TEST_LOG: remote.logPath,
-        PATH: `${remote.bin}:${process.env.PATH}`,
+        PATH: `${remote.bin}${delimiter}${process.env.PATH}`,
       },
     );
     expect(unresolved.status).toBe(2);

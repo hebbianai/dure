@@ -105,6 +105,7 @@ function sameBackendGeneration(left, right) {
   return (
     left?.profile?.id === right?.profile?.id &&
     left?.profile?.expected?.generation === right?.profile?.expected?.generation &&
+    left?.profile?.transport?.endpoint?.name === right?.profile?.transport?.endpoint?.name &&
     left?.profile?.transport?.endpoint?.path === right?.profile?.transport?.endpoint?.path
   );
 }

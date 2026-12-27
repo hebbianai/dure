@@ -19,9 +19,19 @@ const BATCH_FILE = /\.(?:bat|cmd)[. ]*$/iu;
 // folder or drive.
 const ABSOLUTE = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/u;
 
+/** The paths Unix accepts relative to the caller, as well as absolute paths. */
+export function isProgramPath(name, platform = process.platform) {
+  return platform === "win32" ? absoluteProgramPath(name, platform) : name.includes("/");
+}
+
+export function absoluteProgramPath(name, platform = process.platform) {
+  return platform === "win32" ? ABSOLUTE.test(name) : posix.isAbsolute(name);
+}
+
 /** The variable Node gives the program: names ignore case, and of two
  * spellings the first in sorted order wins, inherited names included. */
-function environmentValue(env, name) {
+export function environmentValue(env, name, platform = process.platform) {
+  if (platform !== "win32") return env[name];
   const keys = [];
   for (const key in env) keys.push(key);
   const key = keys.sort().find((candidate) => candidate.toUpperCase() === name);
@@ -71,8 +81,8 @@ export function programCandidates(name, { env = process.env, platform = process.
       .map((folder) => posix.join(folder, name));
   }
   const extensions = (
-    environmentValue(env, "PATHEXT") ??
-    environmentValue(process.env, "PATHEXT") ??
+    environmentValue(env, "PATHEXT", platform) ??
+    environmentValue(process.env, "PATHEXT", platform) ??
     DEFAULT_PATHEXT
   )
     .split(";")
@@ -81,7 +91,7 @@ export function programCandidates(name, { env = process.env, platform = process.
   const names = PROGRAM_EXTENSIONS.has(win32.extname(name).toLowerCase())
     ? [name]
     : extensions.map((extension) => `${name}${extension}`);
-  const path = environmentValue(env, "PATH") ?? environmentValue(process.env, "PATH");
+  const path = environmentValue(env, "PATH", platform) ?? environmentValue(process.env, "PATH", platform);
   return String(path ?? "")
     .split(";")
     .map((entry) => entry.trim().replace(/^"(.*)"$/u, "$1"))
@@ -105,10 +115,10 @@ export function programPath(
   if (platform === "win32") {
     if (BATCH_FILE.test(name)) throw refusal("EINVAL", name, { args, syscall });
     if (/[\\/:]/u.test(name)) {
-      if (ABSOLUTE.test(name)) return name;
+      if (absoluteProgramPath(name, platform)) return name;
       throw refusal("ENOENT", name, { args, syscall });
     }
-  } else if (name.includes("/")) {
+  } else if (isProgramPath(name, platform)) {
     return name;
   }
   for (const candidate of programCandidates(name, { env, platform })) {

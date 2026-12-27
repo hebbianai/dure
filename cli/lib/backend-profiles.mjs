@@ -1,12 +1,8 @@
+import { ownerDirectory } from "./owner-file.mjs";
+import { absoluteProgramPath, environmentValue } from "./program-launch.mjs";
+import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  constants as fsConstants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-} from "node:fs";
+import { constants as fsConstants, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
@@ -239,6 +235,36 @@ function parseNamespacedReference(value, prefix, code) {
   return value;
 }
 
+export function generationSocketName(generation) {
+  const key = createHash("sha256").update(String(generation)).digest("hex").slice(0, 32);
+  return `cp.${key}.sock`;
+}
+
+export function localEndpointSupported(endpoint, platform = process.platform) {
+  if (platform === "win32") {
+    return endpoint?.kind === "windows_named_pipe" && /^\\\\\.\\pipe\\dure-[a-f0-9]{32}$/.test(endpoint.name);
+  }
+  return endpoint?.kind === "unix_socket" && !/^\\\\\.\\pipe\\/i.test(endpoint.path);
+}
+
+export function windowsPipeName(root, generation) {
+  const platform = "win32";
+  // Only the backend creates local-names. Never log or decode its bytes.
+  const backend = join(root, "backend");
+  try {
+    if (![root, backend].every((path) => ownerDirectory(lstatSync(path), platform))) return null;
+    const bytes = readVerifiedOwnerBytes(join(backend, "local-names"), 32, {
+      platform, refuse: () => fail("backend_profiles_endpoint_invalid"),
+    });
+    if (bytes.length !== 32) return null;
+    const digest = createHash("sha256").update(bytes).update(generationSocketName(generation))
+      .update("\0").digest("hex");
+    return "\\\\.\\pipe\\dure-" + digest.slice(0, 32);
+  } catch {
+    return null;
+  }
+}
+
 function parseEndpoint(value) {
   const code = "backend_profiles_endpoint_invalid";
   assertRecord(value, code);
@@ -267,13 +293,14 @@ function parseEndpoint(value) {
   fail(code);
 }
 
-function parseTransport(value, deadlineMs) {
+function parseTransport(value, deadlineMs, platform) {
   const code = "backend_profiles_transport_invalid";
   assertRecord(value, code);
   if (value.kind === "local") {
     assertOnlyKeys(value, new Set(["kind", "endpoint"]));
     const endpoint = parseEndpoint(value.endpoint);
     if (endpoint.kind === "tcp") fail(code);
+    if (!localEndpointSupported(endpoint, platform)) fail("backend_profiles_endpoint_invalid");
     return { kind: "local", endpoint };
   }
   if (value.kind === "ssh") {
@@ -467,7 +494,7 @@ export function profileHostLink(profile, loadLink) {
   return profile[FOLDED_HOST_IDS]?.has(link?.hostId) ? undefined : link;
 }
 
-function parseProfile(value) {
+function parseProfile(value, platform) {
   const code = "backend_profiles_profile_invalid";
   assertRecord(value, code);
   assertOnlyKeys(
@@ -491,7 +518,7 @@ function parseProfile(value) {
     MAX_BACKEND_PROFILE_DEADLINE_MS,
     code,
   );
-  const transport = parseTransport(value.transport, deadlineMs);
+  const transport = parseTransport(value.transport, deadlineMs, platform);
   const auth = parseAuth(value.auth, transport.kind);
   return {
     id: parseProfileId(value.id),
@@ -505,7 +532,7 @@ function parseProfile(value) {
   };
 }
 
-export function parseBackendProfiles(source) {
+export function parseBackendProfiles(source, { platform = process.platform } = {}) {
   let value;
   try {
     value = JSON.parse(source);
@@ -528,7 +555,7 @@ export function parseBackendProfiles(source) {
         : "backend_profiles_schema_invalid",
     );
   }
-  const profiles = value.profiles.map(parseProfile);
+  const profiles = value.profiles.map((profile) => parseProfile(profile, platform));
   const ids = new Set();
   const hosts = new Set();
   let defaults = 0;
@@ -560,10 +587,11 @@ export function parseBackendProfiles(source) {
 export function resolveBackendProfilesPath({
   environment = process.env,
   homeDirectory = homedir(),
+  platform = process.platform,
 } = {}) {
-  const override = environment.DURE_ORCHESTRATION_HOME || environment.DURE_HOME;
+  const override = environmentValue(environment, "DURE_ORCHESTRATION_HOME", platform) || environmentValue(environment, "DURE_HOME", platform);
   if (override !== undefined && override !== "") {
-    if (!validBoundedString(override, MAX_PATH_LENGTH) || !isAbsolute(override)) {
+    if (!validBoundedString(override, MAX_PATH_LENGTH) || !absoluteProgramPath(override, platform)) {
       fail("backend_profiles_config_unsafe");
     }
     return join(override, BACKEND_PROFILES_FILE);
@@ -572,93 +600,35 @@ export function resolveBackendProfilesPath({
 }
 
 /** The Dure home this CLI acts on: where its profile catalog is. */
-export function appHome(environment = process.env) {
+export function appHome(environment = process.env, platform = process.platform) {
   return dirname(
     resolveBackendProfilesPath({
-      environment,
-      homeDirectory: environment.HOME || homedir(),
+      environment, platform,
+      homeDirectory: platform === "win32" ? homedir() : environment.HOME || homedir(),
     }),
   );
 }
 
-function sameFileSnapshot(left, right) {
-  return (
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.size === right.size &&
-    left.mtimeNs === right.mtimeNs &&
-    left.ctimeNs === right.ctimeNs
-  );
-}
-
-function assertSecureFile(stat) {
-  if (
-    !stat.isFile() ||
-    stat.isSymbolicLink() ||
-    stat.size < 1n ||
-    (stat.mode & 0o077n) !== 0n ||
-    (typeof process.getuid === "function" &&
-      stat.uid !== BigInt(process.getuid()))
-  ) {
-    fail("backend_profiles_config_unsafe");
-  }
-  if (stat.size > BigInt(MAX_BACKEND_PROFILES_READ_BYTES)) {
-    fail("backend_profiles_config_too_large");
-  }
-}
-
 export function requireBackendProfileNoFollowFlag(
   flag = fsConstants.O_NOFOLLOW,
+  platform = process.platform,
 ) {
+  if (platform === "win32") return 0;
   if (!Number.isSafeInteger(flag) || flag <= 0) {
     fail("backend_profiles_config_untrusted_platform");
   }
   return flag;
 }
 
-function readOwnerOnlyFile(filePath) {
-  let descriptor;
+function readOwnerOnlyFile(filePath, platform) {
   try {
-    const pathStat = lstatSync(filePath, { bigint: true });
-    assertSecureFile(pathStat);
-    const noFollowFlag = requireBackendProfileNoFollowFlag();
-    descriptor = openSync(
-      filePath,
-      fsConstants.O_RDONLY |
-        (fsConstants.O_CLOEXEC ?? 0) |
-        noFollowFlag,
-    );
-    const before = fstatSync(descriptor, { bigint: true });
-    assertSecureFile(before);
-    if (!sameFileSnapshot(pathStat, before)) {
-      fail("backend_profiles_config_changed");
-    }
-    const buffer = Buffer.alloc(Number(before.size) + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const count = readSync(descriptor, buffer, offset, buffer.length - offset, null);
-      if (count === 0) break;
-      offset += count;
-    }
-    const after = fstatSync(descriptor, { bigint: true });
-    let finalPathStat;
+    const buffer = readVerifiedOwnerBytes(filePath, MAX_BACKEND_PROFILES_READ_BYTES, {
+      platform,
+      noFollow: () => requireBackendProfileNoFollowFlag(undefined, platform),
+      refuse: (reason) => fail("backend_profiles_config_" + reason),
+    });
     try {
-      finalPathStat = lstatSync(filePath, { bigint: true });
-    } catch (error) {
-      if (error?.code === "ENOENT") fail("backend_profiles_config_changed");
-      throw error;
-    }
-    if (
-      offset !== Number(before.size) ||
-      !sameFileSnapshot(before, after) ||
-      !sameFileSnapshot(after, finalPathStat)
-    ) {
-      fail("backend_profiles_config_changed");
-    }
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(
-        buffer.subarray(0, offset),
-      );
+      return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
     } catch {
       fail("backend_profiles_utf8_invalid");
     }
@@ -669,15 +639,22 @@ function readOwnerOnlyFile(filePath) {
       fail("backend_profiles_config_unsafe");
     }
     fail("backend_profiles_config_unavailable", { cause: error });
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 
 export function loadBackendProfiles(options = {}) {
-  const configPath =
-    options.configPath ?? resolveBackendProfilesPath(options);
-  return parseBackendProfiles(readOwnerOnlyFile(configPath));
+  const platform = options.platform ?? process.platform;
+  const configPath = options.configPath ?? resolveBackendProfilesPath(options);
+  const catalog = parseBackendProfiles(readOwnerOnlyFile(configPath, platform), { platform });
+  if (platform === "win32") {
+    for (const { transport, expected } of catalog.profiles) {
+      if (transport.kind === "local" &&
+          transport.endpoint.name !== windowsPipeName(dirname(configPath), expected.generation)) {
+        fail("backend_profiles_endpoint_invalid");
+      }
+    }
+  }
+  return catalog;
 }
 
 /** The exact command that makes an app SSH host usable as `--backend`. The
@@ -754,9 +731,9 @@ export function selectBackendProfile(
   catalog,
   { explicitId, environment = process.env } = {},
 ) {
-  const environmentId = environment.DURE_ORCHESTRATION_HOME
+  const environmentId = environmentValue(environment, "DURE_ORCHESTRATION_HOME")
     ? "local"
-    : environment.DURE_BACKEND_PROFILE;
+    : environmentValue(environment, "DURE_BACKEND_PROFILE");
   let selectedId;
   let source;
   if (explicitId !== undefined) {

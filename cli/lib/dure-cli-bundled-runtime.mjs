@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
+import { realPath } from "./owner-file.mjs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   parseMetadata,
@@ -6,10 +7,11 @@ import {
 } from "./dure-cli-channel-launcher.mjs";
 
 export function bindBundledDureRuntime(cliScriptPath, environment = process.env) {
-  const versionRoot = dirname(dirname(realpathSync(cliScriptPath)));
+  const node = process.platform === "win32" ? "node.exe" : "node";
+  const versionRoot = dirname(dirname(realPath(cliScriptPath)));
   if (
     !existsSync(join(versionRoot, "install.json")) &&
-    !existsSync(join(versionRoot, "bin", "node"))
+    !existsSync(join(versionRoot, "bin", node))
   ) return;
   // Every CLI invocation passes here, so it reuses an earlier verification of
   // the unchanged payload instead of hashing it again.
@@ -18,7 +20,7 @@ export function bindBundledDureRuntime(cliScriptPath, environment = process.env)
   });
   if (
     metadata.bundle.hmux.schemaVersion === 2 &&
-    realpathSync(process.execPath) !== join(versionRoot, "bin", "node")
+    realPath(process.execPath) !== join(versionRoot, "bin", node)
   ) {
     throw new Error("packaged Dure CLI must use its immutable Node runtime");
   }

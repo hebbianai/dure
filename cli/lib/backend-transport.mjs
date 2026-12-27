@@ -1,4 +1,4 @@
-import { sshProfileReferences } from "./backend-profiles.mjs";
+import { localEndpointSupported, sshProfileReferences } from "./backend-profiles.mjs";
 import {
   describeSshFailure,
   exchangeOverSshProfile,
@@ -18,6 +18,7 @@ import {
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
+import { ownerOnly } from "./owner-file.mjs";
 import { lstatSync, readFileSync } from "node:fs";
 import { localReply } from "./backend-local-reply.mjs";
 import { isAbsolute } from "node:path";
@@ -614,6 +615,7 @@ export function exchangeLocalBackendRequest(
     clearResponse = false,
     deadlineMs,
     lstat = lstatSync,
+    platform = process.platform,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
     signal,
   },
@@ -621,7 +623,7 @@ export function exchangeLocalBackendRequest(
   return new Promise((resolve) => {
     if (
       !record(endpoint) ||
-      !new Set(["unix_socket", "windows_named_pipe"]).has(endpoint.kind) ||
+      !localEndpointSupported(endpoint, platform) ||
       !Buffer.isBuffer(input) ||
       !Number.isSafeInteger(deadlineMs) ||
       deadlineMs < 1
@@ -634,11 +636,13 @@ export function exchangeLocalBackendRequest(
       return;
     }
     let socket;
+    let retry;
     let settled = false;
     const finish = (kind) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(retry);
       signal?.removeEventListener("abort", onAbort);
       socket?.destroy();
       resolve({ kind, stdout: reply.finish(kind) });
@@ -647,39 +651,39 @@ export function exchangeLocalBackendRequest(
     const onAbort = () => finish("aborted");
     const timer = setTimeout(() => finish("timeout"), deadlineMs);
     signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      const path = endpoint.kind === "unix_socket" ? endpoint.path : endpoint.name;
-      socket = reply.open(path, connect);
-      socket.on("connect", () => {
-        if (
-          endpoint.kind === "unix_socket" &&
-          !ownerOnlySocket(endpoint.path, lstat)
-        ) {
-          finish("peer_untrusted");
-          return;
-        }
-        socket.write(input);
-      });
-      socket.on("end", () => finish("success"));
-      socket.on("error", () => finish("unavailable"));
-    } catch {
-      finish("unavailable");
-    }
+    const attempt = () => {
+      if (settled) return;
+      let connected = false;
+      const failed = (error) => {
+        // A busy pipe has no free instance. Never repeat a write, even
+        // when the connection fails before any response arrives.
+        if (platform !== "win32" || connected || error?.code !== "EBUSY") return finish("unavailable");
+        socket?.destroy();
+        if (!settled) retry = setTimeout(attempt, 10);
+      };
+      try {
+        socket = reply.open(platform === "win32" ? endpoint.name : endpoint.path, connect);
+        socket.once("connect", () => {
+          connected = true;
+          if (platform !== "win32" && !ownerOnlySocket(endpoint.path, lstat)) return finish("peer_untrusted");
+          if (!settled) socket.write(input);
+        });
+        socket.once("end", () => finish("success"));
+        socket.on("error", failed);
+      } catch (error) {
+        failed(error);
+      }
+    };
+    attempt();
   });
 }
 
 function ownerOnlySocket(pathname, lstat) {
-  if (process.platform === "win32") return true;
   const expectedUid = process.geteuid?.();
   if (!Number.isSafeInteger(expectedUid)) return false;
   try {
     const metadata = lstat(pathname);
-    return (
-      !metadata.isSymbolicLink() &&
-      metadata.isSocket() &&
-      metadata.uid === expectedUid &&
-      (metadata.mode & 0o077) === 0
-    );
+    return !metadata.isSymbolicLink() && metadata.isSocket() && ownerOnly(metadata, process.platform, expectedUid);
   } catch {
     return false;
   }
