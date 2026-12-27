@@ -1163,6 +1163,15 @@ pub enum AgentTimelineMutationV1 {
     SettleHistory {
         settled_at_ms: i64,
     },
+    /// The provider's own event stream recorded that it accepted
+    /// `client_message_id` on this runtime (such as local Claude's
+    /// `user_message_accepted`, #4301). Settles a matching non-accepted turn
+    /// effect on this runtime as accepted and takes back any still-waiting
+    /// fallback copy (`<id>-queued`).
+    AcceptInput {
+        client_message_id: AgentClientMessageIdV1,
+        accepted_at_ms: i64,
+    },
 }
 
 impl AgentTimelineMutationV1 {
@@ -1228,6 +1237,7 @@ impl AgentTimelineMutationV1 {
                 timestamp("canceledAtMs", *canceled_at_ms)
             }
             Self::SettleHistory { settled_at_ms } => timestamp("settledAtMs", *settled_at_ms),
+            Self::AcceptInput { accepted_at_ms, .. } => timestamp("acceptedAtMs", *accepted_at_ms),
         }
     }
 }

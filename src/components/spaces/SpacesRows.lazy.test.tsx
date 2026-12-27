@@ -53,6 +53,8 @@ import {
 	type SpaceRowView,
 	UnopenedAgentRow,
 } from "@/components/spaces/SpacesRows";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { t } from "@/lib/i18n";
 import { buildSpaceMenu } from "@/lib/spaces/spacesActions";
 import { useStore } from "@/store";
 
@@ -122,11 +124,14 @@ const agent: Agent = {
 	sessionKind: "pty",
 };
 
-function unopenedRow(rowAgent: Agent = agent) {
+function unopenedRow(
+	rowAgent: Agent = agent,
+	displayState: AgentDisplayState = "waiting",
+) {
 	return (
 		<UnopenedAgentRow
 			agent={rowAgent}
-			displayState="waiting"
+			displayState={displayState}
 			unread={false}
 			projectName="repo"
 			detail="repo · agent/lazy"
@@ -300,5 +305,16 @@ describe("UnopenedAgentDetails record cache", () => {
 		expect(await screen.findByText("Inspect this repository.")).toBeTruthy();
 
 		expect(mocks.loadRecord).toHaveBeenCalledTimes(2);
+	});
+
+	it("names a failed turn Turn failed and a limit stop Limit reached in unopened details (#4724)", () => {
+		const { container, rerender } = render(unopenedRow(agent, "error"));
+		fireEvent.click(
+			container.querySelector(`[data-agent-id="${agent.id}"] > button`) as Element,
+		);
+		expect(screen.getByText(t("agents.chat.lifecycle.turn_failed"))).toBeTruthy();
+
+		rerender(unopenedRow(agent, "limit"));
+		expect(screen.getByText(t("agents.status.limitReached"))).toBeTruthy();
 	});
 });
