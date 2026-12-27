@@ -1,4 +1,4 @@
-import { fullGroupWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import { fullGroupWindow, quotaFamilyWord, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 export { quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import { accountLoginUsage } from "@/lib/usage/accountUsageSnapshots";
@@ -16,6 +16,16 @@ const QUOTA_GROUP_READINGS: Partial<
 /** Whether the provider reports its quotas per group of models. */
 export function reportsQuotaGroups(provider: Provider): boolean {
 	return QUOTA_GROUP_READINGS[provider] != null;
+}
+
+/** Whether one quota limits both models: they are in the same one of the
+ * account's `groups`, or of one family where those name no group for them. */
+export function shareQuota(a: string, b: string, groups: readonly string[]): boolean {
+	const group = quotaGroupForModel(a, groups);
+	const other = quotaGroupForModel(b, groups);
+	if (group !== null && other !== null) return group === other;
+	const family = quotaFamilyWord(a);
+	return a === b || (family !== null && family === quotaFamilyWord(b));
 }
 
 /** One account's latest reading of its quota groups, as the backend's

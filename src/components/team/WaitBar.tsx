@@ -3,7 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-const BAR = "flex w-full min-w-0 gap-2.5 rounded-lg border px-3 py-2 text-xs text-foreground";
+const BAR = "flex w-full min-w-0 rounded-lg border px-3 py-2 text-foreground";
 const TONE = {
 	attention: "border-status-warn/45 bg-status-warn/12",
 	danger: "border-status-error/45 bg-status-error/12",
@@ -18,6 +18,7 @@ export function WaitBar({
 	action,
 	stacked = false,
 	indented = false,
+	inTranscript = false,
 	children,
 }: {
 	slot: string;
@@ -28,6 +29,8 @@ export function WaitBar({
 	stacked?: boolean;
 	/** A quiet line can align with the action above the box instead of the conversation text. */
 	indented?: boolean;
+	/** Among a conversation's messages, in their column and type size. */
+	inTranscript?: boolean;
 	children: ReactNode;
 }) {
 	if (tone === "quiet") {
@@ -47,18 +50,26 @@ export function WaitBar({
 		// Undo ChatComposerPlace's gutters before centring the same column as the transcript.
 		return indented ? line : <div className="-mx-2 @2xl/chat:-mx-3">{line}</div>;
 	}
-	const bar = cn(BAR, stacked ? "items-start" : "items-center");
+	const bar = cn(
+		BAR,
+		stacked ? "items-start" : "items-center",
+		inTranscript ? "gap-[0.6em] text-[0.92em]" : "gap-2.5 text-xs",
+	);
 	const body = (
 		<>
 			<TriangleAlert
 				aria-hidden="true"
-				className={cn("size-4 shrink-0", tone === "danger" ? "text-status-error" : "text-status-warn")}
+				className={cn(
+					"shrink-0",
+					inTranscript ? "h-[1lh] w-[1.15em]" : "size-4",
+					tone === "danger" ? "text-status-error" : "text-status-warn",
+				)}
 			/>
 			{children}
 		</>
 	);
 	return (
-		<div data-slot={slot} className="shrink-0 px-2.5 pt-1 pb-1.5 @2xl/chat:px-4">
+		<div data-slot={slot} className={inTranscript ? undefined : "shrink-0 px-2.5 pt-1 pb-1.5 @2xl/chat:px-4"}>
 			{action ? (
 				<button
 					type="button"

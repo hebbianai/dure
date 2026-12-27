@@ -65,7 +65,8 @@ export interface AgentChatSessionSnapshot {
 	savingGoal: boolean;
 	goalError?: string;
 	retryTurnAvailable: boolean;
-	/** The failed turn (`latestFailure.itemId`) whose message was sent again.
+	/** The failed turn (`latestFailure.itemId`) whose message was sent again,
+	 * or whose agent was told to go on.
 	 * A read from before that send still names the failure, and must not
 	 * invite a second one. */
 	resentFailureItemId?: string;
@@ -207,8 +208,9 @@ interface AgentChatSessionActions {
 		editOf?: string,
 	): Promise<void>;
 	/** Sends the latest failed turn's own message again, at most once for
-	 * that failure (`canResendFailedTurn`). */
-	resendFailedTurn(): Promise<void>;
+	 * that failure (`canResendFailedTurn`); `goOn` sends that instead, which
+	 * tells the agent to go on (`canGoOnFromFailedTurn`). */
+	resendFailedTurn(goOn?: string): Promise<void>;
 	/** Sends the message `clientMessageId` again as a new one, after Dure
 	 * could not confirm its delivery: only while it is the one the session
 	 * can send again, and at most once (`unconfirmedToSendAgain`). */

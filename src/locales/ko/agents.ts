@@ -306,6 +306,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.runtimeOutdated": "응답 실패: 이 모델에는 이 버전의 Dure에 포함된 것보다 새로운 Claude 런타임이 필요합니다.",
 	"agents.chat.turnFailure.runtimeReplaced": "응답 실패: 세션 런타임이 교체되었습니다.",
 	"agents.chat.recovery.switchTo": "‘{name}’ 계정으로 전환…",
+	"agents.chat.turnFailure.thisModelLimit": "이 계정은 이 모델의 사용량 한도에 도달했습니다.",
 	"agents.chat.recovery.goOn": "이어서 진행",
 	"agents.chat.recovery.goOnMessage": "멈춘 곳부터 이어서 진행해 주세요.",
 	"agents.chat.recovery.goOnWith": "{provider}로 이어가기",
