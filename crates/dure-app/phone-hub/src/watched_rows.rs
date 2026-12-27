@@ -210,6 +210,9 @@ pub struct Recovery {
     /// When the usage limit a chat agent's last turn stopped at resets, in
     /// Unix milliseconds (#4588).
     pub limit_resets_at_ms: HashMap<String, u64>,
+    /// The limit `agent_recovery.waits` lists a terminal agent at, with the
+    /// episode its reading must stand at to show it (#4708).
+    pub limits_reached: HashMap<String, row_state::LimitReached>,
     /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
     /// listing says it.
     pub resting_sessions: HashMap<SessionKey, Rest>,
@@ -860,7 +863,12 @@ impl WatchedRows {
                 }
                 (None, _) => None,
             };
-            let shows = row_state::shows(&watched.reading, sign_out, fault);
+            let limit = recovery.limits_reached.get(&watched.agent_id);
+            let shows = row_state::shows(&watched.reading, sign_out, fault).at_limit(
+                &watched.reading,
+                limit,
+                now_ms,
+            );
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
             presentation.signed_out = shows.signed_out.then_some(true);
@@ -868,6 +876,7 @@ impl WatchedRows {
             presentation.switching_account = shows.switching_account.then_some(true);
             presentation.terminal_dialog = shows.terminal_dialog.then_some(true);
             presentation.held_prompts = shows.held_prompts;
+            presentation.limit_resets_at_ms = shows.limit_resets_at_ms;
             presentation.activity_at =
                 if watched.screen_held || watched.publishes != screen.publishes() {
                     screen.dated(&row.session_id).or(watched.activity_at_ms)

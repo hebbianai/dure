@@ -13,6 +13,7 @@ import { Titled } from "@/components/ui/tooltip";
 import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { listOf, t } from "@/lib/i18n";
+import { accountSignedOutText } from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
 import { type Agent, type Provider, PROVIDERS } from "@/types";
 
@@ -172,7 +173,12 @@ export function RecoveryRule({ state, expanded }: {
 										<span className="flex min-w-0 flex-wrap items-center gap-2">
 											{state.remote &&
 												(observation.signedIn === false ? (
-													<span className="text-status-warn">{t("agents.status.signedOut")}</span>
+													<span className="text-status-warn">
+														{accountSignedOutText(
+															observation.choice.reading?.signedOut,
+															state.provider,
+														)}
+													</span>
 												) : (
 													<AccountUsageSummary use={observation.usage} />
 												))}

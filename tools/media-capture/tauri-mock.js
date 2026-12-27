@@ -68,8 +68,7 @@
   const headlessSpawnReceipts = new Map();
   const headlessSpawnRequests = [];
   const headlessSpawnPresentations = [];
-  const headlessSpawnWorktreeCommands = [];
-  const headlessSpawnWorktreeCreations = [];
+  const headlessSpawnWorktreeProvisions = [];
   const headlessSpawnWorktreeStatusReads = [];
   let headlessSpawnRuntimeSessionId = null;
   let productTourRuntimeSessionId = null;
@@ -1252,64 +1251,41 @@
       case "list_conversations":
       case "scan_worktrees":
         return [];
-      case "worktree_command": {
-        const worktree = headlessSpawnFixture?.worktree;
-        if (
-          !worktree ||
-          args?.repo !== worktree.repo ||
-          args?.name !== worktree.name ||
-          args?.from !== null ||
-          headlessSpawnWorktreeCommands.length !== 0
-        ) {
-          throw new Error("media worktree planning call does not match its fixture");
-        }
-        const command =
-          `git -C '${worktree.repo}' worktree add '${worktree.path}' ` +
-          `-b '${worktree.branch}'`;
-        const planned = {
-          branch: worktree.branch,
-          command,
-          name: worktree.name,
-          path: worktree.path,
-          repo: worktree.repo,
-        };
-        headlessSpawnWorktreeCommands.push(planned);
-        return [command, worktree.path, worktree.branch];
-      }
       case "list_dir": {
         const worktree = headlessSpawnFixture?.worktree;
         if (
           worktree?.path === args?.path &&
           worktree.preExisting === false &&
-          headlessSpawnWorktreeCreations.length === 0
+          headlessSpawnWorktreeProvisions.length === 0
         ) {
           throw new Error(`No such file or directory: ${worktree.path}`);
         }
         return [];
       }
-      case "create_worktree": {
+      case "provision_worktree": {
         const worktree = headlessSpawnFixture?.worktree;
+        const plan = args?.plan;
         if (
           !worktree ||
-          args?.repo !== worktree.repo ||
-          args?.name !== worktree.name ||
-          args?.from !== null ||
-          headlessSpawnWorktreeCreations.length >= 2 ||
-          headlessSpawnWorktreeCommands.length !== 1
+          !plan ||
+          plan.repo !== worktree.repo ||
+          plan.branch !== worktree.branch ||
+          plan.worktreePath !== worktree.path ||
+          plan.action !== "create-new-branch" ||
+          (plan.baseRef ?? null) !== null ||
+          (plan.worktreeRoot ?? null) !== null ||
+          headlessSpawnWorktreeProvisions.length !== 0
         ) {
-          throw new Error("media worktree creation call does not match its plan");
+          throw new Error("media worktree provision call does not match its plan");
         }
-        const created = {
+        const provisioned = {
+          action: plan.action,
           branch: worktree.branch,
-          invocation: headlessSpawnWorktreeCreations.length + 1,
-          name: worktree.name,
-          outcome:
-            headlessSpawnWorktreeCreations.length === 0 ? "created" : "reused",
           path: worktree.path,
           repo: worktree.repo,
         };
-        headlessSpawnWorktreeCreations.push(created);
-        return { branch: created.branch, path: created.path };
+        headlessSpawnWorktreeProvisions.push(provisioned);
+        return { branch: provisioned.branch, path: provisioned.path };
       }
       case "hmux_inspect_sessions_exact":
         return (args?.targets ?? []).map((target) => {
@@ -1691,10 +1667,13 @@
           worktreeArtifact?.ownership === "created_by_request" &&
           worktreeArtifact?.id === worktreeContract.path &&
           worktreeArtifact?.branch === worktreeContract.branch &&
-          headlessSpawnWorktreeCommands.length === 1 &&
-          headlessSpawnWorktreeCreations.length === 2 &&
-          headlessSpawnWorktreeCreations[0]?.outcome === "created" &&
-          headlessSpawnWorktreeCreations[1]?.outcome === "reused" &&
+          worktree?.detail?.worktree?.path === worktreeContract.path &&
+          worktree?.detail?.worktree?.branch === worktreeContract.branch &&
+          headlessSpawnWorktreeProvisions.length === 1 &&
+          headlessSpawnWorktreeProvisions[0]?.repo === worktreeContract.repo &&
+          headlessSpawnWorktreeProvisions[0]?.action === "create-new-branch" &&
+          headlessSpawnWorktreeProvisions[0]?.path === worktreeContract.path &&
+          headlessSpawnWorktreeProvisions[0]?.branch === worktreeContract.branch &&
           headlessSpawnWorktreeStatusReads.length > 0 &&
           presentation.worktreePath === worktreeContract.path &&
           presentation.branch === worktreeContract.branch &&
@@ -1702,8 +1681,7 @@
             JSON.stringify(worktreeContract.gitStatus)
         : worktree?.status === "skipped" &&
           worktreeArtifacts.length === 0 &&
-          headlessSpawnWorktreeCommands.length === 0 &&
-          headlessSpawnWorktreeCreations.length === 0;
+          headlessSpawnWorktreeProvisions.length === 0;
       if (
         receipt?.state !== "succeeded" ||
         !worktreeJoined ||
@@ -2042,9 +2020,8 @@
                 ]),
               ),
               runtimeSessionId: headlessSpawnRuntimeSessionId,
-              worktreeCommands: structuredClone(headlessSpawnWorktreeCommands),
-              worktreeCreations: structuredClone(
-                headlessSpawnWorktreeCreations,
+              worktreeProvisions: structuredClone(
+                headlessSpawnWorktreeProvisions,
               ),
               worktreeStatusReads: structuredClone(
                 headlessSpawnWorktreeStatusReads,

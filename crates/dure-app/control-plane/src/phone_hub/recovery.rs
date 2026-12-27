@@ -4,25 +4,25 @@
 //! continues an agent after its usage limit resets or a passing fault
 //! (#4529). Beside them, since when an agent rests (#3928), as
 //! `agent_runtime.resting.list` says, and whose request is still its lead's to
-//! answer (`lead_wait.rs`), and when the limit a chat agent stopped at resets
-//! (`chat_limits.rs`). All are the backend's
-//! records, not a Host's reading, read from the store as the recovery API
-//! lists them (`provider_recovery_api.rs`). The alert watch reads a
-//! sign-out's move from the same record, by the same rule and from the same
-//! first sight, so a row and its alert agree; like the watch, this does not
-//! ask whether this process owns recovery now.
+//! answer (`lead_wait.rs`), and when the limit an agent stopped at resets: a
+//! chat agent's (`chat_limits.rs`), and a terminal agent's with the episode it
+//! names (#4708). All are the backend's records, not a Host's reading, read as
+//! the recovery API lists them (`provider_recovery_api.rs`). The alert watch
+//! reads a sign-out's move from the same record, by the same rule and from the
+//! same first sight, so a row and its alert agree; like the watch, this does
+//! not ask whether this process owns recovery now.
 
 use super::chats::BackendChats;
 use super::lead_wait::wait_for_leads;
 use crate::ServiceState;
-use crate::agent_recovery::passing_fault;
+use crate::agent_recovery::{LimitEpisodes, passing_fault};
 use dure_app::{
     AgentRecoveryHoldV1, AgentRecoveryStore as _, AgentRecoveryWaitV1, AgentSignedOutSwitchV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_hub_protocol::catalog::SessionRecoveryFault;
 use dure_phone_hub::host::AgentRecovery;
-use dure_phone_hub::row_state::{FaultOver, SignOutMove};
+use dure_phone_hub::row_state::{FaultOver, LimitReached, SignOutMove};
 use dure_phone_hub::seats::SessionKey;
 use dure_phone_hub::watched_rows::{FaultWait, Recovery, Rest};
 use std::collections::HashMap;
@@ -117,6 +117,7 @@ async fn recovery_with_reasons(
         sign_out_moves,
         continues_at_ms,
         held,
+        limits_reached: limits_reached(&state.native_limits, now),
         fault_waits,
         faults_over,
         ..Recovery::default()
@@ -144,6 +145,23 @@ async fn held_reasons(store: &SqliteDomainStore) -> HashMap<String, (String, Opt
                 hold.agent_id.as_str().to_owned(),
                 (reason_word.to_owned(), account),
             )
+        })
+        .collect()
+}
+
+/// The terminal agents `agent_recovery.waits` lists at a usage limit, each
+/// with the episode its limit began (#4708).
+fn limits_reached(limits: &LimitEpisodes, now_ms: i64) -> HashMap<String, LimitReached> {
+    limits
+        .reached(now_ms)
+        .into_iter()
+        .filter_map(|limit| {
+            let reached = LimitReached {
+                resets_at_ms: u64::try_from(limit.resets_at_ms).ok()?,
+                terminal_epoch: limit.terminal_epoch,
+                attention_id: limit.attention_id,
+            };
+            Some((limit.agent_id.as_str().to_owned(), reached))
         })
         .collect()
 }

@@ -44,7 +44,7 @@ use crate::managed_create_resolution::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
 use crate::structured_terminal_access::{
-    RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
+    AttachedStream, RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
 };
 use crate::windows_managed_provider_launch::{
     apply_terminal_environment, command_processor, prepare_windows_managed_provider_command,
@@ -266,7 +266,7 @@ pub(crate) struct WindowsProviderPreflight {
 
 struct SurfacePullState {
     initial_records: VecDeque<Vec<u8>>,
-    surface: Option<TerminalSurfaceAttachment>,
+    surface: Option<AttachedStream>,
 }
 
 /// The page of a window as it asks for an attachment.
@@ -820,15 +820,28 @@ impl WindowsHmuxState {
             }
         };
         let descriptor = session.descriptor().clone();
-        let connection = session
-            .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                access.surface_access(),
-                None,
+        let state_connection = access
+            .connect_runtime_state(
+                &descriptor.capabilities,
+                |options| session.connect_with_options(options),
+                |error| Some(error),
+            )
+            .map_err(StructuredTerminalAttachFailure::from)?;
+        let surface = if let Some(connection) = state_connection {
+            AttachedStream::RuntimeState(Box::new(connection))
+        } else {
+            let connection = session
+                .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                    access.surface_access(),
+                    None,
+                ))
+                .map_err(StructuredTerminalAttachFailure::from)?;
+            AttachedStream::Viewport(Box::new(
+                TerminalSurfaceAttachment::from_connection(connection)
+                    .map_err(StructuredTerminalAttachFailure::from)?,
             ))
-            .map_err(StructuredTerminalAttachFailure::from)?;
-        let surface = TerminalSurfaceAttachment::from_connection(connection)
-            .map_err(StructuredTerminalAttachFailure::from)?;
-        let frame = surface.current_frame().clone();
+        };
+        let (terminal_epoch, through_output_seq, state_revision) = surface.position();
         let selected_capabilities = surface.selected_capabilities().to_vec();
         let delivery = access.delivery(&page.webview_instance_id);
         // Windows binds no provider credentials to a conversation yet, so it
@@ -889,9 +902,9 @@ impl WindowsHmuxState {
             })?
             .remove(&descriptor.session_id);
         Ok(StructuredTerminalAttachReceipt {
-            terminal_epoch: frame.terminal_epoch().to_string(),
-            through_output_seq: frame.through_output_seq().to_string(),
-            state_revision: frame.state_revision().to_string(),
+            terminal_epoch,
+            through_output_seq: through_output_seq.to_string(),
+            state_revision: state_revision.to_string(),
             initial_delivery_record_count,
             selected_capabilities,
             backend_command_us: None,

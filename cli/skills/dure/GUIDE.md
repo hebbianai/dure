@@ -880,8 +880,9 @@ After a reboot, `dure resume --all --json` restores every agent whose Host is
 proven gone and lists the rest with reasons; add `--dry-run` to preview. It never
 replaces a running or unresponsive Host. A restored Claude terminal agent whose
 own records name a cron job or a pending wakeup gets one first prompt: when its
-last record is from, the cron jobs to check and the wakeup to set again. Any
-other restored agent gets no prompt.
+last record is from, the cron jobs to check, the wakeup to set again, and that a
+script it started in the background may still run. Any other restored agent gets
+no prompt.
 
 A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the

@@ -621,6 +621,23 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
         handover.contains("Export as CSV with semicolons and a decimal comma."),
         "{handover}"
     );
+    // Its end, past what a preview shows, says what may still run (#4681).
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(fixture.root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    let whole: String = sqlx::query_scalar(
+        "SELECT json_extract(record_json, '$.intent.input') FROM agent_queued_turns",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(
+        whole.ends_with(agent_runtime_transition_apply::left_work::NOT_KNOWN),
+        "{whole}"
+    );
 
     // The same request again is answered as the move was, and moves nothing.
     let again = agent_runtime_transition_apply::apply(

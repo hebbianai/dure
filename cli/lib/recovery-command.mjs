@@ -140,10 +140,12 @@ account the same way, with no reset to wait for: with no account to move to,
 recovery stops and the agent waits for someone to sign it in.
 A terminal agent moved to another account gets one prompt to continue, which
 names the account and organization it left and the ones it runs on now. It
-also says that the move ended what its previous session still ran in the
-background (background commands, subagents, workflows), a wakeup it had set
-and the settings switched on for that session alone, that prompts it had
-scheduled may have come back, and that its transcripts stay at the same paths.
+also says that what its previous session still ran in the background
+(background commands, subagents, workflows), a wakeup it had set and the
+settings switched on for that session alone did not carry over, that prompts it
+had scheduled may have come back, and that its transcripts stay at the same
+paths. A script among that work may run on by itself: the move stops none, and
+the prompt names each process that still runs, or says that Dure could not check.
 Before switching, the backend also reads the usage the app last observed on
 its host. An attempt skips a login the app or the provider reports signed out
 (or past its time limit), a login an agent found signed out since its last

@@ -390,12 +390,14 @@ pub struct SessionPresentation {
     )]
     pub recovery_fault: Option<SessionRecoveryFault>,
     /// When the usage limit that stopped the Agent resets, in Unix
-    /// milliseconds: a terminal Agent's model group's, while recovery is off
-    /// and nothing continues it by itself (`agent_recovery.waits`'s
-    /// `limitsReached`), or a Chat Agent's, while it is in error (its
+    /// milliseconds, beside the state `error`: a terminal Agent's, while
+    /// nothing continues it by itself and it stands at the very episode its
+    /// backend lists (`agent_recovery.waits`'s `limitsReached`), a failed turn
+    /// or Claude's own limit dialog (#4708), or a Chat Agent's (its
     /// `chatLimitsReached`, #4588). The phone shows it only while the reset
-    /// time is in the future. Absent otherwise and from older desktops, and
-    /// an odd value reads as absent; an older phone ignores it.
+    /// time is in the future. Absent otherwise and from older desktops, which
+    /// send the dialog as `input` with `terminal_dialog`, and an odd value
+    /// reads as absent; an older phone ignores it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1419,6 +1421,13 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"error"}"#).unwrap();
         assert_eq!(older.limit_resets_at_ms, None);
+        // An older desktop sends Claude's limit dialog as any dialog (#4708).
+        let dialog: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"input","terminalDialog":true}"#).unwrap();
+        assert_eq!(
+            (dialog.terminal_dialog, dialog.limit_resets_at_ms),
+            (Some(true), None)
+        );
         assert!(
             serde_json::to_value(older)
                 .unwrap()

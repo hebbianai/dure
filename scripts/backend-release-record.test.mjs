@@ -143,8 +143,8 @@ describe("the help of a command that replaces a backend", () => {
     expect(help).toContain(EFFECT);
     // And what can still end (#3099).
     expect(help).toContain(
-      `${EFFECT}. A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, ` +
-        "and commands it started end then. A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.",
+      `${EFFECT}. A Chat that can't be reattached keeps running for up to 15 minutes, then restarts: ` +
+        "it loses the commands it started, though a script may run on by itself. A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.",
     );
   });
 

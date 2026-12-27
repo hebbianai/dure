@@ -17,6 +17,10 @@
 //! ended, which no change records, is told what its own records say it may
 //! have missed ([`tell_restored_session`], #2954).
 //!
+//! Each of these but the one that starts without its messages ends with what
+//! still runs of the last session's background work, as far as Dure can know
+//! it ([`left_work`], #4681). Nothing is sent for that alone.
+//!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle,
 //! which a person sees as Dure's notice of the move, naming no account. It
@@ -48,6 +52,7 @@ use dure_provider_profile::background_work::{CutOffWorkflow, PendingWakeup};
 use sha2::{Digest, Sha256};
 
 use super::ServiceState;
+use super::left_work;
 use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::session_settings::{provider_home, unwritten_before};
@@ -164,7 +169,7 @@ fn notice_of(
 }
 
 /// Why the source's turn had stopped and that it goes on here, with what
-/// the move or restart ended, in the words of automatic recovery's own moves.
+/// did not carry over, in the words of automatic recovery's own moves.
 fn stopped_turn_notice(reason: AgentTurnFailureReasonV1, moved_account: bool) -> String {
     let (action, ended) = if moved_account {
         (
@@ -308,7 +313,7 @@ pub(super) async fn tell_committed_target(
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
     // Without the time, a wakeup is covered as one the records don't name.
     let wakeup = now_unix_ms.and(wakeup);
-    let (Some(notice), Some(target)) = (
+    let (Some(mut notice), Some(target)) = (
         successor_notice(
             intent,
             recovery_continues,
@@ -321,6 +326,7 @@ pub(super) async fn tell_committed_target(
     ) else {
         return;
     };
+    notice.text += &left_work::look_again(state, committed).await.text();
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -411,7 +417,9 @@ pub(crate) async fn tell_restored_session(
             now_unix_ms.and(work.wakeup.as_ref()),
             &work.workflows,
             now_unix_ms.unwrap_or_default(),
-        ),
+        )
+            // Dure stopped no session here, so it noted nothing.
+            + left_work::NOT_KNOWN,
         chat_notice: None,
     };
     let session =
@@ -457,10 +465,12 @@ pub(crate) async fn tell_moved_target(
     };
     let rows = provider_handover::read(state, binding).await;
     let by_itself = recovery_continues(state, &committed.intent).await;
+    let mut notice = moved_target_notice(&committed.intent, by_itself, rows.as_deref());
+    notice.text += &left_work::look_again(state, committed).await.text();
     tell_conversation(
         state,
         binding,
-        moved_target_notice(&committed.intent, by_itself, rows.as_deref()),
+        notice,
         target_attempt_operation_id(committed),
     )
     .await;

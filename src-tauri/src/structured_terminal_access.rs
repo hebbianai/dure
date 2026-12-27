@@ -1,5 +1,7 @@
 use hmux_client::{
-    ClientError, ConnectionRecord, FrameHold, TerminalSurfaceAccess, TerminalSurfaceAttachment,
+    ClientError, ConnectionInterrupt, ConnectionRecord, FrameHold, LocalConnection,
+    TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
+    TerminalUpstreamHandles,
 };
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
@@ -170,6 +172,54 @@ pub(crate) enum RequestedTerminalSurfaceAccess {
 }
 
 impl RequestedTerminalSurfaceAccess {
+    /// Local and SSH catalogs both describe the exact generation being opened.
+    pub(crate) fn runtime_state_options(
+        self,
+        capabilities: &[String],
+    ) -> Option<hmux_client::ConnectionOptions> {
+        use hmux_session_protocol::{
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY, PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+        };
+        (self == Self::Semantic
+            && capabilities
+                .iter()
+                .any(|c| c == AGENT_RUNTIME_STATE_ONLY_CAPABILITY))
+        .then(|| {
+            hmux_client::ConnectionOptions::runtime_state_only().with_optional_capabilities(&[
+                PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+                PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+            ])
+        })
+    }
+
+    pub(crate) fn connect_runtime_state<E>(
+        self,
+        capabilities: &[String],
+        connect: impl FnOnce(hmux_client::ConnectionOptions) -> Result<LocalConnection, E>,
+        client_error: impl Fn(&E) -> Option<&ClientError>,
+    ) -> Result<Option<LocalConnection>, E> {
+        let Some(options) = self.runtime_state_options(capabilities) else {
+            return Ok(None);
+        };
+        match connect(options) {
+            Ok(connection) => Ok(Some(connection)),
+            // Older gateways list the Host's capabilities verbatim, then
+            // omit the unsupported delivery mode from their own HelloAck.
+            Err(error)
+                if matches!(
+                    client_error(&error),
+                    Some(ClientError::MissingCapability {
+                        capability: hmux_session_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+                    })
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn surface_access(self) -> TerminalSurfaceAccess {
         match self {
             Self::Semantic | Self::Alerts | Self::Hidden | Self::ReadOnly => {
@@ -191,6 +241,80 @@ impl RequestedTerminalSurfaceAccess {
     }
 }
 
+/// Both kinds of stream use the same pull, interruption and detach lifecycle.
+pub(crate) enum AttachedStream {
+    Viewport(Box<TerminalSurfaceAttachment>),
+    RuntimeState(Box<LocalConnection>),
+}
+
+impl AttachedStream {
+    pub(crate) fn position(&self) -> (String, u64, u64) {
+        match self {
+            Self::Viewport(view) => {
+                let frame = view.current_frame();
+                (
+                    frame.terminal_epoch().to_string(),
+                    frame.through_output_seq(),
+                    frame.state_revision(),
+                )
+            }
+            Self::RuntimeState(connection) => {
+                // HelloAck commits the attachment. No terminal revision exists.
+                let ack = connection.hello_ack();
+                (
+                    ack.actual_fence.terminal_epoch.clone(),
+                    ack.current_output_seq,
+                    0,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn selected_capabilities(&self) -> &[String] {
+        match self {
+            Self::Viewport(view) => view.selected_capabilities(),
+            Self::RuntimeState(connection) => &connection.hello_ack().selected_capabilities,
+        }
+    }
+
+    pub(crate) fn upstream_handles(&self) -> TerminalUpstreamHandles {
+        match self {
+            Self::Viewport(view) => view.upstream_handles(),
+            Self::RuntimeState(connection) => connection.terminal_upstream_handles(),
+        }
+    }
+
+    pub(crate) fn interrupt_handle(&self) -> Result<ConnectionInterrupt, ClientError> {
+        match self {
+            Self::Viewport(view) => view.interrupt_handle(),
+            Self::RuntimeState(connection) => connection.interrupt_handle(),
+        }
+    }
+
+    pub(crate) fn detach_handle(&self) -> TerminalSurfaceDetachHandle {
+        match self {
+            Self::Viewport(view) => view.detach_handle(),
+            Self::RuntimeState(connection) => connection.terminal_surface_detach_handle(),
+        }
+    }
+
+    pub(crate) fn detach(self) -> Result<(), ClientError> {
+        match self {
+            Self::Viewport(view) => view.detach(),
+            Self::RuntimeState(mut connection) => connection.detach("terminal_surface_detach"),
+        }
+    }
+
+    pub(crate) fn detach_confirmed(self, timeout: Duration) -> Result<(), ClientError> {
+        match self {
+            Self::Viewport(view) => view.detach_confirmed(timeout),
+            Self::RuntimeState(mut connection) => {
+                connection.detach_confirmed("terminal_surface_detach", timeout)
+            }
+        }
+    }
+}
+
 /// Which of a structured attachment's records reach its WebView, and when.
 /// Every platform adapter reads through this, so the rule has one owner.
 /// Clones share their pace.
@@ -201,8 +325,8 @@ pub(crate) enum StructuredTerminalDelivery {
     Viewport(Arc<FramePace>),
     /// The attach-time records, then every record but the frames.
     Alerts,
-    /// Control records only. Terminal records are still applied by the
-    /// client, which keeps semantic state ordered, but never cross IPC.
+    /// Control records only. On older Hosts the client still applies
+    /// viewport frames locally to keep the semantic records ordered.
     Control,
 }
 
@@ -235,8 +359,12 @@ impl StructuredTerminalDelivery {
     /// Blocks for the next record this delivery forwards.
     pub(crate) fn read(
         &self,
-        surface: &mut TerminalSurfaceAttachment,
+        stream: &mut AttachedStream,
     ) -> Result<ConnectionRecord, ClientError> {
+        let surface = match stream {
+            AttachedStream::Viewport(view) => view,
+            AttachedStream::RuntimeState(connection) => return connection.read_record(),
+        };
         match self {
             Self::Viewport(pace) => surface.read_held_delivery_record(&**pace),
             Self::Alerts => surface.read_delivery_record_without_frames(),
@@ -257,6 +385,17 @@ mod tests {
         let pace = FramePace::new(false, Arc::clone(turns));
         pace.state().background = true;
         pace
+    }
+
+    #[test]
+    fn only_semantic_access_requests_state_only_from_an_advertising_host() {
+        use RequestedTerminalSurfaceAccess::*;
+        let capabilities = ["agent_runtime_state_only_v1".to_owned()];
+        assert!(Semantic.runtime_state_options(&capabilities).is_some());
+        assert!(Semantic.runtime_state_options(&[]).is_none());
+        for access in [ReadOnly, Alerts, Hidden, Writer] {
+            assert!(access.runtime_state_options(&capabilities).is_none());
+        }
     }
 
     #[test]

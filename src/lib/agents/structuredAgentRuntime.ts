@@ -70,6 +70,9 @@ export function structuredAgentHmuxState(
 		...(activity.attentionSinceUnixMs === undefined
 			? {}
 			: { attentionSinceUnixMs: activity.attentionSinceUnixMs }),
+		...(activity.turnFailure === undefined
+			? {}
+			: { turnFailure: activity.turnFailure.reason }),
 		...(activity.compactingSinceUnixMs !== undefined && { compactingSinceUnixMs: activity.compactingSinceUnixMs }),
 		source: "provider_event",
 		turnCompletedCount: activity.turnCompletedSequence,
