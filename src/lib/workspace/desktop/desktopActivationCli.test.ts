@@ -20,6 +20,7 @@ vi.mock("@/lib/cli/cliSpaceOwnerRouting", () => ({
 
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { handleSpaceActivationCliRequest } from "@/lib/workspace/desktop/desktopActivationCli";
+import { spaceWindowOpeningError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 
 describe("dure space show", () => {
@@ -51,4 +52,34 @@ describe("dure space show", () => {
 			);
 		},
 	);
+
+	it("answers why a Space was not reached, and leaves the active one", async () => {
+		mocks.route.mockRejectedValueOnce(spaceWindowOpeningError("two"));
+		await handleSpaceActivationCliRequest({ spaceId: "two" }, "req-opening");
+		expect(mocks.complete).toHaveBeenCalledWith(
+			"req-opening",
+			{
+				ok: false,
+				error: {
+					code: "pane_not_found",
+					message:
+						"Space two is still opening in its own window; run the command again",
+				},
+			},
+			"space.activate",
+		);
+		expect(useStore.getState().activeSpaceId).toBe("one");
+	});
+
+	it("answers a Space that is not there as an invalid request", async () => {
+		await handleSpaceActivationCliRequest({ spaceId: "missing" }, "req-missing");
+		expect(mocks.complete).toHaveBeenCalledWith(
+			"req-missing",
+			{
+				ok: false,
+				error: expect.objectContaining({ code: "invalid_request" }),
+			},
+			"space.activate",
+		);
+	});
 });

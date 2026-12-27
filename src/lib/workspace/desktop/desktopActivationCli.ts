@@ -5,6 +5,7 @@ import {
 } from "@/lib/cli/cliRequestBroker";
 import { resolveCliSpaceId } from "@/lib/cli/cliSpaceIdentity";
 import { routeCliRequestToSpaceOwner } from "@/lib/cli/cliSpaceOwnerRouting";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import {
   resolveDesktopActivationTarget,
   resolveSpaceActivationTarget,
@@ -31,7 +32,7 @@ async function handleSpaceActivate(
     return {
       ok: false,
       error: {
-        code: "invalid_request",
+        code: error instanceof PaneCommandError ? error.code : "invalid_request",
         message: error instanceof Error ? error.message : String(error),
       },
     };

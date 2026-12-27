@@ -98,6 +98,21 @@ afterEach(() => {
 	expect(mocks.listeners.has("cli:request")).toBe(false);
 	expect(mocks.listeners.has("dure://pane-owner/request")).toBe(false);
 });
+it("hears requests before it tells other windows which Spaces and panes it shows", async () => {
+	stops.push(await startCliServer());
+	const heard = [...mocks.listeners.keys()];
+	const requests = heard.indexOf("cli:request");
+	expect(requests).toBeGreaterThanOrEqual(0);
+	// A window that answers is handed requests at once, also while its page
+	// still loads.
+	for (const question of [
+		"dure://cli/space-owner/request",
+		"dure://pane-owner/request",
+	]) {
+		expect(heard.indexOf(question)).toBeGreaterThan(requests);
+	}
+});
+
 it("preserves no-enter through the actual cli:request listener and completes a draft receipt without submitting", async () => {
 	stops.push(await startCliServer());
 	const listener = mocks.listeners.get("cli:request");

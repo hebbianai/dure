@@ -31,6 +31,7 @@ import { followHiddenPanesOfOtherWindows } from "@/lib/workspace/pane/hiddenPane
 import { subscribeCurrentWindowResize } from "@/lib/workspace/window/currentWindowResize";
 import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyboardFocusRecovery";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
 	followedSessionWindowAgent,
@@ -558,14 +559,54 @@ export async function openPopoutWindow(
  *  that window then comes forward too. */
 async function goToPopoutWindow(spaceId: string, name: string) {
 	if (await openPopoutWindow(spaceId, name)) return;
-	const label = popoutWindowLabel(spaceId);
-	const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-	const late = await pollForWindow(
-		() => WebviewWindow.getByLabel(label).catch(() => null),
+	const late = await popoutWindowOpenedElsewhere(
+		popoutWindowLabel(spaceId),
 		LATE_WINDOW_MS,
-		200,
 	);
 	if (late) await revealSecondaryWindow(late, SECONDARY_WINDOW_OPEN_TIMEOUT_MS);
+}
+
+/** The window of a popout Space that an opening already under way brings,
+ *  once it is there; nothing when it is not within `waitMs`. */
+async function popoutWindowOpenedElsewhere(label: string, waitMs: number) {
+	const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+	return pollForWindow(
+		() => WebviewWindow.getByLabel(label).catch(() => null),
+		waitMs,
+		200,
+	);
+}
+
+/** Opens the window of a popout Space for what is to happen there without a
+ *  person having gone to it, such as a CLI call: the window gets no keyboard,
+ *  and one that is there is left as it is. Answers its label once it shows
+ *  the Space. Answers nothing for a Space with no window of its own, and when
+ *  the window does not show the Space within `waitMs`; it goes on opening. */
+export async function openPopoutWindowQuietly(
+	spaceId: string,
+	waitMs: number,
+): Promise<string | undefined> {
+	const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
+	if (space?.kind !== "popout") return undefined;
+	const deadline = Date.now() + waitMs;
+	const left = () => Math.max(1, deadline - Date.now());
+	try {
+		const label = popoutWindowLabel(space.id);
+		const opened = await settleWithin(
+			openPopoutWindow(space.id, space.name, { focus: false }),
+			waitMs,
+			"late" as const,
+		);
+		if (opened === "late") return undefined;
+		// It was not opened here. Another opening of it may be under way, such
+		// as a second call's: the window that one brings is the one to wait for.
+		if (!opened && !(await popoutWindowOpenedElsewhere(label, left())))
+			return undefined;
+		await waitForMountedWorkspaceWindow(space.id, label, left());
+		return label;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Tells the window of a popout Space what to do there. A window hears

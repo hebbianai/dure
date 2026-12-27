@@ -8,8 +8,13 @@ import { resolveCliSpaceId } from "@/lib/cli/cliSpaceIdentity";
 import type { CliRequest } from "@/lib/hmux/remote/remoteHmuxShellCliRequest";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { isDesktopWorkspaceWindowLabel } from "@/lib/workspace/desktop/desktopVisibilityLease";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import {
+	getDockview,
+	waitForDesktopDockview,
+} from "@/lib/workspace/dock/dockRegistry";
+import { spaceWindowOpeningError } from "@/lib/workspace/pane/paneCommandError";
+import {
+	MAIN_WINDOW_LABEL,
 	spaceWindowAccepts,
 	spaceWindowLabel,
 } from "@/lib/workspace/window/windowLabel";
@@ -18,12 +23,26 @@ import {
 	type WindowSampleRequest,
 	type WindowSampleResponse,
 } from "@/lib/workspace/window/windowSampleCollection";
+import { openPopoutWindowQuietly } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 import type { Space } from "@/types";
 
 const SPACE_OWNER_REQUEST_EVENT = "dure://cli/space-owner/request";
 const SPACE_OWNER_RESPONSE_EVENT = "dure://cli/space-owner/response";
 const SPACE_OWNER_COLLECTION_TIMEOUT_MS = 500;
+/** How long a Space's own window may take to show it before a request for
+ * that Space is answered without it. The app gives a request five seconds to
+ * be claimed (`REQUEST_TIMEOUT` in src-tauri/src/server.rs), and the windows
+ * are asked who shows the Space before that. */
+const OWN_WINDOW_WAIT_MS = 3_000;
+/** Requests that run only where their Space is shown. A pane is closed, or
+ * moved away, from the Space's saved layout as well, so those open no window. */
+const RUNS_ONLY_WHERE_SHOWN: ReadonlySet<string> = new Set([
+	"hmux.create",
+	"pane.open",
+	"space.activate",
+	"desktop.activate",
+]);
 
 interface SpaceOwnerRequest extends WindowSampleRequest {
 	spaceId: string;
@@ -225,6 +244,14 @@ export interface CliSpaceOwnerRoutingDependencies {
 	activeSpaceId(): string;
 	resolveOwner(spaceId: string): Promise<string | undefined>;
 	forward(windowLabel: string, request: CliRequest): Promise<void>;
+	/** The label of the window that alone shows the Space: a popout Space's
+	 * own. Nothing for a Space other windows show, and for one that is gone. */
+	ownWindowLabel(spaceId: string): string | undefined;
+	/** Opens the Space's own window without the keyboard. Answers its label
+	 * once it shows the Space, and nothing when it does not in time. */
+	openOwnWindow(spaceId: string): Promise<string | undefined>;
+	/** Waits until this window shows the Space, as long as an opening may. */
+	shownHere(spaceId: string): Promise<void>;
 }
 
 const routingDependencies: CliSpaceOwnerRoutingDependencies = {
@@ -237,11 +264,26 @@ const routingDependencies: CliSpaceOwnerRoutingDependencies = {
 			"cli:request",
 			request,
 		),
+	ownWindowLabel: (spaceId) => {
+		const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
+		return space?.kind === "popout" ? homeWindowLabel(space) : undefined;
+	},
+	openOwnWindow: (spaceId) =>
+		openPopoutWindowQuietly(spaceId, OWN_WINDOW_WAIT_MS),
+	shownHere: async (spaceId) => {
+		await waitForDesktopDockview(spaceId, OWN_WINDOW_WAIT_MS);
+	},
 };
 
 /** Route before broker claim. The selected owner receives the original request
- * exactly once and executes its existing presentation transaction. Every
- * window receives every request, so one addressed to a window is its alone. */
+ * and executes its existing presentation transaction; its claim makes that
+ * happen once. Every window receives every request, so one addressed to a
+ * window is its alone.
+ * A request that runs only where its Space is shown reaches a Space with a
+ * window of its own also while that window is closed: the main window opens
+ * it and hands the request over, and the others leave the request to main.
+ * The Space's own window hears requests while its page still loads, and
+ * answers one for its Space once it shows it. */
 export async function routeCliRequestToSpaceOwner(
 	request: Pick<CliRequest, "reqId" | "action" | "params">,
 	dependencies: CliSpaceOwnerRoutingDependencies = routingDependencies,
@@ -258,13 +300,23 @@ export async function routeCliRequestToSpaceOwner(
 		(request.action === "hmux.create"
 			? dependencies.activeSpaceId()
 			: undefined);
-	if (!spaceId || typeof windowLabel === "string") {
-		return { kind: "local", ...(spaceId ? { spaceId } : {}) };
-	}
-	const owner = await dependencies.resolveOwner(spaceId);
-	if (!owner || owner === currentWindowLabel) {
+	if (!spaceId) return { kind: "local" };
+	const ownWindow = dependencies.ownWindowLabel(spaceId);
+	const local = async (): Promise<CliSpaceOwnerRoute> => {
+		if (ownWindow === currentWindowLabel) await dependencies.shownHere(spaceId);
 		return { kind: "local", spaceId };
+	};
+	if (typeof windowLabel === "string") return local();
+	let owner = await dependencies.resolveOwner(spaceId);
+	if (!owner && ownWindow && RUNS_ONLY_WHERE_SHOWN.has(request.action)) {
+		// The app hands a request to its windows only while the main window is
+		// open (src-tauri/src/server.rs), so that is the one to open another.
+		if (currentWindowLabel !== MAIN_WINDOW_LABEL) return { kind: "elsewhere" };
+		owner = await dependencies.openOwnWindow(spaceId);
+		// The window stays open: the same request runs there the next time.
+		if (!owner) throw spaceWindowOpeningError(spaceId);
 	}
+	if (!owner || owner === currentWindowLabel) return local();
 	await dependencies.forward(owner, {
 		reqId: request.reqId,
 		action: request.action,

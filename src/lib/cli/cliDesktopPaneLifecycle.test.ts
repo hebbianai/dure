@@ -3,6 +3,7 @@ import {
 	type CliDesktopPaneDependencies,
 	dispatchCliDesktopPaneRequest,
 } from "@/lib/cli/cliDesktopPaneLifecycle";
+import { spaceWindowOpeningError } from "@/lib/workspace/pane/paneCommandError";
 
 function dependencies(
 	overrides: Partial<CliDesktopPaneDependencies> = {},
@@ -69,6 +70,35 @@ describe("dispatchCliDesktopPaneRequest", () => {
 					mounted: true,
 				}),
 			}),
+			"pane.open",
+		);
+	});
+
+	it("answers a file opening with the reason its Space was not reached", async () => {
+		const deps = dependencies({
+			routeToSpaceOwner: vi.fn(async () => {
+				throw spaceWindowOpeningError("review");
+			}),
+		});
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "opening",
+				action: "pane.open",
+				params: { tool: "file", path: "/reports/a.md", spaceId: "review" },
+			},
+			deps,
+		);
+		expect(deps.openFile).not.toHaveBeenCalled();
+		expect(deps.complete).toHaveBeenCalledExactlyOnceWith(
+			"opening",
+			{
+				ok: false,
+				error: {
+					code: "pane_not_found",
+					message:
+						"Space review is still opening in its own window; run the command again",
+				},
+			},
 			"pane.open",
 		);
 	});
