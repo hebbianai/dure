@@ -17,6 +17,8 @@ export interface StartPlaceNotice {
 	provider: Provider;
 	/** The account the start took; none for the provider's own login. */
 	account?: string;
+	/** The repository whose lasting choice sent the start there. */
+	setFor?: string;
 	/** The name of the account that `why` is about. */
 	elsewhere?: string;
 }
@@ -42,7 +44,16 @@ export function startNote(
 	if (!placeNotice) return account;
 	const { place, provider } = placeNotice;
 	const cloud = cloudProvider(provider)?.name ?? provider;
-	if (place.kind === "cloud") return cloudNote(place, cloud, placeNotice.account, expired);
+	if (place.kind === "cloud") {
+		const note = cloudNote(place, cloud, placeNotice.account, expired);
+		const repository = placeNotice.setFor;
+		return repository === undefined
+			? note
+			: {
+					text: sentences([note.text, t("work.place.setFor", { repository })]),
+					whole: [...(note.whole ?? []), repository],
+				};
+	}
 	const why = whyHere(place.why, placeNotice, cloud);
 	const text = why ? t("work.place.here", { why }) : t("work.place.hereOnly");
 	if (!account) return { text };

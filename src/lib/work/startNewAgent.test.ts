@@ -52,6 +52,7 @@ vi.mock("@/lib/ipc/dureAgentManager", () => ({
 vi.mock("./cloudPlace", async (original) => ({
 	...(await original<typeof import("./cloudPlace")>()),
 	chooseCloudPlace: (body: unknown) => fixture.request("agent_spawn.choose_place", body),
+	readCloudChoice: (place: unknown) => fixture.request("agent_spawn.cloud_choice", place),
 	tellNoParent: async (operationId: string) => fixture.stop("quiet", operationId),
 	discardStart: async (operationId: string) => (await fixture.stop("discard", operationId)) === true,
 }));
@@ -206,6 +207,28 @@ describe("New's account preview", () => {
 			expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({ executionProfile: work, accountFixed: false });
 			expect(fixture.request.mock.calls[1]?.[1]).toMatchObject({ executionProfile: home, worktree: cloud });
 			expect(started).toMatchObject({ cloud: true, placeNotice: { place: { kind: "cloud", leftPercent: 82 }, account: "home" } });
+		});
+
+		it("follows the repository's choice as it is at the start, and names it", async () => {
+			const sent = asked({ cloudSetFor: "owner/name" });
+			fixture.request
+				.mockResolvedValueOnce({ repository: "owner/name", clouds: ["codex"] })
+				.mockResolvedValueOnce({ ...cloud, executionProfile: home })
+				.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
+			const started = await startNewAgent(sent);
+			expect(operations()).toEqual(["agent_spawn.cloud_choice", "agent_spawn.choose_place", "agent_spawn.start"]);
+			expect(started).toMatchObject({ cloud: true, placeNotice: { setFor: "owner/name" } });
+		});
+
+		it("is an ordinary start once the choice was turned off after New opened", async () => {
+			const sent = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
+			fixture.request
+				.mockResolvedValueOnce({ repository: "owner/name", clouds: [] })
+				.mockResolvedValue(planned(sent, work));
+			const started = await startNewAgent(sent);
+			expect(operations()).not.toContain("agent_spawn.choose_place");
+			expect(started.cloud).toBeUndefined();
+			expect(started.placeNotice).toBeUndefined();
 		});
 
 		it("keeps the place it chose when the first answer is lost", async () => {

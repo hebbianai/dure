@@ -33,8 +33,28 @@ vi.mock("@/components/agents/AccountsDialog", () => ({
 vi.mock("@/lib/agents/repoBranchLoad", () => ({
 	readRepoBranchState: async () => ({ branches: [], worktrees: [] }),
 }));
+const cloudUse = vi.hoisted(() => ({
+	allow: vi.fn(async (_repository: string, _clouds: readonly string[]) => {}),
+	takeBack: vi.fn(async (_repository: string) => {}),
+	main: true,
+}));
+vi.mock("@/lib/ipc/dureCloudUse", () => ({
+	allowCloudUse: cloudUse.allow,
+	takeBackCloudUse: cloudUse.takeBack,
+}));
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	backendSupports: vi.fn(async () => true),
+}));
+vi.mock("@/lib/workspace/window/windows", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/windows")>()),
+	isMainWindow: () => cloudUse.main,
+}));
 afterEach(() => {
 	cleanup();
+	cloudUse.main = true;
+	cloudUse.allow.mockClear();
+	cloudUse.takeBack.mockClear();
 	signIn.localOpen.mockReset();
 });
 
@@ -50,6 +70,7 @@ function newState(isRepo: boolean, checkout: NewAgentCheckout, rows: object[] = 
 		providers: ["codex"],
 		catalog: { onOpenChange: vi.fn() },
 		environments: { choices: {} },
+		cloudChoice: { refresh: vi.fn() },
 		logins: {},
 		repository: {},
 		conversations: { rows },
@@ -92,7 +113,52 @@ it("keeps the project and account when a start leaves the cloud for this compute
 	if (!computer) throw new Error("no computer menu");
 	fireEvent.keyDown(computer, { key: "ArrowRight" });
 	fireEvent.click(await screen.findByRole("menuitemradio", { name: t("common.backend.thisComputer") }));
-	expect(state.change).toHaveBeenCalledWith({ cloud: undefined, cloudIfPossible: undefined });
+	expect(state.change).toHaveBeenCalledWith({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true });
+});
+
+describe("Always for a repository", () => {
+	async function open(clouds: string[], cloudIfPossible = true) {
+		const state = newState(true, { kind: "new" });
+		Object.assign(state.choices, cloudIfPossible ? { cloudIfPossible } : {});
+		state.cloudChoice.choice = { repository: "owner/name", clouds };
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+		fireEvent.keyDown(item(t("work.new.computer"))!, { key: "ArrowRight" });
+		await screen.findByRole("menuitemradio", { name: t("common.backend.thisComputer") });
+		await act(async () => undefined);
+		return state;
+	}
+	const always = () => screen.queryByRole("menuitemcheckbox", { name: new RegExp(t("work.place.always", { repository: "owner/name" })) });
+
+	it("is offered below the picked entry, says what it sends, and names both clouds in the yes", async () => {
+		const state = await open([]);
+		const entry = always();
+		expect(entry?.getAttribute("aria-checked")).toBe("false");
+		expect(entry?.textContent).toContain(t("work.place.alwaysDesc"));
+		await act(async () => void fireEvent.click(entry!));
+		expect(cloudUse.allow).toHaveBeenCalledWith("owner/name", ["codex", "claude"]);
+		expect(state.cloudChoice.refresh).toHaveBeenCalled();
+		expect(state.change).toHaveBeenCalledWith({ cloudIfPossible: true, placeChosen: true });
+		expect(always()).not.toBeNull();
+	});
+
+	it("turns off, and asks again for a cloud that the yes didn't name", async () => {
+		await open(["codex"]);
+		await act(async () => void fireEvent.click(always()!));
+		expect(cloudUse.takeBack).toHaveBeenCalledWith("owner/name");
+		cleanup();
+		await open(["claude"]);
+		expect(always()?.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("isn't there for another place, or outside the main window", async () => {
+		await open([], false);
+		expect(always()).toBeNull();
+		cleanup();
+		cloudUse.main = false;
+		await open([]);
+		expect(always()).toBeNull();
+	});
 });
 
 it("offers no worktree or branch in a folder that is no repository", () => {

@@ -1,6 +1,7 @@
+import { CloudAlwaysSwitch } from "./CloudAlwaysSwitch";
 import { CloudEnvironmentPicker } from "./CloudEnvironmentPicker";
 import { cloudWriter } from "@/lib/work/cloudPlace";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import {
@@ -256,20 +257,22 @@ export function WorkNewRunLine({
 						]}
 						onChange={(hostId) =>
 							hostId === "place:if_possible"
-								? change({ cloudIfPossible: true, hostId: null })
+								? change({ cloudIfPossible: true, hostId: null, placeChosen: true })
 								: hostId === "place:cloud"
 								? change({
 										cloud: { kind: "cloud" },
+										placeChosen: true,
 										hostId: null,
 										model: null,
 										effort: null,
 										permission: "inherit",
 									})
 								: !hostId && choices.hostId === null
-									? change({ cloud: undefined, cloudIfPossible: undefined })
+									? change({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true })
 									: change({
 										cloud: undefined,
 										cloudIfPossible: undefined,
+										placeChosen: true,
 										hostId: hostId || null,
 										projectId: null,
 										folderPath: undefined,
@@ -277,6 +280,19 @@ export function WorkNewRunLine({
 										model: null,
 										effort: null,
 									})
+						}
+						footer={
+							choices.cloudIfPossible && (
+								<CloudAlwaysSwitch
+									choice={state.cloudChoice.choice}
+									provider={choices.provider}
+									onChanged={() => {
+										// This start stays as the menu shows it.
+										change({ cloudIfPossible: true, placeChosen: true });
+										state.cloudChoice.refresh();
+									}}
+								/>
+							)
 						}
 					/>
 					{choices.cloud && cloud && (
@@ -495,11 +511,14 @@ function RunChoice({
 	value,
 	options,
 	onChange,
+	footer,
 }: {
 	label: string;
 	value: string | null;
 	options: readonly RunChoiceOption[];
 	onChange(value: string): void;
+	/** Below the options, for the picked one. */
+	footer?: ReactNode;
 }) {
 	const selected = options.find((option) => option.value === (value ?? ""));
 	const hasDescriptions = options.some((option) => option.description);
@@ -545,6 +564,7 @@ function RunChoice({
 						</DropdownMenuRadioItem>
 					))}
 				</DropdownMenuRadioGroup>
+				{footer}
 			</DropdownMenuSubContent>
 		</DropdownMenuSub>
 	);

@@ -33,6 +33,8 @@ export interface PreparedNewAgent {
 	accountNotice?: AccountNotice;
 	/** Dure's one decision for a start that asked for the cloud if possible. */
 	chosenPlace?: ChosenPlace;
+	/** The repository whose lasting choice sent it to the cloud. */
+	setFor?: string;
 }
 export interface NewAgentAttempt {
 	schemaVersion: 1;
@@ -146,6 +148,7 @@ export function readNewAgentAttempt(
 			body.note !== request.body ||
 			body.providerId !== request.provider ||
 			(request.cloudIfPossible !== undefined && request.cloudIfPossible !== true) ||
+			![request.cloudSetFor, prepared?.setFor].every((name) => name === undefined || typeof name === "string") ||
 			(prepared?.chosenPlace !== undefined &&
 				(!request.cloudIfPossible || !chosenPlace)) ||
 			!sameCloudPlace(body.worktree, startCloud(request as { cloud?: CloudPlace }, chosenPlace)) ||
@@ -176,7 +179,7 @@ export function readNewAgentAttempt(
 			Object.assign(request, withCheckout(request as unknown as StartNewAgentRequest, { kind: "own" }));
 		return {
 			...value,
-			prepared: { route, body, accountNotice: prepared?.accountNotice, chosenPlace },
+			prepared: { route, body, accountNotice: prepared?.accountNotice, chosenPlace, setFor: prepared?.setFor },
 		} as unknown as NewAgentAttempt;
 	} catch {
 		// Never discard an unreadable pending key and silently admit a new one.

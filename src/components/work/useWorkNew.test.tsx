@@ -49,7 +49,14 @@ vi.mock("./useWorkConversations", () => ({
 	useWorkConversations: () => ({ rows: [], selected: undefined }),
 }));
 
+const place = vi.hoisted(() => ({ choice: vi.fn(async (_place: unknown): Promise<unknown> => undefined) }));
+vi.mock("@/lib/work/cloudPlace", async (original) => ({
+	...(await original<typeof import("@/lib/work/cloudPlace")>()),
+	readCloudChoice: place.choice,
+}));
+
 beforeEach(() => {
+	place.choice.mockReset().mockResolvedValue(undefined);
 	useComposerDrafts.setState({ drafts: new Map() });
 	useWorkNewStore.setState({
 		open: false,
@@ -138,5 +145,43 @@ describe("useWorkNew first local Claude Chat download notice (N1)", () => {
 			}),
 		);
 		expect(result.current.firstLocalChatNoticeKey).toBeUndefined();
+	});
+});
+
+describe("useWorkNew with a repository that uses the cloud when possible", () => {
+	const projects = ["cedar", "grove"].map((id) => ({ id, name: id, path: `/work/${id}`, kind: "local" as const }));
+	async function openOn(projectId: string) {
+		useStore.setState({ projects });
+		useStore.getState().setInstalledAgents(["codex"]);
+		place.choice.mockImplementation(async (at) =>
+			(at as { path: string }).path === "/work/cedar"
+				? { repository: "owner/cedar", clouds: ["codex"] }
+				: { repository: "owner/grove", clouds: [] });
+		const view = renderHook(() => useWorkNew());
+		await act(async () => view.result.current.show());
+		await act(async () => view.result.current.change({ projectId }));
+		return view.result;
+	}
+
+	it("opens on it, and follows the project and the provider", async () => {
+		const result = await openOn("cedar");
+		expect(place.choice).toHaveBeenLastCalledWith({ kind: "folder", path: "/work/cedar" });
+		expect(result.current.choices).toMatchObject({ cloudIfPossible: true, cloudSetFor: "owner/cedar" });
+		await act(async () => result.current.change({ projectId: "grove" }));
+		expect(result.current.choices.cloudIfPossible).toBeUndefined();
+		await act(async () => result.current.change({ projectId: "cedar" }));
+		expect(result.current.choices.cloudIfPossible).toBe(true);
+		// The yes didn't name this provider's cloud.
+		await act(async () => result.current.change({ provider: "claude" }));
+		expect(result.current.choices.cloudIfPossible).toBeUndefined();
+	});
+
+	it("leaves a place that the person picked for this start", async () => {
+		const result = await openOn("cedar");
+		await act(async () => result.current.change({ cloud: undefined, cloudIfPossible: undefined, placeChosen: true }));
+		expect(result.current.choices.cloudIfPossible).toBeUndefined();
+		await act(async () => result.current.change({ cloudIfPossible: true, placeChosen: true }));
+		expect(result.current.choices).toMatchObject({ cloudIfPossible: true });
+		expect(result.current.choices.cloudSetFor).toBeUndefined();
 	});
 });

@@ -130,6 +130,9 @@ export function cloudWriter(
 	return adapter;
 }
 
+/** The providers whose clouds "Always for owner/name" names and covers. */
+export const CLOUDS_IN_USE: readonly Provider[] = ["codex", "claude"];
+
 export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
@@ -197,6 +200,27 @@ export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+export interface CloudChoice {
+	/** `owner/name` on GitHub. */
+	repository: string;
+	/** The providers whose clouds its tasks use when possible. */
+	clouds: readonly string[];
+}
+
+/** What the person chose for the project at `place`, as it is now; undefined
+ * for one that isn't on GitHub, and from a backend that can't say. */
+export async function readCloudChoice(place: unknown): Promise<CloudChoice | undefined> {
+	try {
+		const { result } = await localRequester()("agent_spawn.cloud_choice", { schemaVersion: 1, place });
+		const { repository, clouds } = result;
+		return typeof repository === "string" && Array.isArray(clouds)
+			? { repository, clouds: clouds.filter((cloud) => typeof cloud === "string") }
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Ends a Run whose agent never got a session; false when it has one, or when

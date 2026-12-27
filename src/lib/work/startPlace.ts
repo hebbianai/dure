@@ -5,7 +5,7 @@ import {
 } from "../../../cli/lib/contracts/start-place.mjs";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { chooseCloudPlace, startCloud } from "./cloudPlace";
+import { chooseCloudPlace, readCloudChoice, startCloud } from "./cloudPlace";
 import type { PreparedNewAgent } from "./newAgentAttempt";
 import { chosenCheckout } from "./newAgentCheckout";
 import type { StartNewAgentRequest } from "./newAgentDraft";
@@ -66,12 +66,20 @@ export async function placeStart(
 	prepared: PreparedNewAgent,
 ): Promise<PreparedNewAgent> {
 	if (!request.cloudIfPossible) return prepared;
+	let setFor: string | undefined;
+	if (request.cloudSetFor !== undefined) {
+		// Turned off since New opened: an ordinary start.
+		const choice = await readCloudChoice(prepared.body.place);
+		if (!choice?.clouds.includes(request.provider)) return prepared;
+		setFor = choice.repository;
+	}
 	const chosenPlace = await choosePlace(request, prepared);
 	if (chosenPlace.kind === "here") return { ...prepared, chosenPlace };
 	const login = parseAgentExecutionProfileV1(chosenPlace.executionProfile);
 	return {
 		...prepared,
 		chosenPlace,
+		...(setFor === undefined ? {} : { setFor }),
 		body: {
 			...prepared.body,
 			worktree: { ...startCloud(request, chosenPlace) },
