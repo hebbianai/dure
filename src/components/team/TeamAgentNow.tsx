@@ -35,7 +35,7 @@ import {
 } from "@/lib/agents/agentStateModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { resolveText, t } from "@/lib/i18n";
-import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
+import { CHAT_QUIET_ACTION, CHAT_QUIET_LABEL } from "@/lib/ui/chatQuietAction";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
@@ -272,7 +272,7 @@ export function TeamAgentNow({
 				type="button"
 				size="xs"
 				variant={quiet ? "outline" : "attention"}
-				className={cn("shrink-0", quiet && CHAT_QUIET_ACTION)}
+				className={cn("shrink-0", quiet && CHAT_QUIET_LABEL)}
 				disabled={resuming}
 				aria-busy={resuming || undefined}
 				onClick={resume}
