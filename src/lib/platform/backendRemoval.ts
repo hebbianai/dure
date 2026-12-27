@@ -437,15 +437,17 @@ async function remove(
 	recheckBackends();
 }
 
-/** Between the two reads of a look. A server that still deletes frees some of
- * what is left in that time. */
+/** A look reads the server this often, this many times. Together that is longer
+ * than the ten seconds for which a server may wait for its programs to end
+ * before it deletes anything more. */
 const LOOK_MS = 3_000;
+const LOOKS = 5;
 
 async function lookAgain(profileId: string): Promise<void> {
 	const run = runOf(profileId);
 	if (run?.phase !== "stopped") return;
 	let before: string | null = null;
-	for (;;) {
+	for (let look = 1; look <= LOOKS; look += 1) {
 		const read = await readDureBackendRemovalPlan(profileId);
 		// The person, or a check of the backends, was faster.
 		if (runOf(profileId) !== run) return;
@@ -456,9 +458,10 @@ async function lookAgain(profileId: string): Promise<void> {
 			break;
 		}
 		const left = JSON.stringify(read.plan.removes);
-		if (before !== null) {
-			if (left === before)
-				put("runs", profileId, { ...run, goesOn: false });
+		// Some of it went meanwhile, so the server is still at it.
+		if (before !== null && left !== before) break;
+		if (look === LOOKS) {
+			put("runs", profileId, { ...run, goesOn: false });
 			break;
 		}
 		before = left;

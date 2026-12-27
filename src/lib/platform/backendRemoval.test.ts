@@ -342,7 +342,10 @@ describe("a removal", () => {
 		it("says that it stopped only when nothing more goes meanwhile", async () => {
 			await look(left(50), left(20));
 			expect(runOf()).toMatchObject({ phase: "stopped", goesOn: true });
-			await look(left(20), left(20));
+			// A server may wait a while for its programs before it goes on.
+			await look(left(20), left(20), left(20), left(20), left(10));
+			expect(runOf()).toMatchObject({ phase: "stopped", goesOn: true });
+			await look(left(20), left(20), left(20), left(20), left(20));
 			expect(runOf()).toMatchObject({ phase: "stopped", goesOn: false });
 		});
 
