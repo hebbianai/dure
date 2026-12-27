@@ -470,7 +470,9 @@ pub(crate) async fn invoke(
                     json!({
                         "agentId": wait.agent_id,
                         "attemptId": wait.attempt_id,
-                        "cause": fault.as_ref().and_then(|fault| fault.cause),
+                        "cause": wait
+                            .fault_cause
+                            .or(fault.as_ref().and_then(|fault| fault.cause)),
                         "unreached": fault.is_some_and(|fault| fault.unreached),
                     })
                 })
@@ -483,7 +485,7 @@ pub(crate) async fn invoke(
                 "schemaVersion": 1,
                 "faults": faults,
                 "faultsOver": faults_over,
-                "faultProviders": dure_provider_profile::transcript::API_ERROR_WRITERS,
+                "faultProviders": crate::agent_recovery::passing_fault::PROVIDERS,
                 "waits": waits,
                 "limitNotices": state.phone_hub.notices.subscribers() > 0,
                 "signedOutSwitches": signed_out_switches,

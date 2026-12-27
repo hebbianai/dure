@@ -15,8 +15,9 @@ use dure_app::{
     AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
-    CodexCloudContactLostV1, DomainStoreErrorV1,
+    AgentTimelineRowV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureCauseV1,
+    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX, CodexCloudContactLostV1,
+    DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -28,6 +29,9 @@ use crate::runtime_login_failures::{PersonWait, ReattachFailure, wire_reason_cod
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
 pub(crate) const OUTCOME_TAIL_ROWS: usize = 64;
+
+/// How long recovery gets to take up a turn that a passing fault cut off.
+const TAKEN_UP_WITHIN_MS: i64 = 45_000;
 
 /// What a chat conversation is waiting on, if anything.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,7 +58,7 @@ pub(crate) struct ConversationActivity {
     pub(crate) working: bool,
     pub(crate) attention: ConversationAttention,
     /// Nothing would continue the conversation on its own: no turn, queued
-    /// input, open question or active goal.
+    /// input, open question, active goal or wait after a passing fault.
     pub(crate) quiescent: bool,
     pub(crate) last_activity_ms: i64,
     /// The login or the person the error attention waits on
@@ -70,6 +74,7 @@ impl ConversationActivity {
         let working = page.active_turn.is_some()
             || !page.queued_inputs.inputs.is_empty()
             || lost_turn(&page.binding, &page.rows).is_some_and(|lost| lost.awaits_answer);
+        let repairing = goes_on_by_itself(page);
         let attention = if page
             .pending_requests
             .iter()
@@ -78,7 +83,7 @@ impl ConversationActivity {
             ConversationAttention::ApprovalRequired
         } else if !page.pending_requests.is_empty() {
             ConversationAttention::InputRequired
-        } else if !working && page.latest_failure.is_some() {
+        } else if !working && page.latest_failure.is_some() && !repairing {
             ConversationAttention::Error
         } else {
             ConversationAttention::None
@@ -100,7 +105,7 @@ impl ConversationActivity {
         Self {
             working,
             attention,
-            quiescent: !working && page.pending_requests.is_empty() && !goal_active,
+            quiescent: !working && page.pending_requests.is_empty() && !goal_active && !repairing,
             last_activity_ms,
             person_wait: None,
         }
@@ -406,6 +411,41 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
         return unavailable();
     };
     Some(outcome.observation(&page.binding, latest))
+}
+
+/// Whether the conversation goes on by itself after the passing fault that cut
+/// off its last turn (#4529), so its failure is no error yet: recovery waits
+/// with it, sends its turn, or is about to take it up.
+fn goes_on_by_itself(page: &AgentTimelinePageV1) -> bool {
+    let Some(failure) = &page.latest_failure else {
+        return false;
+    };
+    if failure.reason != AgentTurnFailureReasonV1::ProviderError {
+        return false;
+    }
+    if let Some(recovery) = &page.recovery {
+        return recovery.stopped.is_none()
+            && !matches!(
+                recovery.turn_state,
+                Some(AgentTurnEffectStateV1::Failed | AgentTurnEffectStateV1::Uncertain)
+            );
+    }
+    let recent = crate::now_ms()
+        .is_ok_and(|now_ms| now_ms.saturating_sub(failure.created_at_ms) < TAKEN_UP_WITHIN_MS);
+    recent
+        && page
+            .rows
+            .iter()
+            .position(|row| row.item.item_id == failure.item_id)
+            .is_some_and(|failed| {
+                let turn = &page.rows[failed].item.client_message_id;
+                page.rows[..failed]
+                    .iter()
+                    .rev()
+                    .filter(|row| row.item.client_message_id == *turn)
+                    .find_map(|row| AgentTurnFailureCauseV1::read(&row.item.body))
+                    .is_some_and(|cause| cause.passing().is_some())
+            })
 }
 
 /// Codex Cloud's exec session belongs to one turn. Its exit and the
@@ -1086,6 +1126,59 @@ mod tests {
         assert_eq!(outcome.activity.attention, ConversationAttention::Error);
         assert_eq!(outcome.latest_failure.unwrap().as_str(), "item-3");
         assert_eq!(outcome.turn_completed, None);
+    }
+
+    /// A turn that a passing fault cut off is no error while Dure repairs it
+    /// (#4529): from the failure on, until recovery stops.
+    #[test]
+    fn a_turn_that_goes_on_after_a_passing_fault_is_no_error() {
+        let now_ms = crate::now_ms().unwrap();
+        let cut = |status, created_at_ms| {
+            let cause = AgentTurnFailureCauseV1 {
+                error: Some("server_error".into()),
+                status,
+                required_runtime_version: None,
+            };
+            let mut cut = page(vec![
+                message(AgentTimelineMessageRoleV1::User, "Fix it"),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+                cause.into_body("provider.claude"),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnFailed),
+            ]);
+            cut.latest_failure = Some(AgentTimelineFailureV1 {
+                item_id: cut.rows[3].item.item_id.clone(),
+                created_at_ms,
+                reason: AgentTurnFailureReasonV1::ProviderError,
+                user_input: Some("Fix it".into()),
+            });
+            cut
+        };
+        let shown = |page: &AgentTimelinePageV1| {
+            let activity = ConversationActivity::from_page(page);
+            (activity.attention, activity.quiescent)
+        };
+        let waits = (ConversationAttention::None, false);
+        let failed = (ConversationAttention::Error, true);
+        assert_eq!(shown(&cut(None, now_ms)), waits);
+        assert_eq!(shown(&cut(Some(400), now_ms)), failed);
+        assert_eq!(shown(&cut(None, now_ms - 60_000)), failed);
+        let mut held = cut(None, now_ms - 60_000);
+        for (stopped, turn_state, expected) in [
+            (None, None, waits),
+            (Some(dure_app::AgentRecoveryStopV1::Exhausted), None, failed),
+            (None, Some(AgentTurnEffectStateV1::Failed), failed),
+        ] {
+            held.recovery = Some(dure_app::AgentRecoveryObservationV1 {
+                attempt_id: "recovery-1".into(),
+                failure_item_id: held.rows[3].item.item_id.clone(),
+                target: None,
+                resume_at_ms: Some(now_ms),
+                stopped,
+                turn_state,
+                created_at_ms: now_ms,
+            });
+            assert_eq!(shown(&held), expected);
+        }
     }
 
     fn exited(detail: &str) -> AgentTimelineItemBodyV1 {

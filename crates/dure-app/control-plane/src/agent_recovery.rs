@@ -1138,17 +1138,23 @@ async fn advance_attempt(
             if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
-            if let AgentRecoveryAttemptV1::Native(native) = &record
-                && record.repairs_passing_fault()
-            {
-                let answered = passing_fault::reaches_provider().await;
-                let failure = &native.native_failure;
-                state.native_limits.note_fault(
-                    agent_id,
-                    &failure.terminal_epoch,
-                    &failure.attention_id,
-                    |fault| fault.unreached = !answered,
-                );
+            if record.repairs_passing_fault() {
+                let answered = passing_fault::reaches_provider(record.provider_id()).await;
+                let (epoch, episode) = match &record {
+                    AgentRecoveryAttemptV1::Conversation(record) => (
+                        record.source.timeline_epoch.as_str(),
+                        record.failure.item_id.as_str(),
+                    ),
+                    AgentRecoveryAttemptV1::Native(record) => (
+                        record.native_failure.terminal_epoch.as_str(),
+                        record.native_failure.attention_id.as_str(),
+                    ),
+                };
+                state
+                    .native_limits
+                    .note_fault(agent_id, epoch, episode, |fault| {
+                        fault.unreached = !answered;
+                    });
                 if !answered {
                     return Ok(AgentRecoveryHoldV1::WaitsUntil(
                         observed_at_ms + passing_fault::UNREACHED_RECHECK_MS,
@@ -2047,7 +2053,7 @@ async fn continue_native(
                     .await;
                 native_continuation(attempt.cause(), &moved, &addons, shared)
             }
-            _ if attempt.repairs_passing_fault() => passing_fault::CONTINUATION.to_owned(),
+            _ if attempt.repairs_passing_fault() => dure_app::CONTINUE_AFTER_FAULT_V1.to_owned(),
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
         start_wait: None,

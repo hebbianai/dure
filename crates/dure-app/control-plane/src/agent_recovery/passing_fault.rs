@@ -15,7 +15,7 @@ use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
     AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _,
     AgentRecoveryWaitV1, AgentRuntimeSelectionV1, AgentTurnFailureCauseV1,
-    AgentTurnFailureReasonV1, DomainStore, DomainStoreErrorV1,
+    AgentTurnFailureReasonV1, DomainStore, DomainStoreErrorV1, ProviderIdV1,
 };
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
@@ -27,10 +27,8 @@ use crate::agent_runtime_transition_apply::source_background_work::last_turn_fin
 use crate::agent_runtime_transition_apply::{self, native_source_conversation};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
-/// What the agent is told as it goes on.
-pub(super) const CONTINUATION: &str = "Your last answer was cut off by a lost connection or a \
-    fault at the provider. Continue where you left off; before you run a command again that you \
-    had started, check what it has done.";
+/// The providers whose passing faults recovery repairs, in a terminal or a Chat.
+pub(crate) const PROVIDERS: &[&str] = &["claude", "codex"];
 /// How long after it a fault is still taken up. The work has moved on from an
 /// older one, such as one from before Dure went on by itself.
 const TAKEN_WITHIN_MS: i64 = 60 * 60 * 1_000;
@@ -255,15 +253,30 @@ pub(crate) async fn over(
     now_ms: i64,
 ) -> Result<Vec<AgentFaultOverV1>, DomainStoreErrorV1> {
     let mut over = state.native_limits.over();
-    for record in state.store.settled_passing_faults().await? {
-        let Some(outcome) = outcome(state, &record, now_ms) else {
-            continue;
-        };
-        let settled = AgentFaultOverV1 {
-            agent_id: record.agent_id,
-            terminal_epoch: record.native_failure.terminal_epoch,
-            attention_id: record.native_failure.attention_id,
-            outcome,
+    for attempt in state.store.settled_passing_faults().await? {
+        let settled = match attempt {
+            AgentRecoveryAttemptV1::Native(record) => {
+                let Some(outcome) = outcome(state, &record, now_ms) else {
+                    continue;
+                };
+                AgentFaultOverV1 {
+                    agent_id: record.agent_id,
+                    terminal_epoch: record.native_failure.terminal_epoch,
+                    attention_id: record.native_failure.attention_id,
+                    outcome,
+                }
+            }
+            // A Chat's own state says that its fault lasts. Only the person's
+            // choice is news.
+            AgentRecoveryAttemptV1::Conversation(record) => AgentFaultOverV1 {
+                terminal_epoch: format!(
+                    "{}:{}",
+                    record.source.interaction_session_id, record.source.timeline_epoch
+                ),
+                attention_id: record.failure.item_id.as_str().to_owned(),
+                agent_id: record.source.agent_id,
+                outcome: AgentFaultOutcomeV1::Left,
+            },
         };
         match over
             .iter_mut()
@@ -299,8 +312,15 @@ pub(crate) async fn settle(
         .store
         .settle_passing_fault(agent_id, attempt_id, go_on, now_ms)
         .await?;
-    if settled && go_on {
-        state.goal_wakeup.notify_one();
+    if settled {
+        if go_on {
+            state.goal_wakeup.notify_one();
+        }
+        // A Chat shows its attempt; a reader that misses this reads it later.
+        let _ = state
+            .agent_conversations
+            .publish_recovery_change(agent_id)
+            .await;
     }
     Ok(settled)
 }
@@ -310,22 +330,26 @@ pub(crate) async fn settle(
 /// first requests there often fail as the one before did. Any HTTP answer
 /// will do: nothing is asked, and no login is sent. Each look connects anew,
 /// since a connection kept open may belong to the network it left.
-pub(super) async fn reaches_provider() -> bool {
+pub(super) async fn reaches_provider(provider_id: &ProviderIdV1) -> bool {
     BackendHttp::with_timeout(REACH_TIMEOUT)
-        .answers(&provider_url())
+        .answers(&provider_url(provider_id))
         .await
 }
 
-/// Where the Claude Code this backend starts sends its requests.
-fn provider_url() -> String {
+/// Where the provider's CLI this backend starts sends its requests.
+fn provider_url(provider_id: &ProviderIdV1) -> String {
     #[cfg(test)]
     if let Some(url) = PROVIDER.with_borrow(Clone::clone) {
         return url;
     }
-    std::env::var("ANTHROPIC_BASE_URL")
+    let (variable, url) = match provider_id.as_str() {
+        "codex" => ("OPENAI_BASE_URL", "https://chatgpt.com"),
+        _ => ("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+    };
+    std::env::var(variable)
         .ok()
         .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| "https://api.anthropic.com".to_owned())
+        .unwrap_or_else(|| url.to_owned())
 }
 
 #[cfg(test)]
