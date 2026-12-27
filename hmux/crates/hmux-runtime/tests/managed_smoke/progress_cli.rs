@@ -350,7 +350,7 @@ fn list_and_inspect_report_the_load_of_the_provider_process_tree() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                format!("{busy} & {busy} & sleep 30"),
+                format!("{busy} & {busy} & sleep 120"),
             ],
         ))
         .unwrap();

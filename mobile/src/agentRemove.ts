@@ -8,6 +8,7 @@
  */
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
+import type { WorkListChoices } from "@/lib/work/workSections";
 import type { HubSessions } from "./allSessions";
 import type { AgentRemoveOutcome } from "./agentRemoveWire";
 import { sendAgentRemoval } from "./approvalAnswers";
@@ -23,7 +24,7 @@ export type RemovableAgent = {
   readonly title: string;
 } & (
   | { readonly sessionId: string; readonly startFailedAtMs?: never }
-  | { readonly sessionId?: never; readonly startFailedAtMs: number }
+  | { readonly sessionId?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
 );
 
 export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
@@ -98,6 +99,7 @@ export function createAgentRemover(port: {
   readonly report: (message: string) => void;
   /** The owner check or the computer's answer is in. */
   readonly finish: (removed: boolean) => void;
+  readonly hideRemoved: (mark: WorkListChoices["hidden"]) => void;
   readonly refresh: (failedStartHub?: string) => Promise<void>;
   readonly onRefusal: (message: string) => void;
 }): AgentRemover {
@@ -106,7 +108,8 @@ export function createAgentRemover(port: {
   let open: { readonly agent: string; readonly actionId: string } | undefined;
 
   return {
-    async remove({ hubId, agentId, startFailedAtMs }) {
+    async remove(target) {
+      const { hubId, agentId, startFailedAtMs } = target;
       const agent = JSON.stringify([hubId, agentId, startFailedAtMs]);
       // A late confirmation for a failed start must never stop a live session.
       const prefix = startFailedAtMs === undefined ? "" : `start:${startFailedAtMs}:`;
@@ -122,8 +125,10 @@ export function createAgentRemover(port: {
           return port.finish(false);
         }
         if (answer.code !== "screen_silent") open = undefined;
-        if (answer.removed) port.report(t("agentRemove.done"));
-        else refusal = (startFailedAtMs !== undefined && failedStartRefusal(answer.code)) || agentRemoveRefusalText(answer.code);
+        if (answer.removed) {
+          if (target.startFailedAtMs !== undefined && target.hideOnRemove) port.hideRemoved(target.hideOnRemove);
+          port.report(t("agentRemove.done"));
+        } else refusal = (startFailedAtMs !== undefined && failedStartRefusal(answer.code)) || agentRemoveRefusalText(answer.code);
       } catch (error) {
         refusal = port.describeError(error);
       }

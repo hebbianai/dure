@@ -24,6 +24,10 @@ it("reads only the failed start of its own recent conversation, even beside an u
 			answer: "recent", items: [row, { ...row, failedStart: good }, row],
 		});
 	}
+	const declined = { ...start, stage: "folder_not_trusted" };
+	expect(read([{ ...row, failedStart: { ...declined, reason: good.reason } }])).toEqual({
+		answer: "recent", items: [{ ...row, failedStart: declined }],
+	});
 	for (const stage of ["future", 7, undefined]) {
 		expect(read([{ ...row, failedStart: { ...start, stage } }])).toEqual({
 			answer: "recent", items: [{ ...row, failedStart: { ...start, stage: "other" } }],

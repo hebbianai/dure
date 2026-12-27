@@ -58,6 +58,18 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows command messages in both languages at the minimum and a wider window size", () => {
+    for (const width of [900, 1200]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];
+      expect(fixture?.viewport.width).toBe(width);
+      for (const lang of ["en", "ko"]) {
+        for (const state of ["on", "off", "shared", "shared-off", "paired", "absent"]) {
+          expect(uiCaptureViews(fixture)).toContainEqual({ scene: `commands-${lang}-${state}`, theme: "dark" });
+        }
+      }
+    }
+  });
+
   it("covers both transcript lengths, languages, widths and themes for resting terminals in Work", () => {
     for (const name of ["work-resting", "work-resting-narrow"]) {
       const fixture = UI_CAPTURE_FIXTURES[name];

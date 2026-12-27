@@ -31,6 +31,17 @@ pub(crate) fn is_json(source: &[u8]) -> bool {
     serde_json::from_slice::<Value>(source).is_ok()
 }
 
+/// Takes the lock on `file`, at the latest at `deadline`.
+pub(crate) fn lock_until(file: &File, deadline: Instant) -> std::io::Result<()> {
+    while let Err(error) = file.try_lock_exclusive() {
+        if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 impl TrustFile<'_> {
     /// Whether `edit` could write here now: the user's own readable file, under
     /// one name, in a real folder of theirs.
@@ -93,13 +104,8 @@ impl TrustFile<'_> {
         let folder = self.path.parent().ok_or(format!("{name} have no folder"))?;
         let lock = File::open(require_owned_real_directory(folder, "settings folder")?)
             .map_err(|error| error.to_string())?;
-        let deadline = Instant::now() + lock_wait;
-        while let Err(error) = lock.try_lock_exclusive() {
-            if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
-                return Err(format!("{name} are in use: {error}"));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        lock_until(&lock, Instant::now() + lock_wait)
+            .map_err(|error| format!("{name} are in use: {error}"))?;
         Ok(lock)
     }
 
