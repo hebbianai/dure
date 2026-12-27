@@ -36,6 +36,9 @@ const MAX_PROBE_OUTPUT: usize = 64 * 1024;
 struct Body {
     schema_version: u16,
     operation_id: OperationIdV1,
+    /// As the start this check is for says (`agent_spawn.unattended.v1`).
+    #[serde(default)]
+    unattended: bool,
 }
 
 pub(crate) async fn read(
@@ -58,7 +61,7 @@ pub(crate) async fn read(
         .map(|cause| json!({ "code": CODEX_SANDBOX_UNAVAILABLE, "cause": cause }))
         .into_iter()
         .collect();
-    if declines_code_mode(state, &receipt).await {
+    if declines_code_mode(state, &receipt, body.unattended).await {
         warnings.push(json!({ "code": CODE_MODE_NOT_AGREED }));
     }
     // The plan records the chosen login for replay. Only the caller knows
@@ -83,10 +86,14 @@ pub(crate) async fn read(
     }))
 }
 
-/// Whether the terminal agent of a Run that another agent orders goes without
+/// Whether the terminal agent of a Run that nobody attends goes without
 /// Code Mode, which its plan turns on, as its Host decides when it starts.
 /// `false` when that can't be told.
-async fn declines_code_mode(state: &ServiceState, receipt: &AgentSpawnJournalReceiptV1) -> bool {
+async fn declines_code_mode(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    unattended: bool,
+) -> bool {
     use dure_provider_hooks::first_run_prompt;
     let request = &receipt.plan.request;
     let provider = request.provider_id.as_str();
@@ -97,7 +104,7 @@ async fn declines_code_mode(state: &ServiceState, receipt: &AgentSpawnJournalRec
     {
         return false;
     }
-    if crate::start_attendance::unattended(state, request).await != Ok(true) {
+    if !unattended && crate::start_attendance::unattended(state, request).await != Ok(true) {
         return false;
     }
     let Ok(features) = state
@@ -130,8 +137,12 @@ async fn declines_code_mode(state: &ServiceState, receipt: &AgentSpawnJournalRec
         None => std::env::var_os(name),
     };
     // SAFETY: geteuid has no pointer arguments and does not dereference memory.
-    let owner = unsafe { libc::geteuid() };
-    !first_run_prompt::first_run_prompts_off(provider, &environment, Some(owner)).is_empty()
+    #[cfg(unix)]
+    let owner = Some(unsafe { libc::geteuid() });
+    // Windows files carry no user number to compare.
+    #[cfg(windows)]
+    let owner = None;
+    !first_run_prompt::first_run_prompts_off(provider, &environment, owner).is_empty()
 }
 
 /// Why this host can't start the sandbox the Run in `receipt` has Codex use.

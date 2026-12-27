@@ -13,9 +13,116 @@ use dure_app::{
     plan_agent_integration_uninstall,
 };
 
+const FIXTURE_MANIFEST_JSON: &str = r#"{
+    "schema_version": 2,
+    "id": "dure.beads",
+    "publisher": "dure",
+    "version": "0.2.1",
+    "display_name": "Beads",
+    "description": {
+        "default": "The Beads package includes integration plugins for Codex and Claude Code.",
+        "translations": {
+            "ko": "Beads 패키지에는 Codex와 Claude Code 연동 플러그인이 함께 포함되어 있습니다."
+        }
+    },
+    "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+    "activation": [{ "kind": "workspace_contains", "pattern": ".beads" }],
+    "contributions": [
+        {
+            "id": "dure.beads.issue-tracker",
+            "family": "dure.issue-tracker",
+            "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+            "required": true,
+            "placement": "workspace",
+            "resource": "./contributions/issue-tracker.json"
+        },
+        {
+            "id": "dure.beads.settings",
+            "family": "dure.settings",
+            "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+            "required": true,
+            "placement": "ui",
+            "resource": "./contributions/settings.json"
+        },
+        {
+            "id": "dure.beads.views",
+            "family": "dure.views",
+            "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+            "required": true,
+            "placement": "ui",
+            "resource": "./contributions/views.json"
+        }
+    ],
+    "agent_integrations": [
+        {
+            "id": "dure.beads.codex",
+            "adapter": "codex",
+            "required": false,
+            "resource": "./agents/codex",
+            "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+        },
+        {
+            "id": "dure.beads.claude",
+            "adapter": "claude",
+            "required": false,
+            "resource": "./agents/claude",
+            "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+        }
+    ],
+    "permissions": [
+        {
+            "kind": "dure.issue-tracker.read",
+            "parameters": { "operations": ["activate", "human", "list", "ready", "show", "watch"] }
+        },
+        {
+            "kind": "dure.ui.contribute",
+            "parameters": { "surfaces": ["primary_sidebar", "agent_pane_claim_status"] }
+        }
+    ]
+}"#;
+
+const FIXTURE_VIEWS_JSON: &str = r#"{
+    "schema_version": 1,
+    "containers": [
+        {
+            "id": "dure.beads.issues",
+            "location": "primary_sidebar",
+            "title": { "default": "Beads" },
+            "icon": "list_todo"
+        }
+    ],
+    "views": [
+        {
+            "id": "dure.beads.issues.list",
+            "container_id": "dure.beads.issues",
+            "title": { "default": "Issues" },
+            "kind": "issue_tracker",
+            "provider_contribution_id": "dure.beads.issue-tracker",
+            "default_query": "ready",
+            "default_query_setting_key": "default_view",
+            "watch_interval_setting_key": "watch_interval_seconds",
+            "agent_claims": {
+                "title": { "default": "Claims by pane" },
+                "setting_key": "show_agent_claims",
+                "surfaces": ["primary_sidebar", "agent_pane_claim_status"],
+                "statuses": ["in_progress"]
+            }
+        }
+    ]
+}"#;
+
+const FIXTURE_ISSUE_TRACKER_JSON: &str = r#"{
+    "schema_version": 1,
+    "provider": "beads",
+    "operations": ["human", "list", "ready", "show", "watch"],
+    "agent_binding": {
+        "kind": "scm_branch_metadata",
+        "metadata_key": "dure_worktree_branch"
+    }
+}"#;
+
 fn beads_manifest() -> PluginManifestV2 {
-    serde_json::from_str(include_str!("../../../plugins/beads/dure-plugin.json"))
-        .expect("bundled Beads manifest must deserialize")
+    serde_json::from_str(FIXTURE_MANIFEST_JSON).expect("fixture manifest must deserialize")
 }
 
 fn host() -> PluginHostContractV2 {
@@ -62,14 +169,14 @@ fn target(
 }
 
 #[test]
-fn bundled_beads_manifest_is_self_contained_and_valid() {
+fn issue_tracker_plugin_manifest_fixture_is_self_contained_and_valid() {
     let manifest = beads_manifest();
     manifest.validate().unwrap();
     assert_eq!(manifest.id.as_str(), "dure.beads");
     let description = manifest
         .description
         .as_ref()
-        .expect("Beads describes itself");
+        .expect("fixture describes itself");
     assert_eq!(
         description.default,
         "The Beads package includes integration plugins for Codex and Claude Code."
@@ -80,61 +187,13 @@ fn bundled_beads_manifest_is_self_contained_and_valid() {
     );
     assert_eq!(manifest.contributions.len(), 3);
     assert_eq!(manifest.agent_integrations.len(), 2);
-
-    let codex_manifest: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../plugins/beads/agents/codex/plugins/dure-beads/.codex-plugin/plugin.json"
-    ))
-    .expect("bundled Codex package manifest must deserialize");
-    let claude_manifest: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../plugins/beads/agents/claude/plugins/dure-beads/.claude-plugin/plugin.json"
-    ))
-    .expect("bundled Claude package manifest must deserialize");
-    for native_manifest in [&codex_manifest, &claude_manifest] {
-        assert_eq!(native_manifest["name"], "dure-beads");
-        assert_eq!(native_manifest["version"], manifest.version.as_str());
-        assert_eq!(native_manifest["skills"], "./skills/");
-    }
-
-    let codex_skill = include_str!(
-        "../../../plugins/beads/agents/codex/plugins/dure-beads/skills/beads/SKILL.md"
-    );
-    let claude_skill = include_str!(
-        "../../../plugins/beads/agents/claude/plugins/dure-beads/skills/beads/SKILL.md"
-    );
-    assert_eq!(
-        codex_skill, claude_skill,
-        "native agent packages must ship the same Beads guidance"
-    );
-
-    let codex_marketplace: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../plugins/beads/agents/codex/.agents/plugins/marketplace.json"
-    ))
-    .expect("bundled Codex marketplace must deserialize");
-    let claude_marketplace: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../plugins/beads/agents/claude/.claude-plugin/marketplace.json"
-    ))
-    .expect("bundled Claude marketplace must deserialize");
-    for marketplace in [&codex_marketplace, &claude_marketplace] {
-        assert_eq!(marketplace["name"], "dure-bundled");
-        assert_eq!(marketplace["plugins"][0]["name"], "dure-beads");
-    }
-    assert_eq!(
-        codex_marketplace["plugins"][0]["source"]["path"],
-        "./plugins/dure-beads"
-    );
-    assert_eq!(
-        claude_marketplace["plugins"][0]["source"],
-        "./plugins/dure-beads"
-    );
 }
 
 #[test]
-fn bundled_beads_views_use_the_same_typed_contribution_contract_as_external_plugins() {
+fn issue_tracker_views_use_the_same_typed_contribution_contract_as_external_plugins() {
     let manifest = beads_manifest();
-    let views: PluginViewsV1 = serde_json::from_str(include_str!(
-        "../../../plugins/beads/contributions/views.json"
-    ))
-    .expect("bundled Beads views contribution must deserialize");
+    let views: PluginViewsV1 = serde_json::from_str(FIXTURE_VIEWS_JSON)
+        .expect("fixture views contribution must deserialize");
     views.validate_for_manifest(&manifest).unwrap();
     assert_eq!(views.containers[0].id.as_str(), "dure.beads.issues");
     assert_eq!(views.views[0].id.as_str(), "dure.beads.issues.list");
@@ -207,11 +266,9 @@ fn a_manifest_written_with_a_bare_string_description_still_loads() {
 }
 
 #[test]
-fn bundled_beads_issue_tracker_declares_the_bounded_read_only_contract() {
-    let provider: IssueTrackerProviderV1 = serde_json::from_str(include_str!(
-        "../../../plugins/beads/contributions/issue-tracker.json"
-    ))
-    .expect("bundled Beads issue tracker contribution must deserialize");
+fn issue_tracker_fixture_declares_the_bounded_read_only_contract() {
+    let provider: IssueTrackerProviderV1 = serde_json::from_str(FIXTURE_ISSUE_TRACKER_JSON)
+        .expect("fixture issue tracker contribution must deserialize");
     provider.validate().unwrap();
     assert_eq!(provider.provider.as_str(), "beads");
     assert_eq!(
@@ -503,7 +560,6 @@ fn permission_parameters_reject_duplicates_and_invalid_semver() {
     )]);
     assert!(manifest.validate().is_err());
 
-    let json = include_str!("../../../plugins/beads/dure-plugin.json")
-        .replace("\"0.2.1\"", "\"not-semver\"");
+    let json = FIXTURE_MANIFEST_JSON.replace("\"0.2.1\"", "\"not-semver\"");
     assert!(serde_json::from_str::<PluginManifestV2>(&json).is_err());
 }

@@ -181,6 +181,18 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
         ),
         (
             query(BOX_ID),
+            {
+                let mut naming = timeline.clone();
+                naming["reads"] = json!(["messages.replace.v1"]);
+                naming
+            },
+            "team.personal_query",
+            json!({
+                "schemaVersion": 1, "query": timeline, "reads": ["messages.replace.v1"],
+            }),
+        ),
+        (
+            query(BOX_ID),
             timeline.clone(),
             "team.personal_query",
             json!({ "schemaVersion": 1, "query": timeline }),

@@ -63,8 +63,7 @@
       "resources/mobile-simulator/": "resources/mobile-simulator/",
       "resources/hmux-remote/": "resources/hmux-remote/",
       "resources/remote-git-checkout-helper/": "resources/remote-git-checkout-helper/",
-      "../scripts/install-hmux.sh": "resources/install-hmux.sh",
-      "../plugins/beads/": "plugins/beads/"
+      "../scripts/install-hmux.sh": "resources/install-hmux.sh"
     },
     "macOS": {
       "frameworks": ["resources/mobile-runtime/serve-sim-native.dylib"]

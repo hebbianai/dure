@@ -843,6 +843,32 @@ describe("Dure agent conversation client", () => {
 		expect(result.type === "page" && result.page.stops).toBe(kept);
 	});
 
+	it.each([
+		[{ providerId: "claude", credentialReferenceId: "account-work" }, { provider: "claude", credentialId: "account-work" }],
+		[{ providerId: "claude", credentialReferenceId: null }, { provider: "claude" }],
+		[{ providerId: "claude" }, undefined],
+		[{ credentialReferenceId: "account-work" }, undefined],
+		[undefined, undefined],
+	])("reads the login a failure is about beside the strict page (%o)", async (failedOn, login) => {
+		const page = read();
+		const latestFailure = { itemId: "failed-1", createdAtMs: 5, reason: "usage_limit", userInput: null };
+		const client = createDureAgentConversationClient({
+			invokeCommand: async () =>
+				envelope({ read: { ...page, page: { ...page.page, latestFailure } }, failedOn }),
+		});
+		const { read: result } = await client.read({
+			schemaVersion: 1,
+			interactionSessionId: "interaction-1",
+			direction: "tail",
+			cursor: null,
+			limit: 128,
+		});
+		expect(result.type === "page" && result.page.latestFailure).toEqual({
+			...latestFailure,
+			...(login && { login }),
+		});
+	});
+
 	it("reads the timeline from the current complete backend snapshot", async () => {
 		const invokeCommand = vi.fn(async () => envelope({ read: read() }));
 		const client = createDureAgentConversationClient({ invokeCommand });

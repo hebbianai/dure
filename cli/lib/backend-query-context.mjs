@@ -47,6 +47,28 @@ export async function recordedLocalBackend() {
   return profile && { profile, transportOptions: {} };
 }
 
+/** The backend that runs `agent` as this machine's catalog already records it,
+ * or null: reading it never starts, replaces or waits for the local service. */
+export async function recordedAgentBackend(agent) {
+  const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
+  if (!placed || placed === APP_BACKEND_ID) return recordedLocalBackend();
+  try {
+    const { loadBackendProfiles } = await import("./backend-profiles.mjs");
+    const { resolveBackendSshReferencesFromEnvironment } = await import("./backend-ssh-references.mjs");
+    const profile = loadBackendProfiles().profiles.find((entry) => entry.id === placed);
+    if (!profile) return null;
+    return {
+      profile,
+      transportOptions: {
+        resolveSshReferences: (references) =>
+          resolveBackendSshReferencesFromEnvironment(references),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The backend that runs an Agent of the app's Agent list: where the list
  * places it (an SSH Agent's host, a Chat agent's profile), else the app's. A
  * Session ID or name the list does not hold goes to the app's backend too. */

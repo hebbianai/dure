@@ -1,5 +1,6 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { ReducedTerminalNote } from "@/components/terminal/ReducedTerminalNote";
+import { ReleasedTerminalWatch } from "@/components/terminal/ReleasedTerminalWatch";
 import { useSessionDockTaken } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalView } from "@/components/terminal/structured/StructuredTerminalView";
 import type { StructuredTerminalViewProps } from "@/components/terminal/structured/structuredTerminalViewContract";
@@ -8,6 +9,7 @@ import { TerminalContentNote } from "@/components/terminal/TerminalContentNote";
 import { useDockedTerminalLift } from "@/components/terminal/useDockedTerminalLift";
 import {
 	useWorkspaceRuntimeActive,
+	useWorkspaceRuntimeDesktopId,
 	useWorkspaceTerminalPresentationHover,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
@@ -23,7 +25,8 @@ const readServerDocumentVisibility = () => true;
 
 /** Releases the active desktop's transport while the window is hidden, keeping
  * the last committed pixels until the replacement attachment has completed its
- * first paint. Retained hidden-desktop presentations stay attached: releasing
+ * first paint. A free terminal is watched meanwhile, so that it still alerts.
+ * Retained hidden-desktop presentations stay attached: releasing
  * them too would make every window restore re-attach all warm desktops at
  * once, ahead of the panes the user is actually looking at. */
 export function VisibilityRetainedStructuredTerminal({
@@ -31,6 +34,7 @@ export function VisibilityRetainedStructuredTerminal({
 	...props
 }: TerminalViewProps & StructuredTerminalViewProps) {
 	const workspaceActive = useWorkspaceRuntimeActive();
+	const desktopId = useWorkspaceRuntimeDesktopId();
 	const workspaceActiveRef = useRef(workspaceActive);
 	workspaceActiveRef.current = workspaceActive;
 	const liveHostRef = useRef<HTMLDivElement>(null);
@@ -131,6 +135,13 @@ export function VisibilityRetainedStructuredTerminal({
 							onFirstPaint={onFirstPaint}
 						/>
 					</div>
+				) : props.alertsWhileReleased && props.surfaceId ? (
+					<ReleasedTerminalWatch
+						{...props}
+						binding={binding}
+						surfaceId={props.surfaceId}
+						desktopId={desktopId}
+					/>
 				) : null}
 				{reducedNote && <ReducedTerminalNote surfaceId={surfaceId} />}
 				{contentNote && <TerminalContentNote surfaceId={surfaceId} />}

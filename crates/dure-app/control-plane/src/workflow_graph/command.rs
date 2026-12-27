@@ -35,8 +35,8 @@ pub(super) async fn execute(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
+    OwnedProcessGroup::lead(&mut command);
     person_launch::restore(command.as_std_mut());
     let mut child = command
         .spawn()

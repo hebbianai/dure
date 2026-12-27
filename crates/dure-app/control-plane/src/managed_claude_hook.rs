@@ -4,7 +4,7 @@
 //! goes to that runtime's broker whether or not the app runs. Once it has
 //! reported a question, the hook goes on as the broker that waits for the
 //! person's answers and prints them for Claude (#2359).
-//! PreCompact only reads the transcript and never contacts the broker.
+//! PreCompact decides guidance locally before sending a best-effort report.
 
 mod coalescing;
 mod short_summary;
@@ -429,6 +429,22 @@ fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), Hoo
     }
 }
 
+fn destination() -> Result<(hmux_client::SessionFence, Option<PathBuf>), HookFailure> {
+    let environment = FENCE_VARIABLES
+        .iter()
+        .filter_map(|variable| {
+            std::env::var(variable)
+                .ok()
+                .map(|value| ((*variable).into(), value))
+        })
+        .collect();
+    let fence = session_fence(&environment)?;
+    let runtime = std::env::var_os(RUNTIME_ENV)
+        .map(PathBuf::from)
+        .filter(|runtime| runtime.is_absolute());
+    Ok((fence, runtime))
+}
+
 /// One invocation owns one deadline, including input and guidance, and its
 /// event decides how long that is. Provider input is never included in failure
 /// output.
@@ -459,6 +475,14 @@ pub async fn run() -> Result<(), HookFailure> {
             return Ok(());
         }
     } else if event["hook_event_name"] == "PreCompact" {
+        let report = match (event["trigger"].as_str(), event["session_id"].as_str()) {
+            (Some(trigger @ ("manual" | "auto")), Some(id))
+                if event["agent_id"].is_null() && identifier(id) =>
+            {
+                Some((trigger.to_owned(), id.to_owned()))
+            }
+            _ => None,
+        };
         if short_summary::needed(event).await {
             let _ = writeln!(
                 std::io::stdout().lock(),
@@ -466,24 +490,24 @@ pub async fn run() -> Result<(), HookFailure> {
                 short_summary::INSTRUCTION.trim()
             );
         }
+        if let (Some((trigger, id)), Ok(sequence), Ok((fence, Some(runtime)))) =
+            (report, sequence, destination())
+            && let Some(dir) = runtime.parent()
+        {
+            if let Some(root) = coalescing::stamp_root() {
+                coalescing::Stamp::new(&root, &id, &fence).forget();
+            }
+            let edge = serde_json::json!({"hook_event_name":"PreCompact","trigger":trigger,"session_id":id});
+            hmux_client::ManagedClaudeHookReporter::new(&runtime, dir)
+                .report_pre_compact(fence, edge, sequence);
+        }
         return Ok(());
     }
     // A compaction reports a start too, but can come inside a turn.
     let begins_session = event["hook_event_name"] == "SessionStart" && event["source"] != "compact";
     drop(event);
     let sequence = sequence?;
-    let environment = FENCE_VARIABLES
-        .iter()
-        .filter_map(|variable| {
-            std::env::var(variable)
-                .ok()
-                .map(|value| ((*variable).into(), value))
-        })
-        .collect();
-    let fence = session_fence(&environment)?;
-    let runtime = std::env::var_os(RUNTIME_ENV)
-        .map(PathBuf::from)
-        .filter(|runtime| runtime.is_absolute());
+    let (fence, runtime) = destination()?;
     let deadline = started
         + if begins_session {
             SESSION_START_TIMEOUT

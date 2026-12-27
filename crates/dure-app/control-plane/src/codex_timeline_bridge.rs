@@ -107,6 +107,7 @@ pub(crate) struct CodexTimelineBridge<S> {
     /// A confirmed Stop ends unanswered steers for that provider turn only.
     interrupted: tokio::sync::watch::Sender<Option<String>>,
     conversation_established: Mutex<bool>,
+    compaction: crate::agent_conversation::CompactionClock,
     connected: AtomicBool,
     accepting_turns: AtomicBool,
     pending_routes: Mutex<BTreeMap<String, PendingRoute>>,
@@ -155,6 +156,7 @@ where
             replies: Default::default(),
             interrupted: Default::default(),
             conversation_established: Mutex::new(conversation_established),
+            compaction: Default::default(),
             connected: AtomicBool::new(true),
             accepting_turns: AtomicBool::new(true),
             pending_routes: Mutex::new(BTreeMap::new()),
@@ -2156,6 +2158,10 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            assert_eq!(
+                bridge.compacting_since_ms().is_some(),
+                method == "item/started"
+            );
         }
         let rows = timeline_rows(&service, &binding)
             .await
