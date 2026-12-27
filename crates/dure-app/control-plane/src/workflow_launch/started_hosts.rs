@@ -12,7 +12,7 @@ use std::collections::hash_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
 use dure_app::{AgentInteractionBindingV1, WorkflowSessionGenerationV1};
-use hmux_client::{ProcessDescriptor, SessionDescriptor};
+use hmux_client::{ProcessDescriptor, SessionDescriptor, SessionSelector};
 use serde::{Deserialize, Serialize};
 
 /// The most Hosts kept that no agent was given yet.
@@ -67,6 +67,11 @@ impl Generation {
             &session.host_instance_id,
             &session.terminal_epoch,
         )
+    }
+
+    /// Finds the session, whichever generation of it runs.
+    pub(crate) fn selector(&self) -> SessionSelector {
+        SessionSelector::new(&self.session_id, Some(self.workspace_id.clone()))
     }
 
     pub(crate) fn of(session: &WorkflowSessionGenerationV1) -> Self {
