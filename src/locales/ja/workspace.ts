@@ -160,7 +160,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendRelease.lacksFeatures": "{backend} には、このアプリが使う機能がありません。",
 	"workspace.backendRelease.lacksFix": "Dure {minimum} には、{backend} にない修正があります。",
 	"workspace.backendRelease.replaced": "{backend} はホストで置き換えられました。ここで使うには固定し直してください。",
-	"workspace.backendRelease.action": "クリックするとバックエンドの一覧を開きます。",
+	"workspace.backendRelease.action": "クリックすると「{page}」が開きます。",
 	"workspace.previousBackend.label": "以前のバックエンドが動作中",
 	"workspace.previousBackend.detail": "このコンピューターで以前の Dure バックエンドがまだ動いているため、このアプリのバックエンドが引き継げません。",
 	"workspace.paneDrop.insertRow": "行として挿入",
