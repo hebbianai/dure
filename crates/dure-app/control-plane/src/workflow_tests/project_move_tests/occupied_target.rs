@@ -356,14 +356,41 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
     fn observe_login(
         &self,
         _provider_id: &ProviderIdV1,
-        _directory: Option<&std::path::Path>,
+        directory: Option<&std::path::Path>,
         _reference_ids: &[String],
-        _observed_at_ms: i64,
+        observed_at_ms: i64,
     ) -> crate::provider_login_observation::ProviderLoginObservationV1 {
         crate::provider_login_observation::ProviderLoginObservationV1 {
+            usage: dure_provider_profile::login_usage::LoginUsageV1 {
+                captured_at_ms: Some(observed_at_ms),
+                five_hour: Some(dure_provider_profile::login_usage::UsageWindowV1 {
+                    used_percent: 15.0,
+                    resets_at_ms: Some(observed_at_ms + 3_600_000),
+                    captured_at_ms: observed_at_ms,
+                }),
+                ..Default::default()
+            },
+            account: directory
+                .and_then(|dir| dir.file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            organization: Some(dure_app::ProviderOrganizationV1 {
+                id: "org-1".into(),
+                name: None,
+                plan: Some("plus".into()),
+                kind: Some(dure_app::ProviderOrganizationKindV1::Personal),
+            }),
             signed_in: Some(true),
             ..Default::default()
         }
+    }
+    fn login_signed_in<'a>(
+        &'a self,
+        _provider_id: &'a ProviderIdV1,
+        _environment: &'a ProviderStateEnvironment,
+        _observed_at_ms: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>> {
+        Box::pin(async { Some(true) })
     }
 }
 
