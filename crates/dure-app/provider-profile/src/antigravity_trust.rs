@@ -1,6 +1,5 @@
 //! The folders Antigravity's CLI (`agy`) trusts, in its own record.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -338,21 +337,20 @@ pub(crate) fn may_take_on_trust(repository: &Path, worktree: &Path) -> Result<()
 /// path: its parent is the user's own, closed to others and not a shared folder
 /// like /tmp, and no folder above lets others swap what lies below it.
 pub(crate) fn require_only_the_user_can_replace(worktree: &Path) -> Result<(), String> {
-    let user = unsafe { libc::geteuid() };
+    #[cfg(windows)]
+    let profile = crate::platform::profile_root();
     for (above, folder) in worktree.ancestors().skip(1).enumerate() {
-        let metadata = std::fs::symlink_metadata(folder).map_err(|error| error.to_string())?;
-        let (owner, mode) = (metadata.uid(), metadata.mode());
-        let (open, sticky) = (mode & 0o022 != 0, mode & 0o1000 != 0);
-        let safe = if above == 0 {
-            owner == user && !open && !sticky
-        } else {
-            (owner == user || owner == 0) && (!open || sticky)
-        };
+        let safe =
+            crate::platform::safe_parent(folder, above).map_err(|error| error.to_string())?;
         if !safe {
             return Err(format!(
                 "others can change {}, which it is in",
                 folder.display()
             ));
+        }
+        #[cfg(windows)]
+        if profile.as_deref() == Some(folder) {
+            break;
         }
     }
     Ok(())
@@ -442,7 +440,9 @@ mod tests {
     use super::*;
     use crate::read_settings_file;
     use fs2::FileExt;
-    use std::fs::{File, Permissions};
+    #[cfg(unix)]
+    use std::fs::Permissions;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn trusted(settings: &str, workspace: &Path, root: &Path) -> Result<bool, String> {
@@ -564,6 +564,7 @@ mod tests {
                 format!("{}\n", serde_json::to_string_pretty(&document).unwrap()),
             )
             .unwrap();
+            #[cfg(unix)]
             std::fs::set_permissions(&settings, Permissions::from_mode(0o640)).unwrap();
             Self {
                 _root: root,
@@ -628,6 +629,17 @@ mod tests {
             std::fs::read_to_string(&self.settings).unwrap()
         }
 
+        fn assert_only_settings_and_lock(&self) {
+            #[cfg(unix)]
+            assert_eq!(self.files(), 1, "no lock, backup or temporary file stays");
+            #[cfg(windows)]
+            {
+                let lock = self.settings.with_file_name(".dure-trust.lock");
+                dure_private_files::assert_owner_regular_file(&lock).unwrap();
+                assert_eq!(self.files(), 2, "only the settings and their lock stay");
+            }
+        }
+
         fn files(&self) -> usize {
             std::fs::read_dir(self.settings.parent().unwrap())
                 .unwrap()
@@ -649,9 +661,11 @@ mod tests {
             home.text(),
             format!("{}\n", serde_json::to_string_pretty(&expected).unwrap())
         );
+        #[cfg(unix)]
         let mode = std::fs::metadata(&home.settings).unwrap().permissions();
+        #[cfg(unix)]
         assert_eq!(mode.mode() & 0o7777, 0o640);
-        assert_eq!(home.files(), 1, "no lock, backup or temporary file stays");
+        home.assert_only_settings_and_lock();
 
         // Already there: the file is not written again.
         let generation = |path: &Path| read_settings_file(path).unwrap().unwrap().1;
@@ -703,7 +717,9 @@ mod tests {
         home.prune().unwrap();
         assert_eq!(home.text(), before);
         assert_eq!(home.claims(), 0);
+        #[cfg(unix)]
         let mode = std::fs::metadata(&home.settings).unwrap().permissions();
+        #[cfg(unix)]
         assert_eq!(mode.mode() & 0o7777, 0o640);
     }
 
@@ -779,6 +795,7 @@ mod tests {
         assert_eq!(home.text(), before);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_worktree_where_others_can_put_a_folder_gets_no_entry() {
         let home = Home::trusting_the_repository();
@@ -954,6 +971,7 @@ mod tests {
         assert_eq!(home.carried(), Vec::<PathBuf>::new());
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_entry_that_cannot_be_taken_back_is_named_and_tried_again() {
         let home = Home::trusting_the_repository();
@@ -979,6 +997,7 @@ mod tests {
         assert_eq!(home.carried(), Vec::<PathBuf>::new());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_that_was_trusted_gives_no_trust_to_where_it_leads_now() {
         let home = Home::trusting(|base| base.join("link"));
@@ -989,6 +1008,7 @@ mod tests {
         assert_eq!(home.text(), before);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_project_opened_through_a_link_is_recorded_under_its_own_path() {
         let home = Home::trusting_the_repository();
@@ -1010,7 +1030,7 @@ mod tests {
     fn settings_another_process_holds_are_left_after_a_short_wait() {
         let home = Home::trusting_the_repository();
         let before = home.text();
-        let held = File::open(home.settings.parent().unwrap()).unwrap();
+        let held = crate::platform::trust_lock(home.settings.parent().unwrap()).unwrap();
         held.lock_exclusive().unwrap();
         let wait = Duration::from_millis(50);
         let refused = carry_with_hook(
@@ -1042,9 +1062,10 @@ mod tests {
         );
         assert_eq!(refused, Err("agy settings changed meanwhile".into()));
         assert_eq!(home.text(), theirs);
-        assert_eq!(home.files(), 1);
+        home.assert_only_settings_and_lock();
     }
 
+    #[cfg(unix)]
     #[test]
     fn settings_that_are_not_the_users_own_file_are_left_as_they_are() {
         let home = Home::trusting_the_repository();

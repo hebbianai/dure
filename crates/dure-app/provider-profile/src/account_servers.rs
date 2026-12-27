@@ -494,8 +494,8 @@ pub(super) fn add_servers(
                 .map_err(|_| typed_error("credential_overlay_io", format!("write {CONFIG}")))
         },
         || {
-            let now = std::fs::symlink_metadata(path).ok();
-            let now = now.as_ref().map(FileGeneration::from);
+            let now = dure_private_files::Entry::at(path).ok();
+            let now = now.as_ref().map(FileGeneration::of);
             if now == before.as_ref().map(|(_, generation)| *generation) {
                 return Ok(());
             }

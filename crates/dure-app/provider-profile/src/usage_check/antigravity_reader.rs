@@ -139,13 +139,13 @@ fn read_account(
     let invocation = &ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
     // The same check a launch on the account makes: a login another user
     // could read is refused, never used.
-    invocation
-        .require_private_login(account)
-        .map_err(|refusal| match refusal {
+    crate::platform::require_private_login(invocation, account).map_err(
+        |refusal| match refusal {
             Refusal::Exposed => "antigravity_usage_login_exposed",
             Refusal::Untrusted => "antigravity_usage_login_untrusted",
             Refusal::Unreadable => "antigravity_usage_login_unreadable",
-        })?;
+        },
+    )?;
     if !invocation
         .holds_login(account)
         .map_err(|_| "antigravity_usage_login_unreadable")?
@@ -175,9 +175,8 @@ fn read_account(
 /// The account's own folder that agy runs in for its usage, made private to
 /// its owner the first time. Anything else at that name is refused.
 fn usage_workspace(account: &Path) -> Result<PathBuf, &'static str> {
-    use std::os::unix::fs::DirBuilderExt;
     let workspace = account.join(USAGE_WORKSPACE);
-    match std::fs::DirBuilder::new().mode(0o700).create(&workspace) {
+    match dure_private_files::create_private_directory(&workspace) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(_) => return Err("antigravity_usage_workspace_unavailable"),

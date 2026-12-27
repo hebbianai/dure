@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use crate::prepare_reviewed_overlay as refresh_fixture;
+#[cfg(windows)]
+use crate::windows_tests::refresh as refresh_fixture;
 
 const TOKEN: &str = "qa-token-value";
 
@@ -50,7 +54,7 @@ impl Account {
         fault: FaultInjection,
         notify: Option<&str>,
     ) -> Result<Option<Unrefreshed>, String> {
-        prepare_reviewed_overlay(
+        refresh_fixture(
             self.home.path(),
             &self.own(""),
             reviewed_overlay_policy(self.provider)?,
@@ -555,12 +559,16 @@ fn the_kept_copy_is_the_replaced_file_itself() {
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
     save(&own, LOOSE);
+    #[cfg(unix)]
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o640)).unwrap();
-    let before = std::fs::metadata(&own).unwrap();
+    let before = Entry::at(&own).unwrap();
 
     account.launch();
 
-    let kept = std::fs::metadata(&account.kept("config.toml")[0]).unwrap();
+    let kept = Entry::at(&account.kept("config.toml")[0]).unwrap();
+    assert_eq!(kept.id(), before.id());
+    let (kept, before) = (kept.metadata(), before.metadata());
+    #[cfg(unix)]
     assert_eq!(
         (kept.ino(), kept.uid(), kept.gid(), kept.mode()),
         (before.ino(), before.uid(), before.gid(), before.mode())
@@ -780,6 +788,7 @@ fn a_file_that_does_not_parse_is_kept_whole() {
     assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), broken);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_dure_cannot_read_is_kept_and_does_not_stop_the_launch() {
     for (provider, name) in [("claude", "settings.json"), ("codex", "hooks.json")] {
@@ -892,12 +901,14 @@ fn the_record_names_no_setting_and_holds_no_value() {
     for secret in [TOKEN, "DEMO_TOKEN", "demo", "mcp_servers"] {
         assert!(!record.contains(secret));
     }
-    let metadata = std::fs::metadata(&path).unwrap();
-    assert_eq!(metadata.mode() & 0o7777, 0o600);
+    let metadata = Entry::at(&path).unwrap();
+    assert!(metadata.owner_only());
+    #[cfg(unix)]
+    assert_eq!(metadata.metadata().mode() & 0o7777, 0o600);
     account.launch();
     assert_eq!(
-        FileGeneration::from(&std::fs::metadata(&path).unwrap()),
-        FileGeneration::from(&metadata),
+        FileGeneration::of(&Entry::at(&path).unwrap()),
+        FileGeneration::of(&metadata),
         "an unchanged record is not written again"
     );
 }
@@ -1005,6 +1016,7 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
 
 /// An account that allows something the home doesn't, and can't be given the
 /// home's limit, doesn't start.
+#[cfg(unix)]
 #[test]
 fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
     const TRUSTED: &str = "[projects.'/fixture']\ntrust_level = 'trusted'\n";
@@ -1167,6 +1179,7 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
 
 /// What Dure can't read can allow anything, so an account with such a file waits
 /// until it can be replaced.
+#[cfg(unix)]
 #[test]
 fn an_account_with_a_file_dure_cannot_read_does_not_start_on_it() {
     for (provider, name) in [("claude", "settings.json"), ("codex", "hooks.json")] {
@@ -1218,14 +1231,14 @@ fn a_launch_without_room_leaves_the_record_where_it_is() {
     std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
     account.launch();
     std::fs::write(account.shared("config.toml"), "model = 'next'\n").unwrap();
-    let record = || std::fs::metadata(account.own(kept_settings::RECORD_FILE)).unwrap();
-    let before = FileGeneration::from(&record());
+    let record = || Entry::at(&account.own(kept_settings::RECORD_FILE)).unwrap();
+    let before = FileGeneration::of(&record());
     let fault = FaultInjection {
         disk: DiskFault(Some(WriteStep::Stage)),
         ..FaultInjection::default()
     };
     assert!(account.launch_with(fault, None).unwrap().is_some());
-    assert_eq!(FileGeneration::from(&record()), before);
+    assert_eq!(FileGeneration::of(&record()), before);
 }
 
 /// A refused launch takes nothing from what Dure knows: once the home is as it
@@ -1273,6 +1286,7 @@ fn a_home_that_changes_during_a_launch_is_not_the_one_written() {
     assert!(account.launch_with(fault, None).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_written_refuses_the_refresh_and_changes_nothing() {
     let account = Account::new("codex");
@@ -1320,6 +1334,7 @@ fn an_account_that_lacks_a_settings_file_of_the_home_does_not_start_without_it()
 
 /// A link or a folder in a file's place is refused today, and a full disk must
 /// not let it through: the write fails before the file is looked at.
+#[cfg(unix)]
 #[test]
 fn a_file_dure_would_not_trust_refuses_the_launch_on_a_full_disk_too() {
     for step in [None, Some(WriteStep::Stage)] {
@@ -1369,6 +1384,7 @@ fn dure_says_once_that_an_account_started_with_its_old_files() {
 }
 
 /// The next launch then keeps more, instead of trusting an old record.
+#[cfg(unix)]
 #[test]
 fn a_record_that_cannot_be_saved_is_removed_and_stops_nothing() {
     let account = Account::new("claude");

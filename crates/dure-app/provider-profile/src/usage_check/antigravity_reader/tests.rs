@@ -146,7 +146,7 @@ fn agy_reads_the_account_s_folder_and_none_of_the_other_logins() {
         arguments,
         [
             "--gemini_dir",
-            "/home/a/.dure/accounts/antigravity-work/.gemini",
+            account.join(".gemini").to_str().unwrap(),
             "usage",
             "--json"
         ]
@@ -194,6 +194,7 @@ fn agy_reads_the_account_s_folder_and_none_of_the_other_logins() {
 /// agy never starts on an account whose login another user could read,
 /// nor on one without a login: each check stops before the run, which
 /// would have failed to start the missing program.
+#[cfg(unix)]
 #[test]
 fn agy_never_runs_on_an_exposed_login_or_on_none() {
     use std::os::unix::fs::PermissionsExt;
@@ -227,14 +228,17 @@ fn agy_never_runs_on_an_exposed_login_or_on_none() {
     assert_eq!(workspace.permissions().mode() & 0o777, 0o700);
 }
 
+#[cfg(unix)]
 std::thread_local! {
     static NOTED: std::cell::RefCell<Vec<&'static str>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A host that keeps what the reader tells it of an unknown answer.
+#[cfg(unix)]
 struct NotingHost;
 
+#[cfg(unix)]
 impl AntigravityUsageHost for NotingHost {
     type Launch = NoLaunch;
 
@@ -244,8 +248,10 @@ impl AntigravityUsageHost for NotingHost {
 }
 
 /// Never asked: the test gives the reader its `agy` itself.
+#[cfg(unix)]
 struct NoLaunch;
 
+#[cfg(unix)]
 impl Launches for NoLaunch {
     async fn launch_command(
         _program: &'static str,
@@ -258,6 +264,7 @@ impl Launches for NoLaunch {
 /// An answer in a shape the reader does not know reads as
 /// `antigravity_usage_unrecognized`, and the host is told what did not
 /// match, never what agy printed.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unknown_answer_is_noted_by_the_host_by_what_did_not_match() {
     use std::os::unix::fs::PermissionsExt;
@@ -307,6 +314,7 @@ async fn an_unknown_answer_is_noted_by_the_host_by_what_did_not_match() {
 /// a platform before its build says it checks Antigravity (#3202), with
 /// network: `DURE_QA_AGY_BIN=… cargo test -p dure-provider-profile --lib --
 /// --ignored --nocapture real_agy`.
+#[cfg(unix)]
 #[test]
 #[ignore = "needs a real agy: set DURE_QA_AGY_BIN"]
 fn a_real_agy_reads_an_unusable_login_in_the_account_s_folder_alone() {

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::fixture_executable::write_fixture_executable;
 use crate::usage_check::claude::{Unreachable, UsageHttpAnswer, UsageHttpBody};
 use crate::usage_check::launch::LaunchCommand;
@@ -14,6 +15,8 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
             ("HOME", "/shell/home"),
             ("LANG", "en_US.UTF-8"),
             ("ANTHROPIC_API_KEY", "fixture-key"),
+            #[cfg(windows)]
+            ("Anthropic_Api_Key", "fixture-key"),
             ("CLAUDE_CODE_OAUTH_TOKEN", "fixture-token"),
             ("CLAUDE_CONFIG_DIR", "/elsewhere"),
             ("ANTHROPIC_CONFIG_DIR", "/elsewhere"),
@@ -52,6 +55,8 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
     for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
         assert_eq!(value(&environment, name), None, "{name}");
     }
+    #[cfg(windows)]
+    assert_eq!(value(&environment, "Anthropic_Api_Key"), None);
     // The default login is Claude Code's own config directory.
     let default = crate::provider_default_state_environment("claude").unwrap();
     let environment = renewal_environment(home, shell, &default).unwrap();
@@ -67,6 +72,7 @@ fn a_renewal_runs_with_the_accounts_login_and_no_other_sign_in() {
 
 /// The renewal is `claude plugin list` in the account's directory, with
 /// exactly the environment given, ended at its deadline.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_renewal_lists_plugins_in_the_accounts_directory_within_its_deadline() {
     let root = tempfile::tempdir().unwrap();
@@ -127,6 +133,8 @@ fn claude_code_is_known_by_its_program() {
     use std::ffi::{OsStr, OsString};
     let cmd = |arguments: &[&str]| arguments.iter().map(OsString::from).collect::<Vec<_>>();
     assert!(is_claude_program(OsStr::new("claude"), None, &[]));
+    #[cfg(windows)]
+    assert!(is_claude_program(OsStr::new("Claude.EXE"), None, &[]));
     assert!(is_claude_program(
         OsStr::new("2.1.346"),
         Some(Path::new("/opt/claude-code/2.1.346/claude")),
@@ -304,7 +312,7 @@ impl Launches for FakeLaunch {
 async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     type Reader = ClaudeUsage<FakeHost>;
     let root = tempfile::tempdir().unwrap();
-    let home = root.path();
+    let home = &root.path().canonicalize().unwrap();
     let directory = home.join(".dure/accounts/claude-work");
     std::fs::create_dir_all(&directory).unwrap();
     let account = UsageAccount {
@@ -425,6 +433,7 @@ fn a_child_waits_for_its_input() {
 
 /// A running Claude Code is found by its program and the config directory
 /// in its environment, as this host's processes show them.
+#[cfg(unix)]
 #[test]
 fn a_running_claude_code_on_the_login_is_found() {
     use std::io::BufRead as _;

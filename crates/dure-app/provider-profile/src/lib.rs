@@ -1,4 +1,3 @@
-#![cfg(unix)]
 // The backend's error output is discarded: see `left_undone`.
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
@@ -6,6 +5,9 @@
 //!
 //! Reviewed state is projected from the canonical provider home while auth
 //! remains private to each profile. See the credential-only switching design.
+
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 mod account_servers;
 #[cfg(test)]
@@ -22,11 +24,24 @@ mod claude_shapes;
 mod claude_shared_state;
 mod codex_sandbox;
 mod codex_trust;
+#[cfg(unix)]
+#[path = "platform/unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "platform/windows.rs"]
+mod platform;
+
+#[cfg(unix)]
 mod conversation_files;
+#[cfg(unix)]
 mod conversation_projects;
+#[cfg(unix)]
+pub mod conversation_sharing;
+#[cfg(windows)]
+#[path = "conversation_sharing/windows.rs"]
 pub mod conversation_sharing;
 // The control plane's tests write their fixtures the same way.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../../control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 pub mod left_undone;
@@ -358,6 +373,10 @@ mod codex_config_tests;
 mod kept_settings;
 #[cfg(test)]
 mod kept_settings_tests;
+#[cfg(unix)]
+mod overlay_topology;
+#[cfg(windows)]
+#[path = "overlay_topology/windows.rs"]
 mod overlay_topology;
 mod own_settings;
 #[cfg(test)]
@@ -380,16 +399,22 @@ pub use account_servers::{
 };
 use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
+use dure_private_files::{
+    Entry, create_private_directory, create_private_file, open_without_following,
+};
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use left_undone::{LeftUndone, report};
 pub use overlay_topology::check_provider_profile_links;
+pub use platform::prepare_provider_profile_launch;
+use platform::{FileGeneration, restrict_mode};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -448,6 +473,7 @@ pub struct OverlayPolicy {
     settings_files: &'static [SettingsFile],
     /// The shared directory the provider fills with a copy of its own when
     /// it starts, which is set aside to make its link (#3866).
+    #[cfg(unix)]
     regenerated_copy: Option<regenerated_copy::RegeneratedCopy>,
 }
 
@@ -499,6 +525,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CODEX_APPEND_FILES,
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CODEX_FILES,
+    #[cfg(unix)]
     regenerated_copy: Some(regenerated_copy::CODEX_SYSTEM_SKILLS),
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
@@ -510,6 +537,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     append_files: CLAUDE_APPEND_FILES,
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
     settings_files: kept_settings::CLAUDE_FILES,
+    #[cfg(unix)]
     regenerated_copy: None,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -545,6 +573,7 @@ pub fn read_profile_credential_with_codex_notify(
     account_dir: &str,
     codex_notify_command: Option<&str>,
 ) -> Result<(String, Vec<u8>), String> {
+    require_multiple_accounts()?;
     ensure_overlay_with_codex_notify(provider, home, account_dir, codex_notify_command)?;
     let policy = reviewed_overlay_policy(provider)?;
     let account_directory = resolve_account_directory(
@@ -555,27 +584,21 @@ pub fn read_profile_credential_with_codex_notify(
     )?
     .ok_or_else(|| typed_error("credential_reference_required", "profile is required"))?;
     let credential_path = account_directory.join(policy.credential_file_name);
-    let credential = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&credential_path)
+    let credential = open_without_following(&credential_path, OpenOptions::new().read(true))
         .map_err(|error| {
             typed_error(
                 "credential_transfer_unavailable",
                 format!("open {} credential: {error}", policy.credential_label),
             )
         })?;
-    let metadata = credential.metadata().map_err(|error| {
+    let entry = Entry::of(&credential).map_err(|error| {
         typed_error(
             "credential_file_untrusted",
             format!("inspect {} credential: {error}", policy.credential_label),
         )
     })?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-        || metadata.mode() & 0o077 != 0
-    {
+    let metadata = entry.metadata();
+    if !metadata.is_file() || !entry.owner_only() || entry.links() != 1 {
         return Err(typed_error(
             "credential_file_untrusted",
             format!(
@@ -613,6 +636,15 @@ pub fn read_profile_credential_with_codex_notify(
         ));
     }
     Ok((policy.credential_file_name.to_string(), bytes))
+}
+
+// Only registered profiles need linked folders. The provider's default
+// login and read-only inspection of an existing profile need neither.
+fn require_multiple_accounts() -> Result<(), String> {
+    #[cfg(windows)]
+    return Err(platform::multiple_accounts());
+    #[cfg(unix)]
+    Ok(())
 }
 
 fn typed_error(code: &str, message: impl AsRef<str>) -> String {
@@ -687,19 +719,19 @@ pub struct Unrefreshed {
 }
 
 fn require_owned_real_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+    let entry = Entry::at(path).map_err(|error| {
         typed_error(
             "credential_directory_untrusted",
             format!("{label}: {error}"),
         )
     })?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    if !entry.metadata().is_dir() || entry.is_link() {
         return Err(typed_error(
             "credential_directory_untrusted",
             format!("{label} must be a real directory"),
         ));
     }
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if !entry.is_this_accounts() {
         return Err(typed_error(
             "credential_directory_untrusted",
             format!("{label} must be owned by the current user"),
@@ -721,7 +753,7 @@ fn create_or_require_owned_directory(
     match std::fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::create_dir(path) {
+            match create_private_directory(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
@@ -749,22 +781,11 @@ fn create_or_require_owned_directory(
     Ok(canonical)
 }
 
-/// Give `path` the mode `mode` unless it has it. Setting the mode a file
-/// already has still changes its attributes, and a running provider that
-/// watches its home takes that for a change: Codex reports its skills changed
-/// and redraws an idle screen, so a move or a switch no longer finds the Agent
-/// as it was previewed (#2662).
-fn restrict_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    if std::fs::metadata(path)?.permissions().mode() & 0o7777 == mode {
-        return Ok(());
-    }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-}
-
+#[cfg(unix)]
 fn validate_legacy_app_root_alias(home: &Path) -> Result<Option<PathBuf>, String> {
     let alias = home.join(crate::app_home::LEGACY_DIR_NAME);
     let metadata = match std::fs::symlink_metadata(&alias) {
-        Ok(metadata) => metadata,
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(typed_error(
@@ -810,6 +831,7 @@ fn validate_legacy_app_root_alias(home: &Path) -> Result<Option<PathBuf>, String
 fn credential_app_root(home: &Path, create: bool) -> Result<PathBuf, String> {
     // Validate the legacy entry before creating anything. An unrelated symlink
     // must not turn a rejected request into a partial migration.
+    #[cfg(unix)]
     let legacy_alias = validate_legacy_app_root_alias(home)?;
     let root_path = home.join(crate::app_home::DIR_NAME);
     let root = if create {
@@ -817,6 +839,7 @@ fn credential_app_root(home: &Path, create: bool) -> Result<PathBuf, String> {
     } else {
         require_owned_real_directory(&root_path, "Dure root")?
     };
+    #[cfg(unix)]
     if let Some(alias) = legacy_alias {
         let alias_target = std::fs::canonicalize(&alias).map_err(|error| {
             typed_error(
@@ -839,6 +862,7 @@ pub fn create_account_profile_directory(
     home: &str,
     name: &str,
 ) -> Result<PathBuf, String> {
+    require_multiple_accounts()?;
     let platform_home = Path::new(home);
     let app_root = credential_app_root(platform_home, true)?;
     create_account_profile_directory_at_app_root(provider, &app_root, platform_home, name)
@@ -850,6 +874,7 @@ pub fn create_account_profile_directory_at_app_root(
     platform_home: &Path,
     name: &str,
 ) -> Result<PathBuf, String> {
+    require_multiple_accounts()?;
     if !matches!(provider, "codex" | "claude" | "kimi" | "antigravity") {
         return Err(typed_error(
             "credential_alias_unsupported",
@@ -895,6 +920,7 @@ pub fn create_account_profile_directory_at_app_root(
             prepare_claude_overlay(platform_home, &account_directory, None)?;
         }
         _ => {
+            #[cfg(unix)]
             conversation_sharing::share_new_account(provider, platform_home, &account_directory);
         }
     }
@@ -910,6 +936,7 @@ pub fn remove_account_profile_directory_at_app_root(
     app_root: &Path,
     name: &str,
 ) -> Result<bool, String> {
+    require_multiple_accounts()?;
     if !name.starts_with(&format!("{provider}-")) || name.contains('/') || name.contains("..") {
         return Err(typed_error(
             "credential_directory_untrusted",
@@ -1122,12 +1149,9 @@ fn profile_lock_failed(error: std::io::Error) -> String {
 
 fn open_profile_lock(account_root: &Path, profile_name: &str) -> Result<File, String> {
     let lock_directory = account_root.join(".overlay-locks");
-    match std::fs::symlink_metadata(&lock_directory) {
-        Ok(metadata) => {
-            if !metadata.is_dir()
-                || metadata.file_type().is_symlink()
-                || metadata.uid() != unsafe { libc::geteuid() }
-            {
+    match Entry::at(&lock_directory) {
+        Ok(entry) => {
+            if !entry.metadata().is_dir() || entry.is_link() || !entry.is_this_accounts() {
                 return Err(typed_error(
                     "credential_overlay_lock_untrusted",
                     "lock root must be a real directory",
@@ -1135,7 +1159,7 @@ fn open_profile_lock(account_root: &Path, profile_name: &str) -> Result<File, St
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::create_dir(&lock_directory) {
+            match create_private_directory(&lock_directory) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
@@ -1145,16 +1169,13 @@ fn open_profile_lock(account_root: &Path, profile_name: &str) -> Result<File, St
                     ));
                 }
             }
-            let metadata = std::fs::symlink_metadata(&lock_directory).map_err(|error| {
+            let entry = Entry::at(&lock_directory).map_err(|error| {
                 typed_error(
                     "credential_overlay_io",
                     format!("reinspect lock root: {error}"),
                 )
             })?;
-            if !metadata.is_dir()
-                || metadata.file_type().is_symlink()
-                || metadata.uid() != unsafe { libc::geteuid() }
-            {
+            if !entry.metadata().is_dir() || entry.is_link() || !entry.is_this_accounts() {
                 return Err(typed_error(
                     "credential_overlay_lock_untrusted",
                     "lock root must be a real directory",
@@ -1183,32 +1204,26 @@ fn open_profile_lock(account_root: &Path, profile_name: &str) -> Result<File, St
             ));
         }
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&lock_path)
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("open profile lock: {error}"),
-            )
-        })?;
-    let lock_metadata = file.metadata().map_err(|error| {
+    let file = platform::open_lock(&lock_path).map_err(|error| {
+        typed_error(
+            "credential_overlay_io",
+            format!("open profile lock: {error}"),
+        )
+    })?;
+    let lock_metadata = Entry::of(&file).map_err(|error| {
         typed_error(
             "credential_overlay_io",
             format!("inspect opened profile lock: {error}"),
         )
     })?;
-    if !lock_metadata.is_file() || lock_metadata.uid() != unsafe { libc::geteuid() } {
+    if !lock_metadata.metadata().is_file() || !lock_metadata.is_this_accounts() {
         return Err(typed_error(
             "credential_overlay_lock_untrusted",
             "profile lock must be a regular file owned by the current user",
         ));
     }
-    if lock_metadata.permissions().mode() & 0o7777 != 0o600 {
+    #[cfg(unix)]
+    if lock_metadata.metadata().permissions().mode() & 0o7777 != 0o600 {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|error| {
                 typed_error(
@@ -1226,52 +1241,6 @@ struct Replacement {
     backup: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileGeneration {
-    device: u64,
-    inode: u64,
-    length: u64,
-    mode: u32,
-    link_count: u64,
-    modified_seconds: i64,
-    modified_nanoseconds: i64,
-    changed_seconds: i64,
-    changed_nanoseconds: i64,
-}
-
-impl FileGeneration {
-    fn from(metadata: &std::fs::Metadata) -> Self {
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            length: metadata.len(),
-            mode: metadata.mode(),
-            link_count: metadata.nlink(),
-            modified_seconds: metadata.mtime(),
-            modified_nanoseconds: metadata.mtime_nsec(),
-            changed_seconds: metadata.ctime(),
-            changed_nanoseconds: metadata.ctime_nsec(),
-        }
-    }
-
-    fn identity(self) -> (u64, u64) {
-        (self.device, self.inode)
-    }
-
-    fn payload(self) -> (u64, u32, i64, i64) {
-        (
-            self.length,
-            self.mode,
-            self.modified_seconds,
-            self.modified_nanoseconds,
-        )
-    }
-
-    fn order(self) -> (i64, i64) {
-        (self.modified_seconds, self.modified_nanoseconds)
-    }
-}
-
 #[derive(Debug)]
 struct PublishedPath {
     path: PathBuf,
@@ -1280,6 +1249,7 @@ struct PublishedPath {
 }
 
 impl PublishedPath {
+    #[cfg(unix)]
     fn from_metadata(path: PathBuf, metadata: &std::fs::Metadata) -> Self {
         Self {
             path,
@@ -1288,6 +1258,7 @@ impl PublishedPath {
         }
     }
 
+    #[cfg(unix)]
     fn observe(path: PathBuf) -> Result<Self, String> {
         let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
             typed_error(
@@ -1299,8 +1270,8 @@ impl PublishedPath {
     }
 
     fn is_current(&self) -> bool {
-        std::fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
-            let current = FileGeneration::from(&metadata);
+        Entry::at(&self.path).is_ok_and(|entry| {
+            let current = FileGeneration::of(&entry);
             current.identity() == self.generation.identity()
                 && (!self.content_sensitive || current.payload() == self.generation.payload())
         })
@@ -1310,8 +1281,11 @@ impl PublishedPath {
 #[derive(Default)]
 struct OverlayTransaction {
     created: Vec<PublishedPath>,
+    #[cfg(unix)]
     created_directories: Vec<PublishedPath>,
+    #[cfg(unix)]
     removed_directories: Vec<overlay_topology::RemovedDirectory>,
+    #[cfg(unix)]
     set_aside: Vec<regenerated_copy::SetAsideDirectory>,
     replacements: Vec<Replacement>,
     committed: bool,
@@ -1322,6 +1296,7 @@ impl OverlayTransaction {
         self.created.push(published);
     }
 
+    #[cfg(unix)]
     fn record_created_directory(&mut self, published: PublishedPath) {
         self.created_directories.push(published);
     }
@@ -1334,6 +1309,7 @@ impl OverlayTransaction {
         // The overlay is already published. Backup cleanup must never make
         // Drop interpret it as uncommitted and remove a live destination.
         self.committed = true;
+        #[cfg(unix)]
         for set_aside in &self.set_aside {
             set_aside.report();
         }
@@ -1347,6 +1323,7 @@ impl OverlayTransaction {
                     )
                 });
             } else {
+                #[cfg(unix)]
                 let _ = sync_parent_directory(&replacement.published.path);
             }
         }
@@ -1363,24 +1340,28 @@ impl Drop for OverlayTransaction {
             if replacement.published.is_current() {
                 // Renamed over the new file, so the account is never without one.
                 let _ = std::fs::rename(&replacement.backup, &replacement.published.path);
-                let _ = sync_parent_directory(&replacement.published.path);
             } else {
                 let _ = std::fs::remove_file(&replacement.backup);
-                let _ = sync_parent_directory(&replacement.published.path);
             }
+            #[cfg(unix)]
+            let _ = sync_parent_directory(&replacement.published.path);
         }
         for created in self.created.iter().rev() {
             if created.is_current() {
                 let _ = std::fs::remove_file(&created.path);
+                #[cfg(unix)]
                 let _ = sync_parent_directory(&created.path);
             }
         }
+        #[cfg(unix)]
         for set_aside in self.set_aside.iter().rev() {
             set_aside.restore();
         }
+        #[cfg(unix)]
         for removed in self.removed_directories.iter().rev() {
             let _ = removed.restore();
         }
+        #[cfg(unix)]
         for created in self.created_directories.iter().rev() {
             if created.is_current() {
                 let _ = std::fs::remove_dir(&created.path);
@@ -1448,6 +1429,7 @@ fn unique_sidecar_path(destination: &Path, kind: &str) -> Result<PathBuf, String
     )))
 }
 
+#[cfg(unix)]
 fn sync_parent_directory(path: &Path) -> Result<(), WriteFailure> {
     let parent = path.parent().ok_or_else(|| {
         typed_error(
@@ -1487,8 +1469,8 @@ fn inspect_canonical_entry(
     path: &Path,
     expected_directory: bool,
 ) -> Result<Option<std::fs::Metadata>, String> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let entry = match Entry::at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(typed_error(
@@ -1497,20 +1479,22 @@ fn inspect_canonical_entry(
             ));
         }
     };
+    let metadata = entry.metadata();
     let valid = if expected_directory {
-        metadata.is_dir() && !metadata.file_type().is_symlink()
+        metadata.is_dir()
     } else {
-        metadata.is_file() && !metadata.file_type().is_symlink()
+        metadata.is_file()
     };
-    if !valid || metadata.uid() != unsafe { libc::geteuid() } {
+    if !valid || entry.is_link() || !entry.is_this_accounts() {
         return Err(typed_error(
             "credential_overlay_source_untrusted",
             "canonical entry has an unexpected type or owner",
         ));
     }
-    Ok(Some(metadata))
+    Ok(Some(metadata.clone()))
 }
 
+#[cfg(unix)]
 fn ensure_overlay_parent_directories(
     account_directory: &Path,
     relative_path: &Path,
@@ -1602,28 +1586,26 @@ fn unchanged_spawn_file(
     source: &mut File,
     destination_path: &Path,
 ) -> std::io::Result<bool> {
-    let source_generation = FileGeneration::from(&source.metadata()?);
-    let Ok(metadata) = std::fs::symlink_metadata(destination_path) else {
+    let source_generation = FileGeneration::of(&Entry::of(source)?);
+    let Ok(entry) = Entry::at(destination_path) else {
         return Ok(false);
     };
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.len() != source_generation.length
+    let destination_generation = FileGeneration::of(&entry);
+    if !entry.metadata().is_file()
+        || entry.is_link()
+        || !entry.is_this_accounts()
+        || entry.links() != 1
+        || !destination_generation.private_copy()
+        || entry.metadata().len() != source_generation.length
     {
         return Ok(false);
     }
-    let destination_generation = FileGeneration::from(&metadata);
-    let Ok(mut destination) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(destination_path)
+    let Ok(mut destination) =
+        open_without_following(destination_path, OpenOptions::new().read(true))
     else {
         return Ok(false);
     };
-    if FileGeneration::from(&destination.metadata()?) != destination_generation {
+    if FileGeneration::of(&Entry::of(&destination)?) != destination_generation {
         return Ok(false);
     }
     let mut source_bytes = [0_u8; 64 * 1024];
@@ -1649,8 +1631,7 @@ fn unchanged_spawn_file(
     ]
     .into_iter()
     .all(|(path, generation)| {
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|metadata| FileGeneration::from(&metadata) == generation)
+        Entry::at(path).is_ok_and(|entry| FileGeneration::of(&entry) == generation)
     }))
 }
 
@@ -1704,13 +1685,8 @@ fn atomic_replace_keeping(
         }
     };
     let temporary = unique_sidecar_path(destination, "new")?;
-    let mut destination_file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&temporary)
-        .map_err(WriteFailure::at(WriteStep::Stage))?;
+    let mut destination_file =
+        create_private_file(&temporary).map_err(WriteFailure::at(WriteStep::Stage))?;
     let copy_result = (|| -> Result<(), WriteFailure> {
         write_staged(&mut destination_file)?;
         fault
@@ -1723,8 +1699,12 @@ fn atomic_replace_keeping(
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    let published = match destination_file.metadata() {
-        Ok(metadata) => PublishedPath::from_metadata(destination.to_path_buf(), &metadata),
+    let published = match platform::staged_entry(destination_file, &temporary) {
+        Ok(entry) => PublishedPath {
+            path: destination.to_path_buf(),
+            generation: FileGeneration::of(&entry),
+            content_sensitive: true,
+        },
         Err(error) => {
             let _ = std::fs::remove_file(&temporary);
             return Err(typed_error(
@@ -1734,7 +1714,6 @@ fn atomic_replace_keeping(
             .into());
         }
     };
-    drop(destination_file);
     if let Err(error) = pre_publish() {
         let _ = std::fs::remove_file(&temporary);
         return Err(error.into());
@@ -1772,9 +1751,21 @@ fn atomic_replace_keeping(
         }
         transaction.record_created(published);
     }
+    // Windows flushes the staged file above. Directory fsync after the
+    // rename is a Unix operation.
+    #[cfg(unix)]
     sync_parent_directory(destination)?;
     fault.after_mutation()?;
     Ok(true)
+}
+
+// Drop the transaction before releasing the lock, including on a failed
+// refresh. Rollback must finish before another launch can use the profile.
+struct LinkedProfile {
+    transaction: OverlayTransaction,
+    _lock: ProfileLock,
+    account: PathBuf,
+    canonical: PathBuf,
 }
 
 /// Prepares an account's folder for a launch. Returns what kept its settings
@@ -1787,104 +1778,46 @@ fn prepare_reviewed_overlay(
     mut fault: FaultInjection,
     codex_notify_script: Option<&str>,
 ) -> Result<Option<Unrefreshed>, String> {
-    let account_root = require_owned_real_directory(
-        account_directory.parent().ok_or_else(|| {
-            typed_error(
-                "credential_directory_untrusted",
-                "profile has no account root",
-            )
-        })?,
-        "account root",
-    )?;
-    restrict_mode(&account_root, 0o700).map_err(|error| {
-        typed_error(
-            "credential_overlay_io",
-            format!("secure account root: {error}"),
-        )
-    })?;
-    let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
-    let profile_name = account_directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            typed_error(
-                "credential_directory_untrusted",
-                "profile name is not valid UTF-8",
-            )
-        })?;
-    let _lock = lock_profile(&account_root, profile_name)?;
-
-    let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
-    restrict_mode(&account_directory, 0o700).map_err(|error| {
-        typed_error(
-            "credential_overlay_io",
-            format!("secure profile directory: {error}"),
-        )
-    })?;
-    let credential = account_directory.join(policy.credential_file_name);
-    match std::fs::symlink_metadata(&credential) {
-        Ok(metadata) => {
-            if !metadata.is_file()
-                || metadata.file_type().is_symlink()
-                || metadata.uid() != unsafe { libc::geteuid() }
-                || metadata.nlink() != 1
-            {
-                return Err(typed_error(
-                    "credential_file_untrusted",
-                    format!(
-                        "{} credential must be a real file owned by the current user",
-                        policy.credential_label
-                    ),
-                ));
-            }
-            if metadata.permissions().mode() & 0o7777 != 0o600 {
-                std::fs::set_permissions(&credential, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|error| {
-                        typed_error(
-                            "credential_overlay_io",
-                            format!("secure credential file: {error}"),
-                        )
-                    })?;
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(typed_error(
-                "credential_overlay_io",
-                format!("inspect credential file: {error}"),
-            ));
-        }
-    }
-
-    let mut transaction = OverlayTransaction::default();
-    let canonical = overlay_topology::publish_shared_links(
+    let linked = platform::prepare_links(home, account_directory, policy, &mut fault)?;
+    let unrefreshed = refresh_settings(
         home,
-        &account_directory,
-        policy,
-        entries,
-        &mut transaction,
-        &mut fault,
-    )?;
-    let unrefreshed = match refresh_spawn_files(
-        home,
-        &canonical,
-        &account_directory,
+        &linked.canonical,
+        &linked.account,
         policy,
         codex_notify_script,
         &mut fault,
+    )?;
+    linked.transaction.commit()?;
+    Ok(unrefreshed)
+}
+
+fn refresh_settings(
+    home: &Path,
+    canonical: &Path,
+    account_directory: &Path,
+    policy: &OverlayPolicy,
+    codex_notify_script: Option<&str>,
+    fault: &mut FaultInjection,
+) -> Result<Option<Unrefreshed>, String> {
+    let unrefreshed = match refresh_spawn_files(
+        home,
+        canonical,
+        account_directory,
+        policy,
+        codex_notify_script,
+        fault,
     ) {
         Ok(()) => {
-            unrefreshed::clear(&account_directory);
+            unrefreshed::clear(account_directory);
             None
         }
         // The account's own files are as good: the refresh says so.
         Err(WriteFailure::Disk { step, error }) => {
             let code = error.raw_os_error();
-            unrefreshed::first(&account_directory).then_some(Unrefreshed { step, code })
+            unrefreshed::first(account_directory).then_some(Unrefreshed { step, code })
         }
         Err(error) => return Err(error.into()),
     };
-    transaction.commit()?;
     Ok(unrefreshed)
 }
 
@@ -2077,7 +2010,7 @@ fn sync_codex_overlay_config(
             let rewritten: Vec<_> = rekey_pairs
                 .iter()
                 .map(|prefixes| {
-                    if prefixes.1.ends_with("/hooks.json:") {
+                    if Path::new(&prefixes.1).ends_with("hooks.json:") {
                         Rewritten::new::<serde_json::Value>(prefixes, hooks)
                     } else {
                         let both = Some([current, source.as_bytes()]);
@@ -2146,8 +2079,8 @@ fn merge_settings(
     let outdated_record = keeper.outdated_record(name);
     let validate_sources = || {
         for (path, snapshot) in [(canonical_path, &canonical), (path, &previous)] {
-            let observed = match std::fs::symlink_metadata(path) {
-                Ok(metadata) => Some(FileGeneration::from(&metadata)),
+            let observed = match Entry::at(path) {
+                Ok(entry) => Some(FileGeneration::of(&entry)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(typed_error("credential_overlay_io", error.to_string())),
             };
@@ -2165,9 +2098,9 @@ fn merge_settings(
     };
     if unchanged
         && (previous.is_some() || canonical.is_none())
-        && previous.as_ref().is_none_or(|(_, generation)| {
-            generation.mode & 0o7777 == 0o600 && generation.link_count == 1
-        })
+        && previous
+            .as_ref()
+            .is_none_or(|(_, generation)| generation.private_copy() && generation.link_count == 1)
     {
         validate_sources()?;
         return Ok(false);
@@ -2192,15 +2125,11 @@ fn read_settings_file(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, 
         return Ok(None);
     }
     require_canonical_entry(path, false)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
+    let mut file = open_without_following(path, OpenOptions::new().read(true))
         .map_err(|error| typed_error("credential_overlay_io", error.to_string()))?;
-    let metadata = file
-        .metadata()
+    let entry = Entry::of(&file)
         .map_err(|error| typed_error("credential_overlay_io", error.to_string()))?;
-    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+    if !entry.metadata().is_file() || !entry.is_this_accounts() {
         return Err(typed_error(
             "credential_overlay_source_untrusted",
             "settings must be an owned regular file",
@@ -2209,7 +2138,7 @@ fn read_settings_file(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, 
     let mut content = Vec::new();
     file.read_to_end(&mut content)
         .map_err(|error| typed_error("credential_overlay_io", error.to_string()))?;
-    Ok(Some((content, FileGeneration::from(&metadata))))
+    Ok(Some((content, FileGeneration::of(&entry))))
 }
 
 /// Whether an entry of Codex's `notify` is the program Dure puts there.
@@ -2431,6 +2360,9 @@ pub fn prepare_managed_provider_profile_with_codex_notify(
     credential_directory: Option<&str>,
     codex_notify_command: Option<&str>,
 ) -> Result<ProviderStateEnvironment, String> {
+    if credential_id.is_some() && credential_directory.is_some() {
+        require_multiple_accounts()?;
+    }
     let Some(account_directory) =
         resolve_account_directory(provider, home, credential_id, credential_directory)?
     else {
@@ -2459,79 +2391,20 @@ fn prepare_provider_profile_directory(
     account_directory: &Path,
     codex_notify_command: Option<&str>,
 ) -> Result<Option<Unrefreshed>, String> {
+    require_multiple_accounts()?;
     // A provider that keeps the account's login in its folder starts only
     // while no other user can read that login.
     if let Some(invocation) = dure_app::provider_account_invocation_v1(provider) {
-        invocation
-            .require_private_login(account_directory)
+        platform::require_private_login(invocation, account_directory)
             .map_err(|refusal| typed_error(refusal.code(), refusal.message()))?;
     }
+    #[cfg(unix)]
     conversation_sharing::prepare_launch(provider, home, account_directory);
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
         _ => Ok(None),
     }
-}
-
-/// Converge one authorized profile and return the exact environment for exec.
-pub fn prepare_provider_profile_launch(
-    provider: &str,
-    dure_home: &Path,
-    platform_home: &Path,
-    account_directory: &Path,
-    codex_notify_command: Option<&str>,
-) -> Result<PreparedProviderProfileLaunch, String> {
-    let dure_home = require_owned_real_directory(dure_home, "Dure root")?;
-    let account_root = require_owned_real_directory(&dure_home.join("accounts"), "account root")?;
-    let before = require_owned_real_directory(account_directory, "profile directory")?;
-    let expected_prefix = format!("{provider}-");
-    if before.parent() != Some(account_root.as_path())
-        || !before
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&expected_prefix))
-    {
-        return Err(typed_error(
-            "credential_directory_untrusted",
-            "profile is outside the provider account root",
-        ));
-    }
-    let before_metadata = std::fs::symlink_metadata(&before).map_err(|error| {
-        typed_error(
-            "credential_directory_untrusted",
-            format!("inspect profile directory: {error}"),
-        )
-    })?;
-    let unrefreshed =
-        prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
-    let after = require_owned_real_directory(account_directory, "profile directory")?;
-    let after_metadata = std::fs::symlink_metadata(&after).map_err(|error| {
-        typed_error(
-            "credential_directory_untrusted",
-            format!("inspect profile directory: {error}"),
-        )
-    })?;
-    if before != after
-        || before_metadata.dev() != after_metadata.dev()
-        || before_metadata.ino() != after_metadata.ino()
-    {
-        return Err(typed_error(
-            "credential_directory_untrusted",
-            "profile changed while it was prepared",
-        ));
-    }
-    let home = platform_home
-        .to_str()
-        .ok_or_else(|| typed_error("credential_directory_untrusted", "home is not UTF-8"))?;
-    let environment = provider_state_environment(provider, home, after.clone())?;
-    Ok(PreparedProviderProfileLaunch {
-        directory: after,
-        directory_device: after_metadata.dev(),
-        directory_inode: after_metadata.ino(),
-        environment,
-        unrefreshed,
-    })
 }
 
 fn ensure_overlay_with_codex_notify(
@@ -2559,7 +2432,7 @@ fn ensure_overlay_with_codex_notify(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn prepare_codex_overlay_for_test(
     home: &Path,
     account_directory: &Path,
@@ -2874,7 +2747,6 @@ command = "/unchanged/server"
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn concurrent_codex_notify_syncs_never_share_a_staging_file() {
         // Several panes can switch into the same account at once (a deferred
@@ -2906,7 +2778,6 @@ command = "/unchanged/server"
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn codex_notify_overlay_sync_leaves_no_staging_file_behind() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2926,9 +2797,9 @@ command = "/unchanged/server"
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn codex_notify_overlay_write_is_owner_only_and_idempotent() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -2936,6 +2807,8 @@ command = "/unchanged/server"
         sync_codex_overlay_config_for_test(tmp.path(), dir, Some("/ctl/managed-codex-notify.sh"))
             .unwrap();
         let path = dir.join("config.toml");
+        dure_private_files::assert_owner_regular_file(&path).unwrap();
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600

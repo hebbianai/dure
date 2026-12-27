@@ -8,7 +8,10 @@ const RULE: &str = include_str!("../testdata/claude-file-lock.json");
 fn found(lock: &Path, age: Duration) {
     std::fs::create_dir(lock).unwrap();
     let touched = SystemTime::now() - age;
-    File::open(lock).unwrap().set_modified(touched).unwrap();
+    claude_lock_folder(lock)
+        .unwrap()
+        .set_modified(touched)
+        .unwrap();
 }
 
 /// The CLI runs the same rows (scripts/claude-file-lock-contract.test.mjs).
@@ -77,7 +80,12 @@ fn a_lock_another_process_made_since_stays() {
     let file = root.path().join(".claude.json");
     let lock = ClaudeFileLock::take(&file, Instant::now()).unwrap();
     let path = root.path().join(".claude.json.lock");
+    #[cfg(unix)]
     std::fs::remove_dir(&path).unwrap();
+    // Windows can defer deletion until the open handle closes. Move the
+    // held folder out of the way before the other writer takes its place.
+    #[cfg(windows)]
+    std::fs::rename(&path, root.path().join("previous")).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert!(lock.refresh().is_err());
     drop(lock);

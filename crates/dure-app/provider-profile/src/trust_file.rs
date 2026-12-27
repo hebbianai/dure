@@ -1,7 +1,10 @@
 //! One entry added to a provider's own settings, and nothing else changed.
 
-use std::fs::{File, Permissions};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -13,6 +16,30 @@ use super::{
     FaultInjection, OverlayTransaction, atomic_replace_regular_file, read_settings_file,
     require_owned_real_directory,
 };
+
+/// The provider may have recorded a drive path without the verbatim
+/// prefix that Rust adds when resolving it. Only use the ordinary spelling
+/// if Windows resolves it to exactly the same canonical path.
+pub(crate) fn folder_names(canonical: &Path) -> impl Iterator<Item = &str> {
+    let names = canonical.to_str().into_iter();
+    #[cfg(windows)]
+    let names = names.chain(
+        canonical
+            .to_str()
+            .and_then(|path| path.strip_prefix(r"\\?\"))
+            .filter(|name| {
+                let ordinary = Path::new(name);
+                ordinary.is_absolute() && ordinary.canonicalize().ok().as_deref() == Some(canonical)
+            }),
+    );
+    names
+}
+
+pub(crate) fn is_canonical(folder: &Path) -> bool {
+    folder.canonicalize().is_ok_and(|canonical| {
+        folder == canonical || folder_names(&canonical).any(|name| Path::new(name) == folder)
+    })
+}
 
 /// How long a write waits for another's to the same settings.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -34,7 +61,10 @@ pub(crate) fn is_json(source: &[u8]) -> bool {
 /// Takes the lock on `file`, at the latest at `deadline`.
 pub(crate) fn lock_until(file: &File, deadline: Instant) -> std::io::Result<()> {
     while let Err(error) = file.try_lock_exclusive() {
-        if error.kind() != std::io::ErrorKind::WouldBlock || Instant::now() >= deadline {
+        if (error.kind() != std::io::ErrorKind::WouldBlock
+            && error.raw_os_error() != fs2::lock_contended_error().raw_os_error())
+            || Instant::now() >= deadline
+        {
             return Err(error);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -97,13 +127,14 @@ impl TrustFile<'_> {
         self.edit_locked(before_publish, change)
     }
 
-    /// Keeps other writers out until it is dropped. The lock is on the folder
-    /// itself, so it needs no lock file among the provider's.
+    /// Keeps other writers out until it is dropped. All settings in one folder
+    /// share a lock across file replacements.
     pub(crate) fn lock(self, lock_wait: Duration) -> Result<File, String> {
         let name = self.name;
         let folder = self.path.parent().ok_or(format!("{name} have no folder"))?;
-        let lock = File::open(require_owned_real_directory(folder, "settings folder")?)
-            .map_err(|error| error.to_string())?;
+        let lock =
+            crate::platform::trust_lock(&require_owned_real_directory(folder, "settings folder")?)
+                .map_err(|error| error.to_string())?;
         lock_until(&lock, Instant::now() + lock_wait)
             .map_err(|error| format!("{name} are in use: {error}"))?;
         Ok(lock)
@@ -162,11 +193,13 @@ impl TrustFile<'_> {
             &mut transaction,
             &mut FaultInjection::default(),
             |file| {
-                file.write_all(&next)
-                    .and_then(|()| {
-                        file.set_permissions(Permissions::from_mode(generation.mode & 0o7777))
-                    })
-                    .map_err(|error| error.to_string())
+                file.write_all(&next).map_err(|error| error.to_string())?;
+                // Unix keeps the person's exact mode. Windows publishes the
+                // staged file with its private access list.
+                #[cfg(unix)]
+                file.set_permissions(Permissions::from_mode(generation.mode & 0o7777))
+                    .map_err(|error| error.to_string())?;
+                Ok(())
             },
             || {
                 before_publish();

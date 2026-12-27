@@ -11,14 +11,14 @@
 //! argv and durable command recipes.
 
 use super::{create_or_require_owned_directory, lock_profile, typed_error};
+use dure_private_files::{Entry, open_without_following};
 use dure_provider_adapter::claude_permission_mode::{
     MAX_LAYER_BYTES, PROJECT_SETTINGS_FILES, SettingsLayer,
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -99,11 +99,13 @@ impl ProjectRoots {
 /// Read a settings layer through links, as Claude does. A FIFO, device or
 /// oversized file is refused, never waited on or read.
 pub(crate) fn read_layer(path: &Path) -> SettingsLayer {
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_CLOEXEC | libc::O_NONBLOCK,
+    );
+    let mut file = match options.read(true).open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SettingsLayer::Absent,
         Err(_) => return SettingsLayer::Unreadable,
@@ -127,17 +129,13 @@ pub(crate) fn read_layer(path: &Path) -> SettingsLayer {
 /// Read a bounded, owned, single-link regular file that does not change while
 /// it is read.
 pub(crate) fn read_regular(path: &Path) -> Result<Vec<u8>, String> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
+    let mut file = open_without_following(path, OpenOptions::new().read(true))
         .map_err(|_| error("cannot open memory or settings file"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| error("cannot inspect memory or settings file"))?;
+    let entry = Entry::of(&file).map_err(|_| error("cannot inspect memory or settings file"))?;
+    let metadata = entry.metadata();
     if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
+        || !entry.is_this_accounts()
+        || entry.links() != 1
         || metadata.len() > MAX_FILE_BYTES
     {
         return Err(error(
@@ -152,10 +150,8 @@ pub(crate) fn read_regular(path: &Path) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(error("file exceeds memory limit"));
     }
-    let after = file
-        .metadata()
-        .map_err(|_| error("cannot recheck memory or settings file"))?;
-    if super::FileGeneration::from(&metadata) != super::FileGeneration::from(&after)
+    let after = Entry::of(&file).map_err(|_| error("cannot recheck memory or settings file"))?;
+    if super::FileGeneration::of(&entry) != super::FileGeneration::of(&after)
         || bytes.len() as u64 != metadata.len()
     {
         return Err(error(
@@ -168,9 +164,9 @@ pub(crate) fn read_regular(path: &Path) -> Result<Vec<u8>, String> {
 /// Publish `bytes` at `path` once. An existing file must already hold exactly
 /// these bytes, owner-only.
 pub(crate) fn publish_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if metadata.mode() & 0o077 != 0 || read_regular(path)? != bytes {
+    match Entry::at(path) {
+        Ok(entry) => {
+            if !entry.owner_only() || read_regular(path)? != bytes {
                 return Err(error("published Claude settings or memory changed"));
             }
         }
@@ -273,11 +269,14 @@ pub fn compose_beside(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn managed_settings(directory: &Path) -> String {
         let path = directory.join("managed-claude-settings.json");
         fs::write(&path, br#"{"hooks":{"SessionStart":[{"hooks":[]}]}}"#).unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         path.to_string_lossy().into_owned()
     }
@@ -303,6 +302,8 @@ mod tests {
                 .unwrap()
                 .join(COMPOSITIONS_DIRECTORY)
         );
+        dure_private_files::assert_owner_regular_file(path).unwrap();
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600

@@ -203,15 +203,18 @@ fn an_answer_can_be_written_only_where_the_provider_has_a_record() {
     std::fs::hard_link(&settings, &kept).unwrap();
     assert!(!crate::takes_folder_trust("antigravity", &work));
     std::fs::remove_file(&kept).unwrap();
-    let folder = settings.parent().unwrap();
-    let moved = homes.home.join("dotfiles");
-    std::fs::rename(folder, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, folder).unwrap();
-    assert!(!crate::takes_folder_trust("antigravity", &work));
-    let mut answer = homes.answer("antigravity", Some("antigravity-work"));
-    assert!(homes.grant(&answer).is_err());
-    answer.account = None;
-    assert_eq!(homes.grant(&answer), Ok(true));
+    #[cfg(unix)]
+    {
+        let folder = settings.parent().unwrap();
+        let moved = homes.home.join("dotfiles");
+        std::fs::rename(folder, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, folder).unwrap();
+        assert!(!crate::takes_folder_trust("antigravity", &work));
+        let mut answer = homes.answer("antigravity", Some("antigravity-work"));
+        assert!(homes.grant(&answer).is_err());
+        answer.account = None;
+        assert_eq!(homes.grant(&answer), Ok(true));
+    }
 }
 
 #[test]
@@ -329,6 +332,7 @@ fn an_answer_given_where_only_a_later_version_knows_is_kept_as_written() {
     assert!(homes.grants().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn an_answer_for_anything_but_the_folder_itself_is_refused() {
     let homes = Homes::new();

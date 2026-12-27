@@ -183,6 +183,7 @@ fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
     assert_eq!(opened("parent/project", None), repository);
 }
 
+#[cfg(unix)]
 #[test]
 fn unattended_workspace_trust_rejects_symlinked_config() {
     let root = tempfile::tempdir().unwrap();
@@ -193,6 +194,7 @@ fn unattended_workspace_trust_rejects_symlinked_config() {
     assert!(workspace_trusted(&config, root.path()).is_err());
 }
 use serde_json::json;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Duration;
@@ -552,7 +554,7 @@ fn a_launch_does_not_wait_for_a_lock_left_behind_and_leaves_it_to_claude() {
     put_server(&fixture, "a", "from-a", server("a"));
     let lock = claude_lock(&fixture, "b");
     let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
-    let folder = std::fs::File::open(&lock).unwrap();
+    let folder = crate::platform::claude_lock_folder(&lock).unwrap();
     folder.set_modified(long_ago).unwrap();
     let start = Instant::now();
     fixture.converge(&fixture.a).unwrap();
@@ -754,7 +756,7 @@ fn a_file_dure_made_counts_as_known_from_the_launch_after_claudes_first_start() 
 fn an_account_that_is_back_does_not_undo_what_it_missed() {
     let fixture = shared();
     let lock = claude_lock(&fixture, "b");
-    let folder = std::fs::File::open(&lock).unwrap();
+    let folder = crate::platform::claude_lock_folder(&lock).unwrap();
     folder
         .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
         .unwrap();
@@ -770,7 +772,10 @@ fn an_account_that_is_back_does_not_undo_what_it_missed() {
     fixture.converge(&fixture.a).unwrap();
     assert!(trusted("b") && !trusted("default"));
     let record = fixture.accounts.join(LEFT_OUT_FILE);
+    dure_private_files::assert_owner_regular_file(&record).unwrap();
+    #[cfg(unix)]
     let mode = std::fs::metadata(&record).unwrap().permissions().mode();
+    #[cfg(unix)]
     assert_eq!(mode & 0o777, 0o600);
     left_undone::take_reported();
 
@@ -806,6 +811,7 @@ fn an_unreadable_home_leaves_the_accounts_sharing() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_or_folder_that_is_not_the_persons_own_is_left_out_untouched() {
     let fixture = shared();
@@ -1028,6 +1034,8 @@ fn concurrent_profile_prepares_share_one_manifest_and_are_idempotent() {
             assert!(document["mcpServers"][server].is_object());
         }
     }
+    dure_private_files::assert_owner_regular_file(&fixture.accounts.join(MANIFEST_FILE)).unwrap();
+    #[cfg(unix)]
     assert_eq!(
         std::fs::metadata(fixture.accounts.join(MANIFEST_FILE))
             .unwrap()
@@ -1087,6 +1095,7 @@ fn convergence_waits_for_an_installer_holding_the_shared_state_lock() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn provider_launch_converges_shared_state_without_moving_identity_or_session() {
     let fixture = Fixture::new();
@@ -1190,6 +1199,7 @@ fn provider_launch_converges_shared_state_without_moving_identity_or_session() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn malformed_optional_shared_state_never_blocks_selected_or_default_launch() {
     let fixture = Fixture::new();
