@@ -115,12 +115,10 @@ Var DureProcesses
     ClearErrors
     Pop $0
     ${If} ${FileExists} "$INSTDIR\hmux*.exe"
-      ; Nothing is removed yet, so the person can try again.
-      ${If} $PassiveMode <> 1
-        MessageBox MB_OK|MB_ICONSTOP \
-          "Dure is not uninstalled: a terminal or another program still uses its files.$\r$\n$\r$\nClose it and try again. If Dure ran as administrator, uninstall it as administrator." \
-          /SD IDOK
-      ${EndIf}
+      ; The app and its uninstaller are still there, so the person can try again.
+      MessageBox MB_OK|MB_ICONSTOP \
+        "Dure is not uninstalled: a terminal or another program still uses its files.$\r$\n$\r$\nClose it and try again. If Dure ran as administrator, uninstall it as administrator." \
+        /SD IDOK
       SetErrorLevel 2
       Quit
     ${EndIf}
