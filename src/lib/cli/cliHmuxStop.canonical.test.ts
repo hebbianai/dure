@@ -293,4 +293,61 @@ describe("CLI canonical Agent cleanup", () => {
 		expect(backend.status).not.toHaveBeenCalled();
 		expect(backend.apply).not.toHaveBeenCalled();
 	});
+
+	it("forwards caller on local routes and callerClient on ssh routes without leaking local caller", async () => {
+		backend.status.mockResolvedValue({
+			receipt: receipt("planned"),
+			routeAuthority: authority,
+		});
+		backend.apply.mockResolvedValue(receipt("workspace_preserved"));
+		const localResult = await handleCliHmuxStop(
+			{
+				name: agent.id,
+				caller: { agentId: "agent-lead" },
+				callerClient: { clientId: "client-1", agentId: "agent-lead" },
+			},
+			"local-caller",
+			runtime(),
+		);
+		expect(localResult?.ok).toBe(true);
+		expect(backend.apply).toHaveBeenCalledWith(
+			receipt("planned"),
+			authority,
+			{ caller: { agentId: "agent-lead" } },
+		);
+
+		backend.apply.mockClear();
+		useStore.setState({ agents: [agent] });
+		const sshAuthority = {
+			...authority,
+			target: {
+				source: "ssh" as const,
+				hostId: "remote-1",
+				remote: {
+					host: "build.example.test",
+					port: 22,
+					user: "dev",
+				},
+			},
+		};
+		backend.status.mockResolvedValue({
+			receipt: receipt("planned"),
+			routeAuthority: sshAuthority,
+		});
+		const sshResult = await handleCliHmuxStop(
+			{
+				name: agent.id,
+				caller: { agentId: "agent-lead" },
+				callerClient: { clientId: "client-1", agentId: "agent-lead" },
+			},
+			"ssh-caller",
+			runtime(),
+		);
+		expect(sshResult?.ok).toBe(true);
+		expect(backend.apply).toHaveBeenCalledWith(
+			receipt("planned"),
+			sshAuthority,
+			{ callerClient: { clientId: "client-1", agentId: "agent-lead" } },
+		);
+	});
 });

@@ -465,6 +465,9 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
 const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
     "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
 
+const ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN stopped_by_json TEXT";
+
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
 ON agent_runtime_closes (
@@ -2165,6 +2168,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
     ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
+    ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -4213,6 +4217,31 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_QUEUED_INDEX,
                     ],
                     "migrate_v107_to_v108",
+                )
+                .await?;
+            }
+            108 => {
+                // Who ordered an explicit stop (#4626). Earlier closes keep
+                // NULL, so they notify as before.
+                let statements = if table_column_exists(
+                    pool,
+                    "agent_runtime_closes",
+                    "stopped_by_json",
+                )
+                .await?
+                {
+                    Vec::new()
+                } else {
+                    vec![ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY]
+                };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    108,
+                    109,
+                    &statements,
+                    "migrate_v108_to_v109",
                 )
                 .await?;
             }

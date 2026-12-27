@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions } from "./agent-remove-command.mjs";
+import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions, stopCallerFields } from "./agent-remove-command.mjs";
 import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -157,7 +157,8 @@ const failureOf = (error, backend) => isBackendRequestError(error) ? backendRequ
  * STOP_KEEPS_AGENT_FROM, removes it unless that would lose something.
  * `backendId` is the --backend given. */
 export async function collectAgentStop({ selector, targetPanelId, keep = false, registry, appServer, backendId,
-  resolveBackend: selectBackend, requestApp, requestBackend = performBackendProfileRequest }) {
+  resolveBackend: selectBackend, requestApp, requestBackend = performBackendProfileRequest,
+  environment = process.env, identify }) {
   // One stop selects each backend once, however many of its steps ask.
   const selected = new Map();
   const resolveBackend = (id) => {
@@ -206,7 +207,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   const named = id && { agent: { id, name } };
   if (keep) {
     if (!backend) return refuse({ code: "agent_not_on_backend", message: `No Dure backend runs ${name}, so it can't be stopped and kept.` }, named);
-    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on, agent }) : refuse(error);
+    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on, agent, environment, identify }) : refuse(error);
   }
   const next = commands(id, backend?.profile.id);
   // Nothing in the list or on the backend has this name, or only a Run whose
@@ -228,13 +229,15 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   }
   // The Agent just checked, and no other, by its ID.
   return { ...await collectAgentRemoval({ selector: id, targetPanelId, appServer, requestApp, requestBackend,
-    command: "stop", resolveBackend: async () => backend ?? resolveBackend(undefined) }), notice: NOTICE,
+    command: "stop", environment, identify,
+    targetRemote: Boolean(backend && backend.profile?.transport?.kind !== "local"),
+    resolveBackend: async () => backend ?? resolveBackend(undefined) }), notice: NOTICE,
     ...(stake === null ? { stakeUnknown: backend ? "backend_too_old" : "no_backend" } : {}) };
 }
 
 /** Ends the session of an Agent that still exists. The backend answers a stop
  * of a removed Agent with the removal it recorded, which keeps nothing. */
-async function keepAgent({ backend, requestBackend, base, refuse, named, on, agent }) {
+async function keepAgent({ backend, requestBackend, base, refuse, named, on, agent, environment, identify }) {
   const { id, name } = named.agent;
   const resume = ["runs", "resume", id, ...on(backend.profile.id)];
   try {
@@ -248,8 +251,13 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, on, age
       return refuse({ code: "agent_already_ended", message: `${name}'s session had already ended, and this backend is too old ` +
         "to say whether the Agent was kept or removed." }, named);
     }
-    const { result } = await requestBackend(backend.profile, { requestId: `stop-keep-${randomUUID()}`, operation: STOP_OPERATION,
-      requiredCapabilities: [STOP_OPERATION], body: { schemaVersion: 1, agentId: id } }, backend.transportOptions);
+    const stopCaller = await stopCallerFields(backend, { environment, identify });
+    const { result } = await requestBackend(backend.profile, {
+      requestId: `stop-keep-${randomUUID()}`,
+      operation: STOP_OPERATION,
+      requiredCapabilities: [STOP_OPERATION, ...stopCaller.capabilities],
+      body: { schemaVersion: 1, agentId: id, ...stopCaller.body },
+    }, backend.transportOptions);
     if (!exactKeys(result, ["schemaVersion", "stopped"]) || result.schemaVersion !== 1 || result.stopped !== true) {
       return refuse({ code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
         "Agent before retrying." }, named);

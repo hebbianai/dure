@@ -371,4 +371,64 @@ describe("removing a Run the app has not opened", () => {
       expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.discard"]);
     });
   });
+
+  describe("forwarding the calling agent on removal (#4626)", () => {
+    it("sends caller on dispatch.stop.apply only when the backend advertises agent_runtime.stop.caller.v1", async () => {
+      const CALLER_CAP = "agent_runtime.stop.caller.v1";
+      const env = { DURE_AGENT_ID: "agent-lead" };
+      for (const supported of [false, true]) {
+        const calls = [];
+        const requestBackend = vi.fn(async (_profile, request) => {
+          calls.push(request);
+          if (request.operation === "agent_spawn.list") {
+            return { result: { schemaVersion: 1, runs: [run], nextCursor: null } };
+          }
+          if (request.operation === "dispatch.stop.status") return { result: { schemaVersion: 1, receipt: null } };
+          if (request.operation === "dispatch.stop.preview") return { result: stopResult({ status: "planned" }, 1) };
+          if (request.operation === "dispatch.stop.apply") {
+            return { result: stopResult({ status: "workspace_preserved", runtime: {} }, 3) };
+          }
+          throw new Error(`Unexpected: ${request.operation}`);
+        });
+        const report = await collectRunRecordRemoval({
+          selector: run.agentId,
+          appReceipt,
+          resolveBackend: async () => ({
+            profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: supported ? [CALLER_CAP] : [] } },
+          }),
+          requestBackend,
+          environment: env,
+        });
+        expect(report.ok).toBe(true);
+        const apply = calls.find((call) => call.operation === "dispatch.stop.apply");
+        if (supported) {
+          expect(apply.requiredCapabilities).toEqual(["dispatch.stop.apply", CALLER_CAP]);
+          expect(apply.body.caller).toEqual({ agentId: "agent-lead" });
+        } else {
+          expect(apply.requiredCapabilities).toEqual(["dispatch.stop.apply"]);
+          expect(apply.body.caller).toBeUndefined();
+        }
+      }
+    });
+
+    it("forwards caller to /hmux/stop when the app presents the Agent", async () => {
+      const appBodies = [];
+      const report = await collectAgentRemoval({
+        selector: "agent-presented",
+        appServer: { port: 4321, token: "t" },
+        resolveBackend: async () => backend,
+        requestApp: async (_url, init) => {
+          appBodies.push(JSON.parse(init.body));
+          return new Response(JSON.stringify({
+            ok: true,
+            agent: { id: "agent-presented" },
+            dispatchStop: { status: "workspace_preserved" },
+          }), { status: 200 });
+        },
+        environment: { DURE_AGENT_ID: "agent-lead" },
+      });
+      expect(report.ok).toBe(true);
+      expect(appBodies).toEqual([{ name: "agent-presented", confirm: true, caller: { agentId: "agent-lead" } }]);
+    });
+  });
 });

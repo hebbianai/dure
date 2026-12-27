@@ -11,10 +11,14 @@ import {
 	resolveAgentByName,
 	resolveExactAgent,
 } from "@/lib/hmux/identity/hmuxAgentTarget";
+import type { DureAgentStopCallerV1 } from "@/lib/ipc/dureAgentStop";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
-	isDureDomainIdV1,
 	isDureBackendProfileIdV1,
+	isDureDomainIdV1,
+	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
+import { asRecord } from "@/lib/payloadGuards";
 import { cleanupExitedManagedAgentRegistration } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupRuntime";
 import {
 	finalizeManagedAgentRemoval,
@@ -135,6 +139,49 @@ function stopSelector(params: Record<string, unknown>) {
 	return { agentId, backendProfileId };
 }
 
+function parseStopCaller(
+	params: Record<string, unknown>,
+	routeAuthority: DureBackendRouteAuthorityV1,
+): DureAgentStopCallerV1 | undefined {
+	if (routeAuthority.target.source === "local") {
+		const caller = asRecord(params.caller);
+		if (!caller) return undefined;
+		if (isDureDomainIdV1(caller.agentId)) {
+			return { caller: { agentId: caller.agentId } };
+		}
+		const session = asRecord(caller.session);
+		if (
+			session &&
+			isDureDomainIdV1(session.sessionId) &&
+			isDureDomainIdV1(session.workspaceId)
+		) {
+			return {
+				caller: {
+					session: {
+						sessionId: session.sessionId,
+						workspaceId: session.workspaceId,
+					},
+				},
+			};
+		}
+		return undefined;
+	}
+	const client = asRecord(params.callerClient);
+	if (
+		client &&
+		isDureWireTokenV1(client.clientId) &&
+		isDureDomainIdV1(client.agentId)
+	) {
+		return {
+			callerClient: {
+				clientId: client.clientId,
+				agentId: client.agentId,
+			},
+		};
+	}
+	return undefined;
+}
+
 export async function handleCliHmuxStop(
 	params: Record<string, unknown>,
 	reqId: string,
@@ -163,6 +210,7 @@ export async function handleCliHmuxStop(
 			const canonical = deps.canonical ?? canonicalRuntime;
 			revalidateAgentPaneSelection(selection);
 			const prepared = await canonical.prepare(selected.canonical);
+			const stopCaller = parseStopCaller(params, prepared.routeAuthority);
 			revalidateAgentPaneSelection(selection);
 			dispatchStop = await canonical.execute({
 				...prepared,
@@ -175,7 +223,9 @@ export async function handleCliHmuxStop(
 								"An existing stop removes the workspace; resume it through its original cleanup flow",
 							);
 						}
-						return prepared.client.apply(receipt, authority);
+						return stopCaller
+							? prepared.client.apply(receipt, authority, stopCaller)
+							: prepared.client.apply(receipt, authority);
 					},
 				},
 			});

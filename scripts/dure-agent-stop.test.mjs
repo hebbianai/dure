@@ -347,6 +347,59 @@ describe("dure stop acts on the one Agent it checked", () => {
     expect(await older.collect("lead", { keep: true })).toMatchObject({ ok: false, error: { code: "agent_already_ended" } });
     expect(older.operations()).not.toContain("agent_runtime.stop");
   });
+
+  it("sends caller on agent_runtime.stop only when the backend advertises agent_runtime.stop.caller.v1", async () => {
+    const CALLER_CAP = "agent_runtime.stop.caller.v1";
+    const env = { DURE_AGENT_ID: "agent-parent" };
+
+    // Older backend without the capability gets no caller field.
+    const older = fixture({ capabilities: [STAKE] });
+    expect((await older.collect("lead", { keep: true, environment: env })).ok).toBe(true);
+    expect(older.requestBackend.mock.calls.at(-1)[1]).toMatchObject({
+      operation: "agent_runtime.stop",
+      requiredCapabilities: ["agent_runtime.stop"],
+      body: { schemaVersion: 1, agentId: "agent-lead" },
+    });
+    expect(older.requestBackend.mock.calls.at(-1)[1].body.caller).toBeUndefined();
+
+    // Newer local backend gets caller and requires the capability.
+    const newer = fixture({ capabilities: [STAKE, CALLER_CAP] });
+    expect((await newer.collect("lead", { keep: true, environment: env })).ok).toBe(true);
+    expect(newer.requestBackend.mock.calls.at(-1)[1]).toMatchObject({
+      operation: "agent_runtime.stop",
+      requiredCapabilities: ["agent_runtime.stop", CALLER_CAP],
+      body: { schemaVersion: 1, agentId: "agent-lead", caller: { agentId: "agent-parent" } },
+    });
+
+    // Terminal session caller sends { session: { sessionId, workspaceId } }.
+    const term = fixture({ capabilities: [STAKE, CALLER_CAP] });
+    expect((await term.collect("lead", {
+      keep: true,
+      environment: { HMUX_SESSION_ID: "sess-1", HMUX_WORKSPACE_ID: "ws-1" },
+    })).ok).toBe(true);
+    expect(term.requestBackend.mock.calls.at(-1)[1].body.caller).toEqual({
+      session: { sessionId: "sess-1", workspaceId: "ws-1" },
+    });
+
+    // Remote SSH backend with client_outbox.v1 gets callerClient instead of local caller.
+    const remote = fixture({ capabilities: [STAKE, CALLER_CAP, "client_outbox.v1"] });
+    expect((await remote.collect("lead", {
+      keep: true,
+      backendId: "devbox",
+      environment: env,
+      identify: async () => ({ clientId: "client-1", agentId: "agent-parent" }),
+    })).ok).toBe(true);
+    expect(remote.requestBackend.mock.calls.at(-1)[1]).toMatchObject({
+      operation: "agent_runtime.stop",
+      requiredCapabilities: ["agent_runtime.stop", CALLER_CAP],
+      body: {
+        schemaVersion: 1,
+        agentId: "agent-lead",
+        callerClient: { clientId: "client-1", agentId: "agent-parent" },
+      },
+    });
+    expect(remote.requestBackend.mock.calls.at(-1)[1].body.caller).toBeUndefined();
+  });
 });
 
 it("takes --keep only for stop, once", () => {

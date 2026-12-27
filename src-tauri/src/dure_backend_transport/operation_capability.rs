@@ -179,6 +179,17 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("stopBackgroundWork").is_some(),
         capability: "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
     },
+    // The agent that ordered a stop or removal, so delivery does not wake it
+    // when the child rested (#4626); an older backend refuses the field.
+    BodyCapability {
+        operations: &[
+            "agent_runtime.stop",
+            "agent_runtime.remove",
+            "dispatch.stop.apply",
+        ],
+        applies: |body| body.get("caller").is_some() || body.get("callerClient").is_some(),
+        capability: "agent_runtime.stop.caller.v1",
+    },
     // A restart once the stop is recorded, the one request "Update agents"
     // sends per agent (#2694); an older backend would only stop the agent.
     BodyCapability {
@@ -768,7 +779,7 @@ mod tests {
     /// what `screens` lists goes on any route.
     #[test]
     fn what_windows_send_only_here_goes_on_no_other_route() {
-        use super::{window_may_send, WindowRefusal};
+        use super::{WindowRefusal, window_may_send};
         for operation in super::OPERATIONS.local.keys() {
             assert_eq!(
                 window_may_send(operation, Some("local"), true, false),
@@ -799,7 +810,7 @@ mod tests {
     /// consent; what reads or withdraws it may come from any window.
     #[test]
     fn only_a_full_window_asks_for_consent() {
-        use super::{window_may_send, WindowRefusal, FULL_WINDOWS_ONLY};
+        use super::{FULL_WINDOWS_ONLY, WindowRefusal, window_may_send};
         for operation in FULL_WINDOWS_ONLY {
             assert!(
                 super::OPERATIONS.local.contains_key(operation),
@@ -940,9 +951,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn account_choice_adds_to_the_start_capability_on_the_wire() {
-        use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
+        use super::super::{ProfileEndpoint, SupportedOperation, serialize_request};
         use dure_backend_client::test_support::ssh_selected;
-        use serde_json::{json, Value};
+        use serde_json::{Value, json};
 
         let v1 = "agent_spawn.account_choice.v1";
         let v2 = "agent_spawn.account_choice.v2";
@@ -984,10 +995,12 @@ mod tests {
         );
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
-        assert!(operation
-            .required(&selected, &body)
-            .unwrap()
-            .contains(&start));
+        assert!(
+            operation
+                .required(&selected, &body)
+                .unwrap()
+                .contains(&start)
+        );
     }
 
     #[test]
@@ -1322,6 +1335,38 @@ mod tests {
             ),
             Some("schedule.interaction_preference_v1")
         );
+    }
+
+    #[test]
+    fn a_stop_with_a_caller_requires_its_capability_while_a_plain_stop_stays_compatible() {
+        use super::operation_body_capability;
+        for operation in [
+            "agent_runtime.stop",
+            "agent_runtime.remove",
+            "dispatch.stop.apply",
+        ] {
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1, "caller": {"agentId": "agent-lead"}})
+                ),
+                Some("agent_runtime.stop.caller.v1")
+            );
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({
+                        "schemaVersion": 1,
+                        "callerClient": {"clientId": "client-1", "agentId": "agent-lead"}
+                    })
+                ),
+                Some("agent_runtime.stop.caller.v1")
+            );
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({"schemaVersion": 1})),
+                Some(operation)
+            );
+        }
     }
 
     #[test]
