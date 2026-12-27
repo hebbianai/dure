@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { t } from "@/lib/i18n";
 import { prepareTrustedSshTarget, remoteHmuxProvision } from "@/lib/ipc/sessions";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
-import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
+import { hostToolsFailure, hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { dialledAddress } from "@/lib/ssh/sshKeyAsks";
 import { formatBytes } from "@/lib/usage/systemResources";
 import type { SshHostConfig } from "@/types";
@@ -46,7 +46,13 @@ export function useHostToolsNote(host: SshHostConfig): { text: string; failed: b
 	const download = useDownloads((all) => all[dialledAddress(host)]);
 	if (!download) return undefined;
 	const { received, total, error } = download;
-	if (error) return { text: hostToolsSentence(error) ?? error, failed: true };
+	if (error) {
+		const failure = hostToolsFailure(error);
+		// **Try again** is right below, so a step that says only that is left out.
+		const text =
+			failure?.step === t("ssh.hostTools.notKeptStep") ? failure.message : hostToolsSentence(error);
+		return { text: text ?? error, failed: true };
+	}
 	return {
 		text: total && received
 			? t("ssh.hostTools.progress", { received: formatBytes(received), total: formatBytes(total) })

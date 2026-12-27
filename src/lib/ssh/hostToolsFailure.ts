@@ -15,8 +15,9 @@ export function hostToolsFailure(error: unknown): { message: string; step: strin
 	const found = FAILURE.exec(errorMessage(error));
 	if (!found) return undefined;
 	const key = KEYS[found[1] as keyof typeof KEYS];
-	// The sentence around the system's reason ends with a period of its own.
-	const reason = (found[2] ?? "").replace(/\.\s*$/, "");
+	// The system's words alone, without its number: the sentence around them ends
+	// with a period of its own.
+	const reason = (found[2] ?? "").replace(/(?: \(os error \d+\))?\.?\s*$/, "");
 	return { message: t(`ssh.hostTools.${key}`, { reason }), step: t(`ssh.hostTools.${key}Step`) };
 }
 

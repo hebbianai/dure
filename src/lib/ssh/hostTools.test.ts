@@ -62,14 +62,14 @@ describe("a Host's tools", () => {
 			message: "Dure couldn't save the tools for this host: this computer's disk is full.",
 			step: "Free some space, then try again.",
 		});
-		expect(
-			hostToolsFailure(
-				"host_tools_not_kept: Dure couldn't keep the downloaded tools on this computer: Permission denied (os error 13)",
-			),
-		).toEqual({
-			message: "Dure couldn't save the tools for this host on this computer: Permission denied (os error 13).",
-			step: "Try again.",
-		});
+		const denied =
+			"host_tools_not_kept: Dure couldn't keep the downloaded tools on this computer: Permission denied (os error 13)";
+		const message = "Dure couldn't save the tools for this host on this computer: Permission denied.";
+		expect(hostToolsFailure(denied)).toEqual({ message, step: "Try again." });
+		// The row has the button for that step.
+		const { result } = renderHook(() => useHostToolsNote(host));
+		act(() => noteHostTools({ ...said, error: denied }));
+		expect(result.current).toEqual({ text: message, failed: true });
 	});
 
 	it("gives every screen of an SSH failure the same sentence and what to do", async () => {
