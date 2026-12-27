@@ -263,17 +263,21 @@ itself, and checks each signature. It uploads the result for 3 days and publishe
 nothing. Before the repository variable `WINDOWS_SIGNING` is set to `on`, a
 maintainer creates, in this order:
 
-1. in Azure, a signing account with a public trust certificate profile, and an app
+1. in this repository, the environment `windows-release`, as `macos-release` is set
+   up: open to `main` only, with a required reviewer and without administrator
+   bypass. It comes first, and stays as long as the next step's credential exists:
+   GitHub makes a missing environment by itself, without any protection, and then
+   anybody who can push a branch could sign;
+2. in Azure, a signing account with a public trust certificate profile, and an app
    registration without a password. Its role is `Artifact Signing Certificate
-   Profile Signer` on that profile only, and its federated credential names this
-   repository and the environment `windows-release`;
-2. in this repository, the environment `windows-release`, open to `main` only.
-   Create it before the variable: GitHub makes a missing environment by itself,
-   without any protection. With a required reviewer, the Windows builds of later
-   releases wait until somebody approves;
-3. in that environment, the variables `AZURE_SIGNING_ENDPOINT`,
+   Profile Signer` on that profile only. Its federated credential has the subject
+   `repo:hebbianai@212116736/dure@1316923296:environment:windows-release`;
+3. in the environment, the variables `AZURE_SIGNING_ENDPOINT`,
    `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`, `AZURE_CLIENT_ID` and
    `AZURE_TENANT_ID`. None of them is a secret.
+
+Approve a signing within 3 days: the installer is gone after that, and the Windows
+builds of later releases wait until then.
 
 ## Dependency advisories
 

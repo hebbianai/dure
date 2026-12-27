@@ -111,7 +111,7 @@ jobs:
     if: ${{ vars.WINDOWS_SIGNING == 'on' }}
     runs-on: windows-2025
     timeout-minutes: 30
-    # Holds the names below, and only lets main in.
+    # Holds the names below, lets only main in, and waits for an approval.
     environment: windows-release
     permissions:
       contents: read
@@ -213,10 +213,12 @@ jobs:
           foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
             if (-not (Test-Path "$packed\$name")) { throw "The signed installer lacks $name" }
           }
+          $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
           foreach ($file in $files) {
             $signature = Get-AuthenticodeSignature $file
             Write-Output "$($signature.Status) $($signature.SignerCertificate.Subject) $file"
             if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate) { throw "Not signed with a timestamp: $file" }
+            if ($signature.SignerCertificate.Subject -ne $signer) { throw "Signed by another than the installer: $file" }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -242,5 +244,5 @@ jobs:
         The [Windows build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ needs.inputs.outputs.tag || 'the last release' }} did not finish. It builds the release's Windows
         installer, installs it, starts the app, opens a terminal, uninstalls it, and updates the last nightly
-        build to it. The release itself is not
+        build to it. With signing turned on, it then signs the installer. The release itself is not
         affected, and no Windows installer is published yet.
