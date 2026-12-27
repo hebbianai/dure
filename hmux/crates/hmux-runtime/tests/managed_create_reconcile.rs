@@ -65,7 +65,7 @@ mod refused_source_stop;
 mod replacement_recovery;
 #[path = "managed_create_reconcile/replacement_target_exit.rs"]
 mod replacement_target_exit;
-#[path = "support/state_wait.rs"]
+#[path = "../../hmux-client/src/state_wait.rs"]
 mod state_wait;
 use state_wait::STATE_WAIT;
 #[path = "managed_create_reconcile/writer_conflict.rs"]

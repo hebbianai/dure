@@ -9,7 +9,7 @@ import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, SessionResolution } from "./ipc";
-import { answered, newOffer, newResult } from "../qa/newAgentFixture";
+import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
@@ -43,6 +43,7 @@ let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
 let hubCatalogSessions: HubProbeSession[] | undefined;
 let hubNewOffered = false;
+let removedFailed = false;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
 let sshTranscriptError: unknown;
 /** The person's message the server's transcript starts with. */
@@ -607,6 +608,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           return Promise.resolve({ removed: false, detail: null, code });
         }
         const { agentId } = args.input as { agentId: string; actionId: string };
+        if (agentId === "agent-dead-1") removedFailed = true;
         hubCatalogSessions = hubCatalogSessions?.filter(
           (session) => session.presentation?.agentId !== agentId,
         );
@@ -1072,6 +1074,7 @@ async function openAllSessions(): Promise<HTMLElement> {
 beforeEach(() => {
   hubRows = [];
   hubNewOffered = false;
+  removedFailed = false;
   pushActivationChannel = undefined;
   launchTap = undefined;
   rejectNextAccountSwitch = false;
@@ -7721,6 +7724,124 @@ describe("세션 화면의 데스크탑 묶음", () => {
     return { root, row, pressRemove, press, removals };
   };
   const CONFIRM = ".confirm-dialog__button--confirm";
+
+  async function failedConversation(first = false) {
+    pairedLaptop();
+    hubNewOffered = true;
+    hubCatalogSessions = [];
+    const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
+    const item = { conversation: "cnv-failed", kind: "dm", with: [{ principal: "prn-worker", kind: "agent",
+      agentId: "agent-dead-1", name: "broken-worker", project: "Atlas", provider: "codex" }],
+      newest: { seq: 1, atMs: 123, author: "prn-person", text: "Note", files: 0 }, unread: 0, lastReadSeq: 1 };
+    let failure: unknown = { stage: "runtime_launch", reason: "agent_runtime_workspace_unavailable", startFailedAtMs: 123 };
+    let changed = () => {};
+    let timeout = false;
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async () => {
+      if (first) return { failed: "remote_unsupported" as const };
+      if (timeout) throw new Error("timed out");
+      return { result: { answer: { answer: "recent", with: { organizationId: "org-1",
+        items: removedFailed ? [] : [{ ...item, failedStart: failure }] } } } };
+    });
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_id, notify) => {
+      changed = () => notify("changed");
+      changed();
+      return () => {};
+    });
+    return {
+      started: () => { first = false; },
+      refresh: (lost: boolean) => { timeout = lost; if (!lost) failure = undefined; changed(); },
+      restore: () => { query.mockRestore(); watch.mockRestore(); },
+    };
+  }
+
+  it("reads the first failed conversation once New answers even without a personal watch", async () => {
+    const source = await failedConversation(true);
+    const { ipc } = await import("./ipc");
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => {
+      source.started();
+      return answered(newFailed("runtime_launch", "agent_runtime_workspace_unavailable"));
+    });
+    try {
+      const root = await launch();
+      pick(root, ".work-foot__add").click(); await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
+      input.value = "Note"; input.dispatchEvent(new Event("input"));
+      await vi.waitFor(() => expect(pick(root, ".chat__send").disabled).toBe(false));
+      pick(root, ".chat__send").click();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await settle();
+      tapGroup();
+      await vi.waitFor(() => {
+        const rows = [...root.querySelectorAll(".work-row__open")].filter((row) => row.textContent?.includes("broken-worker"));
+        expect(rows).toHaveLength(1);
+        expect(rows[0].textContent).toContain(t("agents.startFailure.general"));
+      });
+    } finally { source.restore(); offer.mockRestore(); start.mockRestore(); }
+  });
+
+  it("keeps an open failed start through a read timeout and closes it when desktop retry succeeds", async () => {
+    const source = await failedConversation();
+    try {
+      const { root, row } = await openRemovable();
+      row()?.click();
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeTruthy();
+      source.refresh(true);
+      await settle();
+      expect(root.querySelector(".failed-start")?.textContent).toContain(t("agents.startFailure.folderGone"));
+      source.refresh(false);
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeNull();
+      expect(row()?.textContent).not.toContain(t("agents.startFailure.general"));
+    } finally { source.restore(); }
+  });
+
+  it("closes an open failed start when another screen opens", async () => {
+    const source = await failedConversation();
+    try {
+      const { root, row } = await openRemovable();
+      row()?.click();
+      await settle();
+      expect(root.querySelector(".failed-start")).toBeTruthy();
+      pick(root, ".work-foot__add").click();
+      await settle();
+      expect(root.querySelector(".new-agent")).toBeTruthy();
+      expect(root.querySelector(".failed-start")).toBeNull();
+    } finally { source.restore(); }
+  });
+
+  it("opens a failed start without a composer and keeps its reason until Remove succeeds", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });
+    const source = await failedConversation();
+    try {
+      const { root, row, press, removals } = await openRemovable();
+      const before = removals().length;
+      for (const text of ["Atlas", "맥북", t("agents.startFailure.general"), t("agents.startFailure.folderGone")])
+        expect(row()?.textContent).toContain(text);
+      expect(row()?.querySelector(".session-row__badge")).toBeTruthy();
+      for (const refusal of ["remove_failed", undefined]) {
+        row()?.click();
+        await settle();
+        const sheet = root.querySelector(".failed-start");
+        expect(sheet?.textContent).toContain(t("agents.startFailure.general"));
+        expect(sheet?.textContent).toContain(t("agents.startFailure.folderGone"));
+        expect(sheet?.querySelector("input,textarea,[contenteditable]")).toBeNull();
+        refuseNextAgentRemove = refusal;
+        pick(root, ".failed-start button[data-remove]").click();
+        await settle();
+        expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.title", { name: "broken-worker" }));
+        expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain(t("agentRemove.confirm.failedStart"));
+        await press(CONFIRM);
+        if (refusal) {
+          expect(row()?.textContent).toContain(t("agents.startFailure.folderGone"));
+          expect(root.textContent).toContain(t("agentRemove.refused.failed"));
+        }
+      }
+      expect(removals().slice(before)).toHaveLength(2);
+      expect(row()).toBeUndefined();
+    } finally { source.restore(); }
+  });
 
   it("removes an agent from the row menu after the confirmation", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: false });

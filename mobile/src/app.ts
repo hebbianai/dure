@@ -4,6 +4,7 @@ import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
+import { showRemoval } from "./workFailedStart";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
@@ -62,7 +63,7 @@ import {
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
 import type { SessionAccountChoice } from "./sessionAccountWire";
 import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
-import { type RemovableAgent, type RemoveConfirmState, createAgentRemover, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
+import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -529,6 +530,7 @@ interface State {
    * that left the listing takes its sheet with it.
    */
   rowInfo?: RowInfo;
+  failedStartKey?: string;
   /**
    * The account sheet over one session row (#287). Held by session id like
    * `rowInfo`, but it keeps its own title: the switch it sends may replace the
@@ -905,8 +907,9 @@ export function startApp(root: HTMLElement): () => void {
     if (listed) { home.landed(); chatOnly.listed(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
-    // Search closes with the list, and the conversation now open is the one the app opens on next time.
-    if (state.screen.kind !== "home" && state.screen.kind !== "sessions") state = { ...state, workSearch: undefined };
+    // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
+    const isList = (screen: State["screen"]) => screen.kind === "home" || screen.kind === "sessions";
+    if (!isList(state.screen)) state = { ...state, workSearch: undefined, ...(isList(prior) ? { failedStartKey: undefined } : {}) };
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {
       state = { ...state, lastConversation: open };
@@ -914,13 +917,15 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
+  const refreshWork = (failedStartHub?: string) => failedStartHub
+    ? home.readTalks(failedStartHub) : readHubs({ fresh: true });
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
       id: hub.id, label: hubTitle(hub), server: !!hub.account, reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
       offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
     })),
-    refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
+    refresh: refreshWork, browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
     opened: async (hubId, result) => {
       const from = state.screen;
@@ -1059,14 +1064,14 @@ export function startApp(root: HTMLElement): () => void {
 
   const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
+    !state.rowMenu && !state.rowInfo && !state.failedStartKey && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if (!background && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
+    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
       setState(patch);
       return;
     }
@@ -1504,10 +1509,9 @@ export function startApp(root: HTMLElement): () => void {
         if (sheet) view.append(sheet);
       }
     }
-    if (state.removeConfirm) {
-      const target = state.removeConfirm;
-      const cancel = nativeBack.bind(() => { if (!state.removeConfirm?.busy) setState({ removeConfirm: undefined }); });
-      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => removeAgent(target) }));
+    if (state.removeConfirm || state.failedStartKey) {
+      showRemoval(view, state, setState, nativeBack.bind, remover,
+        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2279,18 +2283,13 @@ export function startApp(root: HTMLElement): () => void {
   });
 
   const remover = createAgentRemover({
-    gate: homeGate, newActionId, describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
+    gate: homeGate, newActionId, describeError, report, refresh: refreshWork, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
       const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
-  const removeAgent = (target: RemovableAgent) => {
-    if (state.removeConfirm?.busy) return;
-    setState({ removeConfirm: { ...target, busy: true } });
-    void remover.remove(target);
-  };
 
   /** Remember why this session's attach was refused, for its info sheet. */
   function noteAttachFailure(sessionId: string, detail: string | undefined): void {
@@ -2395,6 +2394,7 @@ export function startApp(root: HTMLElement): () => void {
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
@@ -2423,7 +2423,7 @@ export function startApp(root: HTMLElement): () => void {
       if (state.screen.kind === "new") newAgent.release();
       setState({
         screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
-        computersSheet: false, rowMenu: undefined, rowInfo: undefined, accountSheet: undefined,
+        computersSheet: false, rowMenu: undefined, rowInfo: undefined, failedStartKey: undefined, accountSheet: undefined,
         removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
       });
     }),

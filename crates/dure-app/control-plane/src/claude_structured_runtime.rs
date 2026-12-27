@@ -23,8 +23,8 @@ use hmux_client::{
     ManagedAgentStateReporter, ManagedCreateAdvanceResolution, ManagedCreateChainResolution,
     ManagedCreateFailureDisposition, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopOutcome, ManagedStopRequest,
-    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionDescriptor,
-    probe_local_process_generation,
+    PermissionMode, ProviderConversationIdentitySeed, ProviderStateEnvironment, ReportWait,
+    SessionDescriptor, probe_local_process_generation,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1754,10 +1754,12 @@ where
         relay: &SessionDescriptor,
     ) -> Arc<dyn ProviderConversationObserver> {
         // Like a stop, the report never runs in the project's directory,
-        // which may be gone.
+        // which may be gone. The observer reports each conversation once, off
+        // its caller's task, so nothing waits while a late Host gets its time.
         let reporter = ManagedAgentStateReporter::new(
             &self.configuration.hmux_runtime,
             &self.configuration.state_root,
+            ReportWait::Patient,
         )
         .with_discovery_root(&self.configuration.discovery_root);
         Arc::new(ManagedSessionConversationReporter::new(

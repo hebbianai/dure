@@ -1,8 +1,13 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
+import { APP_BACKEND_ID } from "./app-control-location.mjs";
+import { loadBackendProfiles, resolveBackendProfilesPath } from "./backend-profiles.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { isOlderReader, olderReaderNotices } from "./older-readers.mjs";
+import { onThisComputer, readRegisteredAccounts } from "./recovery-accounts.mjs";
+import { registeredAccountLabel } from "./registered-account-profiles.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
   inspectOrchestrationIntegrations,
@@ -25,13 +30,53 @@ function profileCatalogBytes(environment, homeDirectory) {
   }
 }
 
+// Ask only the recorded local backend. Do not start it, inspect account
+// directories or ask Codex to observe logins. Aliases share one home.
+async function codexAccounts(environment, homeDirectory) {
+  try {
+    const { profiles } = loadBackendProfiles({ environment, homeDirectory });
+    const profile = profiles.find((entry) => entry.id === APP_BACKEND_ID && onThisComputer(entry));
+    if (!profile?.expected.capabilities.includes("account_recovery.v1")) return null;
+    const { accounts } = await readRegisteredAccounts({
+      providerId: "codex",
+      backend: { profile, transportOptions: { deadlineMs: 2500 } },
+      requestBackend: performBackendProfileRequest,
+      observation: {},
+      includeProfileNames: false,
+    });
+    return accounts;
+  } catch {
+    return null;
+  }
+}
+
+// Neither an earlier Run nor the absence of a review prompt proves that
+// Codex ran this SessionStart hook. Only a person can review it in Codex.
+async function codexHookTrust(environment, homeDirectory) {
+  const registered = await codexAccounts(environment, homeDirectory);
+  const accounts = ["default"];
+  for (const account of registered ?? []) {
+    const label = registeredAccountLabel(registered, account);
+    // A free-form name may be an email address or a path. The ID is a validated token.
+    accounts.push(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._-]{0,127}$/u.test(label) && label !== "default"
+      ? label : account.referenceId);
+  }
+  return {
+    state: "not_verified",
+    accounts,
+    accountListAvailable: registered !== null,
+    command: dureCommandLine(["run", "--provider", "codex", "--runtime", "terminal", "--backend", APP_BACKEND_ID,
+      "--account", accounts.length === 1 ? "default" : "ACCOUNT", "hello"]),
+  };
+}
+
 /**
  * `dure doctor`'s durable orchestration integration: each provider's installed
  * integration and the commands that change it. An integration older than
  * 0.2.94 also carries the notices for what it can no longer read here: the
  * agent sessions started from it stop until they are restarted or updated.
  */
-export function orchestrationIntegrationDependency({
+export async function orchestrationIntegrationDependency({
   cliScriptPath,
   channel,
   homeDirectory = homedir(),
@@ -40,6 +85,8 @@ export function orchestrationIntegrationDependency({
 }) {
   const options = { cliScriptPath, channel, homeDirectory, global: true };
   const integrations = inspectOrchestrationIntegrations(options);
+  const hookTrust = integrations.some(({ provider, status }) => provider === "codex" && status === "current")
+    ? await codexHookTrust(environment, homeDirectory) : null;
   const refreshable = new Set(approvedOrchestrationIntegrationRefreshProviders(options));
   const notices = olderReaderNotices({
     advertisedCapabilities,
@@ -70,6 +117,7 @@ export function orchestrationIntegrationDependency({
           ? integrationCommand("refresh", integration.provider)
           : null,
       notices: isOlderReader(integration.version) ? notices : [],
+      ...(integration.provider === "codex" && hookTrust ? { hookTrust } : {}),
     })),
   };
 }

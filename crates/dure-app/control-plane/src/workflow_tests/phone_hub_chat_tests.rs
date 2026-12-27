@@ -927,6 +927,12 @@ async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
     let (state, phone) = hosted(state).await;
     assert_eq!(offered_remove(&phone).await, [true]);
 
+    let dm = super::team_personal_files_tests::direct_with(&state, AGENT).await;
+    let note = super::team_personal_tests::post(&dm, "Keep this conversation", "kept");
+    super::team_personal_tests::command(&state, None, &note)
+        .await
+        .unwrap();
+
     // The answer to the first may be lost, so the phone sends the press again.
     for sent in ["first", "again"] {
         let answer = remove(&phone, AGENT, "press-1").await;
@@ -935,6 +941,10 @@ async fn a_paired_phone_removes_an_agent_once_and_the_record_names_it() {
     assert_eq!(stops.load(Ordering::SeqCst), 1);
     assert_eq!(offered_remove(&phone).await, Vec::<bool>::new());
 
+    let recent = super::new_agent_tests::phone_recent(&phone, 50).await;
+    assert_eq!(recent[0]["conversation"], json!(dm));
+    assert_eq!(recent[0]["with"][0]["here"], false);
+    assert!(recent[0].get("failedStart").is_none());
     let removal = recorded_removal(&state).await;
     assert!(removal.completed_at_ms.is_some());
     let requester = removal.requested_by.expect("the phone that asked");
