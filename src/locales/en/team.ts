@@ -56,7 +56,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notDelivered.refused": "{agent} didn't get this: its owner's settings don't let it take this message.",
 	"team.notDelivered.expired": "{agent} didn't get this: it wasn't running for 24 hours.",
 	"team.notDelivered.personPrompt": "{agent} didn't get this: something was typed in its terminal before it could be sent. Send it again if you still want it.",
-	"team.notDelivered.agentExited": "{agent} didn't get this: it ended before it could take it. Resume it, then send it again.",
+	"team.notDelivered.agentExited": "{agent} didn't get this: it ended before it could take it. Send it again, and it gets it once it's running.",
 	"team.notDelivered.writeFailed": "{agent} didn't get this: Dure couldn't type it into its terminal. Send it again.",
 	"team.notDelivered.sendAgain": "Send again",
 	"team.notDelivered.other": "{agent} didn't get this.",

@@ -55,7 +55,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.refused": "{agent} no lo recibió: la configuración de su propietario no le permite aceptar este mensaje.",
 	"team.notDelivered.expired": "{agent} no lo recibió: no estuvo en ejecución durante 24 horas.",
 	"team.notDelivered.personPrompt": "{agent} no lo recibió: se escribió algo en su terminal antes de poder enviarlo. Envíalo de nuevo si aún lo quieres.",
-	"team.notDelivered.agentExited": "{agent} no lo recibió: terminó antes de poder recibirlo. Reanúdalo y envíalo de nuevo.",
+	"team.notDelivered.agentExited": "{agent} no lo recibió: terminó antes de poder recibirlo. Envíalo de nuevo y lo recibirá cuando vuelva a ejecutarse.",
 	"team.notDelivered.writeFailed": "{agent} no lo recibió: Dure no pudo escribirlo en su terminal. Envíalo de nuevo.",
 	"team.notDelivered.sendAgain": "Enviar de nuevo",
 	"team.notDelivered.unconfirmed": "Puede que {agent} no haya recibido este mensaje. Puedes enviarlo de nuevo.",

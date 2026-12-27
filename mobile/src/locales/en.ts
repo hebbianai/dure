@@ -1066,7 +1066,7 @@ export const en: Record<string, string> = {
   "talk.delivery.approval": "{agent} reads this after you answer its approval request.",
   "talk.delivery.question": "{agent} reads this after you answer its question.",
   "talk.delivery.personPrompt": "{agent} didn't get this: something was typed in its terminal before it could be sent. Send it again if you still want it.",
-  "talk.delivery.agentExited": "{agent} didn't get this: it ended before it could take it. Resume it, then send it again.",
+  "talk.delivery.agentExited": "{agent} didn't get this: it ended before it could take it. Send it again, and it gets it once it's running.",
   "talk.delivery.writeFailed": "{agent} didn't get this: Dure couldn't type it into its terminal. Send it again.",
   "talk.delivery.other": "{agent} has not received this message yet.",
   "talk.receipt.sent": "Sent",

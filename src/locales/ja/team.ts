@@ -55,7 +55,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.refused": "{agent} には届いていません: オーナーの設定でこのメッセージを受け取れません。",
 	"team.notDelivered.expired": "{agent} には届いていません: 24 時間実行されていませんでした。",
 	"team.notDelivered.personPrompt": "{agent} には届いていません: 送信する前に、ターミナルに別の入力がありました。まだ必要ならもう一度送信してください。",
-	"team.notDelivered.agentExited": "{agent} には届いていません: 受け取る前に終了しました。再開してから、もう一度送信してください。",
+	"team.notDelivered.agentExited": "{agent} には届いていません: 受け取る前に終了しました。もう一度送信すると、再び実行されたときに届きます。",
 	"team.notDelivered.writeFailed": "{agent} には届いていません: Dure がターミナルに入力できませんでした。もう一度送信してください。",
 	"team.notDelivered.sendAgain": "もう一度送信",
 	"team.notDelivered.unconfirmed": "{agent} に届いていない可能性があります。必要ならもう一度送信してください。",

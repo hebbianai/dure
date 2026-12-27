@@ -55,7 +55,7 @@ export const team: Record<string, string> = {
 	"team.notDelivered.refused": "{agent} 没有收到: 其所有者的设置不允许它接收这条消息。",
 	"team.notDelivered.expired": "{agent} 没有收到: 它 24 小时内没有运行。",
 	"team.notDelivered.personPrompt": "{agent} 没有收到: 发送之前，它的终端里已先有其他输入。如仍需要，请重新发送。",
-	"team.notDelivered.agentExited": "{agent} 没有收到: 它在接收之前就结束了。请先恢复它，再重新发送。",
+	"team.notDelivered.agentExited": "{agent} 没有收到: 它在接收之前就结束了。重新发送后，它再次运行时就会收到。",
 	"team.notDelivered.writeFailed": "{agent} 没有收到: Dure 无法将其输入到终端。请重新发送。",
 	"team.notDelivered.sendAgain": "重新发送",
 	"team.notDelivered.unconfirmed": "这条消息可能尚未送达 {agent}。如有需要，你可以重新发送。",
