@@ -295,6 +295,12 @@ export interface FailureLimit {
 	readonly resetsAtMs?: number;
 }
 
+/** When a limit resets, as the desktop's card and the phone's say it. */
+export const limitResets = (resetsAtMs: number, language: string, nowMs: number) => ({
+	key: "agents.chat.turnFailure.resets",
+	vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
+});
+
 /** A turn that `limit` stopped, as its sentence, when it resets in the
  * reader's language, and its ways on. */
 export function stoppedByLimit(
@@ -318,10 +324,7 @@ export function stoppedByLimit(
 					}),
 				}),
 		...(resetsAtMs !== undefined && {
-			detail: {
-				key: "agents.chat.turnFailure.resets",
-				vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
-			},
+			detail: limitResets(resetsAtMs, language, nowMs),
 			...(failure.detail && { said: failure.detail }),
 		}),
 	};

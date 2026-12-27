@@ -230,6 +230,19 @@ impl ProviderLoginObservationV1 {
             .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 
+    /// Whether every window of the reading, each model's included, still has
+    /// `percent` of its own room: paid usage is no room. For a start whose
+    /// model the provider picks.
+    pub(crate) fn has_included_room(&self, percent: f64) -> bool {
+        let usage = &self.usage;
+        [usage.five_hour, usage.weekly]
+            .into_iter()
+            .flatten()
+            .chain(usage.model_weekly.iter().map(|limited| limited.window))
+            .chain(usage.group_windows.iter().map(|window| window.usage))
+            .all(|window| 100.0 - window.used_percent >= percent)
+    }
+
     fn launch_windows<'a>(
         &'a self,
         model: Option<&'a str>,

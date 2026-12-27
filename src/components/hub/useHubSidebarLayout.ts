@@ -144,6 +144,8 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
+	// The limit that stopped each Chat agent, said only while it stands on it.
+	const chatLimits = useAgentAttention((state) => state.chatLimits);
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -268,7 +270,9 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
+			limitResetsAtMs:
+				recoveryLimits[agent.id]?.resetsAtMs ??
+				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
@@ -276,7 +280,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryLimits, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

@@ -518,6 +518,12 @@ pub fn run() {
             crate::dropped_files::save_quick_dispatch_attachments,
             crate::dropped_files::save_chat_attachments,
             crate::dropped_files::read_chat_attachment,
+            crate::desktop_notification::notification_status,
+            crate::desktop_notification::notification_request_authorization,
+            crate::desktop_notification::notification_dispatch,
+            crate::notification_withdrawal::notification_withdraw,
+            crate::desktop_notification::notification_activation_take,
+            crate::desktop_notification::notification_open_settings,
         ]))
         .build(context)
         .expect("failed to build the Dure Windows desktop app");
