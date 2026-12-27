@@ -8,6 +8,41 @@ import {
 	parseMessageContent,
 } from "@/lib/team/messageContent";
 
+// Count the input once, then the spans searched for delimiters, matched by
+// patterns or walked to balance parentheses. Keep the hooks local to one
+// synchronous parse so the reader needs no instrumentation in production.
+function readWork(body: string): number {
+	let work = body.length;
+	const { indexOf, includes, [Symbol.iterator]: iterate } = String.prototype;
+	const { exec } = RegExp.prototype;
+	try {
+		String.prototype.indexOf = function (needle, from = 0) {
+			const at = indexOf.call(this, needle, from);
+			work += (at < 0 ? this.length : at + needle.length) - from;
+			return at;
+		};
+		String.prototype.includes = function (needle, from) {
+			return this.indexOf(needle, from) !== -1;
+		};
+		String.prototype[Symbol.iterator] = function () {
+			work += this.length;
+			return iterate.call(this);
+		};
+		RegExp.prototype.exec = function (text) {
+			const match = exec.call(this, text);
+			work += 1 + (match?.[0].length ?? 0);
+			return match;
+		};
+		parseMessageContent(body);
+		return work;
+	} finally {
+		String.prototype.indexOf = indexOf;
+		String.prototype.includes = includes;
+		String.prototype[Symbol.iterator] = iterate;
+		RegExp.prototype.exec = exec;
+	}
+}
+
 describe("parseMessageContent", () => {
 	it.each(vectors.cases.map((row) => [row.name, row] as const))(
 		"%s",
@@ -35,22 +70,42 @@ describe("parseMessageContent", () => {
 		expect(parseMessageContent(`- ${deep}words`)).toEqual(parseMessageContent("- > > words"));
 	});
 
+	it("still finds a shorter address inside an overlong run", () => {
+		const prefix = `https://${"a".repeat(2040)}(`;
+		const href = "https://example.com";
+		expect(parseMessageContent(`${prefix}${href})`)).toEqual([
+			{
+				type: "paragraph",
+				children: [
+					{ type: "text", text: prefix },
+					{ type: "link", href, children: [{ type: "text", text: href }] },
+					{ type: "text", text: ")" },
+				],
+			},
+		]);
+	});
+
+	it("keeps a bare link inside its emphasis and a code span on its line", () => {
+		const href = "http://x";
+		expect(parseMessageContent(`*${href}*after \`one\` \`two\n\`three\``)).toEqual([
+			{
+				type: "paragraph",
+				children: [
+					{ type: "emphasis", children: [{ type: "link", href, children: [{ type: "text", text: href }] }] },
+					{ type: "text", text: "after " },
+					{ type: "code", text: "one" },
+					{ type: "text", text: " `two" },
+					{ type: "break" },
+					{ type: "code", text: "three" },
+				],
+			},
+		]);
+	});
+
 	it("reads a body full of openers and unclosed markers in one pass", () => {
-		// Relative, not a fixed budget, so a slow machine does not fail it: a
-		// body four times longer takes about four times as long when it is
-		// read in one pass, and sixteen times as long when it is not.
-		const median = (body: string) => {
-			const runs = [0, 1, 2].map(() => {
-				const started = performance.now();
-				parseMessageContent(body);
-				return performance.now() - started;
-			});
-			return runs.sort((a, b) => a - b)[1];
-		};
 		const of = (unit: string, size: number) =>
 			unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-		// And no body of openers costs many times what ordinary prose does.
-		const prose = median(of("The release build is green on every platform. ", 32 * 1024));
+		const prose = readWork(of("The release build is green on every platform. ", 32 * 1024));
 		for (const unit of [
 			"*a ",
 			"_a ",
@@ -61,8 +116,7 @@ describe("parseMessageContent", () => {
 			"](",
 			"h",
 			"x)",
-			// Near-links: each place reads up to a link's length, no further,
-			// and a bracketed address ends at the next link's bracket.
+			// Near-links share an end. A bracketed address stops at the next bracket.
 			"(mailto:x",
 			"(http:///",
 			"[a](https://x(",
@@ -88,10 +142,13 @@ describe("parseMessageContent", () => {
 			"- a\n  > > b\n",
 			"__a ",
 		]) {
-			const short = median(of(unit, 8 * 1024));
-			const long = median(of(unit, 32 * 1024));
-			expect(long, unit).toBeLessThan(8 * short + 10);
-			expect(long, unit).toBeLessThan(25 * prose + 15);
+			const short = readWork(of(unit, 8 * 1024));
+			const long = readWork(of(unit, 32 * 1024));
+			// Quadrupling the input should take about four times the work.
+			// A final partial marker can change where the last link ends.
+			expect.soft(long, unit).toBeLessThanOrEqual(4.5 * short);
+			// Even linear growth can hide a long search at every opener.
+			expect.soft(long, unit).toBeLessThan(3 * prose);
 		}
 	});
 });
