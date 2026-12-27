@@ -83,6 +83,18 @@ it("offers the cloud if possible, and says what it leaves", async () => {
 	expect(entry.previousElementSibling?.textContent).toBe(t("work.cloud.on", { name: "Codex Cloud" }));
 });
 
+it("keeps the project and account when a start leaves the cloud for this computer", async () => {
+	const state = newState(true, { kind: "new" });
+	Object.assign(state.choices, { cloudIfPossible: true });
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(screen.getByRole("button", { name: t("work.new.runSettings") }), { key: "Enter" });
+	const computer = item(t("work.new.computer"));
+	if (!computer) throw new Error("no computer menu");
+	fireEvent.keyDown(computer, { key: "ArrowRight" });
+	fireEvent.click(await screen.findByRole("menuitemradio", { name: t("common.backend.thisComputer") }));
+	expect(state.change).toHaveBeenCalledWith({ cloud: undefined, cloudIfPossible: undefined });
+});
+
 it("offers no worktree or branch in a folder that is no repository", () => {
 	const text = line(false, { kind: "own" });
 	expect(text).not.toContain(t("work.new.inOwnCheckout"));

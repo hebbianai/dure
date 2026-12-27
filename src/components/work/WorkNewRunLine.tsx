@@ -265,7 +265,9 @@ export function WorkNewRunLine({
 										effort: null,
 										permission: "inherit",
 									})
-								: change({
+								: !hostId && choices.hostId === null
+									? change({ cloud: undefined, cloudIfPossible: undefined })
+									: change({
 										cloud: undefined,
 										cloudIfPossible: undefined,
 										hostId: hostId || null,

@@ -40,6 +40,12 @@ describe("the line about where Dure started an agent", () => {
 		expect(why({ reason: "something_new" })).toBe(t("work.place.hereOnly"));
 	});
 
+	it("names the other account as the app does", () => {
+		const place = { kind: "here", why: { reason: "account", id: "acc-1" } } as const;
+		const text = startNote({ placeNotice: { place, provider: "codex", elsewhere: "Home" } }, false, false)?.text;
+		expect(text).toBe(here("work.place.why.account", { account: "Home", cloud }));
+	});
+
 	it("adds the missing step to the same line", () => {
 		expect(why({ reason: "setup", code: "cloud_sign_in" })).toBe(
 			t("work.place.here", {

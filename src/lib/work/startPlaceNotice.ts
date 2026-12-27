@@ -17,6 +17,8 @@ export interface StartPlaceNotice {
 	provider: Provider;
 	/** The account the start took; none for the provider's own login. */
 	account?: string;
+	/** The name of the account that `why` is about. */
+	elsewhere?: string;
 }
 
 interface StartNotices {
@@ -41,7 +43,7 @@ export function startNote(
 	const { place, provider } = placeNotice;
 	const cloud = cloudProvider(provider)?.name ?? provider;
 	if (place.kind === "cloud") return cloudNote(place, cloud, placeNotice.account, expired);
-	const why = whyHere(place.why, provider, cloud);
+	const why = whyHere(place.why, placeNotice, cloud);
 	const text = why ? t("work.place.here", { why }) : t("work.place.hereOnly");
 	if (!account) return { text };
 	const notice = accountNotice.notice;
@@ -90,7 +92,7 @@ const PICKED: Record<string, () => string> = {
 	branch: () => t("work.place.pick.branch"),
 };
 
-function whyHere(why: StartPlaceWhy, provider: Provider, cloud: string): string | undefined {
+function whyHere(why: StartPlaceWhy, { provider, elsewhere }: StartPlaceNotice, cloud: string): string | undefined {
 	const { files = 0, commits = 0 } = why;
 	switch (why.reason) {
 		case "files":
@@ -115,7 +117,7 @@ function whyHere(why: StartPlaceWhy, provider: Provider, cloud: string): string 
 		case "branch":
 			return t("work.place.why.branch", { branch: why.name ?? "" });
 		case "account":
-			return t("work.place.why.account", { account: why.id ?? "", cloud });
+			return t("work.place.why.account", { account: elsewhere ?? why.id ?? "", cloud });
 		case "room":
 			return t("work.place.why.room", { cloud });
 		case "unused":

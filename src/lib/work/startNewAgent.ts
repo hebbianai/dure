@@ -547,8 +547,8 @@ async function completeStart(
 	);
 	const accounts = request.hostId ? [] : useStore.getState().accounts;
 	const registry = knownBackendLogins(start.route.profileId, request.provider);
-	const account = login?.kind === "credential_reference"
-		? launchAccountName(login.reference_id, request.provider, accounts, registry) : null;
+	const nameOf = (id: string) => launchAccountName(id, request.provider, accounts, registry) ?? id;
+	const chosen = start.chosenPlace;
 	return {
 		requestId: request.requestId,
 		agentId: plan.agentId,
@@ -557,8 +557,12 @@ async function completeStart(
 				start.accountNotice, request.accountId, login.kind === "credential_reference" ? login.reference_id : null,
 				request.provider, accounts, registry, cloud,
 			) } : {}),
-		...(start.chosenPlace
-			? { placeNotice: { place: start.chosenPlace, provider: request.provider, ...(account === null ? {} : { account }) } }
+		...(chosen
+			? { placeNotice: {
+				place: chosen, provider: request.provider,
+				...(login?.kind === "credential_reference" ? { account: nameOf(login.reference_id) } : {}),
+				...(chosen.kind === "here" && chosen.why.id !== undefined ? { elsewhere: nameOf(chosen.why.id) } : {}),
+			} }
 			: {}),
 		name: planned.agentName,
 		profile: start.route.profileId,
