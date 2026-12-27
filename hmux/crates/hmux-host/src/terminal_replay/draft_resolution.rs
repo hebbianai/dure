@@ -102,8 +102,12 @@ impl TerminalReplay {
     /// where that line started, if the Host knows.
     ///
     /// A line that left an empty prompt with its Enter, whether that write
-    /// carried its text or there was none, starts where the cursor stands.
+    /// carried its text or there was none, starts where the cursor stands. The
+    /// Host's own Enter submits the line an earlier one did.
     pub(super) fn enter_reached_line(&mut self, write: SubmitWrite) -> Option<LineAnchor> {
+        if write == SubmitWrite::Resubmit {
+            return self.line_view.submitted_again();
+        }
         let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
         let start = left_empty_prompt.then(|| self.line_anchor_now()).flatten();
         let ordinary = write == SubmitWrite::OrdinaryEnter;
@@ -140,9 +144,10 @@ impl TerminalReplay {
 
     /// Where the line starts if the person's next key leaves an empty
     /// prompt: the cursor, while keys reach the line editor and the screen
-    /// marks the start.
+    /// marks the start. After a message left there (`left_message`) it does
+    /// not.
     pub(super) fn line_anchor_now(&self) -> Option<LineAnchor> {
-        if !self.keys_reach_line_editor() {
+        if !self.keys_reach_line_editor() || self.message_left_on_line() {
             return None;
         }
         LineAnchor::at(&self.cursor_row().ok()?)
