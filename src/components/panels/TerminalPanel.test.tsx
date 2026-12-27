@@ -527,7 +527,9 @@ describe("TerminalPanel", () => {
       paneId: props.api.id,
       status: "detached",
       context: `pane=${props.api.id} session=shell cwd=/repo`,
-      actions: [],
+      // Its Host takes text for it without a terminal here.
+      actions: ["terminal.input"],
+      actionDefinitions: { "terminal.input": expect.anything() },
     });
     expect(mocks.attachRecovery?.context).toBe(
       paneActionSnapshot(props.api.id)?.context,
