@@ -977,6 +977,79 @@ with open(lock_path, "a+") as lock:
       expect(inspectOrchestrationIntegrations(options)[0].status).toBe("missing");
       expect(await sync.exited).toBe(0);
     }, 20_000);
+
+    // Claude has read its file under its own lock and writes that copy back.
+    const CLAUDE_STAND_IN = `
+const fs = require("node:fs");
+const [file, hold] = process.argv.slice(1);
+fs.mkdirSync(file + ".lock");
+const config = JSON.parse(fs.readFileSync(file, "utf8"));
+console.log("locked");
+setTimeout(() => {
+  config.mcpServers.claudes = { command: "claudes" };
+  fs.writeFileSync(file + ".tmp", JSON.stringify(config));
+  fs.renameSync(file + ".tmp", file);
+  fs.rmdirSync(file + ".lock");
+}, Number(hold));
+`;
+
+    async function holdClaudesLock(configPath, milliseconds) {
+      const holder = spawn(process.execPath, ["-e", CLAUDE_STAND_IN, configPath, String(milliseconds)], {
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const exited = new Promise((resolve) => holder.once("exit", resolve));
+      await new Promise((resolve, reject) => {
+        holder.stdout.once("data", resolve);
+        holder.once("error", reject);
+      });
+      return { exited };
+    }
+
+    it.each(["install", "uninstall"])("waits for Claude's own lock during %s and keeps what Claude wrote", async (action) => {
+      const { configPath, options, readServers } = sharedClaudeHome();
+      if (action === "uninstall") mutateOrchestrationIntegrations({ ...options, action: "install" });
+      const claude = await holdClaudesLock(configPath, 500);
+      mutateOrchestrationIntegrations({ ...options, action });
+      expect(await claude.exited).toBe(0);
+      const servers = readServers();
+      expect(servers.claudes).toEqual({ command: "claudes" });
+      expect(servers.keep).toEqual({ command: "keep" });
+      expect("dure-orchestration" in servers).toBe(action === "install");
+      expect(fs.existsSync(`${configPath}.lock`)).toBe(false);
+    }, 20_000);
+
+    it("installs nothing when Claude keeps its lock, and leaves the lock", () => {
+      const { configPath, options } = sharedClaudeHome();
+      fs.mkdirSync(`${configPath}.lock`);
+      const before = fs.readFileSync(configPath);
+      expect(() => mutateOrchestrationIntegrations({ ...options, action: "install", sharedStateLockTimeoutMs: 200 }))
+        .toThrow(/Claude's settings file is busy/);
+      expect(fs.readFileSync(configPath)).toEqual(before);
+      expect(fs.existsSync(`${configPath}.lock`)).toBe(true);
+      expect(inspectOrchestrationIntegrations(options)[0].status).toBe("missing");
+    });
+
+    it.each(["install", "uninstall"])("puts the config back under Claude's lock when %s fails", (action) => {
+      const { configPath, options } = sharedClaudeHome();
+      if (action === "uninstall") mutateOrchestrationIntegrations({ ...options, action: "install" });
+      const before = fs.readFileSync(configPath);
+      const hookPath = path.join(options.homeDirectory, ".claude", "settings.json");
+      const locked = [];
+      const renameSync = fs.renameSync;
+      const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (to === hookPath) throw new Error("no room");
+        if (to === configPath) locked.push(fs.existsSync(`${configPath}.lock`));
+        return renameSync(from, to);
+      });
+      try {
+        expect(() => mutateOrchestrationIntegrations({ ...options, action })).toThrow("no room");
+      } finally {
+        rename.mockRestore();
+      }
+      expect(locked).toEqual([true, true]);
+      expect(fs.readFileSync(configPath)).toEqual(before);
+      expect(fs.existsSync(`${configPath}.lock`)).toBe(false);
+    });
   });
 
   it("keeps managed Session enrollment identity stable across app and payload clients", () => {

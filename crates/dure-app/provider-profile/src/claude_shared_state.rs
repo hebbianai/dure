@@ -3,10 +3,23 @@
 //! `.claude.json` is replace-written and contains both OAuth identity and
 //! shareable MCP/trust state. This module flattens only reviewed fields into
 //! one key/value authority; every unreviewed field stays in its source file.
+//!
+//! Whoever writes one takes Dure's own lock first and then Claude's on the file
+//! ([`ClaudeFileLock`]). Claude reads the file again under its lock before it
+//! writes, so a write under the same lock is never undone by an older copy. A
+//! round with nothing to write takes none of Claude's locks: making one changes
+//! the folder that a running provider watches.
+//!
+//! An account whose file can't be locked in time or read is left out of the
+//! round and of the manifest's `sources`: it comes back as one Dure doesn't
+//! know. What it holds is then added or changed everywhere, and what it lacks
+//! is given to it and never taken for a removal.
 
+use super::claude_file_lock::ClaudeFileLock;
+use super::left_undone::{self, LeftUndone};
 use super::{
     FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
-    lock_profile, require_owned_real_directory, typed_error,
+    lock_profile, lock_profile_until, require_owned_real_directory, typed_error,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +27,7 @@ use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const SCHEMA_VERSION: u64 = 1;
 const STATE_FILE: &str = ".claude.json";
@@ -24,6 +38,11 @@ const MAX_ATTEMPTS: usize = 3;
 /// integration installer (`cli/lib/orchestration-integration.mjs`) takes this
 /// same flock around its read-modify-write of the default `.claude.json`.
 const LOCK_NAME: &str = "claude-shared-state-v1";
+/// How long a launch waits for all the locks of a round together.
+const ROUND_WAIT: Duration = Duration::from_secs(2);
+/// How long recording a folder as trusted waits, or taking that back. Longer,
+/// as leaving it out costs the person Claude's folder question.
+pub(crate) const TRUST_WAIT: Duration = Duration::from_secs(15);
 
 /// Whether Claude starts in `workspace` without its folder question, read from
 /// the person's prior answers without granting trust or rewriting its state.
@@ -67,10 +86,19 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
 /// Records `folder`, which the person chose as a project, as trusted, and says
 /// whether it wrote. Nothing is written where Claude would not ask.
 pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    trust_folder_until(state, folder, Instant::now() + TRUST_WAIT)
+}
+
+/// [`trust_folder`] for a caller with several files and one wait for them all.
+pub(crate) fn trust_folder_until(
+    state: &Path,
+    folder: &str,
+    deadline: Instant,
+) -> Result<bool, String> {
     if workspace_trusted(state, Path::new(folder))? {
         return Ok(false);
     }
-    settings_file(state).edit(|document| {
+    edit(state, deadline, |document| {
         let document = document
             .as_object_mut()
             .ok_or("Claude settings are not an object")?;
@@ -80,6 +108,23 @@ pub(crate) fn trust_folder(state: &Path, folder: &str) -> Result<bool, String> {
             .insert("hasTrustDialogAccepted".into(), Value::Bool(true));
         Ok(true)
     })
+}
+
+/// Changes Claude's own file under Claude's lock, as [`TrustFile::edit`] does.
+///
+/// [`TrustFile::edit`]: crate::trust_file::TrustFile::edit
+fn edit(
+    state: &Path,
+    deadline: Instant,
+    change: impl FnOnce(&mut Value) -> Result<bool, String>,
+) -> Result<bool, String> {
+    if !state.try_exists().map_err(|error| error.to_string())? {
+        return Ok(false);
+    }
+    let file = settings_file(state);
+    let _folder = file.lock(deadline.saturating_duration_since(Instant::now()))?;
+    let _claude = ClaudeFileLock::take(state, deadline)?;
+    file.edit_locked(|| {}, change)
 }
 
 pub(crate) fn settings_file(path: &Path) -> crate::trust_file::TrustFile<'_> {
@@ -101,7 +146,7 @@ pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
 /// Takes out the answer for exactly `folder` and leaves everything else Claude
 /// keeps about it. The other accounts drop it when their state next converges.
 pub(crate) fn untrust_folder(state: &Path, folder: &str) -> Result<bool, String> {
-    settings_file(state).edit(|document| {
+    edit(state, Instant::now() + TRUST_WAIT, |document| {
         Ok(document
             .get_mut("projects")
             .and_then(|projects| projects.get_mut(folder))
@@ -134,12 +179,30 @@ struct Manifest {
     sources: BTreeSet<String>,
 }
 
+/// One `.claude.json` that is shared: the home's or an account's.
+struct Place {
+    id: String,
+    path: PathBuf,
+}
+
+/// A place this round may read and write, until this is dropped.
+struct HeldPlace {
+    place: Place,
+    lock: ClaudeFileLock,
+}
+
 struct Source {
     id: String,
     path: PathBuf,
     document: Map<String, Value>,
     state: SharedState,
     version: Option<FileGeneration>,
+}
+
+/// What a round has to write, the manifest last.
+struct Plan {
+    writes: Vec<WritePlan>,
+    manifest: Option<FileGeneration>,
 }
 
 struct WritePlan {
@@ -397,13 +460,19 @@ fn read_source(id: String, path: PathBuf) -> Result<Source, String> {
     })
 }
 
-fn sources(
+/// The home's file and each account's, in the order their locks are taken. A
+/// folder that is not a real one of the user's is left out.
+fn places(
     home: &Path,
     account_root: &Path,
     current_profile: Option<&Path>,
-) -> Result<Vec<Source>, String> {
-    let mut sources = vec![read_source("default".into(), home.join(STATE_FILE))?];
-    let mut entries: Vec<_> = std::fs::read_dir(account_root)
+    left_out: &mut Vec<String>,
+) -> Result<Vec<Place>, String> {
+    let mut places = vec![Place {
+        id: "default".into(),
+        path: home.join(STATE_FILE),
+    }];
+    let entries: Vec<_> = std::fs::read_dir(account_root)
         .map_err(|source| {
             error(
                 "credential_shared_state_io",
@@ -417,36 +486,24 @@ fn sources(
                 &format!("account discovery entry failed: {source}"),
             )
         })?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
     let mut found_current = current_profile.is_none();
     for entry in entries {
-        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+        let Some(id) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
-        if !name.starts_with("claude-") {
+        if !id.starts_with("claude-") {
             continue;
         }
-        let is_current = current_profile == Some(entry.path().as_path());
-        let metadata = match std::fs::symlink_metadata(entry.path()) {
-            Ok(metadata) => metadata,
-            Err(source) => {
-                return Err(error(
-                    "credential_directory_untrusted",
-                    &format!("profile inspection failed: {source}"),
-                ));
-            }
-        };
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || metadata.uid() != unsafe { libc::geteuid() }
-        {
-            return Err(error(
-                "credential_directory_untrusted",
-                "profile is not a real owned directory",
-            ));
+        let path = entry.path();
+        if let Err(error) = require_owned_real_directory(&path, "profile") {
+            left_out.push(error);
+            continue;
         }
-        found_current |= is_current;
-        sources.push(read_source(name, entry.path().join(STATE_FILE))?);
+        found_current |= current_profile == Some(path.as_path());
+        places.push(Place {
+            id,
+            path: path.join(STATE_FILE),
+        });
     }
     if !found_current {
         return Err(error(
@@ -454,7 +511,46 @@ fn sources(
             "current profile disappeared during discovery",
         ));
     }
-    Ok(sources)
+    places.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(places)
+}
+
+/// Takes Claude's lock on each file. One whose lock is not free by `deadline` is
+/// left out and stays as it is.
+fn hold(places: Vec<Place>, deadline: Instant, left_out: &mut Vec<String>) -> Vec<HeldPlace> {
+    places
+        .into_iter()
+        .filter_map(|place| {
+            ClaudeFileLock::take(&place.path, deadline)
+                .map(|lock| HeldPlace { place, lock })
+                .map_err(|error| left_out.push(error))
+                .ok()
+        })
+        .collect()
+}
+
+/// Reads the file of each entry. One that can't be read or is not the user's own
+/// is left out: its entry goes, and with it the lock it may hold.
+fn read_sources<T>(
+    entries: &mut Vec<T>,
+    place: impl Fn(&T) -> &Place,
+    left_out: &mut Vec<String>,
+) -> Vec<Source> {
+    let mut sources = Vec::new();
+    entries.retain(|entry| {
+        let place = place(entry);
+        match read_source(place.id.clone(), place.path.clone()) {
+            Ok(source) => {
+                sources.push(source);
+                true
+            }
+            Err(error) => {
+                left_out.push(error);
+                false
+            }
+        }
+    });
+    sources
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
@@ -470,9 +566,9 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
             "authority root is not an object",
         )
     })?;
-    if object.len() != 3
-        || object.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION)
-    {
+    // A field this version doesn't know is a later version's, here and in the
+    // authority, and is left unread.
+    if object.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
         return Err(error(
             "credential_shared_state_storage_untrusted",
             "authority schema is unsupported",
@@ -496,12 +592,6 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
             "authority state is invalid",
         )
     })?;
-    if state_value(&authority) != *authority_value {
-        return Err(error(
-            "credential_shared_state_storage_untrusted",
-            "authority contains unreviewed fields",
-        ));
-    }
     let sources = object
         .get("sources")
         .and_then(Value::as_array)
@@ -585,14 +675,9 @@ fn manifest_value(authority: &SharedState, sources: &BTreeSet<String>) -> Value 
     })
 }
 
-fn converge_once(
-    home: &Path,
-    account_root: &Path,
-    current_profile: Option<&Path>,
-    fail_after: Option<usize>,
-) -> Result<(), String> {
+/// Works out what sharing the `sources` has to write.
+fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
     let (manifest, manifest_version) = read_manifest(account_root)?;
-    let sources = sources(home, account_root, current_profile)?;
     let baseline = manifest.authority;
     let mut authority = baseline.clone();
     let mut changed: Vec<_> = sources
@@ -621,12 +706,17 @@ fn converge_once(
         );
     }
     if manifest_version.is_none() && authority.is_empty() {
-        return Ok(());
+        return Ok(Plan {
+            writes: Vec::new(),
+            manifest: None,
+        });
     }
 
+    // Without those left out: the next round would take what they didn't get
+    // for removed there, and remove it everywhere.
     let source_ids: BTreeSet<String> = sources.iter().map(|source| source.id.clone()).collect();
     let mut writes = Vec::new();
-    for source in &sources {
+    for source in sources {
         if source.state == authority {
             continue;
         }
@@ -640,16 +730,29 @@ fn converge_once(
     }
     let next_manifest = manifest_value(&authority, &source_ids);
     let prior_manifest = manifest_value(&baseline, &manifest.sources);
-    let manifest_write = (next_manifest != prior_manifest)
-        .then(|| {
-            pretty(&next_manifest).map(|bytes| WritePlan {
-                path: account_root.join(MANIFEST_FILE),
-                bytes,
-                expected: manifest_version,
-            })
-        })
-        .transpose()?;
+    if next_manifest != prior_manifest {
+        writes.push(WritePlan {
+            path: account_root.join(MANIFEST_FILE),
+            bytes: pretty(&next_manifest)?,
+            expected: manifest_version,
+        });
+    }
+    Ok(Plan {
+        writes,
+        manifest: manifest_version,
+    })
+}
 
+/// Shares what the `held` files hold. The caller gives their locks back after
+/// this, when the transaction is committed or rolled back.
+fn converge_once(
+    account_root: &Path,
+    held: &mut Vec<HeldPlace>,
+    left_out: &mut Vec<String>,
+    fail_after: Option<usize>,
+) -> Result<(), String> {
+    let sources = read_sources(held, |held| &held.place, left_out);
+    let Plan { writes, manifest } = plan(account_root, &sources)?;
     for source in &sources {
         unchanged(
             &source.path,
@@ -659,13 +762,13 @@ fn converge_once(
     }
     unchanged(
         &account_root.join(MANIFEST_FILE),
-        manifest_version,
+        manifest,
         "credential_shared_state_storage_untrusted",
     )?;
 
     let mut transaction = OverlayTransaction::default();
     let mut fault = FaultInjection::after(fail_after);
-    for write in writes.into_iter().chain(manifest_write) {
+    for write in writes {
         let code = if write.path.ends_with(MANIFEST_FILE) {
             "credential_shared_state_storage_untrusted"
         } else {
@@ -684,10 +787,22 @@ fn converge_once(
                     )
                 })
             },
-            || unchanged(&write.path, write.expected, code),
+            || {
+                // All of them: a rollback writes the earlier files again.
+                for HeldPlace { lock, .. } in held.iter() {
+                    lock.refresh()?;
+                }
+                unchanged(&write.path, write.expected, code)
+            },
         )?;
     }
     transaction.commit()
+}
+
+fn report(left_out: &[String]) {
+    for error in left_out {
+        left_undone::report(LeftUndone::ClaudeSettings, error);
+    }
 }
 
 /// Held by whoever writes the Claude state of the home or of an account.
@@ -698,6 +813,9 @@ pub(super) fn lock(account_root: &Path) -> Result<ProfileLock, String> {
     )
 }
 
+/// Shares the servers and answers of the home and of every account. An account
+/// that is left out is reported and doesn't keep the others from sharing; an
+/// error means that nothing was written.
 pub(super) fn converge(
     home: &Path,
     account_root: &Path,
@@ -722,14 +840,33 @@ pub(super) fn converge(
             Ok(profile)
         })
         .transpose()?;
-    let _lock = lock(&account_root)?;
+    let deadline = Instant::now() + ROUND_WAIT;
+    let _lock = lock_profile_until(&account_root, LOCK_NAME, deadline)?;
+    let mut left_out = Vec::new();
+    let mut places = places(
+        home,
+        &account_root,
+        current_profile.as_deref(),
+        &mut left_out,
+    )?;
+    // Claude replaces its file in one step, so this reads whole ones.
+    let sources = read_sources(&mut places, |place| place, &mut left_out);
+    if plan(&account_root, &sources)?.writes.is_empty() {
+        report(&left_out);
+        return Ok(());
+    }
+    let mut held = hold(places, deadline, &mut left_out);
     let mut retry = None;
     for _ in 0..MAX_ATTEMPTS {
-        match converge_once(home, &account_root, current_profile.as_deref(), fail_after) {
+        match converge_once(&account_root, &mut held, &mut left_out, fail_after) {
             Err(error) if error.starts_with("credential_shared_state_retry:") => {
                 retry = Some(error);
             }
-            result => return result,
+            result => {
+                result?;
+                report(&left_out);
+                return Ok(());
+            }
         }
     }
     Err(retry.unwrap_or_else(|| {
