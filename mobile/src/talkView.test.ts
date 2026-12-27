@@ -168,8 +168,10 @@ describe("talkView", () => {
 		] as const) {
 			open({ launch: { seq: 1, notice } });
 			await settle();
-			const rows = [...host.querySelectorAll(".chat__row--user")].map((row) => row.textContent ?? "");
-			expect(rows.map((row) => row.includes(line))).toEqual([true, false]);
+			// Dure says it, so it stands apart from the person's words.
+			const said = [...host.querySelectorAll(".talk__line")].filter((each) => each.textContent === line);
+			expect(said).toHaveLength(1);
+			expect(said[0].previousElementSibling?.textContent).toContain("Fix it.");
 			view?.dispose();
 			host.replaceChildren();
 		}

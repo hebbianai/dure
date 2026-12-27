@@ -41,7 +41,7 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
 import type { Launch } from "./homeListing";
-import { launchLine } from "./launchLine";
+import { launchRow } from "./launchLine";
 import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
@@ -352,8 +352,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
 			);
 		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
-		if (options.launch?.seq === message.seq && message.deletedAtMs === undefined)
-			lines.push(launchLine(options.launch.notice, now()));
 		const waiting = !!agent && !closed && !others.has(message.author) && message.deletedAtMs === undefined &&
 			!!message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING);
 		return { lines, waiting };
@@ -455,7 +453,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			viewer: person,
 		});
 		frame.keepPlace(() => {
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			frame.showRows(rows.flatMap((item, index) => [logRow(item, rows[index + 1]) ?? [], launchRow(item, options.launch, now()) ?? []].flat()));
 			paintTerminal();
 			images.prune();
 		});
