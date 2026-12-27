@@ -520,7 +520,7 @@ it.each(["often", "messages"] as const)(
 );
 
 it.each([
-	["waiting", "Starts when the agent finishes its current turn."],
+	["waiting", "The handover starts when the agent finishes its current work."],
 	["writing", "Writing a handover…"],
 	[
 		"failed",

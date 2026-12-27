@@ -4,6 +4,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.body": "まずエージェントが目標、完了した作業、残っている作業、変更点を引き継ぎにまとめます。同じフォルダー、アカウント、モデルで、その内容から新しい会話を始めます。この会話は履歴に残ります。",
 	"agents.handover.confirm": "新しく始める",
 	"agents.handover.cancel": "この会話を続ける",
+	"agents.handover.waiting": "エージェントが現在の作業を終えると、引き継ぎを始めます。",
 	"agents.handover.writing": "引き継ぎを作成中…",
 	"agents.handover.failed": "引き継ぎを作成できませんでした。{reason}。この会話に変更はありません。",
 	"agents.handover.empty": "回答がありません",

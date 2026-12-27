@@ -247,7 +247,7 @@ export function AgentLoadLine({
 					className="flex-1 self-center text-pretty [overflow-wrap:anywhere]"
 				>
 					{status.state === "waiting"
-						? t("agents.compaction.waiting")
+						? t("agents.handover.waiting")
 						: status.state === "writing"
 							? t("agents.handover.writing")
 							: status.state === "uncertain"
@@ -265,6 +265,7 @@ export function AgentLoadLine({
 						variant="outline"
 						size="xs"
 						wrap
+						className={CHAT_QUIET_ACTION}
 						disabled={sending}
 						onClick={() => void resend()}
 					>

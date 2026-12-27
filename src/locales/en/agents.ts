@@ -6,6 +6,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.handover.body": "The agent first writes a handover: its goal, what's done, what's open and what it changed. A new conversation then starts from that handover, in the same folder with the same account and model. This conversation stays in History.",
 	"agents.handover.confirm": "Start fresh",
 	"agents.handover.cancel": "Keep this conversation",
+	"agents.handover.waiting": "The handover starts when the agent finishes its current work.",
 	"agents.handover.writing": "Writing a handover…",
 	"agents.handover.failed": "The handover couldn't be written: {reason}. This conversation is unchanged.",
 	"agents.handover.empty": "no answer",

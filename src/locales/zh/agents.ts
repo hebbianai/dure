@@ -4,6 +4,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.body": "智能体会先写一份交接说明，列出目标、已完成的工作、待办事项和所做的更改。新对话将从这份说明开始，沿用相同的文件夹、账号和模型。当前对话会保留在历史记录中。",
 	"agents.handover.confirm": "重新开始",
 	"agents.handover.cancel": "保留当前对话",
+	"agents.handover.waiting": "智能体完成当前工作后开始交接。",
 	"agents.handover.writing": "正在编写交接说明…",
 	"agents.handover.failed": "无法编写交接说明：{reason}。当前对话未更改。",
 	"agents.handover.empty": "没有收到回复",

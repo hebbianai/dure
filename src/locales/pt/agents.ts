@@ -4,6 +4,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.body": "Primeiro, o agente escreve um resumo de passagem com o objetivo, o que fez, o que falta fazer e o que mudou. A nova conversa começa com esse texto, na mesma pasta, com a mesma conta e o mesmo modelo. Esta conversa fica no Histórico.",
 	"agents.handover.confirm": "Recomeçar",
 	"agents.handover.cancel": "Manter esta conversa",
+	"agents.handover.waiting": "O resumo de passagem será escrito quando o agente terminar o trabalho atual.",
 	"agents.handover.writing": "Escrevendo o resumo de passagem…",
 	"agents.handover.failed": "Não foi possível escrever o resumo de passagem: {reason}. Esta conversa não mudou.",
 	"agents.handover.empty": "não houve resposta",

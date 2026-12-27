@@ -4,6 +4,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.body": "에이전트가 먼저 목표, 마친 일, 남은 일과 변경한 내용을 인수인계로 정리합니다. 같은 폴더에서 같은 계정과 모델로 이 내용을 바탕으로 새 대화를 시작합니다. 이 대화는 기록에 남습니다.",
 	"agents.handover.confirm": "새로 시작",
 	"agents.handover.cancel": "이 대화 유지",
+	"agents.handover.waiting": "에이전트가 현재 작업을 마치면 인수인계를 시작합니다.",
 	"agents.handover.writing": "인수인계 작성 중…",
 	"agents.handover.failed": "인수인계를 작성하지 못했습니다. {reason}. 이 대화는 그대로입니다.",
 	"agents.handover.empty": "답변이 없습니다",
