@@ -48,6 +48,8 @@ interface AgentEnvironmentDependency {
 	fixCommand: string;
 	updateCommand?: string;
 	uninstallCommand?: string;
+	/** Moves what Dure installed and nobody changed to this version, unasked. */
+	refreshCommand?: string;
 	details?: AgentEnvironmentIntegrationDetail[] | AgentEnvironmentSkillDetail[];
 }
 
@@ -117,7 +119,10 @@ function dependencyCommandIsOwned(
 		case "dure-skills":
 			return (
 				dependency.fixCommand === "dure skills install --global" &&
-				dependency.updateCommand === "dure skills update --all --global"
+				dependency.updateCommand === "dure skills update --all --global" &&
+				// A CLI from before this command does not send it.
+				(dependency.refreshCommand == null ||
+					dependency.refreshCommand === "dure skills refresh --global")
 			);
 		default:
 			return false;
@@ -286,6 +291,9 @@ export function parseAgentEnvironmentReport(
 			...(typeof dependency.uninstallCommand === "string"
 				? { uninstallCommand: dependency.uninstallCommand }
 				: {}),
+			...(typeof dependency.refreshCommand === "string"
+				? { refreshCommand: dependency.refreshCommand }
+				: {}),
 			...(details ? { details } : {}),
 		});
 	}
@@ -323,6 +331,15 @@ export function integrationDetailsOf(
 		(dependency?.details as AgentEnvironmentIntegrationDetail[] | undefined) ??
 		[]
 	);
+}
+
+/** What Dure may bring up to date without asking: integrations a person
+ * approved before, and skills nobody changed. */
+export function refreshCommandsOf(report: AgentEnvironmentReport): string[] {
+	return [
+		...integrationDetailsOf(report).map((detail) => detail.refreshCommand),
+		report.dependencies.find(({ id }) => id === "dure-skills")?.refreshCommand,
+	].filter((command) => typeof command === "string");
 }
 
 /** Every shipped skill's per-provider record, or [] if absent. */
