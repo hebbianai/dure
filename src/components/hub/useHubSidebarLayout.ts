@@ -279,7 +279,7 @@ export function useHubSidebarLayoutForSpaces(
 			),
 			limitResetsAtMs:
 				recoveryLimits[agent.id]?.resetsAtMs ??
-				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
+				(stateOf(agent).displayState === "error" ? chatLimits[agent.id]?.resetsAtMs : undefined),
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],

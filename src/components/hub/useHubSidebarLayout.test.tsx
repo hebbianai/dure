@@ -826,9 +826,10 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const sent = () => lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs;
 		const facts = { waits: {}, signedOutSwitches: {}, unknown: {} };
 		const resetsAtMs = 1_700_000_900_000;
+		const limit = { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs };
 		act(() => {
 			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
-			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: resetsAtMs } });
+			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: limit } });
 		});
 		expect(sent()).toBe(resetsAtMs);
 		expect(useAgentAttention.getState().recoveryLimits).toEqual({});
