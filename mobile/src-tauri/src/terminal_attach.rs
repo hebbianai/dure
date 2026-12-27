@@ -32,7 +32,10 @@ pub(crate) struct AttachedTerminal {
     initial_delivery_record_count: usize,
 }
 
+type PendingOutcome = (u64, Arc<dyn TransportInterrupt>);
+
 pub(crate) struct LiveAttach<T = TerminalTransport> {
+    waiting: Mutex<Option<PendingOutcome>>,
     inner: Mutex<Option<ActiveAttach<T>>>,
     epochs: AtomicU64,
     requests: AtomicU64,
@@ -63,6 +66,7 @@ impl<T> Default for LiveAttach<T> {
     fn default() -> Self {
         Self {
             inner: Mutex::new(None),
+            waiting: Mutex::new(None),
             epochs: AtomicU64::new(0),
             requests: AtomicU64::new(0),
         }
@@ -70,6 +74,35 @@ impl<T> Default for LiveAttach<T> {
 }
 
 impl<T> LiveAttach<T> {
+    /// The transport is interruptible before it has an attachment id. A back
+    /// action may already have invalidated the request during the greeting.
+    pub(crate) fn wait_for_outcome(&self, request: u64, interrupt: Arc<dyn TransportInterrupt>) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if self.requests.load(Ordering::Acquire) == request {
+            *waiting = Some((request, interrupt));
+        } else {
+            interrupt.interrupt();
+        }
+    }
+
+    pub(crate) fn outcome_read(&self, request: u64) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|(id, _)| *id == request);
+    }
+
+    fn cancel_outcome(&self) {
+        if let Some((_, interrupt)) = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            interrupt.interrupt();
+        }
+    }
+
     pub(crate) fn begin_attach(&self) -> u64 {
         let (request, active) = {
             let mut held = self
@@ -77,6 +110,7 @@ impl<T> LiveAttach<T> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let request = self.requests.fetch_add(1, Ordering::AcqRel) + 1;
+            self.cancel_outcome();
             (request, held.take())
         };
         if let Some(active) = active {
@@ -92,6 +126,7 @@ impl<T> LiveAttach<T> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.requests.fetch_add(1, Ordering::AcqRel);
+            self.cancel_outcome();
             held.take()
         };
         active.map(stop_active)
@@ -659,6 +694,24 @@ mod tests {
         let (interrupt, epoch, active) = candidate(live, session_id);
         assert!(install_active(live, request, active).is_ok());
         (interrupt, epoch)
+    }
+
+    #[test]
+    fn leaving_or_replacing_an_open_interrupts_the_promised_outcome() {
+        let live = LiveAttach::<()>::default();
+        let first = live.begin_attach();
+        let old = Arc::new(RecordingInterrupt::default());
+        live.wait_for_outcome(first, old.clone());
+        let next = live.begin_attach();
+        assert!(old.interrupted.load(Ordering::SeqCst));
+        let current = Arc::new(RecordingInterrupt::default());
+        live.wait_for_outcome(next, current.clone());
+        live.outcome_read(first);
+        live.stop();
+        assert!(current.interrupted.load(Ordering::SeqCst));
+        let late = Arc::new(RecordingInterrupt::default());
+        live.wait_for_outcome(next, late.clone());
+        assert!(late.interrupted.load(Ordering::SeqCst));
     }
 
     #[test]
