@@ -101,6 +101,13 @@ fn a_queued_message_never_gets_a_second_enter_or_another_messages_text() {
         let submitted = Instant::now();
         assert!(replay.input_reserved_within(DraftGuardScope::QueuedPrompt));
         assert!(!replay.queued_line_cleared(submitted + TICK));
+        draws(&mut replay, &antigravity("queued request"));
+        assert!(replay.message_left_on_line());
+        assert!(!replay.queued_line_cleared(submitted + TICK));
+        assert_ne!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible
+        );
         draws(&mut replay, &antigravity(""));
         assert!(!replay.queued_line_cleared(submitted + Duration::from_millis(15)));
         assert!(replay.queued_line_cleared(submitted + TICK));
@@ -109,14 +116,19 @@ fn a_queued_message_never_gets_a_second_enter_or_another_messages_text() {
             replay.record_controller_key_input();
             replay.record_controller_non_inserting_key().unwrap();
             assert!(!replay.queued_line_cleared(submitted + TICK));
+            // A key at the emptied prompt ends tracking of the taken text.
+            assert!(replay.sent_message.is_none());
+        } else {
+            draws(&mut replay, &antigravity("queued request"));
+            assert!(replay.message_left_on_line());
         }
-        draws(&mut replay, &antigravity("queued request"));
-        assert!(replay.message_left_on_line());
         assert_eq!(claims_over(&mut replay, Instant::now(), LONG), 0);
-        assert_ne!(
-            replay.agent_prompt_admission(&target),
-            AgentPromptAdmission::Eligible
-        );
+        if !shortcut {
+            assert_ne!(
+                replay.agent_prompt_admission(&target),
+                AgentPromptAdmission::Eligible
+            );
+        }
         draws(&mut replay, &antigravity(""));
         assert_eq!(
             replay.agent_prompt_admission(&target),
@@ -188,6 +200,25 @@ fn text_that_comes_after_the_message_was_taken_is_left_alone() {
     shows(&mut replay, LEFT);
     assert_eq!(claims_over(&mut replay, start + LONG, LONG), 0);
     assert!(!replay.input_reserved_for_person());
+}
+
+/// What the person types at the emptied prompt is theirs: once they erase it,
+/// it holds nobody, even before the program has drawn that.
+#[test]
+fn text_the_person_typed_after_the_message_and_erased_holds_nobody() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    shows(&mut replay, EMPTY);
+    replay.record_controller_key_input();
+    types(&mut replay, "2");
+    shows(&mut replay, &["2"]);
+    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), ProgramStatusRead::Unsettled)
+        .unwrap();
+    assert!(!replay.message_left_on_line());
+    assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
 }
 
 #[test]
