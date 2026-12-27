@@ -1489,8 +1489,20 @@ pub(super) async fn chat_agent(
     conversation: &str,
     interaction: &str,
 ) -> (ChatConversation, Arc<RecordingCommands>) {
+    chat_agent_of(state, "codex", agent, name, conversation, interaction).await
+}
+
+/// [`chat_agent`] of another provider.
+pub(super) async fn chat_agent_of(
+    state: &ServiceState,
+    provider: &str,
+    agent: &str,
+    name: &str,
+    conversation: &str,
+    interaction: &str,
+) -> (ChatConversation, Arc<RecordingCommands>) {
     let agent = AgentIdV1::new(agent).unwrap();
-    let provider = ProviderIdV1::new("codex").unwrap();
+    let provider = ProviderIdV1::new(provider).unwrap();
     state
         .store
         .upsert_agent(&AgentRecordV1 {
