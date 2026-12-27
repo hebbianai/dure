@@ -3,6 +3,7 @@ import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
   RecoveryHold,
+  RecoveryLimitReached,
   SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
@@ -53,9 +54,10 @@ export interface AgentRecoveryFacts {
    *  limit (a person's pin, or an account not on the recovery list), for
    *  each Agent whose backend lists it. Absent for the rest: not known. */
   readonly kept?: Record<string, boolean>;
-  /** agentId → when the quota group whose limit stopped the terminal Agent
-   *  runs again (Unix ms), while nothing continues it by itself. */
-  readonly limitsReached?: Record<string, number>;
+  /** agentId → the terminal limit episode that stopped the Agent while
+   *  nothing continues it by itself (agy's quota group or Claude's limit
+   *  dialog, #4592), with when the limit resets (Unix ms). */
+  readonly limitsReached?: Record<string, RecoveryLimitReached>;
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
@@ -122,10 +124,10 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → whether recovery keeps the Agent on its account, as its
    *  backend last listed; absent while that is not known. */
   recoveryKept: Record<string, boolean>;
-  /** agentId → when the quota group whose limit stopped the Agent runs
-   *  again, as its backend last listed, while nothing continues it. */
+  /** agentId → the terminal limit episode that stopped the Agent, as its
+   *  backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
-  recoveryLimits: Record<string, number>;
+  recoveryLimits: Record<string, RecoveryLimitReached>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
   /** The resting Agents whose last turn failed; the attention watcher reads
@@ -184,6 +186,22 @@ function sameSignedOutSwitches(
   );
 }
 
+function sameLimitsReached(
+  left: Readonly<Record<string, RecoveryLimitReached>>,
+  right: Readonly<Record<string, RecoveryLimitReached>>,
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        left[key].terminalEpoch === right[key]?.terminalEpoch &&
+        left[key].attentionId === right[key]?.attentionId &&
+        left[key].resetsAtMs === right[key]?.resetsAtMs,
+    )
+  );
+}
+
 function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
   return Object.fromEntries(Object.entries(record).filter(([id]) => alive.has(id)));
 }
@@ -237,7 +255,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (!sameRecord(s.recoveryUnknown, unknown)) next.recoveryUnknown = unknown;
       if (!sameRecord(s.recoveryHeld, held)) next.recoveryHeld = held;
       if (!sameRecord(s.recoveryKept, kept)) next.recoveryKept = kept;
-      if (!sameRecord(s.recoveryLimits, limitsReached)) {
+      if (!sameLimitsReached(s.recoveryLimits, limitsReached)) {
         next.recoveryLimits = limitsReached;
       }
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
