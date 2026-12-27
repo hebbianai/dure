@@ -46,7 +46,8 @@ import {
 	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
-import { CUT_OFF_MS, failedStep, keptNote } from "./failedStart";
+import { failedStep } from "./failedStart";
+import { givingMessage, keptNote, startSettled } from "./startOutcome";
 import { t } from "@/lib/i18n";
 import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 export type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
@@ -415,16 +416,6 @@ const AGENT_REMOVED: ReadonlySet<string> = new Set([
 	"hosting.server_agent_unknown",
 ]);
 
-/** Whether the agent is still being given its message: no reason is recorded
- * yet, and the attempt can still end with nothing written. */
-function givingMessage(receipt: Record<string, unknown> | undefined): boolean {
-	return (
-		receipt?.state === "prompt_delivery_uncertain" &&
-		asRecord(receipt.recovery)?.error_code == null &&
-		!(Date.now() - Number(receipt.updatedAtMs) >= CUT_OFF_MS)
-	);
-}
-
 /** The folder a start works in. The backend names none once its project was
  * taken out of Dure: it is then the folder that New asked for. */
 function placeOf(
@@ -476,13 +467,7 @@ async function completeStart(
 	) {
 		throw invalidRunReceipt();
 	}
-	// The agent runs, or ran, and the backend never sends its prompt again.
-	// With the message in its conversation, all that is still open shows there:
-	// its question, the message that waits, Resume. Without, only New holds it.
-	const settled =
-		lifecycle.state === "succeeded" ||
-		(lifecycle.state === "prompt_delivery_uncertain" && note !== undefined && !givingMessage(receipt));
-	if (!settled) {
+	if (!startSettled(call.result)) {
 		const details = {
 			idempotencyKey: request.requestId,
 			operationId: receipt.operationId,

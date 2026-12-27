@@ -538,6 +538,18 @@ export const agentRuntimeRestartChange = ({ selectionRevision, authority, execut
   };
 };
 
+/** What a backend lists when it keeps a change for its Agent's rest instead
+ * of refusing it while the Agent is busy (#3902). */
+export const AGENT_RUNTIME_AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
+
+/** What `source` launches with, a waiting change's model and effort laid over
+ * it: the launch selection of a request that carries that choice on. */
+export const agentRuntimeLaunchSelectionWith = (choice, source) => ({
+  ...source,
+  ...(choice?.model && { model: choice.model.id }),
+  ...(choice?.effort && { effort: choice.effort.id }),
+});
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({

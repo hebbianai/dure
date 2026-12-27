@@ -54,24 +54,49 @@ function formatUsage(rows, hours, backend, complete, unknownAccountCalls) {
   return lines.join("\n");
 }
 
-export async function showUsage({ providerId, accountId, hours, json }, { backend, requestBackend, output, refuse }) {
-  const unsupported = backendCapabilityUnsupported(backend, CAPABILITY, "show usage by agent");
-  if (unsupported) return refuse(unsupported);
-  const { result } = await requestBackend(backend.profile, {
-    operation: "account_usage.by_agent", requiredCapabilities: [CAPABILITY],
-    body: { schemaVersion: 1, hours, ...(providerId && { providerId }), ...(accountId && { accountId }) },
-  }, backend.transportOptions);
-  const { complete, fromMs, toMs } = result ?? {};
+function snapshot(result, providerId, accountId) {
+  // Older hosts can return complete figures without the continuation flag.
+  const { complete, resumable = false, fromMs, toMs } = result ?? {};
   const unknownAccountCalls = accountId ? result?.unknownAccountCalls : undefined;
   const rows = Array.isArray(result?.rows) && result.rows.map((row) => usageRow(row, providerId, accountId));
-  if (result?.schemaVersion !== 1 || typeof complete !== "boolean" || !count(fromMs) || !count(toMs) ||
-      fromMs > toMs || (unknownAccountCalls !== undefined && !count(unknownAccountCalls)) || !rows || rows.includes(null)) {
-    return refuse({ code: "backend_transport_malformed_response", message: "The backend returned invalid usage figures." });
+  if (result?.schemaVersion !== 1 || typeof complete !== "boolean" || typeof resumable !== "boolean" ||
+      (complete && resumable) || !count(fromMs) || !count(toMs) || fromMs > toMs ||
+      (unknownAccountCalls !== undefined && !count(unknownAccountCalls)) || !rows || rows.includes(null)) return null;
+  return { fromMs, toMs, complete, resumable, rows, unknownAccountCalls };
+}
+
+export async function showUsage({ providerId, accountId, hours, json }, { backend, requestBackend, output, refuse, now, sleep }) {
+  const unsupported = backendCapabilityUnsupported(backend, CAPABILITY, "show usage by agent");
+  if (unsupported) return refuse(unsupported);
+  const request = {
+    operation: "account_usage.by_agent", requiredCapabilities: [CAPABILITY],
+    body: { schemaVersion: 1, hours, ...(providerId && { providerId }), ...(accountId && { accountId }) },
+  };
+  const deadline = now() + 30_000;
+  let best;
+  for (;;) {
+    const remaining = Math.max(1, deadline - now());
+    const deadlineMs = Math.min(backend.transportOptions?.deadlineMs ?? remaining, remaining);
+    let response;
+    try {
+      response = await requestBackend(backend.profile, request, { ...backend.transportOptions, deadlineMs });
+    } catch (error) {
+      if (best && error?.code === "backend_transport_timeout") break;
+      throw error;
+    }
+    const next = snapshot(response.result, providerId, accountId);
+    if (!next) return refuse({ code: "backend_transport_malformed_response", message: "The backend returned invalid usage figures." });
+    // Each response covers the whole window so far. A busy cache can
+    // return no rows while an earlier request already found calls.
+    if (!best?.rows.length || next.rows.length || !next.resumable) best = next;
+    if (!next.resumable || now() + 4_000 >= deadline) break;
+    await sleep(100);
   }
+  const { rows, complete, unknownAccountCalls } = best;
   rows.sort((a, b) => a.providerId.localeCompare(b.providerId) ||
     (a.accountId ?? "").localeCompare(b.accountId ?? "") || total(b) - total(a) || b.calls - a.calls);
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.usage", backend: backend.profile.id,
-    fromMs, toMs, complete, rows, unknownAccountCalls })
+    ...best })
     : formatUsage(rows, hours, backend.profile.id, complete, unknownAccountCalls));
   return true;
 }

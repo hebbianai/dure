@@ -28,14 +28,34 @@ pub(crate) fn whole_request(row: &HubProbeSession, alerted: &PushApproval) -> Op
 /// the system orders the line anew, and `%`. Apple documents that a
 /// notification's text loses printf escapes, as in `date +%s`.
 pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, bool)> {
-    let tool = first_line(&request.tool_name)?;
-    let Some(input) = request.summary.as_deref().and_then(first_line) else {
-        return Some((tool, false));
+    tool_request(
+        Some(&request.tool_name),
+        request.summary.as_deref(),
+        request.whole,
+    )
+}
+
+/// A Chat request can carry the command alone, without a tool name.
+pub(crate) fn tool_request(
+    name: Option<&str>,
+    summary: Option<&str>,
+    whole: bool,
+) -> Option<(String, bool)> {
+    let tool = match name {
+        Some(name) => Some(first_line(name)?),
+        None => None,
     };
-    let line = clip(&format!("{tool}: {input}"));
-    let asked = request.summary.as_deref().unwrap_or_default();
-    let whole = request.whole
-        && line == format!("{}: {asked}", request.tool_name)
+    let asked = summary.unwrap_or_default();
+    let Some(input) = first_line(asked) else {
+        return tool.map(|tool| (tool, false));
+    };
+    let wording = |name: Option<&str>, text: &str| match name {
+        Some(name) => format!("{name}: {text}"),
+        None => text.to_owned(),
+    };
+    let line = clip(&wording(tool.as_deref(), &input));
+    let whole = whole
+        && line == wording(name, asked)
         && !line.contains(|character| character == '%' || is_right_to_left(character));
     Some((line, whole))
 }

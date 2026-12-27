@@ -89,6 +89,7 @@ fn streaming_messages_keep_the_final_counts_and_tail_only_complete_lines() {
     let mut cache = CallCache::default();
     let result = scan(&mut cache, temp.path());
     assert!(!result.complete);
+    assert!(!result.resumable);
     assert_eq!(result.calls.len(), 1);
     let call = &result.calls[0];
     assert_eq!(call.conversation, "original");
@@ -183,6 +184,7 @@ fn a_too_long_line_costs_only_that_line_and_a_partial_scan_says_so() {
     .unwrap();
     let result = scan(&mut CallCache::default(), temp.path());
     assert!(!result.complete);
+    assert!(!result.resumable);
     assert_eq!(result.calls.len(), 1);
     assert_eq!(result.calls[0].output, 7);
 }
@@ -495,7 +497,10 @@ fn measure_six_thousand_four_hundred_logs() {
         let body = if i % 2 == 0 {
             claude(&format!("m{i}"), 5).replace("2026-01-01T00:00:01Z", &when)
         } else {
+            // This fixture measures complete in-window files. Date the
+            // session header with the call so no header is out of range.
             thread_meta(&format!("t{i}"), &format!("t{i}"), None)
+                .replace("2026-01-01T00:00:00.000Z", &when)
                 + &token(1, 100, 100).replace("2026-01-01T00:00:01.123Z", &when)
         };
         let size = match i {
@@ -555,4 +560,166 @@ fn measure_six_thousand_four_hundred_logs() {
             assert!(turn < 30);
         }
     }
+}
+
+fn old_lines(file: &mut fs::File, mib: usize) {
+    let line = format!(
+        "{{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00.500Z\",\"text\":\"{}\"}}\n",
+        "x".repeat(65536)
+    );
+    for _ in 0..mib * 16 {
+        file.write_all(line.as_bytes()).unwrap();
+    }
+}
+
+#[test]
+fn seek_preserves_codex_identity_and_the_running_total_before_the_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("log.jsonl")).unwrap();
+    file.write_all((thread_meta("thread", "root", None) + &token(0, 100, 100)).as_bytes())
+        .unwrap();
+    old_lines(&mut file, 8);
+    file.write_all(token(1, 160, 5).as_bytes()).unwrap();
+    let mut cache = CallCache::default();
+    let result = scan(&mut cache, temp.path());
+    assert!(result.complete);
+    assert_eq!(result.calls.len(), 1);
+    assert_eq!(result.calls[0].conversation, "root");
+    assert_eq!(result.calls[0].input + result.calls[0].cached, 60);
+    assert!(result.bytes < 1024 * 1024);
+    let wide = cache.scan(temp.path(), None, FROM, FROM + 60000);
+    assert_eq!(wide.calls.len(), 2);
+    assert_eq!(
+        wide.calls.iter().map(|c| c.input + c.cached).sum::<u64>(),
+        160
+    );
+}
+
+#[test]
+fn a_small_recent_tail_of_a_log_larger_than_the_old_byte_limit_finishes_at_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/projects");
+    fs::create_dir_all(&dir).unwrap();
+    let mut file = fs::File::create(dir.join("huge.jsonl")).unwrap();
+    old_lines(&mut file, 520);
+    file.write_all((claude("last", 1) + &claude("last", 7)).as_bytes())
+        .unwrap();
+    let mut cache = CallCache::default();
+    let result = scan(&mut cache, temp.path());
+    assert!(result.complete);
+    assert!(result.bytes < 1024 * 1024);
+    assert_eq!(result.calls.len(), 1);
+    assert_eq!(result.calls[0].output, 7);
+    assert_eq!(scan(&mut cache, temp.path()).bytes, 0);
+}
+
+#[test]
+#[ignore = "creates 24.8 GiB of logical logs with sparse historical padding"]
+fn measure_a_day_of_212000_messages_in_577_changed_logs() -> std::io::Result<()> {
+    use std::io::{BufWriter, Seek, SeekFrom};
+    const FILES: u64 = 577;
+    const CALLS: u64 = 212_000;
+    const GIB: u64 = 1 << 30;
+    const TODAY: u64 = 44 * GIB / 10;
+    const LARGEST: u64 = 32 * GIB / 10;
+    const TOTAL: u64 = 248 * GIB / 10;
+    const DAY: i64 = 86_400_000;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/projects");
+    fs::create_dir_all(&dir).unwrap();
+    let part = |size: u64, n: u64, i: u64| size * (i + 1) / n - size * i / n;
+    #[cfg(unix)]
+    let mut physical = 0u64;
+    #[cfg(not(unix))]
+    let physical = 0u64;
+    let mut messages = 0;
+    let padding = "x".repeat((TODAY / CALLS + 1) as usize);
+    for i in 0..FILES {
+        let size = if i == 0 {
+            LARGEST
+        } else {
+            part(TOTAL - LARGEST, FILES - 1, i - 1)
+        };
+        let mut file = BufWriter::new(fs::File::create(dir.join(format!("{i}.jsonl"))).unwrap());
+        let calls = part(CALLS, FILES, i);
+        let recent = TODAY * (messages + calls) / CALLS - TODAY * messages / CALLS;
+        // Sparse gaps stand in for old content between dated records.
+        // All 4.4 GiB in the window are complete, distinct Claude messages.
+        let old = size - recent;
+        let mut cursor = 0;
+        while cursor + 256 * 1024 < old {
+            file.seek(SeekFrom::Start(cursor))?;
+            file.write_all(b"\n{\"type\":\"user\",\"timestamp\":\"2025-12-31T23:00:00.000Z\"}\n")?;
+            cursor += 256 * 1024;
+        }
+        file.seek(SeekFrom::Start(old - 1))?;
+        file.write_all(b"\n")?;
+        for j in messages..messages + calls {
+            let at = chrono::DateTime::from_timestamp_millis(FROM + j as i64 * DAY / CALLS as i64)
+                .unwrap()
+                .to_rfc3339();
+            let record = format!(
+                "{{\"type\":\"assistant\",\"sessionId\":\"s{i}\",\"timestamp\":\"{at}\",\"message\":{{\"id\":\"m{j}\",\"usage\":{{\"input_tokens\":9,\"output_tokens\":3}},\"content\":\""
+            );
+            let count = part(TODAY, CALLS, j) as usize;
+            writeln!(
+                file,
+                "{record}{}\"}}}}",
+                &padding[..count - record.len() - 4]
+            )?;
+        }
+        messages += calls;
+        file.flush()?;
+        let meta = file.get_ref().metadata()?;
+        assert_eq!(meta.len(), size);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            physical += meta.blocks() * 512;
+        }
+    }
+    println!("Logical {TOTAL} bytes, allocated {physical} bytes, in window {TODAY} bytes");
+    let mut cache = CallCache::default();
+    let mut streamed = 0;
+    let mut previous = 0;
+    for turn in 1..=60 {
+        let start = Instant::now();
+        let result = cache.scan(temp.path(), None, FROM, FROM + DAY);
+        println!(
+            "request {turn} {:?}, {} streamed, {} calls, complete={}, resumable={}",
+            start.elapsed(),
+            result.bytes,
+            result.calls.len(),
+            result.complete,
+            result.resumable
+        );
+        streamed += result.bytes;
+        assert!(result.calls.len() >= previous);
+        previous = result.calls.len();
+        if result.complete {
+            assert!(!result.resumable);
+            assert_eq!(result.calls.len(), CALLS as usize);
+            assert_eq!(
+                result.calls.iter().map(|c| c.input + c.output).sum::<u64>(),
+                CALLS * 12
+            );
+            assert!(streamed < TODAY + FILES * 1024 * 1024);
+            let start = Instant::now();
+            let warm = cache.scan(temp.path(), None, FROM, FROM + DAY);
+            println!(
+                "warm {:?}, {} streamed, {} calls",
+                start.elapsed(),
+                warm.bytes,
+                warm.calls.len()
+            );
+            assert!(warm.complete);
+            assert_eq!(warm.bytes, 0);
+            assert_eq!(warm.calls.len(), CALLS as usize);
+            return Ok(());
+        }
+        assert!(result.resumable);
+    }
+    panic!("Scan did not finish");
 }

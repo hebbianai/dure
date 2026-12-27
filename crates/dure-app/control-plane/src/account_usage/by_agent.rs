@@ -4,12 +4,14 @@ use crate::{BackendDispatchError, ServiceState};
 use dure_app::ProviderCredentialProfileStore;
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::UsageBinding;
-use dure_provider_profile::usage_scan::{Call, Scan};
+use dure_provider_profile::usage_scan::{Call, CallCache, Scan};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::time::Instant;
 
 pub(crate) const OPERATION: &str = "account_usage.by_agent";
 const MAX_BINDINGS: usize = 32768;
@@ -64,8 +66,47 @@ impl History {
     }
 }
 
-pub(crate) fn safe_name(name: &str) -> bool {
-    !name.chars().any(char::is_control)
+fn safe_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
+pub(crate) fn agent_name<'a>(id: &'a str, name: &'a str) -> &'a str {
+    if safe_name(name) { name } else { id }
+}
+
+// One timer per active cache. It holds no service or cache alive and a
+// request only moves its deadline. Expire even if nobody asks again.
+#[derive(Default)]
+pub(super) struct CachedCalls {
+    reader: CallCache,
+    expires: Option<Instant>,
+}
+
+impl CachedCalls {
+    async fn acquire(calls: &Arc<Mutex<Self>>) -> OwnedMutexGuard<Self> {
+        let mut guard = Arc::clone(calls).lock_owned().await;
+        let mut deadline = Instant::now() + Duration::from_secs(600);
+        if guard.expires.replace(deadline).is_none() {
+            let weak = Arc::downgrade(calls);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep_until(deadline).await;
+                    let Some(cache) = weak.upgrade() else { return };
+                    let mut current = cache.lock().await;
+                    if let Some(next) = current.expires
+                        && next > Instant::now()
+                    {
+                        deadline = next;
+                        continue;
+                    }
+                    let expired = std::mem::take(&mut *current);
+                    tokio::task::spawn_blocking(move || drop(expired));
+                    return;
+                }
+            });
+        }
+        guard
+    }
 }
 
 fn report(
@@ -78,9 +119,9 @@ fn report(
     let mut rows = BTreeMap::new();
     let mut unknown_account_calls = 0_u64;
     let mut complete = scan.complete;
-    for call in scan.calls {
+    for call in &scan.calls {
         let history = &histories[call.provider];
-        let (binding, uncertain) = history.at(&call);
+        let (binding, uncertain) = history.at(call);
         let login = binding
             .map(|b| {
                 history
@@ -96,11 +137,7 @@ fn report(
             }
             continue;
         }
-        let key = (
-            call.provider,
-            login.map(str::to_owned),
-            binding.map(|b| b.agent_id.as_str()),
-        );
+        let key = (call.provider, login, binding.map(|b| b.agent_id.as_str()));
         if rows.len() == MAX_ROWS && !rows.contains_key(&key) {
             complete = false;
             continue;
@@ -109,13 +146,7 @@ fn report(
             provider_id: call.provider,
             account_id: login.map(String::from),
             agent_id: binding.map(|b| b.agent_id.clone()),
-            agent_name: binding.map(|b| {
-                if safe_name(&b.name) {
-                    b.name.clone()
-                } else {
-                    b.agent_id.clone()
-                }
-            }),
+            agent_name: binding.map(|b| agent_name(&b.agent_id, &b.name).to_owned()),
             calls: 0,
             input: 0,
             cached: 0,
@@ -138,7 +169,7 @@ fn report(
     }
     let mut answer = json!({
         "schemaVersion":1, "fromMs":from, "toMs":to, "complete":complete,
-        "rows":rows.into_values().collect::<Vec<_>>()
+        "resumable":scan.resumable, "rows":rows.into_values().collect::<Vec<_>>()
     });
     if account.is_some() {
         answer["unknownAccountCalls"] = json!(unknown_account_calls);
@@ -162,11 +193,12 @@ pub(crate) async fn read(
     }
     let to = crate::now_ms().map_err(|_| FAILED)?;
     let from = to - i64::from(request.hours) * 3_600_000;
-    tokio::time::timeout(Duration::from_secs(5), collect(state, request, from, to))
+    let deadline = Instant::now() + Duration::from_secs(4);
+    tokio::time::timeout_at(deadline, collect(state, request, from, to, deadline))
         .await
         .unwrap_or_else(|_| {
             Ok(json!({
-                "schemaVersion":1,"fromMs":from,"toMs":to,"complete":false,"rows":[]
+                "schemaVersion":1,"fromMs":from,"toMs":to,"complete":false,"resumable":true,"rows":[]
             }))
         })
 }
@@ -176,6 +208,7 @@ async fn collect(
     request: Request,
     from: i64,
     to: i64,
+    deadline: Instant,
 ) -> Result<Value, BackendDispatchError> {
     let provider = request.provider_id.as_ref().map(ProviderIdV1::as_str);
     let account = request.account_id.as_deref();
@@ -259,15 +292,16 @@ async fn collect(
     }
     let home = state.account_usage.person_home.clone();
     // Wait inside the request deadline without occupying a blocking worker.
-    let mut cache = Arc::clone(&state.account_usage.calls).lock_owned().await;
+    let mut cache = CachedCalls::acquire(&state.account_usage.calls).await;
     tokio::task::spawn_blocking(move || {
         let mut scan = match home {
-            Some(home) => cache.scan_bound(
+            Some(home) => cache.reader.scan_bound(
                 &home,
                 request.provider_id.as_ref().map(ProviderIdV1::as_str),
-                from,
-                to,
+                from..=to,
                 &folders,
+                // Leave room to aggregate the snapshot before the request expires.
+                deadline.into_std() - Duration::from_millis(300),
                 &|conversation, at| {
                     histories
                         .get("claude")
@@ -280,6 +314,7 @@ async fn collect(
                 calls: vec![],
                 bytes: 0,
                 complete: false,
+                resumable: false,
             },
         };
         drop(cache);
@@ -294,8 +329,24 @@ async fn collect(
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn usage_cache_expires_only_after_ten_idle_minutes() {
+        let calls = Arc::default();
+        drop(CachedCalls::acquire(&calls).await);
+        tokio::time::advance(Duration::from_secs(540)).await;
+        drop(CachedCalls::acquire(&calls).await);
+        tokio::time::advance(Duration::from_secs(599)).await;
+        tokio::task::yield_now().await;
+        assert!(calls.lock().await.expires.is_some());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(calls.lock().await.expires.is_none());
+    }
+
     #[test]
     fn usage_names_allow_slashes_but_reject_control_characters() {
+        assert_eq!(agent_name("a1", "bad\n"), "a1");
+        assert_eq!(agent_name("a2", "  "), "a2");
         assert!(safe_name("서울/QA\\Lead"));
         assert!(!safe_name("line\nbreak"));
     }
@@ -333,6 +384,7 @@ mod tests {
             ],
             bytes: 0,
             complete: true,
+            resumable: false,
         };
         let answer = report(scan, BTreeMap::from([("claude", history)]), None, 0, 10);
         let rows = answer["rows"].as_array().unwrap();

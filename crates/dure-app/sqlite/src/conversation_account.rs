@@ -102,10 +102,11 @@ impl SqliteDomainStore {
     pub async fn login_agent_names(
         &self,
         provider: &ProviderIdV1,
-    ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
+    ) -> Result<Vec<(String, String, String)>, DomainStoreErrorV1> {
         let query = sqlx::AssertSqlSafe(format!(
             r#"
-            SELECT json_extract(selection_json, '$.executionProfile.reference_id'), COALESCE(a.given_name, a.display_name)
+            SELECT json_extract(selection_json, '$.executionProfile.reference_id'), selections.agent_id,
+                   COALESCE(a.given_name, a.display_name)
             FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
             WHERE selections.provider_id = ?1
               AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
@@ -114,9 +115,10 @@ impl SqliteDomainStore {
               AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes removed
                   WHERE removed.agent_id = selections.agent_id
                     AND json_extract(removed.removal_json, '$.completedAtMs') IS NOT NULL)
-              AND NOT EXISTS (SELECT 1 FROM agent_runtime_transitions t
-                  WHERE t.agent_id = selections.agent_id AND t.state IN ('source_stopped','repair_required','target_started'))
-            ORDER BY 2, a.agent_id
+              AND selections.agent_id NOT IN (
+                  SELECT agent_id FROM agent_runtime_transitions
+                  WHERE state IN ('source_stopped','repair_required','target_started'))
+            ORDER BY 3, selections.agent_id
         "#,
             crate::agent_runtime_close::EFFECTIVE_CLOSE
         ));

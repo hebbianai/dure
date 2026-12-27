@@ -1,3 +1,6 @@
+#[path = "window.rs"]
+mod window;
+
 use super::{
     FileStamp, RecentFiles, Resume, ResumePlan, claude_record, codex_conversation_id, codex_tokens,
     read_lines, resume_at, scan_plan,
@@ -28,10 +31,12 @@ struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            entries: 65536,
-            files: 8192,
-            records: 131072,
-            bytes: 512 * 1024 * 1024,
+            // Only the deadline limits production work. Tests can also
+            // stop deterministically at a directory, file, line or byte.
+            entries: usize::MAX,
+            files: usize::MAX,
+            records: usize::MAX,
+            bytes: u64::MAX,
             time: MAX_TIME,
         }
     }
@@ -53,12 +58,14 @@ pub struct Scan {
     pub calls: Vec<Call>,
     pub bytes: u64,
     pub complete: bool,
+    pub resumable: bool,
 }
 
 #[derive(Default)]
 pub struct CallCache {
     files: HashMap<PathBuf, Log>,
     discovery: Option<Discovery>,
+    count_time: Duration,
     limits: Limits,
 }
 
@@ -73,6 +80,8 @@ struct Log {
     fork_at: Option<i64>,
     referenced: bool,
     events: Vec<Event>,
+    baseline: Option<(i64, Counts)>,
+    before: u64,
     discarded: Option<i64>,
     oversized: Option<bool>,
     broken: bool,
@@ -120,25 +129,19 @@ impl Log {
     // A wider window invalidates a projection only if it needs an event
     // we discarded. Keep the very last total before the window for deltas.
     fn trim(&mut self, from: i64) {
-        if self.events.first().is_none_or(|e| e.at >= from)
-            || (self.events[0].cumulative && self.events.get(1).is_none_or(|e| e.at >= from))
-        {
+        if self.events.first().is_none_or(|e| e.at >= from) {
             return;
         }
-        let mut baseline = None;
         self.events.retain(|e| {
             if e.at >= from {
                 return true;
             }
             self.discarded = Some(self.discarded.map_or(e.at, |t| t.max(e.at)));
-            if e.cumulative && baseline.is_none_or(|(t, _)| e.at >= t) {
-                baseline = Some((e.at, e.counts));
+            if e.cumulative && self.baseline.is_none_or(|(t, _)| e.at >= t) {
+                self.baseline = Some((e.at, e.counts));
             }
             false
         });
-        if let Some((at, counts)) = baseline {
-            self.events.insert(0, Event::codex(at, counts, None, true));
-        }
     }
 
     fn read(&mut self, provider: &str, line: &str, from: i64, messages: &mut MessageIndex) {
@@ -224,14 +227,8 @@ impl Log {
             if let Some(counts) = total.or(last) {
                 let event = Event::codex(at, counts, last, total.is_some());
                 if at < from {
-                    if event.cumulative {
-                        if let Some(old) = self.events.first_mut().filter(|e| e.at < from) {
-                            if at >= old.at {
-                                *old = event;
-                            }
-                        } else {
-                            self.events.insert(0, event);
-                        }
+                    if event.cumulative && self.baseline.is_none_or(|(t, _)| at >= t) {
+                        self.baseline = Some((at, counts));
                     }
                 } else if !(event.cumulative
                     && self
@@ -271,6 +268,7 @@ pub(super) struct Budget {
     left: Limits,
     bytes: u64,
     complete: bool,
+    resumable: bool,
 }
 
 impl Budget {
@@ -335,20 +333,37 @@ impl CallCache {
         to: i64,
         folders: &[(&'static str, String, PathBuf)],
     ) -> Scan {
-        self.scan_bound(home, provider, from, to, folders, &|_, _| false)
+        self.scan_bound(
+            home,
+            provider,
+            from..=to,
+            folders,
+            Instant::now() + self.limits.time,
+            &|_, _| false,
+        )
     }
 
     pub fn scan_bound(
         &mut self,
         home: &Path,
         provider: Option<&str>,
-        from: i64,
-        to: i64,
+        window: std::ops::RangeInclusive<i64>,
         folders: &[(&'static str, String, PathBuf)],
+        deadline: Instant,
         claude_bound: &dyn Fn(&str, i64) -> bool,
     ) -> Scan {
+        let (from, to) = window.into_inner();
+        // The snapshot also needs time to deduplicate and difference totals.
+        // Use the previous pass as a guide, always leaving time for progress.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let reserve = self
+            .count_time
+            .saturating_mul(2)
+            .max(Duration::from_millis(200));
+        let deadline = deadline - reserve.min(remaining / 2);
         let mut budget = Budget {
-            deadline: Instant::now() + self.limits.time,
+            deadline,
+            resumable: false,
             left: self.limits,
             bytes: 0,
             complete: true,
@@ -388,6 +403,7 @@ impl CallCache {
                 calls: vec![],
                 bytes: 0,
                 complete: false,
+                resumable: true,
             };
         }
         budget.complete = discovery.complete;
@@ -412,15 +428,28 @@ impl CallCache {
                 budget.complete = false;
                 break;
             }
-            if plan != ResumePlan::Reuse {
+            if plan != ResumePlan::Reuse || log.before > 0 {
                 if budget.exhausted() || budget.left.files == 0 {
                     budget.complete = false;
+                    budget.resumable = true;
                     if plan != ResumePlan::Full {
                         self.files.insert(path.clone(), log);
                     }
                     break;
                 }
                 budget.left.files -= 1;
+                if plan == ResumePlan::Full
+                    && log
+                        .seek_window(path, stamp.size, from, *name == "codex", deadline)
+                        .is_err()
+                {
+                    budget.complete = false;
+                    continue;
+                }
+                if log.before > 0 && log.previous_total(path, from, deadline).is_err() {
+                    budget.complete = false;
+                    continue;
+                }
                 let start = log.resume.parsed_bytes;
                 let bytes = (stamp.size - start).min(budget.left.bytes);
                 let mut messages: MessageIndex = log
@@ -460,6 +489,11 @@ impl CallCache {
                     // A partial projection keeps its own offset. Never charge
                     // the cached prefix again or mark the full file reusable.
                     log.stamp.size = end;
+                    budget.resumable |= retained + log.events.len() < MAX_CACHED_RECORDS;
+                }
+                if log.before > 0 {
+                    budget.complete = false;
+                    budget.resumable = true;
                 }
             }
             if log.broken || log.resume.parsed_bytes < stamp.size || log.oversized.is_some() {
@@ -469,7 +503,8 @@ impl CallCache {
             next.insert(path.clone(), log);
         }
         // Retain warm files excluded by a narrower provider or time filter.
-        for (path, log) in self.files.drain() {
+        for (path, mut log) in self.files.drain() {
+            log.trim(from);
             if next.len() == MAX_CACHED_FILES || retained + log.events.len() > MAX_CACHED_RECORDS {
                 break;
             }
@@ -477,7 +512,10 @@ impl CallCache {
             next.insert(path, log);
         }
         self.files = next;
-        self.count(&inputs, budget, from, to, claude_bound)
+        let start = Instant::now();
+        let scan = self.count(&inputs, budget, from, to, claude_bound);
+        self.count_time = start.elapsed();
+        scan
     }
 
     fn count(
@@ -492,9 +530,19 @@ impl CallCache {
             calls: vec![],
             bytes: budget.bytes,
             complete: budget.complete,
+            resumable: budget.resumable,
         };
-        let mut messages: HashMap<&str, Vec<Candidate<'_>>> = HashMap::new();
+        // Most messages have one owner. Keep that candidate inline instead
+        // of allocating a vector for every message on every continuation.
+        let expected = inputs
+            .iter()
+            .filter(|(name, ..)| *name == "claude")
+            .filter_map(|(_, path, ..)| self.files.get(path))
+            .map(|log| log.events.len())
+            .sum();
+        let mut messages: HashMap<&str, (&Log, &Event, bool)> = HashMap::with_capacity(expected);
         let mut anonymous = HashSet::new();
+        let mut baselines: HashMap<&str, (i64, Counts)> = HashMap::new();
         let mut threads: HashMap<&str, Vec<Candidate<'_>>> = HashMap::new();
         for (provider, path, stamp, _) in inputs {
             let Some(log) = self.files.get(path) else {
@@ -506,7 +554,10 @@ impl CallCache {
             if *provider == "claude" {
                 for e in &log.events {
                     if let Some(key) = &e.message {
-                        messages.entry(key).or_default().push((log, e));
+                        messages
+                            .entry(key)
+                            .and_modify(|owner| select_claude_owner(owner, log, e, claude_bound))
+                            .or_insert((log, e, false));
                     } else if anonymous.insert((e.owner(log), e.at, e.counts, e.writes)) {
                         scan.add(provider, log, e, e.counts, from..=to, true);
                     }
@@ -519,6 +570,11 @@ impl CallCache {
                         &log.conversation
                     }
                 });
+                if let Some((at, counts)) = log.baseline
+                    && baselines.get(thread).is_none_or(|(t, _)| *t <= at)
+                {
+                    baselines.insert(thread, (at, counts));
+                }
                 threads
                     .entry(thread)
                     .or_default()
@@ -527,8 +583,8 @@ impl CallCache {
         }
         // A copied Claude message can name several sessions. Prefer the
         // session bound when the call happened, then the original file.
-        for candidates in messages.into_values() {
-            let (log, e, uncertain) = claude_owner(&candidates, claude_bound);
+        scan.calls.reserve(messages.len());
+        for (log, e, uncertain) in messages.into_values() {
             scan.add("claude", log, e, e.counts, from..=to, uncertain);
         }
         for events in threads.values_mut() {
@@ -536,18 +592,24 @@ impl CallCache {
             let mut unique = HashSet::new();
             events.retain(|(_, e)| unique.insert((e.at, e.counts)));
         }
-        for events in threads.values() {
+        for (&thread, events) in &threads {
             let Some((head, _)) = events.first() else {
                 continue;
             };
             let parent = head.parent.as_deref().and_then(|id| threads.get(id));
+            let mut previous = baselines.get(thread).map(|(_, counts)| *counts);
+            let parent_total = head
+                .parent
+                .as_deref()
+                .and_then(|id| baselines.get(id))
+                .map(|(_, counts)| *counts);
             let inherited = if head.referenced {
                 0
             } else {
-                parent.map_or(0, |p| copied_prefix(p, events, from))
+                parent.map_or(0, |p| copied_prefix(p, events, parent_total, previous))
             };
-            let missing = head.parent.is_some() && parent.is_none_or(Vec::is_empty);
-            let mut previous = None;
+            let missing =
+                head.parent.is_some() && parent.is_none_or(Vec::is_empty) && parent_total.is_none();
             for (index, &(log, e)) in events.iter().enumerate() {
                 // Difference within one thread before filtering. A copied
                 // prefix supplies the baseline. A reset starts fresh.
@@ -585,54 +647,67 @@ impl CallCache {
 
 type Candidate<'a> = (&'a Log, &'a Event);
 
-fn claude_owner<'a>(
-    candidates: &[Candidate<'a>],
+fn select_claude_owner<'a>(
+    selected: &mut (&'a Log, &'a Event, bool),
+    log: &'a Log,
+    event: &'a Event,
     bound: &dyn Fn(&str, i64) -> bool,
-) -> (&'a Log, &'a Event, bool) {
-    if let [(log, event)] = candidates {
-        return (log, event, false);
+) {
+    let (owner, record, uncertain) = *selected;
+    let old = bound(record.owner(owner), record.at);
+    let new = bound(event.owner(log), event.at);
+    if old != new {
+        if new {
+            *selected = (log, event, false);
+        }
+        return;
     }
-    let &(owner, record) = candidates
-        .iter()
-        .max_by_key(|(log, event)| {
-            (
-                bound(event.owner(log), event.at),
-                event.at,
-                event.counts.1,
-                std::cmp::Reverse((log.created, log.stamp.mtime)),
-            )
-        })
-        .expect("message has at least one candidate");
-    let covered = bound(record.owner(owner), record.at);
-    let ambiguous = candidates.iter().any(|(log, event)| {
-        (event.owner(log) != record.owner(owner) || log.account != owner.account)
-            && bound(event.owner(log), event.at) == covered
-    });
-    (owner, record, ambiguous)
+    selected.2 =
+        uncertain || event.owner(log) != record.owner(owner) || log.account != owner.account;
+    let rank = |l: &Log, e: &Event| {
+        (
+            e.at,
+            e.counts.1,
+            std::cmp::Reverse((l.created, l.stamp.mtime)),
+        )
+    };
+    if rank(log, event) >= rank(owner, record) {
+        *selected = (log, event, selected.2);
+    }
 }
 
 // Codex writes fresh timestamps for copied history. Only the leading
 // sequence of matching totals is inherited. After divergence a coincident
 // total is a real call. Referenced forks do not copy the sequence at all.
-fn copied_prefix(parent: &[Candidate<'_>], child: &[Candidate<'_>], from: i64) -> usize {
-    let Some((_, first)) = parent.first() else {
-        return 0;
-    };
-    let Some((_, start)) = child.first() else {
-        return 0;
-    };
+fn copied_prefix(
+    parent: &[Candidate<'_>],
+    child: &[Candidate<'_>],
+    parent_total: Option<Counts>,
+    child_total: Option<Counts>,
+) -> usize {
     let (mut i, mut j) = (0, 0);
-    // One side may have collapsed its old history into a single baseline.
-    if first.at < from && start.at >= from {
-        j = child
-            .iter()
-            .position(|(_, e)| e.counts == first.counts)
-            .unwrap_or(0);
-    } else if start.at < from && first.at >= from {
-        i = parent
-            .iter()
-            .position(|(_, e)| e.counts == start.counts)
-            .unwrap_or(0);
+    // A scan beginning inside either history keeps only its prior total.
+    match (parent_total, child_total) {
+        (Some(total), None) => {
+            let Some(n) = child
+                .iter()
+                .position(|(_, e)| e.cumulative && e.counts == total)
+            else {
+                return 0;
+            };
+            j = n + 1;
+        }
+        (None, Some(total)) => {
+            let Some(n) = parent
+                .iter()
+                .position(|(_, e)| e.cumulative && e.counts == total)
+            else {
+                return 0;
+            };
+            i = n + 1;
+        }
+        (a, b) if a != b => return 0,
+        _ => {}
     }
     while let (Some((_, a)), Some((_, b))) = (parent.get(i), child.get(j)) {
         if !a.cumulative || !b.cumulative || a.counts != b.counts {
@@ -686,6 +761,26 @@ mod tests {
         )
     }
 
+    type Figure = (String, i64, u64, u64, Option<u64>, u64);
+    fn figures(result: Scan) -> Vec<Figure> {
+        let mut rows: Vec<_> = result
+            .calls
+            .into_iter()
+            .map(|c| {
+                (
+                    c.conversation,
+                    c.at,
+                    c.input,
+                    c.cached,
+                    c.cache_write,
+                    c.output,
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
     #[test]
     fn retries_continue_after_record_byte_file_directory_and_time_limits() {
         let temp = tempfile::tempdir().unwrap();
@@ -727,6 +822,7 @@ mod tests {
             };
             let first = cache.scan(temp.path(), None, FROM, TO);
             assert!(!first.complete);
+            assert!(first.resumable);
             if cache.limits.records == 1 || cache.limits.bytes == size + 10 {
                 assert_eq!(first.calls.len(), 1)
             }
@@ -737,14 +833,27 @@ mod tests {
                 let result = cache.scan(temp.path(), None, FROM, TO);
                 assert!(result.calls.len() >= count);
                 count = result.calls.len();
+                assert_eq!(result.resumable, !result.complete);
                 if result.complete {
+                    let once = CallCache::default().scan(temp.path(), None, FROM, TO);
+                    assert_eq!(figures(result), figures(once));
                     complete = true;
                     break;
                 }
             }
             assert!(complete);
             assert_eq!(count, 6);
-            assert_eq!(cache.scan(temp.path(), None, FROM, TO).bytes, 0);
+            let warm = cache.scan(temp.path(), None, FROM, TO);
+            assert_eq!(warm.bytes, 0);
+            if warm.complete {
+                let once = CallCache::default().scan(temp.path(), None, FROM, TO);
+                assert_eq!(figures(warm), figures(once));
+            } else {
+                // With one entry per request, even a fresh directory
+                // listing spans requests although all files are warm.
+                assert_eq!(cache.limits.entries, 1);
+                assert!(warm.resumable);
+            }
         }
     }
 
@@ -782,7 +891,25 @@ mod tests {
                 .values()
                 .map(|log| log.events.len())
                 .sum::<usize>(),
-            4
+            3
+        );
+        assert!(
+            cache
+                .files
+                .values()
+                .flat_map(|f| &f.events)
+                .all(|e| e.at >= FROM)
+        );
+        assert_eq!(
+            cache
+                .files
+                .values()
+                .filter_map(|f| f.baseline)
+                .next()
+                .unwrap()
+                .1
+                .0,
+            20
         );
         cache.limits = Limits::default();
         let wider = cache.scan(temp.path(), None, FROM - 1000, TO);

@@ -217,7 +217,8 @@ fn read_lines(
     if from > 0 {
         file.seek(SeekFrom::Start(from))?;
     }
-    let mut reader = BufReader::new(file.take(bytes));
+    let mut reader =
+        BufReader::with_capacity(bytes.clamp(8192, 128 * 1024) as usize, file.take(bytes));
     let mut consumed = from;
     let mut buf = Vec::new();
     loop {

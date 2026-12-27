@@ -1,9 +1,4 @@
-#![cfg(all(
-    unix,
-    feature = "terminal-state-stream",
-    debug_assertions,
-    target_pointer_width = "64"
-))]
+#![cfg(all(unix, debug_assertions, target_pointer_width = "64"))]
 
 // The control plane's tests write their fixtures the same way.
 #[path = "../../../../crates/dure-app/control-plane/src/fixture_executable.rs"]

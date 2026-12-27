@@ -63,7 +63,7 @@ list --json returns providers, each {providerId, policy, loginsObserved,
 registeredAccounts}, with registeredAccounts as in dure recovery get --json;
 loginsObserved is false when the backend predates sign-in and usage checks.
 
-When available, agentNames lists the agents currently on each login.
+When available, agents lists each current agent as {agentId, name}.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
 the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
@@ -72,8 +72,9 @@ cache writes when reported, exact counts and the first and last call times.
 Calls from a conversation left with /clear and calls by a removed agent
 show as "Unknown agent". With --account, calls with an unknown login are
 left out and counted separately in unknownAccountCalls. Use --account
-default for the provider's own login. Deleted logs and work on other
-computers are not counted.
+default for the provider's own login. The CLI continues an unfinished scan
+for up to about 30 seconds. In --json, resumable means another request
+can continue the scan. Deleted logs and work on other computers are not counted.
 
 register adds a login already signed in on the backend host, for a backend
 that predates add or a provider add does not sign in. Sign in there first,

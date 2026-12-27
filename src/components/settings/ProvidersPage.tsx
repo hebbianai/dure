@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandRow";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Titled } from "@/components/ui/tooltip";
 import { CodeBlock } from "@/components/common/CodeBlock";
 import { ProviderCliQuarantineNotice } from "@/components/settings/ProviderCliQuarantineNotice";
@@ -32,7 +33,7 @@ import {
   type ProviderInstallCommand,
   providerInstallCommand,
 } from "@/lib/agents/providerInstallCommand";
-import { providerInstallPane } from "@/lib/agents/providerInstallPane";
+import { providerInstallBeside } from "@/lib/agents/providerInstallPane";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
 import {
   completionSource,
@@ -49,7 +50,6 @@ import {
   type ProviderCapabilityKey,
 } from "@/lib/settings/providerCapabilities";
 import { t } from "@/lib/i18n";
-import { openCommandTerminalPanel } from "@/lib/workspace/dock/openCommandTerminal";
 import { useStore } from "@/store";
 import { PROVIDERS, type Provider } from "@/types";
 import { cn } from "@/lib/utils";
@@ -333,15 +333,14 @@ function CliNotReadyDetail({ detail, message }: { detail: string; message?: stri
  *  전부 읽기 전용 프로브다(상태 조회가 오버레이를 바꾸지 않는다).
  *  Exceptions: the per-provider ProviderCliUpdateRow runs the channel-correct
  *  update command after re-verifying a fresh detection, and Install runs a
- *  missing CLI's official installer in a terminal pane (providerInstallPane).
+ *  missing CLI's official installer in a dialog (useSignInDialog).
  *
  *  시안 2535:65959 개편: provider마다 두르던 720px 카드를 걷어내고, 섹션들을
  *  hairline 한 줄로만 나눈다. 상태는 ✓/– 마크 대신 낱말("설치됨"·"배포됨")로
  *  제목 줄 오른쪽에 붙는다 — 마크는 무엇이 충족됐다는 건지 스스로 말하지 못해
  *  왼쪽 설명을 매번 되짚어 읽어야 했다. */
-export function ProvidersPage({ onClose }: { onClose: () => void }) {
+export function ProvidersPage() {
   const accounts = useStore((state) => state.accounts);
-  const activeSpaceId = useStore((state) => state.activeSpaceId);
   const installedAgents = useStore((state) => state.installedAgents);
   const activeAccounts = useStore((state) => state.activeAccounts);
   const skipPermissions = useStore((state) => state.skipPermissions);
@@ -362,11 +361,16 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
     visibleProviders,
     installedAgents,
   ).filter((entry) => !providers.includes(entry.provider));
-  // The installer pane takes focus, so the page closes once it opens.
-  const install = (entry: ProviderInstallCommand) => {
-    openCommandTerminalPanel(activeSpaceId, providerInstallPane(entry));
-    onClose();
-  };
+  const terminal = useSignInDialog();
+  const install = (entry: ProviderInstallCommand) =>
+    void terminal.open({
+      ...providerInstallBeside(entry),
+      finishesAlone: true,
+      onExit: () => {
+        void refreshInstalledProviders();
+        void refreshPreflight(entry.provider);
+      },
+    });
   // providers는 매 렌더 새 배열이라 그대로 의존성에 넣으면 probe가 무한히
   // 다시 만들어진다 — 내용이 같으면 같은 참조가 되게 키로 묶는다.
   const providerKey = providers.join(",");
@@ -671,6 +675,7 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
             <RefreshCw className="size-3.5" />
           </Button>
         </div>
+        {terminal.dialog}
       </div>
   );
 }

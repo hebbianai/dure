@@ -1,3 +1,5 @@
+mod parent_account;
+
 use super::*;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,
@@ -4616,6 +4618,7 @@ async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_se
         )
     };
     let answer = usage(json!({"schemaVersion":1,"hours":24})).await;
+    assert_eq!(answer["result"]["resumable"], false);
     let rows = answer["result"]["rows"].as_array().expect("usage rows");
     assert_eq!(rows.len(), 3);
     for (account, at) in [("default", before), ("work", after)] {
@@ -4652,8 +4655,8 @@ async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_se
     )
     .await;
     assert_eq!(
-        list["result"]["agentNames"]["work"],
-        json!(["Account recovery"])
+        list["result"]["agents"]["work"],
+        json!([{"agentId":agent.as_str(),"name":"Account recovery"}])
     );
 }
 
@@ -4720,5 +4723,15 @@ async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_co
     check(&b);
     // The bound session must also win when its file's mtime is newer.
     write("conversation-retained", "b.jsonl", at + 300);
+    check(&read().await);
+
+    // If another scan outlives this request, its empty reply must tell the
+    // CLI that waiting for the cached progress is worthwhile.
+    let held = state.account_usage.hold_call_cache().await;
+    let busy = read().await;
+    assert_eq!(busy["result"]["complete"], false);
+    assert_eq!(busy["result"]["resumable"], true);
+    assert_eq!(busy["result"]["rows"], json!([]));
+    drop(held);
     check(&read().await);
 }

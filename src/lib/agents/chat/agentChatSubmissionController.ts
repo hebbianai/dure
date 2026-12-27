@@ -86,6 +86,17 @@ interface AgentChatRetention {
  * input (`dure send` the app carries) is not the person's new message. */
 const TYPED_INPUT_ORIGIN: DureBackendInputOriginV1 = "person";
 
+/** A Retry, and what it does when the backend answers unconfirmed again:
+ * leave the input under its IDs, or send its text as a new message. */
+type AgentChatRetry = "same_ids" | "new_message";
+
+/** What a look-up found the conversation keeps of a retained send. */
+interface AgentChatKept {
+	/** A turn that ended without its provider's confirmation: failed, or
+	 * left uncertain. */
+	ended?: boolean;
+}
+
 function deliveryUnconfirmed(details?: Record<string, unknown>) {
 	return new DureBackendRequestError(
 		"agent_conversation_turn_unconfirmed",
@@ -301,17 +312,20 @@ export class AgentChatSubmissionController {
 	 * Delivers one input where the backend says (`deliver_input`): the
 	 * running turn, a new one or the queue. With `retention` the session
 	 * retains it before it is written, until it is delivered, and Retry asks
-	 * again under the same IDs. Input meant for the queue, and every input to
-	 * a backend without the operation, goes by the client's own rule. Only
-	 * that rule needs `again`. It goes in 0.4.0.
+	 * again under the same IDs (`again`). A turn that had ended without its
+	 * provider's confirmation before Retry asked, and that the backend still
+	 * answers as unconfirmed, gets that answer under those IDs for good: its
+	 * text goes as a new message (#4301). Input meant for the queue, and
+	 * every input to a backend without the operation, goes by the client's
+	 * own rule, which goes in 0.4.0.
 	 */
 	private async deliver(
 		turn: AgentChatDeliverySubmission,
 		retention?: AgentChatRetention,
-		again = false,
+		again?: AgentChatRetry,
 	): Promise<AgentInputDelivery> {
 		if (turn.kind === "enqueue")
-			return this.deliverToOlderBackend(turn, retention, again);
+			return this.deliverToOlderBackend(turn, retention, !!again);
 		if (retention) {
 			retention.turn = turn;
 			await this.retain(turn);
@@ -329,12 +343,16 @@ export class AgentChatSubmissionController {
 				throw error;
 			}
 			// Nothing was sent: the backend predates the operation.
-			return this.deliverToOlderBackend(turn, retention, again);
+			return this.deliverToOlderBackend(turn, retention, !!again);
 		}
 		// Withdrawn: it was queued, and the person took it back. Any other
 		// word is not confirmed, and the input stays offered as Retry.
 		const delivered = delivery === "withdrawn" ? "queued" : DELIVERED[delivery];
-		if (!delivered) throw deliveryUnconfirmed({ delivery });
+		if (!delivered) {
+			if (again === "new_message")
+				return this.deliver(await this.asNewMessage(turn), retention);
+			throw deliveryUnconfirmed({ delivery });
+		}
 		if (delivery === "relaunching") this.startsForInput();
 		if (retention) await this.release(turn);
 		return delivered;
@@ -479,6 +497,28 @@ export class AgentChatSubmissionController {
 		this.pendingInputs.delete(agentChatSubmissionKey(turn));
 	}
 
+	/** `turn`'s text as a new message, retained in its place. If the swap
+	 * fails, the old send alone stays retained. */
+	private async asNewMessage(
+		turn: AgentChatDeliverySubmission,
+	): Promise<AgentChatDeliverySubmission> {
+		const fresh = this.newTurn(
+			turn.kind,
+			parseAgentChatInput(turn.request.input),
+			turn.inputOrigin,
+			turn.request.clientMessageId,
+		);
+		try {
+			await this.retain(fresh);
+			await this.release(turn);
+		} catch (error) {
+			this.pendingInputs.delete(agentChatSubmissionKey(fresh));
+			await this.submissionStore.remove(fresh).catch(() => undefined);
+			throw error;
+		}
+		return fresh;
+	}
+
 	async dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,
@@ -554,7 +594,12 @@ export class AgentChatSubmissionController {
 	}
 
 	/** Delivers the retained send again by the same rule, unless the
-	 * conversation already took it. */
+	 * conversation already took it. A turn that had ended without its
+	 * provider's confirmation goes again as a new message (`deliver`): the
+	 * person was told to check the conversation first. What the conversation
+	 * kept is read before the backend is asked, so a turn that ends while
+	 * Retry runs keeps its IDs. So does a cloud agent's (#4205, #4324): its
+	 * cloud may hold a message this conversation does not show. */
 	async retryTurn(): Promise<void> {
 		const { routeAuthority } = this.requireConversationAuthority();
 		const turn = this.retryableTurn;
@@ -566,8 +611,15 @@ export class AgentChatSubmissionController {
 			actionError: undefined,
 		});
 		try {
-			if (!(await this.confirmSubmission(turn, routeAuthority)))
-				await this.deliver(turn, {}, true);
+			const found: AgentChatKept = {};
+			if (!(await this.confirmSubmission(turn, routeAuthority, found))) {
+				const cloud = this.snapshot.page?.place?.kind === "cloud";
+				await this.deliver(
+					turn,
+					{},
+					found.ended && !cloud ? "new_message" : "same_ids",
+				);
+			}
 		} catch (error) {
 			this.update({ actionError: cloudInputRefusal(error, this.snapshot.page) ?? agentChatErrorMessage(error) });
 			this.reconnectAfterActionFailure(error);
@@ -678,10 +730,11 @@ export class AgentChatSubmissionController {
 	}
 
 	/** Whether the conversation took `input`, which is then no longer
-	 * retained. */
+	 * retained. `found` is told what it keeps of one it did not take. */
 	async confirmSubmission(
 		input: AgentChatSubmission,
 		authority: DureBackendRouteAuthorityV1,
+		found?: AgentChatKept,
 	): Promise<boolean> {
 		if (!submissionBelongsToRoute(input, authority)) return false;
 		const { interactionSessionId, clientMessageId, turnId, runtime } =
@@ -714,6 +767,10 @@ export class AgentChatSubmissionController {
 			(input.kind !== "edit" || observation.state === "dispatched");
 		const kept = await inspect(clientMessageId);
 		if (!took(kept, clientMessageId)) {
+			if (found)
+				found.ended =
+					kept?.kind === "turn" &&
+					(kept.state === "failed" || kept.state === "uncertain");
 			// Input a turn failed to take, such as a refused steer, can wait in
 			// the queue under a second ID.
 			if (

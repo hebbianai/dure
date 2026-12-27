@@ -461,7 +461,7 @@ const sample = { providerId: "claude", accountId: "work", agentId: "worker", age
   calls: 2, input: 12345, cached: 1000000, cacheWrite: 88, output: 12, firstAtMs: NOW - 1000,
   lastAtMs: NOW, uncertain: false };
 const usageFixture = (rows, complete = true) => fixture(() => ({ result: { schemaVersion: 1,
-  fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete, rows } }), "vm", [usageCapability]);
+  fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete, resumable: false, rows } }), "vm", [usageCapability]);
 
 test("usage requests a bounded backend window and sorts each login by tokens", async () => {
   const f = usageFixture([{ ...sample, agentName: null, agentId: null, uncertain: true, cached: 0 }, sample,
@@ -484,7 +484,7 @@ test("usage JSON includes only exact usage fields and honors provider and accoun
   assert.equal(await runAccountsCommand(["usage", "claude", "--hours", "720", "--account", "work", "--json"], f.options), true);
   assert.deepEqual(f.requests[0].request.body, { schemaVersion: 1, providerId: "claude", accountId: "work", hours: 720 });
   assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.usage", backend: "vm",
-    fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete: true, rows: [sample] });
+    fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete: true, resumable: false, rows: [sample] });
 });
 
 test("usage distinguishes old backends, an unknown account and an empty span", async () => {
@@ -504,13 +504,14 @@ test("usage distinguishes old backends, an unknown account and an empty span", a
 });
 
 test("list names current agents across aliases without another request", async () => {
+  const agents = ["Anne", "Bob", "Cal", "Dee", "Eli"].map((name, i) => ({ agentId: "a" + i, name }));
   const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "same"], ["alias", "same"]]),
-    agentNames: { alias: ["Anne", "Bob", "Cal", "Dee", "Eli"] } } }));
+    agents: { alias: agents } } }));
   assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
   assert.equal(f.requests.length, 1);
   assert.match(f.output[0], /Anne, Bob, Cal and 2 more/u);
   assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
-  assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agentNames, ["Anne", "Bob", "Cal", "Dee", "Eli"]);
+  assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agents, agents);
 });
 
 test("the local backend advertises the capability usage requests", async () => {
@@ -544,12 +545,82 @@ test("usage distinguishes unreadable logs from no calls and explains account omi
 
 test("account names with slash and wide characters survive both tables, control characters do not", async () => {
   const names = ["한글/검토", "Repo\\Lead", "bad\u001b"];
-  const list = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]), agentNames: {work: names} } }));
+  const list = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]), agents: { work: names.map((name, i) => ({ agentId: "a" + i, name })) } } }));
   await runAccountsCommand(["list", "codex", "--json"], list.options);
-  assert.deepEqual(JSON.parse(list.output[0]).providers[0].registeredAccounts[0].agentNames, names.slice(0, 2));
+  assert.deepEqual(JSON.parse(list.output[0]).providers[0].registeredAccounts[0].agents,
+    [{ agentId: "a0", name: names[0] }, { agentId: "a1", name: names[1] }, { agentId: "a2", name: "a2" }]);
   const usage = usageFixture([{...sample, agentName: names[0]}, {...sample,agentName:"Lead", agentId:"lead"}]);
   assert.equal(await runAccountsCommand(["usage"], usage.options), true);
   assert.match(usage.output[0], /한글\/검토 {6}2.*\nLead {11}2/u);
   const bad = usageFixture([{...sample, agentName: names[2]}]);
   assert.equal(await runAccountsCommand(["usage"], bad.options), false);
+});
+
+test("list keeps two agents with the same name and includes only their names and IDs", async () => {
+  const agents = [{ agentId: "one", name: "Anne" }, { agentId: "two", name: "Anne" }];
+  const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]),
+    agents: { work: agents.map((a) => ({ ...a, secret: "hidden" })) } } }));
+  await runAccountsCommand(["list", "codex", "--json"], f.options);
+  const login = JSON.parse(f.output[0]).providers[0].registeredAccounts[0];
+  assert.deepEqual(login.agents, agents);
+  assert.ok(!("agentNames" in login));
+});
+
+function progressingUsage(replies) {
+  let clock = NOW;
+  const f = fixture(() => {
+    clock += 4000;
+    return { result: { schemaVersion: 1, fromMs: clock - 24 * 60 * MINUTE, toMs: clock,
+      complete: false, resumable: true, rows: [], ...(replies.shift() ?? {}) } };
+  }, "vm", [usageCapability]);
+  f.options.now = () => clock;
+  f.options.sleep = async (ms) => { clock += ms; };
+  return f;
+}
+
+test("usage retries resumable snapshots, prints only the final figures and keeps the selection", async () => {
+  const f = progressingUsage([{}, { rows: [sample] }, { rows: [{ ...sample, calls: 17 }], complete: true, resumable: false }]);
+  await runAccountsCommand(["usage", "claude", "--account", "work", "--backend", "vm", "--json"], f.options);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[0].request, f.requests[2].request);
+  assert.equal(f.output.length, 1);
+  const result = JSON.parse(f.output[0]);
+  assert.equal(result.complete, true);
+  assert.equal(result.resumable, false);
+  assert.equal(result.rows[0].calls, 17);
+});
+
+test("usage stops after about thirty seconds and keeps the last figures through a busy reply", async () => {
+  for (const rows of [[], [sample]]) {
+    const f = progressingUsage([{ rows }]);
+    await runAccountsCommand(["usage"], f.options);
+    assert.ok(f.requests.length >= 7 && f.requests.length <= 8);
+    assert.doesNotMatch(f.output[0], /No usage found/u);
+    assert.match(f.output[0], rows.length ? /Worker[\s\S]*Some logs could not be read completely/u
+      : /Usage could not be read completely. Try again/u);
+  }
+  const stopped = progressingUsage([{ resumable: false }]);
+  await runAccountsCommand(["usage"], stopped.options);
+  assert.equal(stopped.requests.length, 1);
+  assert.doesNotMatch(stopped.output[0], /No usage found/u);
+});
+
+test("usage bounds the last transport request and preserves a partial snapshot on timeout", async () => {
+  let now = NOW;
+  const f = fixture(() => {
+    if (now > NOW) throw new BackendTransportError("backend_transport_timeout");
+    now += 24_000;
+    return { result: { schemaVersion: 1, fromMs: NOW - MINUTE, toMs: NOW,
+      rows: [sample], complete: false, resumable: true } };
+  }, "vm", [usageCapability]);
+  f.options.now = () => now;
+  f.options.sleep = async (ms) => { now += ms; };
+  f.options.resolveBackend = async () => ({ profile: { id: "vm", expected: { capabilities: [usageCapability] } },
+    transportOptions: { deadlineMs: 60_000 } });
+  assert.equal(await runAccountsCommand(["usage", "--json"], f.options), true);
+  assert.ok(f.requests[1].transportOptions.deadlineMs <= 6000);
+  const result = JSON.parse(f.output[0]);
+  assert.equal(result.complete, false);
+  assert.equal(result.resumable, true);
+  assert.deepEqual(result.rows, [sample]);
 });

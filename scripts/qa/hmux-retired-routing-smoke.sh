@@ -5,8 +5,7 @@ repo_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$repo_root"
 : "${DURE_HMUX_TEST_STATE_ROOT:?run through scripts/run-hmux-tests.mjs}"
 
-cargo build --manifest-path hmux/Cargo.toml --package hmux-runtime --package hmux-cli \
-  --features hmux-runtime/terminal-state-stream
+cargo build --manifest-path hmux/Cargo.toml --package hmux-runtime --package hmux-cli
 
 qa_home="$DURE_HMUX_TEST_STATE_ROOT/retired-routing-home"
 mkdir "$qa_home"

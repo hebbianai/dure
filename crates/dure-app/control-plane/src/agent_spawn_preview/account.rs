@@ -100,7 +100,6 @@ pub(crate) async fn alternative(
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
-    let cloud = matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. });
     // An environment ID belongs to the original login. The published
     // catalog cannot prove that another login's default serves this repo.
     // Only the checkout-based runtime verifies the repo in cloud preflight.
@@ -116,7 +115,7 @@ pub(crate) async fn alternative(
         model,
         None,
         now,
-        cloud.then_some(root),
+        Some((request, root)),
     )
     .await
     .map(|account| account.execution_profile())
@@ -130,8 +129,11 @@ pub(crate) async fn candidate(
     model: Option<&str>,
     matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
     now: i64,
-    cloud_root: Option<&std::path::Path>,
+    launch: Option<(&AgentSpawnPreviewIntentV1, &std::path::Path)>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
+    let cloud_root = launch.and_then(|(request, root)| {
+        matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. }).then_some(root)
+    });
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -155,7 +157,14 @@ pub(crate) async fn candidate(
     excluded.extend(pool.set_aside.other_organization);
     while let Some(account) = state
         .store
-        .best_launch_account(&policy, source, excluded, &pool.launch_usage, now)
+        .best_launch_account(
+            &policy,
+            source,
+            excluded,
+            &pool.launch_usage,
+            now,
+            launch.map(|(request, _)| request),
+        )
         .await
         .ok()?
     {
@@ -168,9 +177,13 @@ pub(crate) async fn candidate(
                 .resolve(provider, &target)
                 .await
                 .ok()??;
-            crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
+            if crate::claude_structured_runtime::cloud::trusted(root, Some(credential.directory()))
                 .await
-                .ok()?;
+                .is_err()
+            {
+                excluded.push(account.profile);
+                continue;
+            }
         }
         let observed = state
             .credential_profiles

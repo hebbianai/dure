@@ -1,6 +1,6 @@
 use dure_app::{
-    AccountRecoveryCauseV1, AgentExecutionProfileV1, DomainStoreErrorV1,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1,
+    DomainStoreErrorV1, ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
     ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -202,6 +202,90 @@ pub(crate) async fn ran_logins_on(
     ))
 }
 
+/// Before a start the parent is on the preview. Afterwards only the Run
+/// journal identifies it. A parent on another backend (parentClient) never
+/// supplies a local Agent ID.
+pub(crate) enum Run<'a> {
+    Launch(&'a AgentSpawnPreviewIntentV1),
+    Agent(&'a AgentIdV1),
+}
+
+impl Run<'_> {
+    /// A preference cannot make an unreadable parent block the child.
+    async fn parent_login_on(
+        self,
+        connection: &mut SqliteConnection,
+        provider: &ProviderIdV1,
+    ) -> Option<RegisteredLogin> {
+        let (child, agent, session) = match self {
+            Self::Launch(request) => (None, request.parent_agent.clone(), request.parent.clone()),
+            Self::Agent(child) => {
+                let request = crate::agent_spawn::receipt_by_agent_id_on(connection, child)
+                    .await
+                    .ok()??
+                    .plan
+                    .request;
+                (Some(child), request.parent_agent, request.parent)
+            }
+        };
+        let parent = match agent {
+            Some(parent) => parent.agent_id,
+            None => {
+                // Older Runs recorded only a Session. Follow its one other
+                // owner across rehosts, just as the Run listing does.
+                let owners = crate::session_agents::recorded_agents(&mut *connection, &[session?])
+                    .await
+                    .ok()?;
+                crate::sole_lead(owners.iter().map(|(_, id)| id), child)?.clone()
+            }
+        };
+        if Some(&parent) == child {
+            return None;
+        }
+        if !crate::agent_runtime_close::is_open_on(connection, &parent)
+            .await
+            .ok()?
+        {
+            return None;
+        }
+        // An open Run keeps its login across provider process exits. During
+        // a move, deferred wake or repair, leave the intended target free.
+        let (login_provider, profile) =
+            match crate::agent_runtime_transition::active_transition_on(connection, &parent)
+                .await
+                .ok()?
+            {
+                Some(change) => (
+                    change.intent.target_provider_id().clone(),
+                    change.intent.target_execution_profile,
+                ),
+                None => {
+                    let selected =
+                        crate::agent_runtime_transition::selection_on(connection, &parent)
+                            .await
+                            .ok()??;
+                    (selected.provider_id, selected.execution_profile)
+                }
+            };
+        if &login_provider != provider {
+            return None;
+        }
+        RegisteredLogin::read_on(connection, provider, &profile)
+            .await
+            .ok()
+    }
+
+    pub(crate) async fn shares_on(
+        self,
+        connection: &mut SqliteConnection,
+        account: &ProviderCredentialProfileV1,
+    ) -> bool {
+        self.parent_login_on(connection, &account.provider_id)
+            .await
+            .is_some_and(|parent| account.is_login(parent.profile()))
+    }
+}
+
 /// The accounts of a policy that recovery may move an Agent to, in policy
 /// order, each with the share of its limit a recent reading shows used. An
 /// account without a recent reading counts as fuller than any with one.
@@ -213,24 +297,42 @@ impl UsableAccounts<'_> {
         self.0.is_empty()
     }
 
-    /// The account with the most observed headroom; between equal headroom,
-    /// one an Agent already ran on, since a login no Agent ran on through Dure
-    /// may open on its provider's one-time notices; then policy order. Only a
-    /// tie reads which logins Agents ran on: that scans every Agent's runtime
-    /// history.
+    /// Among usable logins with the same freshness, prefer one the lead
+    /// isn't using. Within each group keep headroom, prior use and policy
+    /// order. Only a tie needs the scan of every Agent's runtime history.
     pub(crate) async fn best_on(
         self,
         connection: &mut SqliteConnection,
+        run: Option<Run<'_>>,
     ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
-        let least_used = self
+        let first = match self.0.as_slice() {
+            [] => return Ok(None),
+            [(only, _)] => return Ok(Some((*only).clone())),
+            [(first, _), ..] => first,
+        };
+        let parent = match run {
+            Some(run) => {
+                run.parent_login_on(connection, &first.profile.provider_id)
+                    .await
+            }
+            None => None,
+        };
+        let rank = |(account, used): &(&ProviderRecoveryAccountV1, f64)| {
+            let shared = parent
+                .as_ref()
+                .is_some_and(|p| account.profile.is_login(p.profile()));
+            (used.is_infinite(), shared, *used)
+        };
+        let best_rank = self
             .0
             .iter()
-            .map(|(_, used)| *used)
-            .fold(f64::INFINITY, f64::min);
+            .map(rank)
+            .reduce(|a, b| if a < b { a } else { b })
+            .unwrap();
         let tied = self
             .0
             .into_iter()
-            .filter(|(_, used)| *used == least_used)
+            .filter(|entry| rank(entry) == best_rank)
             .map(|(account, _)| account)
             .collect::<Vec<_>>();
         let best = match tied.as_slice() {
@@ -327,6 +429,21 @@ fn recent(at: i64, observed_at_ms: i64) -> bool {
 }
 
 impl crate::SqliteDomainStore {
+    pub const PARENT_ACCOUNT_NOTICE: &str =
+        "Dure used the lead’s account because no other eligible account was known to have room.";
+
+    /// A notice describes the selected login, without choosing again.
+    pub async fn shares_parent_account(
+        &self,
+        agent: &AgentIdV1,
+        account: &ProviderCredentialProfileV1,
+    ) -> bool {
+        let Ok(mut connection) = self.pool.acquire().await else {
+            return false;
+        };
+        Run::Agent(agent).shares_on(&mut connection, account).await
+    }
+
     /// The same exclusions and tie break as recovery, but a launch needs
     /// positive evidence of room for its model. Never publish that model's
     /// usage as the login's usage.
@@ -337,6 +454,7 @@ impl crate::SqliteDomainStore {
         excluded: &[ProviderCredentialProfileV1],
         readings: &[ProviderRecoveryUsageV1],
         now: i64,
+        launch: Option<&AgentSpawnPreviewIntentV1>,
     ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
@@ -356,11 +474,14 @@ impl crate::SqliteDomainStore {
             *used = reading.used_percent.unwrap_or(f64::INFINITY);
             recent(reading.observed_at_ms, now) && *used < 100.0
         });
-        candidates.best_on(&mut connection).await
+        candidates
+            .best_on(&mut connection, launch.map(Run::Launch))
+            .await
     }
 }
 
-/// The best of the accounts recovery may move an Agent on `source` to.
+/// Exercise the selector without a Run in the pool tests.
+#[cfg(test)]
 pub(crate) async fn select_on(
     connection: &mut SqliteConnection,
     accounts: &[ProviderRecoveryAccountV1],
@@ -371,7 +492,7 @@ pub(crate) async fn select_on(
     open_accounts_on(connection, accounts, observed_at_ms)
         .await?
         .usable_from(source, unusable)
-        .best_on(connection)
+        .best_on(connection, None)
         .await
 }
 

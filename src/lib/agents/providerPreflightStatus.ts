@@ -120,6 +120,7 @@ export function preflightDisplay(
 	}
 	return shown(notReady?.key ?? "unknown", {
 		detail: notReady?.detail(preflight) ?? t("settings.providers.statusCheckFailed"),
-		...native,
+		// The native words would only say "not found" a second time.
+		...(preflight.status !== "not_found" && native),
 	});
 }
