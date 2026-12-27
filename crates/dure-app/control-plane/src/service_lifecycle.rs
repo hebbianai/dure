@@ -3,6 +3,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -355,6 +356,11 @@ impl Drop for StagedDescriptorPublication {
     }
 }
 
+/// What starts and serves a backend. It is boxed so that this library compiles the
+/// whole service once: each program that awaits an `async fn` compiles its body,
+/// and all it awaits, again.
+pub type ServiceFuture<T> = Pin<Box<dyn Future<Output = Result<T, ControlPlaneError>> + Send>>;
+
 struct ControlPlaneRuntime {
     socket: BoundSocket,
     state: Arc<ServiceState>,
@@ -372,19 +378,18 @@ pub struct PreparedControlPlane {
 
 impl PreparedControlPlane {
     /// Publishes the descriptor and serves requests until shutdown.
-    pub async fn serve(self) -> Result<(), ControlPlaneError> {
-        self.serve_observed(|_| {}).await
+    pub fn serve(self) -> ServiceFuture<()> {
+        Box::pin(self.serve_observed(|_| {}))
     }
 
     /// Serves requests and emits the endpoint after descriptor publication.
-    pub async fn serve_with_publication(
+    pub fn serve_with_publication(
         self,
         published: oneshot::Sender<ControlPlaneEndpoint>,
-    ) -> Result<(), ControlPlaneError> {
-        self.serve_observed(move |endpoint| {
+    ) -> ServiceFuture<()> {
+        Box::pin(self.serve_observed(move |endpoint| {
             let _ = published.send(endpoint);
-        })
-        .await
+        }))
     }
 
     async fn serve_observed(
@@ -540,7 +545,11 @@ fn let_go_of_start_report() {
 }
 
 /// Serves this process as the hub and keeps its durable run record.
-pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
+pub fn serve(options: ServeOptions, launch: HubLaunch) -> ServiceFuture<()> {
+    Box::pin(serve_hub(options, launch))
+}
+
+async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
@@ -553,7 +562,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     crate::account_sharing_log::record_left_undone();
     // Room for the phone hub's links, which this process may host.
     dure_phone_hub::open_files::raise_at_startup();
-    let prepared = prepare_with_agent_conversation_runtimes(
+    let prepared = prepare_control_plane(
         options,
         Arc::new(agent_conversation_api::AgentConversationRuntimeRegistry::default()),
     )
@@ -602,7 +611,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
                 .next()
         }));
     }
-    let result = prepared.serve().await;
+    let result = prepared.serve_observed(|_| {}).await;
     run.finish(&result, replacement::ended_unused(&state));
     result
 }
@@ -628,7 +637,14 @@ fn take_generation(
     Ok((starting, lock))
 }
 
-pub async fn prepare_with_agent_conversation_runtimes(
+pub fn prepare_with_agent_conversation_runtimes(
+    options: ServeOptions,
+    agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
+) -> ServiceFuture<PreparedControlPlane> {
+    Box::pin(prepare_control_plane(options, agent_conversation_runtimes))
+}
+
+async fn prepare_control_plane(
     options: ServeOptions,
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
 ) -> Result<PreparedControlPlane, ControlPlaneError> {
