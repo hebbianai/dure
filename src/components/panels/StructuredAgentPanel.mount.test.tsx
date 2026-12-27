@@ -2184,6 +2184,34 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		expect(answered()).toBeFalsy();
 	});
 
+	// A switch from the pane names where it goes, so the failure it answers
+	// reads as answered once the agent runs there, though the switch came back
+	// under way (#2662).
+	it.each(["handoff", "switch_account:acc-b"])("answers the failure once a switch through %s that came back under way gets there", async (action) => {
+		const id = `handoff-arrives-${action}`;
+		const underWay = switchCredentialMock().mockRejectedValue(
+			new AccountSwitchFailure("account_switch_under_way", "It finishes by itself."),
+		);
+		const view = renderPinned(underWay, id);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
+		await act(async () => { await invokePaneAction(`agent:${id}`, action).catch(() => undefined); });
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.error).toBeTruthy());
+		view.rerender(
+			<StructuredAgentPanel
+				agent={{ ...pinnedAgent, id, credentialId: "acc-b" }}
+				profile={profile}
+				panelProps={{ ...panelProps, api: { ...panelProps.api, id: `agent:${id}` } } as AgentPanelDockProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={underWay}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.error).toBeUndefined());
+		expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff");
+		expect(underWay).toHaveBeenCalledOnce();
+	});
+
 	it("hands the pane off once on request to the account with the lowest fresh usage", async () => {
 		const switchCredential = switchCredentialMock();
 		const view = renderPinned(switchCredential);

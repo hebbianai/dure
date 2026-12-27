@@ -374,9 +374,20 @@ export function StructuredAgentPanel({
 		setAccountFailure(undefined);
 		setFailedAccount(undefined);
 		setAccountBusy(true);
-        const recoveryAttempt = turnFailure
-            ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
-            : undefined;
+		// Where it takes the agent, so that its arrival answers the failure
+		// when its own answer can't; keeping this login takes it nowhere.
+		const recoveryAttempt = turnFailure
+			? usageLimitHandoffState.begin(
+					agent.id,
+					turnFailure.createdAtMs,
+					accountId !== null && kept === undefined
+						? {
+								provider: targetProviderId ?? agent.provider,
+								credentialId: targetAccount?.id ?? accountId,
+							}
+						: undefined,
+				)
+			: undefined;
 		return (
 			targetProviderId
 				? switchCredential(agent.id, accountId, { targetProviderId })
