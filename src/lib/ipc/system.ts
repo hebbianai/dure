@@ -257,9 +257,6 @@ export interface ClipboardImageBytes {
 	ext: string;
 }
 
-export const readClipboardImage = () =>
-	invoke<ClipboardImageBytes | null>("read_clipboard_image");
-
 export const saveTempImage = (image: ClipboardImageBytes) =>
 	invoke<string>("save_temp_image", {
 		dataB64: image.dataB64,
@@ -270,6 +267,9 @@ export interface DroppedFilePayload {
 	fileName: string;
 	dataB64: string;
 }
+
+export const readClipboardFiles = () =>
+	invoke<DroppedFilePayload[]>("read_clipboard_files");
 
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });

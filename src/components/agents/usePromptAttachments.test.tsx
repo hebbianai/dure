@@ -5,9 +5,17 @@ import { usePromptAttachments } from "./usePromptAttachments";
 import { useState } from "react";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { pastedFile, webkitClipboard } from "@/test/webkitPaste";
 
-const ports = vi.hoisted(() => ({ onError: vi.fn(), onAttach: vi.fn() }));
+const ports = vi.hoisted(() => ({
+	onError: vi.fn(),
+	onAttach: vi.fn(),
+	readClipboardFiles: vi.fn(),
+}));
+vi.mock("@/lib/ipc", () => ({
+	readClipboardFiles: ports.readClipboardFiles,
+}));
 function Input() {
 	const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
 	const { inputProps } = usePromptAttachments({
@@ -16,7 +24,11 @@ function Input() {
 	});
 	return <><textarea {...inputProps} /><output>{attachments.map((file) => `${file.fileName}:${file.dataB64}`).join(",")}</output></>;
 }
-beforeEach(() => { vi.resetAllMocks(); });
+beforeEach(() => {
+	vi.resetAllMocks();
+	setDesktopPlatform("linux");
+	ports.readClipboardFiles.mockResolvedValue([]);
+});
 afterEach(cleanup);
 
 function paste(clipboard: Parameters<typeof webkitClipboard>[0]) {
@@ -245,4 +257,153 @@ it("leaves out a file read for a draft that no longer takes it, and says whether
 	click("held");
 	expect(held.slice(3)).toEqual([true, false]);
 	expect(submitted).toHaveBeenCalledTimes(1);
+});
+
+it("attaches copied files and screenshots via readClipboardFiles on Linux WebKitGTK and holds deferred submit (#3031)", async () => {
+	let finishRead!: (payloads: DroppedFilePayload[]) => void;
+	ports.readClipboardFiles.mockImplementationOnce(
+		() =>
+			new Promise<DroppedFilePayload[]>((resolve) => {
+				finishRead = resolve;
+			}),
+	);
+	const submitted = vi.fn();
+	function Box() {
+		const [attachments, setAttachments] = useState<
+			Array<DroppedFilePayload & { mediaType: string; bytes: number }>
+		>([]);
+		const { inputProps, deferSubmit } = usePromptAttachments({
+			attachments,
+			setAttachments,
+			scope: "input",
+			onError: ports.onError,
+			onAttach: ports.onAttach,
+			onReadyToSubmit: submitted,
+			keep: (payload, file) => ({
+				...payload,
+				mediaType: file.type,
+				bytes: file.size,
+			}),
+		});
+		return (
+			<>
+				<textarea {...inputProps} />
+				<button type="button" onClick={() => deferSubmit() || submitted()}>
+					send
+				</button>
+				<output>
+					{attachments
+						.map((file) => `${file.fileName}:${file.mediaType}:${file.bytes}`)
+						.join(",")}
+				</output>
+			</>
+		);
+	}
+	render(<Box />);
+	const box = screen.getByRole("textbox");
+	// WebKitGTK copied file: text/uri-list in types with stripped empty data.
+	const pasteEvent = createEvent.paste(box, {
+		clipboardData: {
+			types: ["text/uri-list"],
+			files: [],
+			items: [],
+			getData: () => "",
+		},
+	});
+	fireEvent(box, pasteEvent);
+	expect(pasteEvent.defaultPrevented).toBe(true);
+	fireEvent.click(screen.getByRole("button", { name: "send" }));
+	expect(submitted).not.toHaveBeenCalled();
+
+	await act(async () => {
+		finishRead([{ fileName: "report.pdf", dataB64: "AQI=" }]);
+	});
+	expect(screen.getByRole("status").textContent).toBe(
+		"report.pdf:application/pdf:2",
+	);
+	expect(submitted).toHaveBeenCalledOnce();
+
+	// Empty clipboard (types: []) does not fail or attach anything.
+	ports.readClipboardFiles.mockResolvedValueOnce([]);
+	await act(async () => {
+		fireEvent.paste(box, {
+			clipboardData: { types: [], files: [], items: [], getData: () => "" },
+		});
+	});
+	expect(ports.onError).not.toHaveBeenCalled();
+
+	// Native size-limit failure reports the translated drop error.
+	ports.readClipboardFiles.mockRejectedValueOnce("file_too_large:big.pdf");
+	await act(async () => {
+		fireEvent.paste(box, {
+			clipboardData: {
+				types: ["text/uri-list"],
+				files: [],
+				items: [],
+				getData: () => "",
+			},
+		});
+	});
+	expect(ports.onError).toHaveBeenCalledWith(
+		t("files.transfer.fileTooLarge", { name: "big.pdf" }),
+	);
+});
+
+it("guards Linux native clipboard reads against null scope, unmount, and scope switches (#3031)", async () => {
+	function GuardedBox({
+		scope,
+		unavailable,
+	}: {
+		scope: string | null;
+		unavailable?: string;
+	}) {
+		const [attachments, setAttachments] = useState<DroppedFilePayload[]>([]);
+		const { inputProps } = usePromptAttachments({
+			attachments,
+			setAttachments,
+			scope,
+			unavailable,
+			onError: ports.onError,
+			onAttach: ports.onAttach,
+		});
+		return <textarea {...inputProps} />;
+	}
+
+	// Null scope without unavailable never invokes readClipboardFiles.
+	const nullView = render(<GuardedBox scope={null} />);
+	fireEvent.paste(screen.getByRole("textbox"), {
+		clipboardData: {
+			types: ["text/uri-list"],
+			files: [],
+			items: [],
+			getData: () => "",
+		},
+	});
+	expect(ports.readClipboardFiles).not.toHaveBeenCalled();
+	nullView.unmount();
+
+	// Stale unavailable paste settling after unmount does not call onError.
+	let finishUnavailable!: (payloads: DroppedFilePayload[]) => void;
+	ports.readClipboardFiles.mockImplementationOnce(
+		() =>
+			new Promise<DroppedFilePayload[]>((resolve) => {
+				finishUnavailable = resolve;
+			}),
+	);
+	const unavailableView = render(
+		<GuardedBox scope="a" unavailable="No files here" />,
+	);
+	fireEvent.paste(screen.getByRole("textbox"), {
+		clipboardData: {
+			types: ["text/uri-list"],
+			files: [],
+			items: [],
+			getData: () => "",
+		},
+	});
+	unavailableView.unmount();
+	await act(async () => {
+		finishUnavailable([{ fileName: "report.pdf", dataB64: "AQI=" }]);
+	});
+	expect(ports.onError).not.toHaveBeenCalled();
 });
