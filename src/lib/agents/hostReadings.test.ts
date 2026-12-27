@@ -65,7 +65,7 @@ interface Due {
 
 interface Step {
 	readonly reading: HostReading;
-	readonly episodeAgeMs?: number;
+	readonly signOutAgeMs?: number;
 	readonly due?: Due | null;
 	readonly shows: Shows;
 }
@@ -185,7 +185,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 				turnCompletedCounts,
 				waitingSince,
 				episodesSeen,
-				nowMs: START_MS + (step.episodeAgeMs ?? index),
+				nowMs: START_MS + (step.signOutAgeMs ?? index),
 			},
 		);
 		// What the screen publishes for the row (`useHubSidebarLayout.ts`).

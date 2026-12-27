@@ -2,7 +2,7 @@
 //! itself in the same terminal (#4529): after a short wait, only while the
 //! provider answers, a few times in a row, and never over a person.
 
-use dure_app::{AgentNativeRecoveryContinuationV1, AgentRecoveryStopV1};
+use dure_app::{AgentNativeRecoveryContinuationV1, AgentRecoveryStopV1, AgentRecoveryStore};
 use serde_json::{Value, json};
 
 use super::native_limit_dialog_tests::{CLAUDE, Claude, claude};

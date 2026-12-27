@@ -15,7 +15,7 @@ use dure_app::{
     AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
     AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _,
     AgentRecoveryWaitV1, AgentRuntimeSelectionV1, AgentTurnFailureCauseV1,
-    AgentTurnFailureReasonV1, DomainStoreErrorV1,
+    AgentTurnFailureReasonV1, DomainStore, DomainStoreErrorV1,
 };
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
@@ -224,7 +224,7 @@ pub(crate) async fn calls_person(
     now_ms: i64,
 ) -> Result<FaultCallV1, DomainStoreErrorV1> {
     let agent = state.store.agent(agent_id).await?;
-    if !agent.is_some_and(|agent| writes_api_errors(&agent.provider_id)) {
+    if !agent.is_some_and(|agent| writes_api_errors(agent.provider_id.as_str())) {
         return Ok(FaultCallV1::Now);
     }
     if let Some(record) = attempt_after(state, agent_id, terminal_epoch, attention_id).await? {
