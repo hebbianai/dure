@@ -11,10 +11,11 @@ import {
 	useOlderAgents,
 	useServerName,
 } from "@/components/agents/useAgentUpdate";
-import { ServerSentence } from "@/components/agents/AgentUpdateServers";
+import { ServerSentence, WholeName } from "@/components/agents/AgentUpdateServers";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
 	type AgentUpdateCandidate,
 	automaticAgentUpdateStage,
@@ -29,7 +30,7 @@ import {
 	openAgentUpdate,
 } from "@/lib/agents/agentUpdateRun";
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import type { Agent } from "@/types";
@@ -92,8 +93,11 @@ export type AgentUpdateCard =
 			kind: "progress";
 			version: string | null;
 			line: string;
-			/** True when the background run stopped at a failed agent. */
-			stopped: boolean;
+			/** The agent the background run stopped at; null while it goes on. */
+			stoppedAt: string | null;
+			/** The run moves on by itself: it neither stopped nor waits only for
+			 * the person. */
+			goesOn: boolean;
 	  };
 
 export function useAgentUpdateCard(): AgentUpdateCard | null {
@@ -141,14 +145,16 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 		run.rows.length > 0 &&
 		running
 	) {
-		const stopped =
-			run.rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
-			"start_failed";
+		const at = run.rows.find((row) => row.agentId === run.stoppedAt);
+		const stoppedAt = at?.state.kind === "start_failed" ? at.name : null;
 		return {
 			kind: "progress",
 			version: oneRelease(run.rows),
 			line: agentUpdateStatusText(run, true, []),
-			stopped,
+			stoppedAt,
+			goesOn:
+				stoppedAt === null &&
+				automaticAgentUpdateStage(run.rows.map((row) => row.state)) === "going",
 		};
 	}
 	return null;
@@ -227,7 +233,8 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						: t("agents.update.autoCardTitle", { version: card.version })
 				}
 				line={card.line}
-				stopped={card.stopped}
+				stoppedAt={card.stoppedAt}
+				goesOn={card.goesOn}
 			/>
 		);
 	}
@@ -265,60 +272,90 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 	);
 }
 
+/** The sentence of an update that stopped at the agent `name`. */
+function StoppedLine({ name }: { name: string }) {
+	const [before, after] = tAround("agents.update.stoppedLine", "name");
+	return (
+		<>
+			{before}
+			<WholeName name={name} />
+			{after}
+		</>
+	);
+}
+
 /** Compact bottom-right indicator while an update run continues in the
  * background after its dialog was closed. Clicking it reopens Update agents;
- * closing it hides only the indicator. */
+ * its × hides only the indicator, and its hint says so while the run goes
+ * on. What it says wraps: a state is never cut short. */
 function AgentUpdateProgressBar({
 	title,
 	line,
-	stopped,
+	stoppedAt,
+	goesOn,
 }: {
 	title: string;
 	line: string;
-	stopped: boolean;
+	stoppedAt: string | null;
+	goesOn: boolean;
 }) {
+	const stopped = stoppedAt !== null;
+	const hint = goesOn ? t("agents.update.goesOn") : undefined;
 	return (
 		<CornerNotice className="w-[min(22rem,calc(100vw-2.5rem))]">
 			<section
 				aria-label={title}
-				className={`pointer-events-auto flex items-center gap-2 px-3 py-2.5 text-foreground ${FLOATING_CARD}`}
+				className={`pointer-events-auto flex items-start gap-2 px-3 py-2.5 text-foreground ${FLOATING_CARD}`}
 			>
 				<button
 					type="button"
 					onClick={openAgentUpdate}
-					className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1 py-0.5 text-start outline-none transition-colors hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring"
+					className="flex min-w-0 flex-1 items-start gap-2.5 rounded-md px-1 py-0.5 text-start outline-none transition-colors hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring"
 				>
 					<span
 						aria-hidden="true"
 						className={cn(
-							"h-2 w-2 shrink-0 rounded-full",
+							"mt-1 h-2 w-2 shrink-0 rounded-full",
 							stopped ? "bg-destructive" : "bg-primary animate-pulse",
 						)}
 					/>
 					<span className="min-w-0 flex-1">
-						<span className="block truncate text-xs font-medium text-foreground">
+						<span className="line-clamp-3 text-xs font-medium text-foreground">
 							{title}
 						</span>
 						<span
 							role="status"
 							className={cn(
-								"block truncate text-xs",
+								"line-clamp-3 text-xs",
 								stopped ? "text-destructive" : "text-muted-foreground",
 							)}
 						>
-							{line}
+							{stoppedAt === null ? line : <StoppedLine name={stoppedAt} />}
 						</span>
 					</span>
 				</button>
-				<Button
-					type="button"
-					size="icon-xs"
-					variant="ghost"
-					aria-label={t("common.close")}
-					onClick={hideAgentUpdateProgress}
-				>
-					<X className="h-3.5 w-3.5" />
-				</Button>
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<Button
+							type="button"
+							size="icon-xs"
+							variant="ghost"
+							aria-label={t("agents.update.hideProgress")}
+							onClick={hideAgentUpdateProgress}
+						>
+							<X className="h-3.5 w-3.5" />
+						</Button>
+					</TooltipTrigger>
+					{/* The button has the name already: a screen reader gets only
+					 * what the hint adds to it. */}
+					<TooltipContent
+						description={hint}
+						aria-label={hint}
+						collisionPadding={8}
+					>
+						{t("agents.update.hideProgress")}
+					</TooltipContent>
+				</Tooltip>
 			</section>
 		</CornerNotice>
 	);

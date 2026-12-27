@@ -50,5 +50,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "Se muestran todas las vistas. Haz clic derecho en un icono para ocultarlo.",
 	"sidebar.rail.hide": "Ocultar",
 	"sidebar.rail.hideWhenNothingWaits": "Ocultar cuando no haya nada pendiente",
+	"sidebar.rail.pin": "Fijar",
+	"sidebar.rail.pinItem": "Fijar {name}",
 	"sidebar.recentFiles.title": "Archivo reciente",
 };

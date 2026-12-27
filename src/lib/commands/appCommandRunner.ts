@@ -6,6 +6,7 @@ import type {
 	AppCommandRequest,
 	PlainAppCommandId,
 	SpaceCommandId,
+	SshHostCommandId,
 	ViewCommandId,
 } from "@/lib/commands/appCommands";
 import { hasNextUp, goToNextUp } from "@/lib/agents/nextUpNavigation";
@@ -30,6 +31,7 @@ import {
 	railViewShownTab,
 } from "@/lib/sidebar/railViews";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { sshHostAddressText } from "@/lib/ssh/sshConfigRegistration";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { requestNewDesktop } from "@/lib/workspace/desktop/newDesktopActivation";
@@ -93,6 +95,11 @@ export function readAppCommandContext({
 			: sidebar.tab === "plugin"
 				? (sidebar.pluginSelection?.containerKey ?? null)
 				: railViewShownTab(sidebar.tab, host),
+		sshHosts: state.sshHosts.map((sshHost) => ({
+			id: sshHost.id,
+			name: sshHost.name,
+			address: sshHostAddressText(sshHost),
+		})),
 	};
 }
 
@@ -165,8 +172,24 @@ const VIEW_RUNNERS: Record<ViewCommandId, (key: string) => void> = {
 	},
 };
 
+const SSH_HOST_RUNNERS: Record<SshHostCommandId, (hostId: string) => void> = {
+	"open-ssh-terminal": (hostId) => {
+		const host = useStore
+			.getState()
+			.sshHosts.find((candidate) => candidate.id === hostId);
+		if (!host) return;
+		void openTerminalPanel(revealActiveSpace(), {
+			kind: "ssh",
+			hostId: host.id,
+			hostName: host.name,
+		});
+	},
+};
+
 export function runAppCommand(request: AppCommandRequest): void {
 	if ("spaceId" in request) SPACE_RUNNERS[request.command](request.spaceId);
 	else if ("view" in request) VIEW_RUNNERS[request.command](request.view);
+	else if ("hostId" in request)
+		SSH_HOST_RUNNERS[request.command](request.hostId);
 	else RUNNERS[request.command]();
 }

@@ -3,6 +3,7 @@ export const searchEnglishTranslations: Record<string, string> = {
 	"search.appCommand.keyboardOnly": "Keyboard shortcut only",
 	"search.appCommand.label": "App command",
 	"search.appCommand.newTerminal": "Open new terminal",
+	"search.appCommand.openSshTerminal": "Open SSH terminal: {name}",
 	"search.appCommand.openTokenInspector": "Open token inspector",
 	"search.appCommand.showView": "Show {name} in the sidebar",
 	"search.appCommand.switchToSpace": "Switch to {name}",
