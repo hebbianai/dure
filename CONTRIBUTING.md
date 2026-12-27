@@ -571,8 +571,8 @@ Hmux links the Ghostty VT core from a proof, which
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
 target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
 and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
-same bytes; the proof script pins those bytes, so either host refuses a proof
-with others. That is enough to test Hmux and to build the Linux desktop supply.
+same bytes; the proof script pins those bytes, so either host builds a proof
+with others once more and refuses it if it differs again. That is enough to test Hmux and to build the Linux desktop supply.
 The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
 executable:
 
@@ -1015,8 +1015,10 @@ the code that differs on macOS, the test guardian's fault matrix and the lints;
 app for macOS too, and `hmux-client` as the phone builds it for iOS
 (`pnpm hmux:mobile`). `app:verify`
 checks the generated extension contracts and formats, lints and tests the
-`crates/dure-app` workspace and its provider driver; CI runs the lints and the
-tests, in six parts, side by side. A test that starts a real backend, or measures
+`crates/dure-app` workspace and its provider driver; CI runs the lints
+and the tests side by side: it builds three sets of tests once
+(`pnpm app:verify:workspace`, `app:verify:library` and `app:verify:programs`) and runs
+them in [slices](docs/maintainers/ci.md#app-core-tests). A test that starts a real backend, or measures
 its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
 does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
