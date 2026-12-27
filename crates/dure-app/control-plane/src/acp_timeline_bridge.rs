@@ -6,7 +6,8 @@
 //! loads it again (`session/load`), and a Dure turn is one `session/prompt`,
 //! whose answer ends it. The agent's updates stream into the timeline, and
 //! its approvals become the conversation's permission cards. It takes no
-//! forms, so the agent asks its questions in its reply. A reattach
+//! forms, so the agent asks its questions in its reply. A turn whose last
+//! message tells a failure ends failed, with those words. A reattach
 //! learns how a turn it did not see end ended from the driver's prompt
 //! receipt, and reads what the agent did meanwhile from the newest turn of
 //! the load's replay; older turns are the timeline's already.
@@ -606,7 +607,8 @@ where
             return Ok(());
         }
         let at = now_ms()?;
-        let changes = state.projection.end_turn(at);
+        let finished = matches!(&answer, Ok(result) if result["stopReason"] == "end_turn");
+        let (changes, failure) = state.projection.end_turn(finished, at)?;
         self.apply(changes).await?;
         // What the agent asked in the turn ends with it, in words when the
         // person didn't answer it.
@@ -621,7 +623,7 @@ where
         self.journal.append_once(closed).await?;
         // The conversation itself ends a turn whose start failed.
         if self.journal.runs_turn(&turn.client_message_id).await? {
-            let (boundary, error) = turn_end(&answer);
+            let (boundary, error) = turn_end(&answer, failure);
             let mut rows = Vec::new();
             if let Some(body) = error {
                 rows.push(item(

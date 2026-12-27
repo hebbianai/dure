@@ -27,6 +27,13 @@ describe("New agent draft", () => {
 		expect(changeNewAgentChoices(initial, { name: "review" }).accountChoice).toBe("app_selected");
 		expect(changeNewAgentChoices(initial, { accountId: initial.accountId }).accountChoice).toBe("fixed");
 		expect(changeNewAgentChoices(initial, { accountId: "two" }).accountChoice).toBe("fixed");
+		// Another provider or computer brings its own account, which nobody picked.
+		const picked = { ...current, accountChoice: "fixed" as const };
+		for (const patch of [{ provider: "claude" as const, accountId: "three" }, { hostId: "lab" }]) {
+			const next = changeNewAgentChoices(picked, patch);
+			expect(next.accountChoice).toBe("app_selected");
+			expect(changeNewAgentChoices(next, { accountId: "four" }).accountChoice).toBe("fixed");
+		}
 		for (const patch of [{ projectId: "two" }, { folderPath: "/other" }]) {
 			expect(changeNewAgentChoices(current, patch).cloud).toEqual({
 				kind: "cloud",

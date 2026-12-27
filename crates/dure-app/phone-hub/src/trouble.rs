@@ -39,8 +39,8 @@ pub enum HubTrouble {
 /// How far a phone's terminal had come.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalStep {
-    /// Reaching the other Host it runs on, with the code for why not. The app,
-    /// where it reaches the Host for the hub, gives none.
+    /// Reaching the other Host it runs on, with the code for why not.
+    /// An older app gives none, as does a failure without a known cause.
     OtherHost(Option<&'static str>),
     /// Checking that the program is the one the host chose.
     Verify,

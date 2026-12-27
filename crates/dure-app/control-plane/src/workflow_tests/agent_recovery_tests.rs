@@ -4114,6 +4114,116 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     );
 }
 
+/// Nobody picked the account: the week that would be lost first is used
+/// first, though the selected account has room. A picked account stays, and
+/// so does the selected one for a client that can't say why it changed.
+#[tokio::test]
+async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
+    let now = now_ms().unwrap() / 1000;
+    let accounts = ["work", "home", "unread"];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
+        logins_signed_in(state, home);
+        // The short window is the fuller one, and the line is about the week.
+        let reading = |id: &str, weekly: f64, hours: i64| {
+            json!({"credentialId":id, "capturedAt":now-60, "attemptedAt":now-60, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":60.0, "resetsAt":now+600,
+                    "usedPercentWeekly":weekly, "weeklyResetsAt":now+hours*3600}]})
+        };
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[
+                reading("work", 5.0, 160), reading("home", 57.0, 22)
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let login = |id: &str| {
+        let account = policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id);
+        json!(account.unwrap().execution_profile())
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let version = if choice == "automatic" { "v3" } else { "v1" };
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            format!("agent_spawn.account_choice.{version}"),
+        ];
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+            "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+            "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "executionProfile":login(id), "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    for choice in ["fixed", "app_selected"] {
+        assert_eq!(
+            preview(choice, "work", choice).await,
+            (login("work"), Value::Null)
+        );
+    }
+    assert_eq!(
+        preview("unpicked", "work", "automatic").await,
+        (
+            login("home"),
+            json!({"reason":"first", "leftPercent":43, "resetsAtMs":(now+22*3600)*1000})
+        )
+    );
+    assert_eq!(
+        preview("unpicked", "work", "automatic").await,
+        (login("home"), json!({"reason":"planned"}))
+    );
+    // The selected account can be the first one itself, and one that nobody
+    // read lately can't be weighed: both stay.
+    for id in ["home", "unread"] {
+        assert_eq!(
+            preview(&format!("stays-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
+    // An account taken off the list is never used, nor left by itself.
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider,
+                expected_revision: policy.revision,
+                idempotency_key: "only-work".into(),
+                enabled: true,
+                accounts: policy.accounts[..1].to_vec(),
+                continue_after_reset: false,
+                groups: vec![],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    for id in ["work", "home"] {
+        assert_eq!(
+            preview(&format!("listed-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
+}
+
 #[tokio::test]
 async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     let now = now_ms().unwrap() / 1000;

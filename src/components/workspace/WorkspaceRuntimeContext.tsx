@@ -140,6 +140,7 @@ export function useWorkspaceTerminalPresentationRetained() {
 	);
 }
 
+/** Saves a change a pane made to itself, also while its Space is not in front. */
 export function useWorkspaceDurableLayoutCommit() {
 	return useContext(WorkspaceRuntimeContext)?.commitLayout;
 }
