@@ -68,10 +68,11 @@ it("asks where the agent was to appear, and copies nothing by itself", async () 
 	await show();
 	const status = screen.getByRole("status");
 	expect(status.textContent).toBe(t("agents.serverSignIn.question", { account: "Work", host: "build-box" }));
-	// Neither line breaks inside the server's name.
-	for (const place of [status, signIn()]) {
-		expect(place.querySelector(".whitespace-nowrap")?.textContent).toBe("build-box");
-	}
+	// No line breaks inside a name.
+	const whole = (place: HTMLElement) =>
+		Array.from(place.querySelectorAll(".whitespace-nowrap"), (name) => name.textContent);
+	expect(whole(status)).toEqual(["“Work”", "build-box"]);
+	expect(whole(signIn())).toEqual(["build-box"]);
 	expect(screen.getByText(t("agents.serverSignIn.shared"))).toBeTruthy();
 	expect(screen.getAllByRole("button")).toEqual([signIn(), copy()]);
 	expect(mocks.share).not.toHaveBeenCalled();

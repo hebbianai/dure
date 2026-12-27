@@ -68,12 +68,19 @@ function ServerSignInQuestion({
 			<SessionMessage
 				placement={placement}
 				text={
+					// The account goes with the quotes its language puts around it.
 					<KeepWhole
 						text={t("agents.serverSignIn.question", {
 							account: account.name,
 							host: host.name,
 						})}
-						name={host.name}
+						name={[
+							host.name,
+							`“${account.name}”`,
+							`「${account.name}」`,
+							`«${account.name}»`,
+							`« ${account.name} »`,
+						]}
 					/>
 				}
 				actions={
