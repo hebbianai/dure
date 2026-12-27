@@ -26,7 +26,7 @@ import {
 import { join } from "node:path";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 import { BackendProfileError } from "./backend-profiles.mjs";
-import { retryOwnerWrite, syncDirectory, ownerDirectory } from "./owner-file.mjs";
+import { retryWhileHeld, syncDirectory, ownerDirectory } from "./owner-file.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 
 export const BACKEND_PROFILE_REMOVALS_DIRECTORY = "backend-profile-removals.d";
@@ -142,7 +142,7 @@ export function recordProfileRemoval(root, profileId, nowMs = Date.now()) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      retryOwnerWrite(() => unlinkSync(staged));
+      retryWhileHeld(() => unlinkSync(staged));
     } catch {
       // Gone already, or never made.
     }

@@ -622,9 +622,7 @@ describe("compatible same-build backend reuse", () => {
       onRequest: ({ socket }) => {
         if (interrupted) return;
         interrupted = true;
-        // No answer bytes from a gateway mean the endpoint was unavailable.
-        if (windows) socket.end("{");
-        else socket.destroy();
+        socket.destroy();
         return false;
       },
     });
@@ -1144,7 +1142,7 @@ describe("a service this CLI started", () => {
     expect(state.serveExited()).toBe(false);
   });
 
-  it("respects the platform wait after the process it started exits", async () => {
+  it("stops waiting 4 s after the process it started exits", async () => {
     const state = await fixture({
       sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, published: false, serveMs: 4_500,
     });
@@ -1157,10 +1155,6 @@ describe("a service this CLI started", () => {
     // that kept waiting would join this descriptor.
     await sleep(6_000);
     state.writeDescriptor();
-    if (windows) {
-      expect(await selection).toMatchObject({ value: { profile: { expected: { generation: state.descriptor.generation } } } });
-    } else {
-      expect(await selection).toMatchObject({ error: { code: "recovering" }, afterExit: true });
-    }
+    expect(await selection).toMatchObject({ error: { code: "recovering" }, afterExit: true });
   });
 });

@@ -618,10 +618,9 @@ export async function exchangeLocalBackendRequest(endpoint, input, {
     const program = controlPlaneProgram(environment, platform);
     if (!program || !validGeneration(generation)) return unavailable;
     const argv = [program, ...gatewayArguments(endpoint.name, generation)];
-    const result = await exchangeCommandStdio(argv, input, {
+    return exchangeCommandStdio(argv, input, {
       deadlineMs, maxResponseBytes, signal, environment, spawnProcess, onStdout, clearResponse,
     });
-    return result.kind === "success" && !result.stdout.length ? unavailable : result;
   }
   return new Promise((resolve) => {
     let socket;

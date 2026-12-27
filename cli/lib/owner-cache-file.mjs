@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { ownerDirectory, ownerOnly, retryOwnerWrite } from "./owner-file.mjs";
+import { ownerDirectory, ownerOnly, retryWhileHeld } from "./owner-file.mjs";
 import { environmentValue } from "./program-launch.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
 
@@ -67,11 +67,11 @@ export function writeOwnerCacheJson(pathname, value, maximumBytes) {
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
-    retryOwnerWrite(() => fs.renameSync(temporary, pathname));
+    retryWhileHeld(() => fs.renameSync(temporary, pathname));
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
     try {
-      retryOwnerWrite(() => fs.unlinkSync(temporary));
+      retryWhileHeld(() => fs.unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
@@ -93,7 +93,7 @@ export function pruneOwnerCacheFiles(written, matches, beforeMs) {
     const file = path.join(directory, name);
     try {
       const stat = fs.lstatSync(file);
-      if (stat.isFile() && ownerOnly(stat) && stat.mtimeMs < beforeMs) retryOwnerWrite(() => fs.unlinkSync(file));
+      if (stat.isFile() && ownerOnly(stat) && stat.mtimeMs < beforeMs) retryWhileHeld(() => fs.unlinkSync(file));
     } catch {
       // Another writer may have removed this entry already.
     }

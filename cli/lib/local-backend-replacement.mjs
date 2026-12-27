@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
-import { retryOwnerWrite, syncDirectory, ownerDirectory as isOwnerDirectory } from "./owner-file.mjs";
+import { retryWhileHeld, syncDirectory, ownerDirectory as isOwnerDirectory } from "./owner-file.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 import {
   identityPath,
@@ -433,7 +433,7 @@ function writeIntent(root, intent, { executable, environment }) {
           if (runs && !newerTarget(intent.target, persisted.target)) fail("recovering");
         }
       }
-      retryOwnerWrite(() => {
+      retryWhileHeld(() => {
         if (process.platform === "win32" && !same(persisted, readIntent(path))) fail("recovering");
         renameSync(temporary, path);
       });
@@ -445,7 +445,7 @@ function writeIntent(root, intent, { executable, environment }) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      retryOwnerWrite(() => unlinkSync(temporary));
+      retryWhileHeld(() => unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") {
         fail("local_backend_replacement_intent_unavailable", { cause: error });
