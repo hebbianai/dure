@@ -286,7 +286,7 @@ fn list_codex_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
 }
 
 fn canonical_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {

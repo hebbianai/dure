@@ -116,8 +116,10 @@ fn concurrent_readers_share_one_fenced_scan_of_a_large_journal() {
 
     let writer = open_private_lock(&directory.join(ADMISSION_LOCK_NAME)).unwrap();
     assert_eq!(
-        FileExt::try_lock_exclusive(&writer).unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
+        FileExt::try_lock_exclusive(&writer)
+            .unwrap_err()
+            .raw_os_error(),
+        fs2::lock_contended_error().raw_os_error()
     );
     drop(readers);
     FileExt::try_lock_exclusive(&writer).unwrap();

@@ -234,7 +234,7 @@ impl ManagedBackendCoordinatorHandle {
         coordinator_channel(Phase::Starting).0
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn retried_for_test(&self) {
         self.0.retry.notified().await;
     }
@@ -256,17 +256,17 @@ impl ManagedBackendCoordinatorHandle {
         matches!(self.tracked().phase, Phase::Ready(..))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn start_attempt_failed_for_test(&self) {
         self.update(|tracked| tracked.start_attempt_failed("backend_reconcile_failed"));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn give_up_start_for_test(&self) {
         self.update(Tracked::give_up_start);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn backend_ready(&self) {
         self.publish(Phase::Ready(None, 0));
     }
@@ -276,12 +276,12 @@ impl ManagedBackendCoordinatorHandle {
         coordinator_channel(Phase::Ready(Some(profile), 0))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn complete_for_test(&self, ticket: &RecoveryTicket, authority: BackendProfile) {
         self.publish(Phase::Ready(Some(authority), ticket.incident));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn complete_startup_for_test(&self, authority: BackendProfile) {
         self.publish(Phase::Ready(Some(authority), 0));
     }
@@ -1219,7 +1219,8 @@ mod tests {
     }
 
     fn local_backend(socket: &str) -> BackendProfile {
-        let path = std::path::Path::new("/tmp").join(socket);
+        let folder = if cfg!(windows) { r"\\.\pipe" } else { "/tmp" };
+        let path = std::path::Path::new(folder).join(socket);
         serde_json::from_value(dure_backend_client::test_support::local_profile(&path)).unwrap()
     }
 
