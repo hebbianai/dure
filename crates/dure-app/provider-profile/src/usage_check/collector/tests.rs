@@ -373,6 +373,20 @@ fn claude_readings_survive_failures_and_restarts() {
 
     let restarted = in_home::<ClaudeShaped>(root.path());
     assert_eq!(restarted.snapshots(), vec![snapshot]);
+    // Signed-out check failures preserve the first sign-out time and prefer
+    // an active refusal over a subsequent missing-login poll, and clear on read.
+    restarted.sync(catalog.clone()).1.unwrap();
+    restarted.record_result(&account, 250, Err("claude_usage_login_rejected"));
+    restarted.record_result(&account, 350, Err("claude_usage_not_signed_in"));
+    assert_eq!(
+        restarted.snapshots()[0].signed_out,
+        Some(crate::usage_check::SnapshotSignedOut {
+            since: 250,
+            last_seen: crate::usage_check::SignedOutObservation::LoginRefused,
+        })
+    );
+    restarted.record_result(&account, 400, Ok(reading(20.0)));
+    assert_eq!(restarted.snapshots()[0].signed_out, None);
     // A result for a directory the catalog no longer holds is dropped,
     // and removing the account drops its reading.
     restarted.sync(catalog).1.unwrap();
@@ -381,10 +395,10 @@ fn claude_readings_survive_failures_and_restarts() {
             directory: Some(root.path().join("moved")),
             ..account
         },
-        300,
+        500,
         Ok(reading(1.0)),
     );
-    assert_eq!(restarted.snapshots()[0].captured_at, Some(100));
+    assert_eq!(restarted.snapshots()[0].captured_at, Some(400));
     restarted.sync(BTreeMap::new()).1.unwrap();
     assert!(restarted.snapshots().is_empty());
 }

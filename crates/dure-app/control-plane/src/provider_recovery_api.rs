@@ -173,7 +173,7 @@ pub(crate) async fn invoke(
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
-            let logins = match request.observed(&profiles) {
+            let mut logins = match request.observed(&profiles) {
                 Some(observed) => Some(
                     state
                         .credential_profiles
@@ -195,6 +195,15 @@ pub(crate) async fn invoke(
                     .flatten()
                     .any(|login| login.supersedes(report))
             });
+            // Fold standing Agent sign-out reports into each observed login so
+            // every client sees one merged signed-out timestamp and fact.
+            if let Some(logins) = logins.as_mut() {
+                for report in &signed_out {
+                    for login in logins.iter_mut() {
+                        login.apply_signed_out_report(report);
+                    }
+                }
+            }
             // Logins Dure ran an Agent on. Clients say which one no Agent ran
             // on yet: it may open on its provider's one-time notices.
             let agent_ran = state

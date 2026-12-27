@@ -40,6 +40,7 @@ import {
 import type {
 	SessionAccountChoiceReply,
 	SessionAccountSeparateLimitReply,
+	SessionAccountSignedOutReply,
 } from "@/lib/hub/sessionAccountWire";
 import type { SessionAccountSummary } from "@/lib/hub/sessionPresentation";
 import type { UsageRecentReport } from "@/lib/ipc";
@@ -50,6 +51,15 @@ import {
 	limitsByGroup,
 	separateLimitSummary,
 } from "@/lib/usage/accountUsageMeter";
+import { isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
+import {
+	accountLoginUsage,
+	SERVED_LOGINS,
+} from "@/lib/usage/accountUsageSnapshots";
+import {
+	type SignedOutDetail,
+	mergeSignedOutDetails,
+} from "@/lib/usage/signedOutDetail";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
 import type {
 	AccountChoice,
@@ -196,6 +206,15 @@ const UNREAD: SessionAccountReadings = {
 	agentRan: null,
 };
 
+function wireSignedOut(
+	detail: SignedOutDetail | null | undefined,
+): SessionAccountSignedOutReply {
+	return {
+		...(detail?.sinceMs != null ? { sinceMs: detail.sinceMs } : {}),
+		...(detail?.lastSeen != null ? { lastSeen: detail.lastSeen } : {}),
+	};
+}
+
 /** The selector's choices for this agent from its pool
  * (`agentAccountChoices`), with what was read about each account: a login
  * its backend observed reads as that backend saw it, any other as this
@@ -224,7 +243,11 @@ export function sessionAccountChoices(
 		id: string | null;
 	})[] = [{ id: null }, ...pool.choices];
 	return choices.map((choice) => {
-		const meter = choice.reading
+		const localLoginUsage =
+			report && isCheckedProvider(agent.provider)
+				? accountLoginUsage(SERVED_LOGINS[agent.provider](report), choice.id)
+				: null;
+		const meter = choice.reading?.usage
 			? registeredLoginMeter(choice.reading.usage, nowSec)
 			: report
 				? providerAccountMeter(
@@ -235,6 +258,15 @@ export function sessionAccountChoices(
 						nowSec,
 					)
 				: null;
+		const signedOut =
+			choice.reading?.signedIn === false
+				? wireSignedOut(
+						mergeSignedOutDetails(
+							choice.reading.signedOut,
+							localLoginUsage?.signedOut,
+						),
+					)
+				: undefined;
 		return {
 			accountId: choice.id,
 			...(choice.id !== null && choice.name !== undefined
@@ -252,6 +284,7 @@ export function sessionAccountChoices(
 			pending: pendingId !== undefined && choice.id === pendingId,
 			...wireUsage(meter),
 			...(ran && choice.id !== null ? { agentRan: ran.has(choice.id) } : {}),
+			...(signedOut ? { signedOut } : {}),
 		};
 	});
 }

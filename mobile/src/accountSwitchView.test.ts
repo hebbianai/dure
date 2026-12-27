@@ -145,6 +145,35 @@ describe("renderAccountSheet", () => {
     ).toEqual(["41% of the Gemini Models weekly limit used · resets in 3\u00a0days\u00a01\u00a0hr"]);
   });
 
+  it("shows when a signed-out account was signed out and the last thing Dure saw", () => {
+    const now = new Date();
+    const since = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 22, 41, 0).getTime();
+    const signedOutChoice: SessionAccountChoice = {
+      account_id: "acct-out",
+      label: "Out",
+      current: false,
+      pending: false,
+      usage: { used_percent: 12, window: "five_hour", resets_in: "2h" },
+      signed_out: { since_ms: since, last_seen: "login_refused" },
+    };
+    const host = renderAccountSheet(
+      {
+        session: "claude-2",
+        computer: "Laptop",
+        provider: "claude",
+        stage: { kind: "ready", accounts: [ACCOUNTS[1], signedOutChoice] },
+      },
+      actions(),
+    );
+    document.body.append(host);
+
+    const lines = [...host.querySelectorAll('[data-account="acct-out"] .account-sheet__detail')];
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "Signed out since 10:41 PM. Claude refused the sign-in.",
+    ]);
+    expect(lines[0]?.classList.contains("account-sheet__detail--limited")).toBe(true);
+  });
+
   /** A new session on an account no agent has run on may open on the
    * provider's one-time notice, which waits for a person. Only the
    * computer's "no" draws the line: an answer that does not say (an older

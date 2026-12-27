@@ -96,17 +96,32 @@ describe("registeredLoginReadings", () => {
 		).toEqual({ checkedAtMs: inHours(-1), error: null });
 	});
 
-	it("reads a login an agent found signed out since as signed out", () => {
+	it("reads a login an agent found signed out since as signed out with timestamp and refusal", () => {
 		const readings = registeredLoginReadings({
-			logins: [{ credentialGeneration: "generation-work", signedIn: true }],
+			logins: [
+				{
+					credentialGeneration: "generation-work",
+					signedIn: true,
+					usage: {
+						lastCheck: {
+							checkedAtMs: 5_000,
+							error: "claude_usage_not_signed_in",
+						},
+					},
+				},
+			],
 			signedOut: [
 				{
 					profile: { credentialGeneration: "generation-work" },
-					signedOutAtMs: 1,
+					signedOutAtMs: 1_000,
 				},
 			],
 		});
 		expect(readings?.get("generation-work")?.signedIn).toBe(false);
+		expect(readings?.get("generation-work")?.signedOut).toEqual({
+			sinceMs: 1_000,
+			lastSeen: "login_refused",
+		});
 	});
 });
 

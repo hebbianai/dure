@@ -218,6 +218,7 @@ interface AccountSheet {
   readonly hubId: string;
   /** The row's title when the sheet opened: a switch may replace the session, and the sheet must still say what it was about. */
   readonly title: string;
+  readonly provider?: string | null;
   readonly stage: AccountSheetStage;
   /**
    * The last switch sent. A retry after an answer that did not say what
@@ -2197,7 +2198,7 @@ export function startApp(root: HTMLElement): () => void {
     // The confirmation is on top, so the back gesture dismisses it first.
     if (confirming) nativeBack.bind(cancelConfirm);
     return renderAccountSheet(
-      { session: open.title, computer: hubTitle(hub), stage: open.stage },
+      { session: open.title, computer: hubTitle(hub), provider: open.provider, stage: open.stage },
       {
         dismiss: close,
         reload: () => void loadSessionAccounts(open.sessionId, open.hubId),
@@ -2222,12 +2223,17 @@ export function startApp(root: HTMLElement): () => void {
   /** Opens a session's account switch, or nothing where no computer offers it. */
   function accountSwitch({ sessionId, title }: { sessionId: string; title: string }): (() => void) | undefined {
     const hub = accountHub(sessionId, Object.values(state.hubSessions));
-    return hub && (() => void openAccountSheet(sessionId, hub.hubId, title));
+    return hub && (() => void openAccountSheet(sessionId, hub.hubId, title, hub.session.provider_id));
   }
 
   /** The sheet first, then the question, so a slow computer still shows the press landed. */
-  async function openAccountSheet(sessionId: string, hubId: string, title: string): Promise<void> {
-    setState({ rowMenu: undefined, accountSheet: { sessionId, hubId, title, stage: { kind: "loading" } } });
+  async function openAccountSheet(
+    sessionId: string,
+    hubId: string,
+    title: string,
+    provider?: string | null,
+  ): Promise<void> {
+    setState({ rowMenu: undefined, accountSheet: { sessionId, hubId, title, provider, stage: { kind: "loading" } } });
     await loadSessionAccounts(sessionId, hubId);
   }
 

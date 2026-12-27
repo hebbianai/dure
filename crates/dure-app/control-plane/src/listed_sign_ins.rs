@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::time::Instant;
 
-use crate::provider_login_observation::StoredLoginV1;
+use crate::provider_login_observation::{LoginSignedOutV1, StoredLoginV1};
 
 /// How long a confirmed login is listed as signed in without another look.
 /// Any other answer is asked for each time: somebody may be signing in.
@@ -37,6 +37,8 @@ pub(crate) struct ListedSignIn {
     pub(crate) confirmed: bool,
     /// When its stored credential was last written.
     pub(crate) written_at_ms: Option<i64>,
+    /// When and how the login was seen signed out, if known.
+    pub(crate) signed_out: Option<LoginSignedOutV1>,
 }
 
 impl ListedSignIn {
@@ -44,7 +46,17 @@ impl ListedSignIn {
         signed_in: Some(false),
         confirmed: false,
         written_at_ms: None,
+        signed_out: None,
     };
+
+    pub(crate) fn signed_out(detail: Option<LoginSignedOutV1>) -> Self {
+        Self {
+            signed_in: Some(false),
+            confirmed: false,
+            written_at_ms: None,
+            signed_out: detail,
+        }
+    }
 }
 
 /// What the listing last learned about each login, by credential generation.
@@ -156,6 +168,7 @@ mod tests {
         signed_in: Some(true),
         confirmed: true,
         written_at_ms: Some(0),
+        signed_out: None,
     };
 
     /// A stored credential whose write time is unknown, so nothing can tell

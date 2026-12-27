@@ -33,7 +33,14 @@ import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRem
 import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
-import { CHECKED_PROVIDERS } from "@/lib/usage/accountUsageProfiles";
+import { CHECKED_PROVIDERS, isCheckedProvider } from "@/lib/usage/accountUsageProfiles";
+import { accountLoginUsage, SERVED_LOGINS } from "@/lib/usage/accountUsageSnapshots";
+import {
+	type SignedOutDetail,
+	hasSignedOutContext,
+	mergeSignedOutDetails,
+} from "@/lib/usage/signedOutDetail";
+import { accountSignedOutText } from "@/lib/usage/usageLabels";
 import { useOnShown } from "@/components/usage/useOnShown";
 import type { AgentPart } from "@/lib/settings/settingsNavigation";
 import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
@@ -72,6 +79,8 @@ interface AccountLogin {
 	/** Whether a launch on this computer finds the login signed in, as its
 	 * backend observed it; null or absent when that is not known. */
 	signedIn?: boolean | null;
+	/** When and how Dure last saw this login signed out, if known. */
+	signedOutDetail?: SignedOutDetail | null;
 	onSignIn: () => void;
 	first?: boolean;
 }
@@ -82,7 +91,7 @@ interface AccountLogin {
  *  place of the stale usage and its note. The active login says what that
  *  costs, since new agents start on it. */
 function useAccountLoginParts(
-	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, onSignIn, first }: AccountLogin,
+	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, signedOutDetail, onSignIn, first }: AccountLogin,
 	active: boolean,
 	items?: AccountMenuItems,
 ): {
@@ -112,13 +121,18 @@ function useAccountLoginParts(
 			usageNote,
 			...actions,
 		};
+	const signedOutStatus = accountSignedOutText(signedOutDetail, provider);
 	return {
 		...actions,
 		desc: active ? (
-			<span className="whitespace-normal font-medium text-status-warn">{t("settings.accounts.activeSignedOut")}</span>
+			<span className="whitespace-normal font-medium text-status-warn">
+				{hasSignedOutContext(signedOutDetail)
+					? t("settings.accounts.activeSignedOutDetail", { status: signedOutStatus })
+					: t("settings.accounts.activeSignedOut")}
+			</span>
 		) : (
 			<>
-				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
+				<span className="text-status-warn">{signedOutStatus}</span>
 				{detail && ` · ${detail}`}
 			</>
 		),
@@ -440,6 +454,10 @@ export function AccountsPage({
 			})
 			.sort((a, b) => a.group - b.group || (a.use?.used ?? -1) - (b.use?.used ?? -1));
 		const system = t("agents.account.defaultCli");
+		const localSignedOut = (id?: string) =>
+			u5 && isCheckedProvider(provider)
+				? (accountLoginUsage(SERVED_LOGINS[provider](u5), id)?.signedOut ?? null)
+				: null;
 		const own = local && manageable ? agentAccountUsage(provider, undefined, nowSec, u5 ?? undefined) : undefined;
 		const active = pool.find((a) => a.id === activeId);
 		const next = active?.name ?? system;
@@ -520,6 +538,7 @@ export function AccountsPage({
 									provider,
 									name: system,
 									onIdentity,
+									signedOutDetail: localSignedOut(undefined),
 									usage: <AccountUsageSummary use={own} />,
 									usageNote: own?.note,
 									onSignIn: () => signIn(provider, system),
@@ -573,6 +592,7 @@ export function AccountsPage({
 												onIdentity,
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
+												signedOutDetail: mergeSignedOutDetails(reading?.signedOut, localSignedOut(a.id)),
 												usage: <AccountUsageSummary use={use} />,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),

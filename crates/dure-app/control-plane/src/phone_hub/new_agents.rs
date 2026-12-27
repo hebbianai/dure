@@ -194,6 +194,11 @@ async fn offer(
             .provider_account_names(&provider)
             .await
             .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+        let signed_out_reports = state
+            .store
+            .provider_recovery_signed_out(&provider)
+            .await
+            .unwrap_or_default();
         let mut accounts = vec![
             json!({"label": "Provider default", "executionProfile": {"kind": "provider_default"}}),
         ];
@@ -215,22 +220,56 @@ async fn offer(
                 .credential_profiles
                 .observe_profile_login(&provider, &execution, crate::now_ms().unwrap_or_default())
                 .await;
+            let report = signed_out_reports
+                .iter()
+                .filter(|entry| {
+                    entry.profile.credential_generation == profile.credential_generation
+                        && observed
+                            .as_ref()
+                            .and_then(|login| login.usage.captured_at_ms)
+                            .is_none_or(|captured| entry.signed_out_at_ms >= captured)
+                })
+                .map(
+                    |entry| crate::provider_login_observation::LoginSignedOutV1 {
+                        since_ms: Some(entry.signed_out_at_ms),
+                        last_seen: Some(
+                            crate::provider_login_observation::SignedOutObservation::LoginRefused,
+                        ),
+                    },
+                )
+                .reduce(|a, b| {
+                    crate::provider_login_observation::LoginSignedOutV1::merge(Some(a), Some(b))
+                        .unwrap_or(a)
+                });
+            let is_signed_out = report.is_some()
+                || observed
+                    .as_ref()
+                    .is_some_and(|login| login.signed_in == Some(false));
+            let signed_out_detail = is_signed_out
+                .then(|| {
+                    crate::provider_login_observation::LoginSignedOutV1::merge(
+                        report,
+                        observed.as_ref().and_then(|login| login.signed_out),
+                    )
+                })
+                .flatten();
             let usage = observed
                 .as_ref()
                 .and_then(|login| login.limit_reading())
                 .and_then(|(used, _)| used);
-            let availability = if observed
-                .as_ref()
-                .is_some_and(|login| login.signed_in == Some(false))
-            {
+            let availability = if is_signed_out {
                 "signed_out"
             } else if usage.is_some_and(|used| used >= 100.0) {
                 "limit_reached"
             } else {
                 "unknown"
             };
-            accounts.push(json!({"label": label, "executionProfile": {"kind":"credential_reference", "reference_id":profile.reference_id},
-                "availability": availability, "usage":usage.map(|used|format!("{used:.0}%"))}));
+            let mut row = json!({"label": label, "executionProfile": {"kind":"credential_reference", "reference_id":profile.reference_id},
+                "availability": availability, "usage":usage.map(|used|format!("{used:.0}%"))});
+            if let Some(detail) = signed_out_detail {
+                row["signedOut"] = json!(detail);
+            }
+            accounts.push(row);
         }
         result["accounts"] = json!(accounts);
         if registered.len() > MAX_CHOICES {

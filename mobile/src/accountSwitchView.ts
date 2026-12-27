@@ -17,7 +17,15 @@
 
 import iconCheck from "./assets/icon-check.svg";
 import iconHistory from "./assets/icon-history.svg";
-import { type AccountNotice, accountName, limitReached, separateLimitText, stayedAccount, usageText } from "./accountSwitch";
+import {
+  type AccountNotice,
+  accountName,
+  limitReached,
+  separateLimitText,
+  signedOutText,
+  stayedAccount,
+  usageText,
+} from "./accountSwitch";
 import { renderConfirmDialog } from "./confirmDialog";
 import { element, glyph, loader, sheetShell } from "./dom";
 import { t } from "./i18n";
@@ -41,6 +49,8 @@ export interface AccountSheetModel {
   /** The session's title, as the row shows it. */
   readonly session: string;
   readonly computer: string;
+  /** The session's provider ID or display name, for signed-out copy. */
+  readonly provider?: string | null;
   readonly stage: AccountSheetStage;
 }
 
@@ -83,7 +93,7 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
     } else if (stage.notice) {
       panel.append(notice(stage.notice));
     }
-    panel.append(accountList(stage.accounts, stage.switching !== undefined, actions));
+    panel.append(accountList(stage.accounts, model.provider, stage.switching !== undefined, actions));
   }
 
   const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
@@ -121,6 +131,7 @@ function notice(value: AccountNotice): HTMLElement {
  */
 function accountList(
   accounts: readonly SessionAccountChoice[],
+  provider: string | null | undefined,
   locked: boolean,
   actions: Pick<AccountSheetActions, "choose" | "cancelSwitch">,
 ): HTMLElement {
@@ -129,13 +140,13 @@ function accountList(
   const others = accounts.filter((choice) => !choice.current);
   if (current.length > 0) {
     list.append(element("h3", "account-sheet__heading", t("account.current")));
-    for (const choice of current) list.append(accountRow(choice));
+    for (const choice of current) list.append(accountRow(choice, provider));
   }
   if (others.length > 0) {
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
     for (const choice of others) {
       const cancels = stayedAccount(accounts, choice) !== undefined;
-      const row = accountRow(choice, () => (cancels ? actions.cancelSwitch : actions.choose)(choice), cancels);
+      const row = accountRow(choice, provider, () => (cancels ? actions.cancelSwitch : actions.choose)(choice), cancels);
       if (row instanceof HTMLButtonElement) row.disabled = locked;
       list.append(row);
     }
@@ -143,7 +154,12 @@ function accountList(
   return list;
 }
 
-function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = false): HTMLElement {
+function accountRow(
+  choice: SessionAccountChoice,
+  provider?: string | null,
+  press?: () => void,
+  cancels = false,
+): HTMLElement {
   const row = element(press ? "button" : "div", "account-sheet__row");
   row.dataset.account = choice.account_id ?? "default";
   if (row instanceof HTMLButtonElement && press) {
@@ -153,15 +169,19 @@ function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = 
 
   const copy = element("span", "account-sheet__copy");
   copy.append(element("span", "account-sheet__name", accountName(choice)));
-  const separate = choice.separate_limits ?? [];
-  const general = usageText(choice.usage);
-  const usage = general ?? t("account.usage.unknown");
-  // An account with no limit over every model (Antigravity's) is described
-  // by its separate limit alone, not by an "unknown" general line.
-  if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage)));
-  else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage)));
-  for (const limit of separate) {
-    copy.append(detailLine(separateLimitText(limit), limitReached(limit)));
+  if (choice.signed_out) {
+    copy.append(detailLine(signedOutText(choice.signed_out, provider), true));
+  } else {
+    const separate = choice.separate_limits ?? [];
+    const general = usageText(choice.usage);
+    const usage = general ?? t("account.usage.unknown");
+    // An account with no limit over every model (Antigravity's) is described
+    // by its separate limit alone, not by an "unknown" general line.
+    if (choice.pending) copy.append(detailLine(t("account.pendingDetail", { usage }), limitReached(choice.usage)));
+    else if (general || separate.length === 0) copy.append(detailLine(usage, limitReached(choice.usage)));
+    for (const limit of separate) {
+      copy.append(detailLine(separateLimitText(limit), limitReached(limit)));
+    }
   }
   // A new session there may open on the provider's one-time notice, which
   // waits for a person. Only the computer's "no" says so.

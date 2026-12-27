@@ -100,6 +100,32 @@ pub struct SeparateLimitUsage {
     pub resets_in: Option<String>,
 }
 
+/// The last signed-out fact the paired computer observed for this account.
+/// Facts only — never a guess about why the sign-in ended.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSignedOutObservation {
+    LoginRefused,
+    LoginExpired,
+    NotSignedIn,
+    NoStoredLogin,
+    /// An observation a newer desktop recorded.
+    #[serde(other)]
+    Other,
+}
+
+/// When and how the paired computer last observed this account signed out.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountSignedOut {
+    /// Epoch milliseconds when this signed-out stretch was first observed.
+    /// Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// The last signed-out fact observed. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<AccountSignedOutObservation>,
+}
+
 /// One account the desktop's selector offers for this session's provider.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionAccountChoice {
@@ -138,6 +164,10 @@ pub struct SessionAccountChoice {
     /// Absent is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unnamed: bool,
+    /// Present when the paired computer observed this account signed out.
+    /// Absent when signed in or unknown, and from an older desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<AccountSignedOut>,
 }
 
 /// What the desktop did with the question.
@@ -234,6 +264,7 @@ mod tests {
                 separate_limits: Vec::new(),
                 agent_ran: None,
                 unnamed: false,
+                signed_out: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-work".to_string()),
@@ -261,6 +292,7 @@ mod tests {
                 ],
                 agent_ran: Some(true),
                 unnamed: false,
+                signed_out: None,
             },
             SessionAccountChoice {
                 account_id: Some("account-spare".to_string()),
@@ -275,6 +307,10 @@ mod tests {
                 separate_limits: Vec::new(),
                 agent_ran: Some(false),
                 unnamed: true,
+                signed_out: Some(AccountSignedOut {
+                    since_ms: Some(1_700_000_000_000),
+                    last_seen: Some(AccountSignedOutObservation::LoginRefused),
+                }),
             },
         ]
     }
@@ -298,6 +334,7 @@ mod tests {
         assert!(value.get("separate_limits").is_none());
         assert!(value.get("agent_ran").is_none());
         assert!(value.get("unnamed").is_none());
+        assert!(value.get("signed_out").is_none());
     }
 
     /// An unnamed login says so; a named one leaves the field out, which an
@@ -478,6 +515,10 @@ mod tests {
                 agent_ran: Some(index % 2 == 0),
                 // The mark costs bytes on every row at worst.
                 unnamed: true,
+                signed_out: (index % 4 == 0).then_some(AccountSignedOut {
+                    since_ms: Some(1_700_000_000_000),
+                    last_seen: Some(AccountSignedOutObservation::LoginRefused),
+                }),
             })
             .collect();
         let framed = encode(&HubSessionAccountResult::answered(

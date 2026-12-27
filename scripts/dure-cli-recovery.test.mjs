@@ -201,6 +201,15 @@ test("policy edits require an explicit revision, setting and account pool", () =
 });
 
 const NOW = Date.UTC(2026, 9, 29, 12, 0, 0);
+function signedOutClock(sinceMs, nowMs = NOW) {
+  const at = new Date(sinceMs);
+  const now = new Date(nowMs);
+  const sameDay = at.getFullYear() === now.getFullYear() &&
+    at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
+  return new Intl.DateTimeFormat("en-US", sameDay
+    ? { hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at);
+}
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -596,7 +605,7 @@ test("a remote backend's usage and sign-in come from its host without this compu
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
   const lines = human.output.join("\n").split("\n");
-  assert.equal(lines[1], "  acc-work-a  name unknown  signed out · 5h 5% (resets in 4h 50m) · observed <1m ago");
+  assert.equal(lines[1], "  acc-work-a  name unknown  Signed out · 5h 5% (resets in 4h 50m) · observed <1m ago");
   // A remote profile directory is not on this computer, so no sign-in command is offered.
   assert.equal(lines[2],
     "Profile directory names are read from this computer, so they are unknown for remote backend shared.");
@@ -639,7 +648,19 @@ test("a login an agent found signed out reads as signed out on any backend", asy
   }
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
-  assert.match(human.output.join("\n"), /acc-work-a {2}name unknown {2}signed out · usage unknown/);
+  const signedOutTime = signedOutClock(NOW - HOUR);
+  assert.match(
+    human.output.join("\n"),
+    new RegExp(`acc-work-a {2}name unknown {2}Signed out since ${signedOutTime.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\. Claude refused the sign-in\\.`),
+  );
+  const jsonAccount = JSON.parse(
+    (await (async () => {
+      const cmd = accountsCommand({ result, kind: "ssh", home, environment, args: ["--json"] });
+      assert.equal(await cmd.run(), true);
+      return cmd.output[0];
+    })()),
+  ).registeredAccounts[0];
+  assert.deepEqual(jsonAccount.signedOut, { sinceMs: NOW - HOUR, lastSeen: "login_refused" });
 });
 
 test("unreadable or ambiguous markers and malformed observations leave the name or usage unknown", async () => {
@@ -754,9 +775,9 @@ test("the login the backend serves is presented as the control plane's test tabl
     "weekly Opus reset <1m ago · " +
     "unlimited credits · usage resets 1 · observed 1m ago · check failed <1m ago (rate limited)";
   // A backend that predates the organization boundary reports no organization.
-  assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  signed out · ${usage}`);
+  assert.equal((await run([])).split("\n")[1], `  acc-work  name unknown  Signed out · ${usage}`);
   const bounded = (await run([], [LOGIN_OBSERVATION_CAPABILITY, RECOVERY_BOUNDARY_CAPABILITY])).split("\n");
-  assert.equal(bounded[1], `  acc-work  name unknown  signed out · organization Example Team (claude_team) · ${usage}`);
+  assert.equal(bounded[1], `  acc-work  name unknown  Signed out · organization Example Team (claude_team) · ${usage}`);
   assert.ok(bounded.some((line) => line.startsWith("Automatic recovery moves an agent only to an account of its own organization")));
   assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].organization,
     { id: "org-work", name: "Example Team", plan: "claude_team", kind: "company" });
@@ -836,10 +857,10 @@ test("codex usage explains a full weekly window that keeps working and a failed 
   assert.deepEqual((await run([])).split("\n").slice(1, 9), [
     "  acc-full        codex-full        weekly 100% (resets in 4d 14h) · credits 40,147.94 · usage resets 2 · observed 3m ago",
     "  acc-fresh       codex-fresh       weekly 1% (resets in 6d 23h) · observed 3m ago",
-    "  acc-signed-out  codex-signed-out  signed out · usage unknown · check failed 2m ago (not signed in)",
+    `  acc-signed-out  codex-signed-out  Signed out since ${signedOutClock(NOW - 2 * MINUTE)}. No sign-in stored.`,
     "  acc-failing     codex-failing     weekly 0% (resets in 4d) · unlimited credits · usage resets 1 · observed 3d ago · " +
       "check failed 2m ago (codex_usage_unavailable)",
-    "  acc-expired     codex-expired     signed out · usage unknown · observed 9d ago · check failed 6m ago (login expired)",
+    `  acc-expired     codex-expired     Signed out since ${signedOutClock(NOW - 6 * MINUTE)}. The sign-in expired. · observed 9d ago`,
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CODEX_HOME=~/.dure/accounts/codex-signed-out dure accounts login codex",
     "  CODEX_HOME=~/.dure/accounts/codex-expired dure accounts login codex",
