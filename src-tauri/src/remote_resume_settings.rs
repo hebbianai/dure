@@ -19,7 +19,7 @@ pub(crate) type Selection = (
 /// What the restart does to the session it names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Restart {
-    /// Creates it. One created before is asked for again exactly as it was:
+    /// Creates it. One that may run already is asked for exactly as it was:
     /// Hmux would replace a running session whose request changed.
     Create,
     /// Replaces it with a new one.
@@ -69,10 +69,10 @@ fn selection_with(
 }
 
 fn select(provider: &ProviderIdV1, answer: ResumeSettings, restart: Restart) -> Selection {
-    let (own, recorded) = answer
+    let (may_run, recorded) = answer
         .launch
-        .map_or((false, Vec::new()), |launch| (launch.own, launch.command));
-    if own && restart == Restart::Create {
+        .map_or((false, Vec::new()), |launch| (launch.may_run, launch.command));
+    if may_run && restart == Restart::Create {
         return native_provider_resume_command_selection(provider, &recorded);
     }
     let settings = |turn: TurnSettings| ProviderSessionSettings {
@@ -125,10 +125,10 @@ mod tests {
         })
     }
 
-    fn answer(own: bool, options: &str, since_launch: Option<&str>) -> serde_json::Value {
+    fn answer(may_run: bool, options: &str, since_launch: Option<&str>) -> serde_json::Value {
         let line = format!("exec 'claude'{options} '--resume' '{CONVERSATION}'");
         serde_json::json!({
-            "launch": { "own": own, "command": ["/bin/sh", "-lc", line], "createdUnixMs": 1 },
+            "launch": { "mayRun": may_run, "command": ["/bin/sh", "-lc", line], "createdUnixMs": 1 },
             "sinceLaunch": { "model": since_launch, "effort": null },
             "latest": { "model": "claude-fable-5-2", "effort": "low" },
         })
@@ -137,8 +137,8 @@ mod tests {
     #[test]
     fn a_restart_goes_on_with_the_latest_turn_or_a_later_pick() {
         let picked = " '--model' 'opus' '--effort' 'high'";
-        for (restart, own) in [(Restart::Replace, true), (Restart::Create, false)] {
-            let on = |options, since| asked("claude", restart, 0, answer(own, options, since));
+        for (restart, may_run) in [(Restart::Replace, true), (Restart::Create, false)] {
+            let on = |options, since| asked("claude", restart, 0, answer(may_run, options, since));
             let chosen = |model: &str, effort: &str| Ok((Some(model.into()), Some(effort.into())));
             assert_eq!(on("", None), chosen("claude-fable-5-2", "low"));
             assert_eq!(on(picked, None), chosen("opus", "high"));
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_create_sent_again_asks_for_what_it_asked_before() {
+    fn a_create_that_may_run_already_asks_for_what_it_asked_before() {
         let again = |options| {
             let answer = answer(true, options, Some("sonnet"));
             asked("claude", Restart::Create, 0, answer).unwrap()

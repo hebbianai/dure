@@ -45,20 +45,18 @@ fn a_new_session_finds_the_launch_of_the_one_that_ran_its_conversation() {
     assert_eq!(launch(&fixture, "successor", OBSERVED), None);
 
     let source = fixture.observed_source();
-    let recorded = |own| {
+    let recorded = |may_run| {
         Some(RecordedLaunch {
-            own,
+            may_run,
             command: command.clone(),
             created_unix_ms: source.created_unix_ms.parse().ok(),
         })
     };
+    let own = source.session_id.as_str();
     assert_eq!(launch(&fixture, "successor", OBSERVED), recorded(false));
+    assert_eq!(launch(&fixture, own, OBSERVED), recorded(true));
     fixture.release(&source);
-    for (session_id, conversation_id, expected) in [
-        ("successor", OBSERVED, recorded(false)),
-        (source.session_id.as_str(), OBSERVED, recorded(true)),
-        ("successor", "another-conversation", None),
-    ] {
-        assert_eq!(launch(&fixture, session_id, conversation_id), expected);
-    }
+    assert_eq!(launch(&fixture, "successor", OBSERVED), recorded(false));
+    assert_eq!(launch(&fixture, own, OBSERVED), recorded(false));
+    assert_eq!(launch(&fixture, "successor", "another-conversation"), None);
 }
