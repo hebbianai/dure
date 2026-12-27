@@ -39,6 +39,14 @@ const LAST_ANSWER_GRACE: Duration = Duration::from_secs(2);
 // How much longer it may bring that turn's branch into the project.
 const RESULT_GRACE: Duration = Duration::from_secs(20);
 
+/// Why Codex takes no message at all until the person has done a step.
+const BEFORE_THREAD: [&str; 4] = [
+    "cloud_cli_missing",
+    "cloud_cli_old",
+    "cloud_sign_in",
+    "cloud_environment_unavailable",
+];
+
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 type Acknowledgment = oneshot::Sender<Result<Value, CommandError>>;
 
@@ -174,7 +182,7 @@ impl CodexCloud {
     async fn command(
         &self,
         binding: &AgentInteractionBindingV1,
-        intent: &AgentStartTurnIntentV1,
+        begins: bool,
         clients: &mut Clients,
     ) -> Result<Command, CommandError> {
         // Recheck the exact generation at every exec, without running local
@@ -203,7 +211,7 @@ impl CodexCloud {
             Some(id) if dure_provider_adapter::exact_uuid_identity(id) => {
                 command.args(["resume", id]);
             }
-            None if self.first_message == intent.client_message_id => {
+            None if begins => {
                 if let Some(id) = &self.environment_id {
                     command.args(["--env", id]);
                 }
@@ -256,7 +264,13 @@ impl CodexCloud {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let mut command = match self.command(binding, intent, &mut slot).await {
+        let refused = match binding.provider_conversation_ref {
+            None if self.first_message != intent.client_message_id => {
+                refused_before(&journal, &intent.client_message_id).await?
+            }
+            _ => Some(Vec::new()),
+        };
+        let mut command = match self.command(binding, refused.is_some(), &mut slot).await {
             Err(error) if committed.is_none() && error.code.starts_with("cloud_") => {
                 // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
@@ -280,7 +294,14 @@ impl CodexCloud {
             });
             let asked = cloud::push_request::push_request(&branch, &repository, allowed);
             let request = result::request(&branch, &asked);
-            (format!("{}\n\n{request}", intent.input), Some(asked.added))
+            // The task is in what Codex refused, not always in what follows it.
+            let mut inputs = refused.unwrap_or_default();
+            inputs.retain(|input| *input != intent.input);
+            inputs.push(intent.input.clone());
+            (
+                format!("{}\n\n{request}", inputs.join("\n\n")),
+                Some(asked.added),
+            )
         } else {
             (intent.input.clone(), None)
         };
@@ -446,6 +467,51 @@ fn unconfirmed() -> CommandError {
         AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
         "Codex Cloud did not confirm the turn.",
     )
+}
+
+/// The messages that Codex refused before it had a thread, so that the next one
+/// can begin it. None unless a step the person can do explains every message so
+/// far: otherwise Codex may have one, and would do its work twice.
+async fn refused_before(
+    journal: &Journal,
+    next: &AgentClientMessageIdV1,
+) -> Result<Option<Vec<String>>, CommandError> {
+    let rows = journal.existing_rows().await?.rows;
+    let of_message = |id| {
+        rows.iter()
+            .map(|row| &row.item)
+            .filter(move |item| item.client_message_id.as_ref() == Some(id))
+    };
+    let mut earlier: Vec<&AgentClientMessageIdV1> = Vec::new();
+    for id in rows
+        .iter()
+        .filter_map(|row| row.item.client_message_id.as_ref())
+    {
+        if id != next && !earlier.contains(&id) {
+            earlier.push(id);
+        }
+    }
+    let refused = |id| {
+        of_message(id).any(|item| {
+            matches!(&item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                if BEFORE_THREAD.contains(&code.as_str()))
+        })
+    };
+    if earlier.is_empty() || !earlier.iter().all(|id| refused(id)) {
+        return Ok(None);
+    }
+    let mut inputs: Vec<String> = Vec::new();
+    for item in earlier.iter().flat_map(|id| of_message(id)) {
+        if let AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown,
+        } = &item.body
+            && !inputs.contains(markdown)
+        {
+            inputs.push(markdown.clone());
+        }
+    }
+    Ok(Some(inputs))
 }
 
 enum End {
