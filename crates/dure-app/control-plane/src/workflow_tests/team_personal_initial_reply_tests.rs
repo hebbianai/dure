@@ -612,6 +612,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     assert_eq!(start.delivery().await, DeliveryState::Taken);
 
     crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+    let told = start.state.phone_hub.personal_progress.changes();
     let conversation =
         serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
     let next = dure_team::host::Command::Post {
@@ -634,7 +635,10 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         .path()
         .join("accounts/claude-start/projects/project");
     fs::remove_file(project.join("first-conversation.jsonl")).unwrap();
+    assert!(!told.has_changed().unwrap());
     assert!(start.pass_with(&mut route).await.waiting);
+    // An open Work list reads its row again now that the agent has ended.
+    assert!(told.has_changed().unwrap());
 
     start.turns(&[("Write release notes", Some("Done"))]);
     start.pass_with(&mut route).await;
@@ -646,6 +650,8 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     // The new message waits for the agent to run again, and the route rests.
     start.pass_with(&mut route).await;
     assert!(!start.pass_with(&mut route).await.waiting);
+    let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+    assert!(row.get("messagesReceived").is_none(), "{row}");
 }
 
 #[tokio::test]
@@ -666,6 +672,8 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         let page = start.page().await;
         assert_eq!(page.len(), 1);
         assert!(page[0].get("notDelivered").is_none());
+        let row = &kept_notice_tests::recent(&start.state).await["items"][0];
+        assert!(row.get("messagesReceived").is_none(), "{row}");
     }
 }
 

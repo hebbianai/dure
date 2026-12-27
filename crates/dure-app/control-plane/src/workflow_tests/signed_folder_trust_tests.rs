@@ -559,9 +559,13 @@ fn trust_projects(state: &ServiceState, seed: u8, folders: &[&str], at_ms: u64) 
 
 /// The projects a provider would still ask about, by the folder each means.
 async fn untrusted_folders(state: &ServiceState, folders: &[&str]) -> Value {
+    on_record(state, folders).await["projects"].take()
+}
+
+/// Those, and the ones every provider trusts already.
+async fn on_record(state: &ServiceState, folders: &[&str]) -> Value {
     let body = json!({ "schemaVersion": 1, "folders": folders });
-    let mut answer = call(state, UNTRUSTED_PROJECTS, body).await.unwrap();
-    answer["projects"].take()
+    call(state, UNTRUSTED_PROJECTS, body).await.unwrap()
 }
 
 /// The person added the project in their app: no start in it asks, a new
@@ -580,7 +584,8 @@ async fn a_start_in_a_project_the_person_added_asks_nothing() {
     let given = trust_projects(state, 1, &[&on.folder], at);
     call(state, GIVE_PROJECTS, given.clone()).await.unwrap();
     assert_eq!(trusted(&on), [on.folder.as_str()]);
-    assert_eq!(untrusted_folders(state, &[&on.folder]).await, json!([]));
+    let trusts = json!({ "schemaVersion": 1, "projects": [], "trusted": [on.folder] });
+    assert_eq!(on_record(state, &[&on.folder]).await, trusts);
     // Without a folder of its own, a start gets a new worktree.
     let mut worktree = claude("worktree", &on.folder);
     worktree.as_object_mut().unwrap().remove("worktree");
@@ -656,7 +661,8 @@ async fn a_folder_no_project_may_be_is_left_out() {
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
     let folders = [home.to_str().unwrap(), open.to_str().unwrap(), &on.folder];
     let asked = json!([{ "project": on.folder, "folder": on.folder }]);
-    assert_eq!(untrusted_folders(state, &folders).await, asked);
+    let offered = json!({ "schemaVersion": 1, "projects": asked, "trusted": [] });
+    assert_eq!(on_record(state, &folders).await, offered);
     // The app says why where that is the only reason (#4448).
     let at = now();
     for (only, before, code) in [
@@ -699,7 +705,10 @@ async fn a_worktree_the_person_added_is_trusted_with_its_repository() {
     assert_eq!(trusted(&on), [on.folder.as_str()]);
     let agy: Value = serde_json::from_slice(&fs::read(&agy).unwrap()).unwrap();
     assert_eq!(agy["trustedWorkspaces"], json!([on.folder, worktree]));
-    assert_eq!(untrusted_folders(state, &[worktree]).await, json!([]));
+    assert_eq!(
+        on_record(state, &[worktree]).await["trusted"],
+        json!([worktree])
+    );
 }
 
 /// An app that says so is heard on its connection and stays, and one that never

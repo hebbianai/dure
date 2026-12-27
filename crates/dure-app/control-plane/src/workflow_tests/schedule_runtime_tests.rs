@@ -4,6 +4,7 @@ mod claude;
 pub(super) mod conversation;
 pub(super) mod late_prompt;
 mod lifecycle;
+mod progress;
 mod target;
 
 #[tokio::test]

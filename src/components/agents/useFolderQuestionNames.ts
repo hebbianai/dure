@@ -41,16 +41,22 @@ function askerName({ askedBy }: FolderQuestion, agents: readonly Agent[]): strin
 	return agent ? agentDisplayName(agent) : (askedBy.agentId ?? askedBy.sessionId);
 }
 
-/** The same, the Agent that asked for the start, and the server it is on by its
- *  whole name, as the Hosts list has it. */
-export function useFolderQuestionNames(question: FolderQuestion) {
-	const askedBy = useStore((state) => askerName(question, state.agents));
+/** The server that backend profile `profileId` reaches, by its whole name, as
+ *  the Hosts list has it. */
+export function useServerName(profileId: string | undefined): string | undefined {
 	const hosts = useStore((state) => state.sshHosts);
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
-	const { server: profileId } = question;
-	const server =
+	return (
 		profileId &&
-		(phoneServers(profiles, hosts).find((it) => it.profileId === profileId)?.name ?? profileId);
+		(phoneServers(profiles, hosts).find((it) => it.profileId === profileId)?.name ?? profileId)
+	);
+}
+
+/** The same, the Agent that asked for the start, and the server it is on. */
+export function useFolderQuestionNames(question: FolderQuestion) {
+	const askedBy = useStore((state) => askerName(question, state.agents));
+	const { server: profileId } = question;
+	const server = useServerName(profileId);
 	return { ...useFolderTrustNames(question, profileId), askedBy, server };
 }
 
