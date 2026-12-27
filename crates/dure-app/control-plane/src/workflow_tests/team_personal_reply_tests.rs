@@ -82,6 +82,7 @@ async fn completed(
         finished_at_ms: None,
         inputs,
         inputs_complete: true,
+        earlier: Vec::new(),
         response: Some("The final answer".into()),
         chat_turn_id: Some(dure_app::AgentTurnIdV1::new(key).unwrap()),
         initial_prompt_digest: None,
@@ -2163,6 +2164,7 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
             })
             .collect(),
         inputs_complete: parsed.inputs_complete,
+        earlier: Vec::new(),
         response: parsed.response,
         chat_turn_id: None,
         initial_prompt_digest: None,

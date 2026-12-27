@@ -63,16 +63,70 @@ impl Claude {
         ids.input_id
     }
 
-    async fn starts(&self, key: &str, message: String) -> AgentStartTurnIntentV1 {
-        let intent = AgentStartTurnIntentV1 {
+    fn intent(&self, turn: &str, message: String) -> AgentStartTurnIntentV1 {
+        AgentStartTurnIntentV1 {
             schema_version: 1,
             interaction_session_id: self.binding.interaction_session_id.clone(),
             runtime: self.binding.runtime.clone(),
-            turn_id: AgentTurnIdV1::new(key).unwrap(),
+            turn_id: AgentTurnIdV1::new(turn).unwrap(),
             client_message_id: AgentClientMessageIdV1::new(message).unwrap(),
             input: "Question".into(),
             requested_at_ms: crate::now_ms().unwrap(),
-        };
+        }
+    }
+
+    /// The person writes in Work while `turn` still runs, and Claude gets it there.
+    async fn adds(&self, turn: &AgentStartTurnIntentV1, key: &str) -> AgentStartTurnIntentV1 {
+        let message = self.writes(key).await;
+        self.joins(turn, message).await
+    }
+
+    async fn joins(
+        &self,
+        turn: &AgentStartTurnIntentV1,
+        message: String,
+    ) -> AgentStartTurnIntentV1 {
+        let (intent, accepted) = self.steers(turn, message).await;
+        assert!(accepted);
+        intent
+    }
+
+    async fn steers(
+        &self,
+        turn: &AgentStartTurnIntentV1,
+        message: String,
+    ) -> (AgentStartTurnIntentV1, bool) {
+        let intent = self.intent(turn.turn_id.as_str(), message);
+        let service = self.mentioned.state.agent_conversations.service();
+        let effect = service
+            .steer_turn(self.commands.as_ref(), &intent, None)
+            .await;
+        let accepted = dure_app::AgentTurnEffectStateV1::Accepted;
+        (intent, effect.is_ok_and(|effect| effect.state == accepted))
+    }
+
+    /// Claude ends something of its own and goes on in the same turn.
+    async fn result(&mut self) {
+        let result = json!({ "type": "result", "subtype": "success" });
+        self.event("provider_event", result).await;
+    }
+
+    /// Claude answers these messages and goes on in the same turn, where
+    /// another one waits.
+    async fn answers(&mut self, messages: &[&AgentStartTurnIntentV1]) {
+        self.ends_with(messages, false).await;
+    }
+
+    async fn ends_with(&mut self, messages: &[&AgentStartTurnIntentV1], failed: bool) {
+        let answered: Vec<_> = messages.iter().map(|one| &one.client_message_id).collect();
+        let result = json!({
+            "type": "result", "subtype": "success", "answered": answered, "failed": failed,
+        });
+        self.event("provider_event", result).await;
+    }
+
+    async fn starts(&self, key: &str, message: String) -> AgentStartTurnIntentV1 {
+        let intent = self.intent(key, message);
         let effect = self
             .mentioned
             .state
@@ -321,12 +375,7 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     // A hold of less than a second leaves only the result of the other work.
     let quick = claude.ask("quick").await;
     claude.says("A quick job ended").await;
-    claude
-        .event(
-            "provider_event",
-            json!({ "type": "result", "subtype": "success" }),
-        )
-        .await;
+    claude.result().await;
     claude.completes(&quick).await;
     assert_eq!(claude.page().await, ["Question", "Question"]);
 
@@ -340,6 +389,154 @@ async fn what_claude_does_before_it_takes_a_message_up_is_no_answer_to_it() {
     assert_eq!(
         claude.page().await,
         ["Question", "Question", "Question", "Second answer"]
+    );
+}
+
+#[tokio::test]
+async fn every_answer_of_one_turn_arrives_in_order() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("A quick job ended").await;
+    claude.result().await;
+    claude.says("First answer").await;
+    let two = claude.adds(&one, "two").await;
+    let three = claude.adds(&one, "three").await;
+    claude.answers(&[&one]).await;
+    claude.says("Second answer").await;
+    claude.adds(&one, "four").await;
+    claude.answers(&[&two, &three]).await;
+    // Work of its own ends once more before it takes up the last message.
+    claude.says("Another job ended").await;
+    claude.result().await;
+    claude.says("Last answer").await;
+    claude.completes(&one).await;
+    let all = "First answer\n\nSecond answer\n\nLast answer";
+    assert_eq!(
+        claude.page().await,
+        ["Question", "Question", "Question", "Question", all]
+    );
+}
+
+#[tokio::test]
+async fn an_answer_to_somebody_else_in_the_same_turn_is_not_the_persons() {
+    let mut claude = Claude::start().await;
+    // Another agent's message, or one typed in the Chat.
+    let other = claude.starts("other", "not-from-work".into()).await;
+    claude.says("For somebody else").await;
+    claude.adds(&other, "one").await;
+    claude.answers(&[&other]).await;
+    claude.says("First answer").await;
+    claude.completes(&other).await;
+    assert_eq!(claude.page().await, ["Question", "First answer"]);
+}
+
+#[tokio::test]
+async fn an_answer_to_somebody_else_after_the_persons_is_not_the_persons() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("First answer").await;
+    claude.joins(&one, "not-from-work".into()).await;
+    claude.answers(&[&one]).await;
+    claude.says("For somebody else").await;
+    claude.completes(&one).await;
+    assert_eq!(claude.page().await, ["Question", "First answer"]);
+}
+
+#[tokio::test]
+async fn a_message_claude_never_took_does_not_open_somebody_elses_answer() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("First answer").await;
+    claude.joins(&one, "not-from-work".into()).await;
+    claude.answers(&[&one]).await;
+    claude.commands.refuse_steers("turn_not_running");
+    let two = claude.writes("two").await;
+    let (_, accepted) = claude.steers(&one, two).await;
+    assert!(!accepted);
+    claude.says("For somebody else").await;
+    claude.completes(&one).await;
+    assert_eq!(
+        claude.page().await,
+        ["Question", "Question", "First answer"]
+    );
+}
+
+#[tokio::test]
+async fn half_words_of_a_failed_answer_stay_out() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("Let me look").await;
+    claude.adds(&one, "two").await;
+    claude.ends_with(&[&one], true).await;
+    claude.says("Second answer").await;
+    claude.completes(&one).await;
+    assert_eq!(
+        claude.page().await,
+        ["Question", "Question", "Second answer"]
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_got_no_words_is_not_answered_by_the_one_before() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("First answer").await;
+    claude.adds(&one, "two").await;
+    claude.answers(&[&one]).await;
+    claude.completes(&one).await;
+    assert_eq!(claude.page().await, ["Question", "Question"]);
+}
+
+#[tokio::test]
+async fn nor_when_somebody_else_got_the_last_words() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    claude.says("First answer").await;
+    let two = claude.adds(&one, "two").await;
+    claude.answers(&[&one]).await;
+    claude.says("Let me look").await;
+    claude.joins(&one, "not-from-work".into()).await;
+    claude.ends_with(&[&two], true).await;
+    claude.says("For somebody else").await;
+    claude.completes(&one).await;
+    assert_eq!(claude.page().await, ["Question", "Question"]);
+}
+
+#[tokio::test]
+async fn an_answer_that_a_notice_replaced_stays_replaced_when_a_message_follows() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    let (dm, told) = (claude.dm.clone(), "Told with dure notify");
+    post(&claude.mentioned, &dm, Some(AGENT_ID), "told", told).await;
+    claude.says("I sent it to you").await;
+    claude.adds(&one, "two").await;
+    claude.answers(&[&one]).await;
+    claude.says("Second answer").await;
+    claude.completes(&one).await;
+    assert_eq!(
+        claude.page().await,
+        [
+            "Question",
+            "Told with dure notify",
+            "Question",
+            "Second answer"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_long_earlier_answer_never_pushes_the_newest_one_out() {
+    let mut claude = Claude::start().await;
+    let one = claude.ask("one").await;
+    let long = "long ".repeat(dure_team::conversation::MAX_BODY_BYTES / 5);
+    claude.says(&long).await;
+    claude.adds(&one, "two").await;
+    claude.answers(&[&one]).await;
+    claude.says("Second answer").await;
+    claude.completes(&one).await;
+    assert_eq!(
+        claude.page().await,
+        ["Question", "Question", "Second answer"]
     );
 }
 

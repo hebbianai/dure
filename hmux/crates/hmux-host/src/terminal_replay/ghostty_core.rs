@@ -434,7 +434,8 @@ fn index_rows(
                 .ok_or(TerminalReplayError::ColdHistoryInvariant)?;
             logical_cell_offset = 0;
         }
-        let span = u32::from(columns);
+        // Cold history counts the same cells, so a place stays the same there.
+        let span = u32::from(columns) - u32::from(row.spacer_head);
         indexed.push(HotHistoryRow {
             anchor: LogicalCellAnchor {
                 logical_line_id,
@@ -456,18 +457,22 @@ fn hot_index_derives_continuation_without_revalidating_native_row_flags() {
         IndexedScreenRow {
             wraps: false,
             continues: true,
+            spacer_head: false,
         },
         IndexedScreenRow {
             wraps: false,
             continues: true,
+            spacer_head: false,
         },
         IndexedScreenRow {
             wraps: true,
             continues: false,
+            spacer_head: false,
         },
         IndexedScreenRow {
             wraps: false,
             continues: true,
+            spacer_head: false,
         },
     ];
 
@@ -1001,7 +1006,7 @@ impl GhosttyCoreAdapter {
             }
             for (offset, row) in projection.rows.iter().enumerate().rev() {
                 let indexed = rows[start + offset].anchor;
-                let cells = (0..row.cells.len())
+                let cells = (0..row.cells.len() - usize::from(row.spacer_head))
                     .map(|column| find_cell_text(&projection.tables, &row.cells, column));
                 if scan.push_row(indexed.logical_line_id, indexed.logical_cell_offset, cells)
                     == FindScanControl::Stop
@@ -1307,12 +1312,6 @@ impl GhosttyCoreAdapter {
                         match anchor.move_rows(-i64::from(REPAINT_COLD_CHUNK_ROWS), &geometry) {
                             Ok(moved) => moved,
                             Err(ViewportAnchorError::Pruned) => break,
-                            Err(ViewportAnchorError::Unavailable(
-                                TerminalReplayError::ColdHistoryProjectionBudgetExceeded,
-                            )) => {
-                                collector.truncated = true;
-                                break;
-                            }
                             Err(error) => return Err(error.into_terminal_error()),
                         };
                     if moved == 0 {
@@ -1440,7 +1439,6 @@ fn repaint_suffix(observation: Observation) -> Vec<u8> {
 struct CollectedRowMeta {
     continues: bool,
     has_emitted_cells: bool,
-    starts_with_wide: bool,
 }
 
 struct HistoryRepaintCollector {
@@ -1470,14 +1468,7 @@ impl HistoryRepaintCollector {
             && row.cells.len() == self.columns
             && next_meta.is_some_and(|next| next.continues && next.has_emitted_cells);
         let emit_len = if can_soft_wrap {
-            if next_meta.is_some_and(|next| next.starts_with_wide)
-                && self.columns > 0
-                && is_default_blank_cell(tables, &row.cells[self.columns - 1])
-            {
-                self.columns - 1
-            } else {
-                self.columns
-            }
+            self.columns - usize::from(row.spacer_head)
         } else {
             row.cells
                 .iter()
@@ -1531,7 +1522,6 @@ impl HistoryRepaintCollector {
         self.next_row = Some(CollectedRowMeta {
             continues: row.continues,
             has_emitted_cells: emit_len > 0,
-            starts_with_wide: !row.cells.is_empty() && projected_cell_width(&row.cells, 0) == 2,
         });
         true
     }
