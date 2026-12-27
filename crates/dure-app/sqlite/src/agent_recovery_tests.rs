@@ -847,6 +847,8 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
         (false, true, true, false),
         (false, false, true, false),
         (false, true, true, true),
+        (false, false, true, true),
+        (true, true, true, true),
     ] {
         let root = TempDir::new().unwrap();
         let store = initialized(&root.path().join("goal.sqlite")).await;
@@ -925,7 +927,7 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             tail(&store).await.latest_failure.unwrap().user_input,
             late.then(|| follow_up.input.clone())
         );
-        if pause_before_failure {
+        if pause_before_failure && !late {
             assert!(
                 store
                     .prepare_agent_recovery(&agent_id, 300, None)
@@ -956,6 +958,29 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             Some(held),
             "replacement must preserve a turn-ID-only terminal failure"
         );
+        if pause_before_failure {
+            // This recovery was for the person's follow-up. With that
+            // refused, what is left is the paused goal's turn: nothing is
+            // sent.
+            assert!(
+                store
+                    .prepare_agent_recovery_turn(&record.attempt_id, 400)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                store
+                    .agent_recovery(&record.attempt_id)
+                    .await
+                    .unwrap()
+                    .and_then(AgentRecoveryAttemptV1::into_conversation)
+                    .unwrap()
+                    .stopped,
+                Some(AgentRecoveryStopV1::Superseded)
+            );
+            continue;
+        }
         let resumed = store
             .prepare_agent_recovery_turn(&record.attempt_id, 400)
             .await
