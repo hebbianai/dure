@@ -129,6 +129,7 @@ mod tests {
             .filter(|capability| {
                 capability != "client_link.v1"
                     && capability != "agent_manager.servers.v1"
+                    && capability != "agent_secret.kept.v1"
                     && capability != "agent_secret.release_once.v1"
                     && capability != "agent_secret.send_first.v1"
                     && capability != "agent_secret.until.v1"

@@ -178,6 +178,8 @@ x11rb = { version = "0.13", features = ["shape"] }
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
+# Names how long and where a credential lasts, which `keyring` leaves out.
+keyring-core = "1"
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 windows = { version = "0.62.2", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 # The quick message box's picture, copied off the screen, becomes a PNG file
