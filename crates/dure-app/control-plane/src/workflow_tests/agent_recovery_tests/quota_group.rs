@@ -316,7 +316,7 @@ async fn a_quota_no_reading_can_show_used_up_is_not_waited_for() {
             false,
             now - 721 * MINUTE_MS,
         ),
-        ("a model of no group", "neon", false, now),
+        ("a model of no group", "o3", false, now),
         ("the person's own login", "gemini-4-neon", true, now),
     ] {
         let chat = agy_chat(model, own_login, failed_at_ms).await;
