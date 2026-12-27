@@ -3387,7 +3387,7 @@ fn admit_relayed_terminal_capabilities(
     if !hello.valid_runtime_state_request() {
         return Err(GatewayRefusal::new(
             ErrorCode::AuthorizationDenied,
-            "runtime state delivery requires a read-only observer",
+            "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
         ));
     }
     let requested = |capability: &str| {

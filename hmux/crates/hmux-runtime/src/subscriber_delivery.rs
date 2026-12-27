@@ -526,9 +526,16 @@ impl SubscriberDelivery {
             // A revision carries the cumulative completed-turn count. Replace
             // only the waiting state, preserving identity records and exit.
             self.queue.try_replace_matching_or_push(
-                record, variant.accounted_bytes,
-                |candidate| matches!(candidate, OutboundRecord::Json(body) if matches!(body.as_ref(), FrameBody::AgentRuntimeState(_))),
-                |candidate| matches!(candidate, OutboundRecord::Json(body) if matches!(body.as_ref(), FrameBody::Exit(_))),
+                record,
+                variant.accounted_bytes,
+                |candidate| {
+                    matches!(candidate, OutboundRecord::Json(body)
+                        if matches!(body.as_ref(), FrameBody::AgentRuntimeState(_)))
+                },
+                |candidate| {
+                    matches!(candidate, OutboundRecord::Json(body)
+                        if matches!(body.as_ref(), FrameBody::Exit(_)))
+                },
             )
         } else {
             self.queue.try_push(record, variant.accounted_bytes)

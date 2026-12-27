@@ -4642,7 +4642,7 @@ fn serve_client(
             &codec,
             &writer,
             ErrorCode::AuthorizationDenied,
-            "runtime state delivery requires a read-only observer",
+            "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
             RetryPosture::Never,
         );
     }
