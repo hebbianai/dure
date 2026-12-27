@@ -1,12 +1,14 @@
 //! The person's answers about folders on a server (#3460): given on the main
-//! window's card, listed and taken back in Settings.
+//! window's card or by adding a project, listed and taken back in Settings.
 //!
 //! No app runs there to write a provider's record. The server's backend does, and
 //! goes by the signature of the one app whose key is there
 //! (`hub::phone_answers`). It checks that a start waits for exactly this, and
 //! judges the folder itself.
 
-use dure_phone_hub::signed_answers::{folder_take_back_bytes, folder_trust_bytes, TrustedFolder};
+use dure_phone_hub::signed_answers::{
+    folder_take_back_bytes, folder_trust_bytes, project_trust_bytes, TrustedFolder,
+};
 use dure_provider_profile::FolderTrustGrant;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -68,9 +70,7 @@ impl Answer {
         body
     }
 
-    /// Signs it for the server that `profile_id` reaches, and sends it. With
-    /// `replace`, the person read that the server goes by another app, and chose
-    /// this one instead.
+    /// Signs it for the server that `profile_id` reaches, and sends it.
     async fn send<R: tauri::Runtime>(
         self,
         app: &tauri::AppHandle<R>,
@@ -78,26 +78,33 @@ impl Answer {
         folder: FolderQuestion,
         replace: bool,
     ) -> Result<(), HostHubFailure> {
-        let _one = ONE_AT_A_TIME.lock().await;
-        let machine = machine(app, profile_id).await?;
         let (answer, about) = (self.clone(), folder.clone());
         let bytes = move |server: &str, at_ms| answer.bytes(&about, server, at_ms);
-        answer_server(
-            app,
-            (profile_id, &machine),
-            (replace, NO_KEY),
-            bytes,
-            |signed| {
-                let (machine, body) = (&machine, self.request(&folder, &signed));
-                let operation = self.operation();
-                async move {
-                    ask::<Value>(&machine, operation, body).await?;
-                    Ok(())
-                }
-            },
-        )
-        .await
+        let request = |signed: &SignedAnswer| self.request(&folder, signed);
+        send_signed(app, (profile_id, replace), self.operation(), bytes, request).await
     }
+}
+
+/// Signs `bytes` for the server that `profile_id` reaches, and sends it the
+/// `operation` that `request` makes of the signature. With `replace`, the person
+/// read that the server goes by another app, and chose this one instead.
+async fn send_signed<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    (profile_id, replace): (&str, bool),
+    operation: &'static str,
+    bytes: impl Fn(&str, u64) -> Vec<u8> + Clone + Send + 'static,
+    request: impl Fn(&SignedAnswer) -> Value,
+) -> Result<(), HostHubFailure> {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let machine = machine(app, profile_id).await?;
+    let send = |signed| {
+        let (machine, body) = (&machine, request(&signed));
+        async move {
+            ask::<Value>(&machine, operation, body).await?;
+            Ok(())
+        }
+    };
+    answer_server(app, (profile_id, &machine), (replace, NO_KEY), bytes, send).await
 }
 
 fn elsewhere(why: String) -> HostHubFailure {
@@ -118,6 +125,31 @@ pub(crate) async fn server_folder_trust_give<R: tauri::Runtime>(
     Answer::Give(operation_id)
         .send(app, &profile_id, question, replace)
         .await
+}
+
+fn projects_request(folders: &[String], signed: &SignedAnswer) -> Value {
+    json!({ "folders": folders, "signed": signed })
+}
+
+/// The person added the projects at `folders` on that server, or chose them
+/// from those they added before (#4448). The server judges each folder itself.
+#[tauri::command]
+pub(crate) async fn server_projects_trust<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    profile_id: String,
+    folders: Vec<String>,
+    replace: bool,
+) -> Result<(), HostHubFailure> {
+    main_window_only(&window, "server_projects_trust").map_err(elsewhere)?;
+    let chosen = folders.clone();
+    send_signed(
+        window.app_handle(),
+        (&profile_id, replace),
+        "folder_trust.give_projects",
+        move |server, at_ms| project_trust_bytes(server, &chosen, at_ms),
+        |signed| projects_request(&folders, signed),
+    )
+    .await
 }
 
 /// The answers whose trust still stands on that server, oldest first. None:
@@ -210,5 +242,12 @@ mod tests {
         body.as_object_mut().unwrap().remove("operationId");
         body["givenAtMs"] = json!(5);
         assert_eq!(back.request(&question, &signed), body);
+
+        // Of a project the server takes the folder alone.
+        let projects = projects_request(&["/srv/cedar".into()], &signed);
+        assert_eq!(
+            projects,
+            json!({ "folders": ["/srv/cedar"], "signed": body["signed"] })
+        );
     }
 }

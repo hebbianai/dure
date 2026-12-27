@@ -60,6 +60,37 @@ describe("parseAgentQuestionRequest", () => {
 		});
 	});
 
+	it("keeps each text as the Host holds it where the Host takes answers that name it", () => {
+		const asked = {
+			questions: [
+				{
+					question: "Which\u200d one?",
+					options: [{ label: "👩\u200d💻" }, { label: "Plain, too" }],
+				},
+			],
+		};
+		expect(
+			parseAgentQuestionRequest({ ...asked, takesAnswers: true }),
+		).toEqual({
+			takesAnswers: true,
+			questions: [
+				{
+					question: "Which one?",
+					exactQuestion: "Which\u200d one?",
+					options: [
+						{ label: "👩💻", exactLabel: "👩\u200d💻" },
+						{ label: "Plain, too" },
+					],
+				},
+			],
+		});
+		for (const takesAnswers of [undefined, false, "true"]) {
+			expect(
+				parseAgentQuestionRequest({ ...asked, takesAnswers }),
+			).not.toHaveProperty("takesAnswers");
+		}
+	});
+
 	it("is absent when anything it asks is malformed or out of bounds", () => {
 		const question = (change: Record<string, unknown>) => ({
 			questions: [{ ...database, ...change }],

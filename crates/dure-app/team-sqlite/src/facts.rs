@@ -9,7 +9,7 @@ use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
 use dure_team::conversation::{Conversation, Delivery, Message, Range};
 use dure_team::decision::Decision;
 use dure_team::file::Upload;
-use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor};
+use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor, Sought};
 use dure_team::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, OrgId, PrincipalId,
     ResourceId, ResourceKind, RoleName,
@@ -521,16 +521,40 @@ impl HostFacts for Facts<'_> {
         self.page(conversation, among, range, limit)
     }
 
-    /// There is no index to search yet, and there are messages: finding
-    /// none would not be true.
+    /// Reads what was said in each conversation: a person searches now and
+    /// then, and an index of the words would cost every message a write.
+    /// Only the places of the newest hits are held meanwhile.
     fn search(
         &self,
-        _text: &str,
-        _conversations: &[ResourceId],
-        _before: Option<&SearchCursor>,
-        _limit: usize,
+        text: &str,
+        conversations: &[ResourceId],
+        before: Option<&SearchCursor>,
+        limit: usize,
     ) -> Vec<Message> {
-        self.found(Err(StoreError::NotKept("search index")))
+        let sought = Sought::new(text);
+        let mut newest = BTreeSet::new();
+        for conversation in conversations {
+            let place = |row: &rusqlite::Row<'_>| {
+                let body: String = row.get("body")?;
+                if !sought.is_in(&body) {
+                    return Ok(None);
+                }
+                Ok(Some(SearchCursor {
+                    at_ms: row.get("created_at_ms")?,
+                    conversation: conversation.clone(),
+                    seq: row::number(row, "seq")?,
+                }))
+            };
+            let said = sql::SAID_IN.many(self.connection, [conversation.as_str()], place);
+            let places = self.found(said).into_iter().flatten();
+            newest.extend(places.filter(|place| before.is_none_or(|before| place < before)));
+            while newest.len() > limit {
+                newest.pop_first();
+            }
+        }
+        let hits = newest.iter().rev();
+        hits.filter_map(|place| self.message(&place.conversation, place.seq))
+            .collect()
     }
 
     fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {

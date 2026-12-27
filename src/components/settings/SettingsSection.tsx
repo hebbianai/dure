@@ -51,12 +51,15 @@ export function SettingsSection({
  *  붙이고, 상자형 컨트롤(선택·탭·인풋)은 두 줄 높이의 가운데에 놓는다. */
 export function SettingRow({
   title,
+  shownTitle = title,
   desc,
   leading,
   align = "start",
   children,
 }: {
   title: string;
+  /** The title as drawn, where it is a name that breaks in its own way. */
+  shownTitle?: React.ReactNode;
   /** A string, or a node when the value wants its own type (a mono path). */
   desc?: React.ReactNode;
   /** Glyph seated on the title line, before the text (e.g. a provider logo).
@@ -70,7 +73,7 @@ export function SettingRow({
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <span className="flex items-center gap-1.5 text-sm leading-snug font-medium text-foreground">
           {leading}
-          <span className="min-w-0 break-words">{title}</span>
+          <span className="min-w-0 break-words">{shownTitle}</span>
         </span>
         {desc && <p className="break-words text-xs text-muted-foreground">{desc}</p>}
       </div>

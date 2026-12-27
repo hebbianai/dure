@@ -8,6 +8,9 @@
 
 interface AgentQuestionOption {
 	readonly label: string;
+	/** The label as the Host holds it, which an answer names, where the one
+	 * shown leaves formatting characters out. */
+	readonly exactLabel?: string;
 	readonly description?: string;
 }
 
@@ -15,6 +18,8 @@ export interface AgentQuestion {
 	/** A short label for the question, such as `Database`. */
 	readonly header?: string;
 	readonly question: string;
+	/** As an option's `exactLabel`. */
+	readonly exactQuestion?: string;
 	readonly options: readonly AgentQuestionOption[];
 	/** The person may pick more than one option. */
 	readonly multiSelect?: true;
@@ -28,6 +33,9 @@ export interface AgentQuestionRequest {
 	/** The dialog that asks them, while the Host would type an option's key
 	 * into it: an option is picked from here only then. */
 	readonly dialogName?: string;
+	/** The Host takes the person's answers to all of the questions and hands
+	 * them to the agent: they are sent whole then, and never as a key. */
+	readonly takesAnswers?: true;
 }
 
 // The Host's bounds (hmux-session-protocol `agent_question.rs`).
@@ -73,19 +81,35 @@ function optionalText(
 	return shown === undefined ? undefined : { text: shown };
 }
 
-function parseOption(value: unknown): AgentQuestionOption | undefined {
+/** `text` as it came, when an answer has to name it so and it is not the one
+ * shown. */
+const exactly = (raw: unknown, shown: string, answered: boolean) =>
+	answered && raw !== shown ? (raw as string) : undefined;
+
+function parseOption(
+	value: unknown,
+	answered: boolean,
+): AgentQuestionOption | undefined {
 	if (!record(value)) return undefined;
 	const label = text(value.label, false);
 	const description = optionalText(value.description, true);
 	if (label === undefined || description === undefined) return undefined;
-	return { label, ...(description.text ? { description: description.text } : {}) };
+	const exactLabel = exactly(value.label, label, answered);
+	return {
+		label,
+		...(exactLabel ? { exactLabel } : {}),
+		...(description.text ? { description: description.text } : {}),
+	};
 }
 
-function parseQuestion(value: unknown): AgentQuestion | undefined {
+function parseQuestion(
+	value: unknown,
+	answered: boolean,
+): AgentQuestion | undefined {
 	if (!record(value) || !Array.isArray(value.options)) return undefined;
 	const question = text(value.question, true);
 	const header = optionalText(value.header, false);
-	const options = value.options.map(parseOption);
+	const options = value.options.map((option) => parseOption(option, answered));
 	const otherAnswer = value.otherAnswer === true;
 	if (
 		question === undefined ||
@@ -97,9 +121,11 @@ function parseQuestion(value: unknown): AgentQuestion | undefined {
 	) {
 		return undefined;
 	}
+	const exactQuestion = exactly(value.question, question, answered);
 	return {
 		...(header.text ? { header: header.text } : {}),
 		question,
+		...(exactQuestion ? { exactQuestion } : {}),
 		options: options as AgentQuestionOption[],
 		...(value.multiSelect === true ? { multiSelect: true as const } : {}),
 		...(otherAnswer ? { otherAnswer: true as const } : {}),
@@ -121,7 +147,10 @@ export function parseAgentQuestionRequest(
 	) {
 		return undefined;
 	}
-	const questions = value.questions.map(parseQuestion);
+	const takesAnswers = value.takesAnswers === true;
+	const questions = value.questions.map((question) =>
+		parseQuestion(question, takesAnswers),
+	);
 	if (questions.some((question) => question === undefined)) return undefined;
 	const asked = questions as AgentQuestion[];
 	const total = asked
@@ -138,9 +167,11 @@ export function parseAgentQuestionRequest(
 	if (total > MAX_TOTAL_BYTES || distinct.size !== asked.length) {
 		return undefined;
 	}
-	return isDialogName(value.dialogName)
-		? { questions: asked, dialogName: value.dialogName }
-		: { questions: asked };
+	return {
+		questions: asked,
+		...(isDialogName(value.dialogName) ? { dialogName: value.dialogName } : {}),
+		...(takesAnswers ? { takesAnswers: true as const } : {}),
+	};
 }
 
 /** A name a program can give its dialog, as the Host bounds it: one line with
