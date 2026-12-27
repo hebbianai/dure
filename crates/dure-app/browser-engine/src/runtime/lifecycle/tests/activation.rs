@@ -1,24 +1,21 @@
 use super::*;
-use crate::fixture_executable::write_fixture_executable;
+use crate::fixture_executable::marker_script;
 use tokio::time::{Duration, timeout};
+
+fn unexpected_child(marker: &std::path::Path) -> NativeBrowserEngineConfig {
+    let executable = marker_script(marker);
+    NativeBrowserEngineConfig {
+        executable: executable.clone(),
+        chromium: executable,
+    }
+}
 
 #[tokio::test]
 async fn unactivated_admission_closes_or_cancels_without_starting_a_native_child() {
     for close_before_drop in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("unexpected-child");
-        let executable = root.path().join("chromium-fixture");
-        write_fixture_executable(
-            &executable,
-            format!(
-                "#!/bin/sh\nprintf spawned > '{}'\nexit 1\n",
-                marker.display()
-            ),
-        );
-        let config = NativeBrowserEngineConfig {
-            executable: executable.clone(),
-            chromium: executable,
-        };
+        let config = unexpected_child(&marker);
         let identity = BrowserResourceIdentity {
             resource_id: BrowserResourceId::new("browser:unactivated").unwrap(),
             generation: BrowserResourceGeneration::new("generation:1").unwrap(),
@@ -47,18 +44,7 @@ async fn unactivated_admission_closes_or_cancels_without_starting_a_native_child
 async fn unactivated_profile_retains_its_exact_owner_for_canceled_deletion_retry() {
     let root = tempfile::tempdir().unwrap();
     let marker = root.path().join("unexpected-child");
-    let executable = root.path().join("chromium-fixture");
-    write_fixture_executable(
-        &executable,
-        format!(
-            "#!/bin/sh\nprintf spawned > '{}'\nexit 1\n",
-            marker.display()
-        ),
-    );
-    let config = NativeBrowserEngineConfig {
-        executable: executable.clone(),
-        chromium: executable,
-    };
+    let config = unexpected_child(&marker);
     let identity = BrowserResourceIdentity {
         resource_id: BrowserResourceId::new("browser:unactivated-profile").unwrap(),
         generation: BrowserResourceGeneration::new("generation:1").unwrap(),

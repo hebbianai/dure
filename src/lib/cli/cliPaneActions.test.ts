@@ -97,6 +97,19 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { status: "attached" } });
 		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);
 	});
+	it("wakes nothing for an action the pane offers without its terminal", async () => {
+		const input = vi.fn(async () => undefined);
+		wakePaneSpace.mockClear();
+		unregister = registerPaneActions({ owner: {}, paneId: "term:rests", status: "detached", actions: { "terminal.input": input } });
+		const deps = dependencies();
+		await dispatchCliPaneActionRequest(
+			{ reqId: "types", action: "pane.act", params: { targetPanelId: "term:rests", actionId: "terminal.input" } },
+			deps,
+		);
+		expect(input).toHaveBeenCalledOnce();
+		expect(wakePaneSpace).not.toHaveBeenCalled();
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true });
+	});
 	it("answers within the server's two seconds when a woken terminal doesn't attach", async () => {
 		unregister = registerPaneActions({ owner: {}, paneId: "term:slow", status: "detached", actions: {} });
 		wakePaneSpace.mockReturnValueOnce(true);
