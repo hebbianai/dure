@@ -196,7 +196,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.installerFinished": "The installer finished. Send again to start {provider}.",
 	"work.new.promptUncertain": "The agent started, but has not confirmed the note. Check its conversation before sending again.",
 	"work.side.label": "Agent work and details",
-	"work.side.resize": "Drag to resize. Double-click or press Enter to reset.",
 	"work.side.tabsLabel": "Agent views",
 	"work.side.tab.work": "Work",
 	"work.side.work.composerPlaceholder": "Send to this session…",
