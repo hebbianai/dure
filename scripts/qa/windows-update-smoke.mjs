@@ -95,12 +95,14 @@ function installKept(publicKey) {
 
 const appProcess = () => /^dure\.exe \((\d+)\)$/m.exec(runningPrograms().join("\n"))?.[1];
 
-/** Presses the update notice's button until the app is gone. One press does it;
+/** Opens the update card from the side rail's mark and presses its button until the app is gone. One press does it;
  * the app asks for a second when it would interrupt the person. */
 async function update({ page }) {
   const before = appProcess();
-  const button = page.getByRole("button", { name: /^(Install and restart|Download update|Restart Dure)$/ });
-  await eventually("the app offers the update", async () => (await button.count()) > 0, 60);
+  const button = page.getByRole("button", { name: /^(Install and restart|Restart Dure)$/ });
+  // The app looks for an update 30 seconds after it started.
+  await page.getByRole("button", { name: /updates need action$/ }).click({ timeout: 60_000 });
+  await button.first().waitFor();
   await eventually(
     "the updated app runs",
     async () => {
