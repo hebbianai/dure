@@ -5,11 +5,12 @@ use crate::agent_conversation::{
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
 use crate::agent_inbox::Hearing;
 use dure_app::{
-    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter,
-    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore,
+    AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL, AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore,
+    AgentGoalWriter, AgentProviderEventCommitV1, AgentProviderEventIdentityV1,
+    AgentQueuedTurnStore, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMutationV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineStore,
 };
 
 struct GoalCommands {
@@ -1391,7 +1392,7 @@ async fn a_native_cli_agent_is_refused_terminally_instead_of_being_told_to_retry
     let read = get_response(&state, "goal-native").await;
     assert_eq!(read["kind"], BACKEND_RESPONSE_KIND, "{read}");
     assert_eq!(read["result"]["goal"], Value::Null);
-    for status in ["active", "paused"] {
+    for status in ["active", "paused", "complete"] {
         for _ in 0..2 {
             let response = put_response(&state, "goal-native", 0, status).await;
             assert_eq!(
@@ -1429,4 +1430,277 @@ async fn an_agent_without_any_conversation_is_refused_terminally() {
             .unwrap(),
         None
     );
+}
+
+async fn agent_puts_response(
+    state: &Arc<ServiceState>,
+    id: &str,
+    revision: u64,
+    status: &str,
+) -> Value {
+    request_over_test_connection(
+        Arc::clone(state),
+        "orchestration.invoke",
+        "orchestration.invoke",
+        json!({
+            "apiVersion": "dure.orchestration/v1", "method": "agent_goal.put",
+            "body": {
+                "schemaVersion": 1, "agentId": id, "expectedRevision": revision,
+                "idempotencyKey": format!("agent-{id}-{revision}-{status}"),
+                "objective": "Finish both segments and check the result",
+                "status": status, "detail": null,
+            },
+        }),
+    )
+    .await
+}
+
+async fn set_selection(
+    root: &TempDir,
+    state: &ServiceState,
+    id: &str,
+    interaction_profile: AgentInteractionProfileV1,
+    initialize: bool,
+) {
+    let agent_id = AgentIdV1::new(id).unwrap();
+    let selection = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: ProviderIdV1::new("provider.goal-fixture").unwrap(),
+        interaction_profile,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    if initialize {
+        state
+            .store
+            .initialize_agent_runtime_selection(&selection)
+            .await
+            .unwrap();
+    } else {
+        let profile = match interaction_profile {
+            AgentInteractionProfileV1::NativeCli => "native_cli",
+            AgentInteractionProfileV1::StructuredProtocol => "structured_protocol",
+        };
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(root.path().join("domain.sqlite")),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE agent_runtime_selections SET interaction_profile = ?2, selection_json = ?3 WHERE agent_id = ?1",
+        )
+        .bind(agent_id.as_str())
+        .bind(profile)
+        .bind(serde_json::to_string(&selection).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_agent_with_an_existing_goal_can_complete_or_pause_and_refuses_active() {
+    let (root, state, _commands) = goal_fixture(None, false).await;
+    set_selection(
+        &root,
+        &state,
+        "goal-a",
+        AgentInteractionProfileV1::StructuredProtocol,
+        true,
+    )
+    .await;
+    let started = put(&state, "goal-a", 0, "active").await;
+    assert_eq!(started["revision"], 1);
+
+    // Move selection to terminal and pause as the switch commit does.
+    set_selection(
+        &root,
+        &state,
+        "goal-a",
+        AgentInteractionProfileV1::NativeCli,
+        false,
+    )
+    .await;
+    let settled = state
+        .store
+        .settle_stopped_agent_goal(&AgentIdV1::new("goal-a").unwrap(), 1, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.revision, 2);
+    assert_eq!(settled.status, AgentGoalStatusV1::Paused);
+    assert_eq!(
+        settled.detail.as_deref(),
+        Some(AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL)
+    );
+
+    // Setting active in a terminal is refused terminally (both routes).
+    for response in [
+        agent_puts_response(&state, "goal-a", 2, "active").await,
+        put_response(&state, "goal-a", 2, "active").await,
+    ] {
+        assert_eq!(
+            response["error"]["code"], "agent_goal_interaction_profile_unsupported",
+            "{response}"
+        );
+        assert_eq!(response["error"]["details"]["disposition"], "terminal");
+        assert_eq!(response["error"]["details"]["reasonCode"], "native_cli");
+    }
+
+    // Marking the existing goal paused or complete in a terminal succeeds.
+    let paused = agent_puts(&state, "goal-a", 2, "paused").await;
+    assert_eq!(paused["revision"], 3);
+    assert_eq!(paused["status"], "paused");
+
+    let completed = agent_puts(&state, "goal-a", 3, "complete").await;
+    assert_eq!(completed["revision"], 4);
+    assert_eq!(completed["status"], "complete");
+
+    // Once switched back to Chat, the agent can set its goal active again.
+    set_selection(
+        &root,
+        &state,
+        "goal-a",
+        AgentInteractionProfileV1::StructuredProtocol,
+        false,
+    )
+    .await;
+    let reactivated = agent_puts(&state, "goal-a", 4, "active").await;
+    assert_eq!(reactivated["revision"], 5);
+    assert_eq!(reactivated["status"], "active");
+}
+
+#[tokio::test]
+async fn continuation_loop_does_nothing_in_old_chat_of_terminal_agent_and_pauses_active_goal() {
+    let (root, state, commands) = goal_fixture(None, false).await;
+    let agent_id = AgentIdV1::new("goal-a").unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    set_selection(
+        &root,
+        &state,
+        "goal-a",
+        AgentInteractionProfileV1::StructuredProtocol,
+        true,
+    )
+    .await;
+    let active_goal = state
+        .store
+        .put_agent_goal(
+            &AgentGoalPutRequestV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                expected_revision: 0,
+                idempotency_key: "active-before-switch".into(),
+                objective: "Keep working".into(),
+                status: AgentGoalStatusV1::Active,
+                detail: None,
+            },
+            AgentGoalWriter::Person,
+            100,
+        )
+        .await
+        .unwrap();
+
+    // Queue an input and leave an active turn on the old Chat timeline before
+    // detaching its structured provider and moving the selection to terminal
+    // (as a pre-fix switch could leave behind).
+    state
+        .store
+        .enqueue_agent_turn(
+            &AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("queued-turn-1").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("queued-msg-1").unwrap(),
+                input: "queued before terminal".into(),
+                requested_at_ms: 110,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    state
+        .store
+        .apply_agent_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence: 1,
+            },
+            source_fingerprint: "turn-started-before-switch".into(),
+            recorded_at_ms: 120,
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("item-turn-started").unwrap(),
+                    turn_id: Some(dure_app::AgentTurnIdV1::new("live-turn-1").unwrap()),
+                    client_message_id: Some(
+                        dure_app::AgentClientMessageIdV1::new("live-msg-1").unwrap(),
+                    ),
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnStarted,
+                        detail: None,
+                    },
+                    created_at_ms: 120,
+                },
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(
+        state
+            .agent_conversation_runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
+    set_selection(
+        &root,
+        &state,
+        "goal-a",
+        AgentInteractionProfileV1::NativeCli,
+        false,
+    )
+    .await;
+
+    let wake =
+        crate::agent_conversation::continuation::advance(&state, &agent_id, Some(&active_goal))
+            .await
+            .unwrap();
+    assert_eq!(wake, None);
+
+    // Leftover active goal is paused (not failed), with no Chat turn or
+    // structured runtime recovery requested.
+    let paused = state.store.agent_goal(&agent_id).await.unwrap().unwrap();
+    assert_eq!(paused.revision, 2);
+    assert_eq!(paused.status, AgentGoalStatusV1::Paused);
+    assert_eq!(
+        paused.detail.as_deref(),
+        Some(AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL)
+    );
+    assert!(state.store.active_agent_goals().await.unwrap().is_empty());
+    assert!(commands.calls.lock().unwrap().is_empty());
+    assert!(!state.stable_runtime_requests.has_pending(&agent_id));
+
+    // A second pass with no active goal still starts nothing and asks for no
+    // Chat runtime despite the queued input and open turn in the old timeline.
+    let wake_again = crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+        .await
+        .unwrap();
+    assert_eq!(wake_again, None);
+    assert!(commands.calls.lock().unwrap().is_empty());
+    assert!(!state.stable_runtime_requests.has_pending(&agent_id));
 }
