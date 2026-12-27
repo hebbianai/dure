@@ -2237,6 +2237,14 @@ mod tests {
                 AgentTurnFailureReasonV1::RateLimit,
             ),
         ] {
+            assert_eq!(
+                other
+                    .clone()
+                    .going_on_with_another_model(Some(reason))
+                    .continues_turn_stopped_by,
+                None,
+                "{case}"
+            );
             let mut forced = other.clone().continuing_turn_stopped_by(Some(reason));
             assert_eq!(forced.continues_turn_stopped_by, None, "{case}");
             forced.continues_turn_stopped_by = Some(reason);

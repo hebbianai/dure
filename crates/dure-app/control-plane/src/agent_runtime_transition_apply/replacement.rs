@@ -293,7 +293,14 @@ async fn corrected_successor_intent(
     // A successor that still moves the conversation to another account
     // continues the turn the source's account stopped; one back on that
     // account would stop the same way.
-    .continuing_turn_stopped_by(current.intent.continues_turn_stopped_by);
+    .continuing_turn_stopped_by(current.intent.continues_turn_stopped_by)
+    // One that stayed on its account continues a limit stop only as asked.
+    .going_on_with_another_model(
+        current
+            .intent
+            .continues_turn_stopped_by
+            .filter(|_| !current.intent.moves_account()),
+    );
     intent.validate_after_stopped_source().map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;

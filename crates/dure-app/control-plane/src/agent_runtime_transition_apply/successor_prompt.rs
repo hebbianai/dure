@@ -65,6 +65,7 @@ use crate::backend_log::{
     },
 };
 use crate::first_prompt::{FirstPrompt, HeldFor};
+use crate::limit_stop::is_limit;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 /// What the new session or Chat is told: one prompt, or one Message.
@@ -139,6 +140,8 @@ fn notice_of(
             (
                 if moved_account {
                     "Continue the turn your previous account stopped"
+                } else if is_limit(reason) {
+                    "Continue the turn your previous model's limit stopped"
                 } else {
                     "Continue the turn your previous sign-in stopped"
                 },
@@ -170,6 +173,11 @@ fn stopped_turn_notice(reason: AgentTurnFailureReasonV1, moved_account: bool) ->
         (
             "Dure moved this conversation to another account",
             ACCOUNT_MOVE_ENDED,
+        )
+    } else if is_limit(reason) {
+        (
+            "Dure restarted this conversation with another model",
+            SESSION_RESTART_ENDED,
         )
     } else {
         (

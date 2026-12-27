@@ -1014,7 +1014,8 @@ pub(super) async fn load_or_admit_with_activation(
         None
     } else {
         stopped_turn
-    });
+    })
+    .going_on_with_another_model(at_rest.goes_on());
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
