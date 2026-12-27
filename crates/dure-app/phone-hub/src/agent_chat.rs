@@ -929,21 +929,18 @@ fn project(
     // The store's latest failure, by the row the phone shows it as: none
     // while that row stays here. A phone offers to send the message again
     // whenever it is given one, so it gets the message only while that would
-    // repeat nothing the agent did, and never while input Dure queued again
-    // waits in the queue, whatever failed: a copy of the message itself would
-    // give it to the agent twice, and the desktop holds its Retry while a
-    // follow-up the turn's provider refused waits. The turn is read as the
-    // phone shows it, as the desktop reads its own: that follow-up is not in
-    // it.
+    // repeat nothing the agent did, and never while anything waits in the
+    // queue, whatever failed, as the desktop holds its Retry then: the
+    // message would run after one the person wrote later, and a copy of the
+    // message itself would give it to the agent twice. The turn is read as
+    // the phone shows it, as the desktop reads its own: a follow-up the
+    // turn's provider refused as a steer is not in it.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
             .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
-                let waits_again = page.queued_inputs.inputs.iter().any(|input| {
-                    dure_app::refused_steer_original_id(input.client_message_id.as_str()).is_some()
-                });
                 // The store says whether a message of the person's began the
                 // turn, and names the newest under the turn's ID, which can
                 // be a follow-up the turn never took. The page names the one
@@ -951,7 +948,7 @@ fn project(
                 let user_input = failure
                     .user_input
                     .as_ref()
-                    .filter(|_| !waits_again)
+                    .filter(|_| page.queued_inputs.inputs.is_empty())
                     .and_then(|_| {
                         failed_turn_only_message(
                             &page.rows,

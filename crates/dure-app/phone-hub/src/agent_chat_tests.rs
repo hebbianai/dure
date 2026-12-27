@@ -1034,7 +1034,7 @@ fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> 
     backend_with_page(rows, json!([]), None, latest_failure)
 }
 
-/// The same, with `live_text` a failure left behind, and `waiting` one more
+/// The same, with `live_text` a failure left behind, and `waiting` the one
 /// input in the conversation's queue.
 fn backend_with_page(
     rows: Vec<Value>,
@@ -1048,14 +1048,14 @@ fn backend_with_page(
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
             read["page"]["liveText"] = live_text.clone();
-            if let Some(waiting) = waiting {
-                read["page"]["queuedInputs"]["inputs"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({
+            read["page"]["queuedInputs"]["inputs"] = waiting.map_or_else(
+                || json!([]),
+                |waiting| {
+                    json!([{
                         "clientMessageId": waiting, "sequence": 4, "preview": "Fix the build",
-                    }));
-            }
+                    }])
+                },
+            );
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -1228,24 +1228,23 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         );
     }
 
-    // Whatever failed, the failure is named without its message while a copy
-    // of that message waits in the queue: sent again, the agent would be given
-    // it twice. (A turn its runtime's replacement cut is not named at all
-    // then: `a_message_queued_again_crosses_once`.)
-    let waiting = backend_with_page(
-        rows.clone(),
-        json!([]),
-        Some("message-a-queued"),
-        Some("item-7"),
-    );
-    let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
-    assert_eq!(
-        timeline.latest_failure,
-        Some(AgentChatLatestFailure {
-            sequence: 7,
-            user_input: None,
-        })
-    );
+    // Whatever failed, the failure is named without its message while
+    // anything waits in the queue, as the desktop holds its Retry then: a
+    // copy of that message, which the agent would be given twice, or a
+    // message the person wrote later, which would run before it. (A turn its
+    // runtime's replacement cut is not named at all while its copy waits:
+    // `a_message_queued_again_crosses_once`.)
+    for waits in ["message-a-queued", "message-d"] {
+        let waiting = backend_with_page(rows.clone(), json!([]), Some(waits), Some("item-7"));
+        let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
+        assert_eq!(
+            timeline.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: None,
+            })
+        );
+    }
 
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(
@@ -1325,15 +1324,15 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         let waiting = waits("message-b-queued", "Also run lint");
         assert_eq!(latest(rows, waiting, Some("Fix the build")), failure(None));
     }
-    // A message of the person's own that waits holds nothing back on the
-    // phone, as before.
+    // Nor while a message the person wrote later waits: it would run before
+    // the one sent again.
     assert_eq!(
         latest(
             turn(left()),
             waits("message-c", "Then the docs"),
             Some("Fix the build")
         ),
-        failure(Some("Fix the build"))
+        failure(None)
     );
     // The store names the newest message under the turn's ID: the follow-up,
     // where the failure's row carries that ID. The phone is given the message
