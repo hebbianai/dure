@@ -52,6 +52,25 @@ pub(crate) struct ApplyRequest {
     pub(crate) version: u32,
     /// The exact `authorized_keys` line to append.
     pub(crate) entry: String,
+    /// Exact restricted option fields for this key, including older custom commands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) recorded_options: Vec<String>,
+}
+
+impl ApplyRequest {
+    pub(super) fn pairing(entry: &str, recorded_options: Vec<String>) -> Self {
+        Self {
+            version: APPLY_PROTOCOL_VERSION,
+            entry: entry.to_owned(),
+            recorded_options,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Installation {
+    Managed,
+    Unmanaged,
 }
 
 /// What the remote (or local) applier reports back.
@@ -77,11 +96,42 @@ struct WireApplyReceipt<'a> {
 }
 
 pub(crate) const APPLY_PROTOCOL_VERSION: u32 = 1;
-pub(super) const ACCESS_VERSION: u32 = 2;
-pub(crate) const ACCESS_CAPABILITY: &str = "pairing_access_v1";
+pub(super) const LEGACY_ACCESS_VERSION: u32 = 2;
+pub(super) const ACCESS_VERSION: u32 = 3;
+pub(crate) const LEGACY_ACCESS_CAPABILITY: &str = "pairing_access_v1";
+pub(crate) const ACCESS_CAPABILITY: &str = "pairing_access_v2";
+
+pub(super) enum RemoteError {
+    IdentityChanged(String),
+    Other(String),
+}
+
+impl From<String> for RemoteError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<RemoteError> for String {
+    fn from(error: RemoteError) -> Self {
+        match error {
+            RemoteError::IdentityChanged(message) | RemoteError::Other(message) => message,
+        }
+    }
+}
+
+impl RemoteError {
+    fn ssh(failure: &Failure, message: String) -> Self {
+        if failure.refused.is_some() {
+            Self::IdentityChanged(message)
+        } else {
+            Self::Other(message)
+        }
+    }
+}
 
 pub(super) enum Mutation<'a> {
-    Add,
+    Add(Option<&'a str>),
     Remove(Option<&'a str>),
     ReleaseShared(Option<&'a str>),
 }
@@ -90,10 +140,17 @@ pub(super) enum Mutation<'a> {
 ///
 /// Shared by the laptop's own row and by every remote invocation, which is the
 /// whole point: the byte rules are implemented and tested exactly once.
-pub(crate) fn apply_locally(home: &std::path::Path, entry: &str) -> Result<ApplyReceipt, String> {
+pub(crate) fn apply_locally(
+    home: &std::path::Path,
+    request: &ApplyRequest,
+) -> Result<ApplyReceipt, String> {
     let file = AuthorizedKeysFile::in_home(home);
     let change = file
-        .append(entry)
+        .append(
+            &request.entry,
+            &request.recorded_options,
+            request.version == APPLY_PROTOCOL_VERSION,
+        )
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
         version: APPLY_PROTOCOL_VERSION,
@@ -116,11 +173,14 @@ pub(crate) fn serialize_wire_receipt(
 }
 
 /// Removes an entry from this machine's `authorized_keys`.
-pub(crate) fn revoke_locally(home: &std::path::Path, entry: &str) -> Result<ApplyReceipt, String> {
+pub(crate) fn revoke_locally(
+    home: &std::path::Path,
+    request: &ApplyRequest,
+) -> Result<ApplyReceipt, String> {
     let file = AuthorizedKeysFile::in_home(home);
     let deadline = Instant::now() + super::REMOVAL_WAIT;
     let (change, connections) = file
-        .remove(entry, deadline, || {
+        .remove(&request.entry, &request.recorded_options, deadline, || {
             crate::key_removal::raise(home, deadline)
         })
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
@@ -158,10 +218,10 @@ pub(crate) trait AuthorizedKeyInstaller {
     fn install(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String>;
+    ) -> Result<Installation, String>;
 }
 
 /// The shipped installer: in-process for this laptop, `ssh` for everything else.
@@ -188,28 +248,36 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
     fn install(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String> {
-        if matches!(&host.target, HostTarget::ThisLaptop) {
+    ) -> Result<Installation, String> {
+        let receipt = if matches!(&host.target, HostTarget::ThisLaptop) {
             let pin = self.this_laptop_pin.as_deref().ok_or_else(|| {
                 "refusing to install this laptop without its observed SSH host-key pin".to_string()
             })?;
             before_mutation(pin)?;
-            return apply_locally(&self.home, entry).map(|receipt| receipt.installed);
-        }
-        self.remote(
-            host,
-            Mutation::Add,
-            ApplyRequest {
-                version: APPLY_PROTOCOL_VERSION,
-                entry: entry.to_owned(),
-            },
-            deadline,
-            before_mutation,
-        )
-        .map(|receipt| receipt.is_some_and(|r| r.installed))
+            Some(apply_locally(&self.home, request)?)
+        } else {
+            self.remote(
+                host,
+                Mutation::Add(None),
+                request,
+                deadline,
+                before_mutation,
+            )?
+        };
+        let receipt = receipt.filter(|receipt| receipt.installed).ok_or_else(|| {
+            format!(
+                "{} did not confirm that the pairing key is installed",
+                host.name
+            )
+        })?;
+        Ok(if receipt.unmanaged == Some(true) {
+            Installation::Unmanaged
+        } else {
+            Installation::Managed
+        })
     }
 }
 
@@ -217,7 +285,7 @@ impl SshExecInstaller {
     pub(crate) fn revoke(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         expected_host_key_fingerprint: Option<&str>,
         shared: bool,
     ) -> Result<Option<ApplyReceipt>, String> {
@@ -225,23 +293,14 @@ impl SshExecInstaller {
             if shared {
                 return Ok(None);
             }
-            Some(revoke_locally(&self.home, entry)?)
+            Some(revoke_locally(&self.home, request)?)
         } else {
             let mutation = if shared {
                 Mutation::ReleaseShared(expected_host_key_fingerprint)
             } else {
                 Mutation::Remove(expected_host_key_fingerprint)
             };
-            self.remote(
-                host,
-                mutation,
-                ApplyRequest {
-                    version: APPLY_PROTOCOL_VERSION,
-                    entry: entry.to_owned(),
-                },
-                None,
-                &mut |_| Ok(()),
-            )?
+            self.remote(host, mutation, request, None, &mut |_| Ok(()))?
         };
         if receipt.as_ref().is_some_and(|r| r.unmanaged == Some(true)) {
             return Err(super::devices::UNMANAGED.into());
@@ -258,30 +317,42 @@ impl SshExecInstaller {
         &self,
         host: &InventoryHost,
         mutation: Mutation<'_>,
-        request: ApplyRequest,
+        request: &ApplyRequest,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<Option<ApplyReceipt>, String> {
+    ) -> Result<Option<ApplyReceipt>, RemoteError> {
         let marker = request
             .entry
             .split_whitespace()
             .last()
             .unwrap_or(&request.entry);
         let (verb, route, keys, asking) = match mutation {
-            Mutation::Add => {
+            Mutation::Add(pin) => {
                 let verb = "apply-authorized-key";
                 let route = self.ssh.require_saved_destination(
                     host,
                     &[&self.remote_hmux, "pair", verb],
                     deadline,
                 )?;
-                let keys = keys_to_ask_for(&route.known_host)?;
+                let mut keys = keys_to_ask_for(&route.known_host)?;
+                if let Some(expected) = pin {
+                    keys.retain(|key| key.fingerprint == expected);
+                    if keys.is_empty() {
+                        return Err(RemoteError::IdentityChanged(
+                            "The recorded host key is no longer trusted".into(),
+                        ));
+                    }
+                }
                 (verb, route, keys, Asking::AsThePhone)
             }
             Mutation::Remove(pin) | Mutation::ReleaseShared(pin) => {
-                let (route, key) = self
-                    .recorded_key(host, pin)
-                    .map_err(|unchecked| unchecked.refusal(marker))?;
+                let (route, key) = self.recorded_key(host, pin).map_err(|unchecked| {
+                    let message = unchecked.refusal(marker);
+                    match unchecked.remedy {
+                        Remedy::TrustTheRecordedKey => RemoteError::IdentityChanged(message),
+                        _ => RemoteError::Other(message),
+                    }
+                })?;
                 (
                     "remove-authorized-key",
                     route,
@@ -297,20 +368,27 @@ impl SshExecInstaller {
         };
         let shared = matches!(mutation, Mutation::ReleaseShared(_));
         if request.version == ACCESS_VERSION || shared {
-            let capabilities = self.ssh.run_authenticated(
-                host,
-                &[&self.remote_hmux, "capabilities"],
-                "",
-                deadline,
-                candidates,
-                |_| Ok(()),
-            )?;
+            let capabilities = self
+                .ssh
+                .run_authenticated(
+                    host,
+                    &[&self.remote_hmux, "capabilities"],
+                    "",
+                    deadline,
+                    candidates,
+                    |_| Ok(()),
+                )
+                .map_err(|failure| RemoteError::ssh(&failure, failure.message.clone()))?;
             let supports_access = capabilities.lines().any(|line| line == ACCESS_CAPABILITY);
-            if shared == supports_access {
+            let shares_keys = supports_access
+                || capabilities
+                    .lines()
+                    .any(|line| line == LEGACY_ACCESS_CAPABILITY);
+            if (shared && shares_keys) || (!shared && !supports_access) {
                 return Ok(None);
             }
         }
-        let input = serde_json::to_string(&request)
+        let input = serde_json::to_string(request)
             .map_err(|error| format!("could not encode the pairing request: {error}"))?;
         let stdout = self
             .ssh
@@ -322,21 +400,26 @@ impl SshExecInstaller {
                 candidates,
                 |pin| before_mutation(pin.as_str()),
             )
-            .map_err(|failure| match mutation {
-                Mutation::Add => install_refusal(&failure, &route.known_host),
-                _ if failure.refused.is_none() => failure.message,
-                _ => format!(
-                    "{}. Nothing was removed there. If that server no longer has the key \
+            .map_err(|failure| {
+                RemoteError::ssh(
+                    &failure,
+                    match mutation {
+                        Mutation::Add(_) => install_refusal(&failure, &route.known_host),
+                        _ if failure.refused.is_none() => failure.message.clone(),
+                        _ => format!(
+                            "{}. Nothing was removed there. If that server no longer has the key \
                  recorded for it ({}), remove the line ending `{marker}` from its \
                  authorized_keys by hand",
-                    failure.message.trim_end_matches('.'),
-                    keys[0].fingerprint
-                ),
+                            failure.message.trim_end_matches('.'),
+                            keys[0].fingerprint
+                        ),
+                    },
+                )
             })?;
         let receipt = parse_receipt(&stdout, host, request.version)?;
         if request.version == ACCESS_VERSION {
             let confirmed = match mutation {
-                Mutation::Add => {
+                Mutation::Add(_) => {
                     receipt.installed
                         && receipt.connections.is_none()
                         && receipt.unmanaged.is_some()
@@ -351,7 +434,9 @@ impl SshExecInstaller {
                 }
             };
             if !confirmed {
-                return Err("The server did not confirm the key change".into());
+                return Err(RemoteError::Other(
+                    "The server did not confirm the key change".into(),
+                ));
             }
         }
         Ok(Some(receipt))
@@ -613,7 +698,10 @@ mod tests {
         let installed = installer
             .install(
                 &host,
-                "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                &ApplyRequest::pairing(
+                    "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                    vec![],
+                ),
                 None,
                 &mut |pin| {
                     observed = Some(pin.to_owned());
@@ -622,7 +710,7 @@ mod tests {
             )
             .unwrap();
 
-        assert!(installed);
+        assert_eq!(installed, Installation::Managed);
         assert_eq!(observed.as_deref(), Some(approved.as_str()));
     }
 
@@ -645,7 +733,10 @@ mod tests {
         let error = installer
             .install(
                 &host,
-                "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                &ApplyRequest::pairing(
+                    "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                    vec![],
+                ),
                 None,
                 &mut |_| Ok(()),
             )
@@ -659,13 +750,14 @@ mod tests {
     fn applying_locally_is_idempotent_and_reports_which_it_was() {
         let home = tempfile::tempdir().unwrap();
         let entry = "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1";
-        let first = apply_locally(home.path(), entry).unwrap();
+        let request = ApplyRequest::pairing(entry, vec![]);
+        let first = apply_locally(home.path(), &request).unwrap();
         assert!(!first.already_present);
-        let second = apply_locally(home.path(), entry).unwrap();
+        let second = apply_locally(home.path(), &request).unwrap();
         assert!(second.already_present);
-        assert!(revoke_locally(home.path(), entry).unwrap().installed);
+        assert!(revoke_locally(home.path(), &request).unwrap().installed);
         assert!(
-            !revoke_locally(home.path(), entry).unwrap().installed,
+            !revoke_locally(home.path(), &request).unwrap().installed,
             "a second revoke removed nothing and must say so"
         );
     }

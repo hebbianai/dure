@@ -729,7 +729,13 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
             Some(deadline),
         );
         let (installed, failure) = match outcome {
-            HostInstallResult::Installed => (true, None),
+            HostInstallResult::Installed => (
+                true,
+                device.hosts[index]
+                    .failure
+                    .as_ref()
+                    .map(|_| "unmanaged".to_string()),
+            ),
             HostInstallResult::Failed(error) => (false, Some(error)),
         };
         // The phone pins only a server its key was installed on. The record
@@ -800,6 +806,7 @@ fn install_host<I: AuthorizedKeyInstaller>(
     installer: &I,
     deadline: Option<&dyn PairingDeadline>,
 ) -> HostInstallResult {
+    let request = ApplyRequest::pairing(entry, registry.recorded_options(entry));
     let mut record_identity = |fingerprint: &str| {
         device.hosts[host_index].host_key_fingerprint = Some(fingerprint.to_owned());
         registry.persist(device).map_err(|error| {
@@ -820,24 +827,23 @@ fn install_host<I: AuthorizedKeyInstaller>(
         .and_then(|_| {
             installer.install(
                 host,
-                entry,
+                &request,
                 deadline.map(PairingDeadline::instant),
                 &mut record_identity,
             )
         });
-    let result = match installation {
-        Ok(true) => HostInstallResult::Installed,
-        Ok(_) => HostInstallResult::Failed(format!(
-            "{} did not confirm that the pairing key is installed",
-            host.name
-        )),
-        Err(error) => HostInstallResult::Failed(error),
-    };
     let record = &mut device.hosts[host_index];
-    record.installed = matches!(result, HostInstallResult::Installed);
-    record.failure = match &result {
-        HostInstallResult::Installed => None,
-        HostInstallResult::Failed(error) => Some(error.clone()),
+    record.installed = installation.is_ok();
+    let result = match installation {
+        Ok(kind) => {
+            record.failure =
+                (kind == installer::Installation::Unmanaged).then(|| devices::UNMANAGED.to_owned());
+            HostInstallResult::Installed
+        }
+        Err(error) => {
+            record.failure = Some(error.clone());
+            HostInstallResult::Failed(error)
+        }
     };
     if let Err(error) = registry.persist(device) {
         // The pre-mutation record already contains the endpoint pin and exact
@@ -892,6 +898,13 @@ fn report_answer(answer: &PairedAnswer, json: bool) -> CommandResult {
         match &host.failure {
             None => cli_println!(
                 "  Installed  {} ({}@{}:{})",
+                host.name,
+                host.user,
+                host.host,
+                host.port
+            )?,
+            Some(failure) if host.installed && failure == "unmanaged" => cli_println!(
+                "  Unmanaged  {} ({}@{}:{}) — a separate entry uses this phone's key",
                 host.name,
                 host.user,
                 host.host,
@@ -1038,6 +1051,10 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         .map(inventory::load_configured_hosts)
         .transpose()?;
 
+    let request = ApplyRequest::pairing(
+        &device.authorized_keys_entry,
+        registry.recorded_options(&device.authorized_keys_entry),
+    );
     let mut results = Vec::new();
     let mut unreachable = 0usize;
     for record in &device.hosts {
@@ -1057,8 +1074,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                     && other.hosts.iter().any(|row| {
                         row.installed
                             && ((record.this_laptop && row.this_laptop)
-                                || (same_revocation_endpoint(row, &host)
-                                    && row.host_key_fingerprint == record.host_key_fingerprint))
+                                || (!record.this_laptop && row.same_account(&host)))
                     })
             })
         });
@@ -1066,13 +1082,24 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         // failed: "the install failed" and "the install succeeded and the
         // report was lost" are indistinguishable from here, and the cost of a
         // removal that finds nothing is one wasted ssh.
-        match installer.revoke(
-            &host,
-            &device.authorized_keys_entry,
-            record.host_key_fingerprint.as_deref(),
-            shared,
-        ) {
-            Ok(receipt) => results.push((record, Ok(receipt))),
+        let shared_pin = device
+            .key()
+            .filter(|_| shared && !record.this_laptop)
+            .and_then(|key| registry.phone_host(key, &host, &[]))
+            .filter(|row| row.same_account(&host) && row.installed)
+            .and_then(|row| row.host_key_fingerprint.clone());
+        let pin = shared_pin
+            .as_deref()
+            .or(record.host_key_fingerprint.as_deref());
+        match installer.revoke(&host, &request, pin, shared) {
+            Ok(receipt) => {
+                if receipt.is_none()
+                    && let (Some(key), Some(pin)) = (device.key(), shared_pin)
+                {
+                    registry.keep_shared_pin(key, &host, &pin)?;
+                }
+                results.push((record, Ok(receipt)));
+            }
             Err(error) => {
                 unreachable += 1;
                 results.push((record, Err(error)));
@@ -1248,7 +1275,9 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .map_err(|error| CliError(format!("could not parse the request: {error}")))?;
     if !matches!(
         request.version,
-        installer::APPLY_PROTOCOL_VERSION | installer::ACCESS_VERSION
+        installer::APPLY_PROTOCOL_VERSION
+            | installer::LEGACY_ACCESS_VERSION
+            | installer::ACCESS_VERSION
     ) {
         return Err(CliError(format!(
             "this hmux speaks pairing apply version {}",
@@ -1256,10 +1285,8 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         ))
         .into());
     }
-    let ApplyRequest {
-        version,
-        entry: line,
-    } = request;
+    let version = request.version;
+    let line = &request.entry;
     // A line without both options is not an entry this feature produced, and
     // writing it would mean an ssh hop could append arbitrary authorized_keys
     // content through a program whose name says it installs pairing keys.
@@ -1267,7 +1294,13 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
     // not merely searched for the words: a comment field containing the text
     // "restrict" must not be enough to get an unrestricted key written by a
     // program whose name says it installs restricted ones.
-    if line.contains('\n') || line.contains('\r') || !authorized_keys::is_restricted(&line) {
+    if line.contains('\n')
+        || line.contains('\r')
+        || !authorized_keys::is_restricted(line)
+        || request.recorded_options.iter().any(|options| {
+            options.contains(['\n', '\r']) || !authorized_keys::restricted_options(options)
+        })
+    {
         return Err(CliError(
             "refusing an authorized_keys line that is not a single restricted forced-command entry"
                 .into(),
@@ -1276,7 +1309,7 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
     }
     let (mut receipt, legacy_host_key_fingerprint) = if remove {
         (
-            installer::revoke_locally(&home, &line).map_err(CliError)?,
+            installer::revoke_locally(&home, &request).map_err(CliError)?,
             None,
         )
     } else {
@@ -1286,7 +1319,7 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
             .ok()
             .map(|fingerprint| fingerprint.display);
         (
-            installer::apply_locally(&home, &line).map_err(CliError)?,
+            installer::apply_locally(&home, &request).map_err(CliError)?,
             published_pin,
         )
     };
@@ -1294,7 +1327,9 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         if remove && receipt.unmanaged == Some(true) {
             return Err(CliError(devices::UNMANAGED.into()).into());
         }
-        receipt.unmanaged = None;
+        if receipt.unmanaged != Some(true) {
+            receipt.unmanaged = None;
+        }
     }
     receipt.version = version;
     cli_println!(

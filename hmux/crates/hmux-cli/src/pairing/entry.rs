@@ -230,13 +230,13 @@ pub(crate) fn device_comment(device_id: &str) -> String {
 
 /// Escapes a value for an `authorized_keys` `command="…"` option.
 ///
-/// sshd unescapes `\"` and `\\` inside the quoted value; leaving a raw quote in
-/// would terminate the option early and turn the remainder of the command into
-/// further option text.
+/// Only a quote needs escaping. OpenSSH preserves a backslash unless
+/// it immediately precedes a quote. A raw quote would terminate the
+/// option early and turn the rest of the command into option text.
 fn escape_option_value(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
-        if character == '"' || character == '\\' {
+        if character == '"' {
             escaped.push('\\');
         }
         escaped.push(character);
@@ -280,10 +280,7 @@ fn quoted_value(text: &str) -> Option<(String, &str)> {
     while let Some((at, character)) = characters.next() {
         match character {
             '"' => return Some((value, &text[at + 1..])),
-            '\\' if characters
-                .peek()
-                .is_some_and(|(_, next)| matches!(next, '"' | '\\')) =>
-            {
+            '\\' if characters.peek().is_some_and(|(_, next)| *next == '"') => {
                 value.push(characters.next()?.1);
             }
             character => value.push(character),

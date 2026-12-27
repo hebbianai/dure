@@ -892,7 +892,7 @@ impl CliCapabilityReceipt {
             basic: has("pairing_v1"),
             revoke_inventory: has(PAIRING_CLI_CAPABILITY),
             host_ids: has("pairing_host_ids_v1"),
-            access: has("pairing_access_v1"),
+            access: has("pairing_access_v2"),
         }
     }
 }
@@ -2206,6 +2206,9 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             assert_eq!(checked.host_ids, supports);
             assert!(!checked.access);
             capabilities.push("pairing_access_v1");
+            write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
+            assert!(!pairing_capabilities(&cli).unwrap().access);
+            capabilities.push("pairing_access_v2");
             write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
             assert!(pairing_capabilities(&cli).unwrap().access);
         }

@@ -18,7 +18,7 @@
 //! the desktop app already holds. The file is still written 0600 in a 0700
 //! directory, because it is a map of which device can reach which server.
 
-use super::{PairingDeadline, authorized_keys, inventory::InventoryHost, same_revocation_endpoint};
+use super::{PairingDeadline, authorized_keys, inventory::InventoryHost};
 use crate::CliError;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,17 @@ pub(crate) struct PairedDevice {
     pub(crate) authorized_keys_entry: String,
     pub(crate) paired_at_unix_ms: u64,
     pub(crate) hosts: Vec<PairedHostRecord>,
+}
+
+impl PairedHostRecord {
+    /// One SSH account can appear under several inventory IDs or aliases.
+    /// Credentials still follow the stricter route check in revocation_host.
+    pub(super) fn same_account(&self, host: &InventoryHost) -> bool {
+        !self.this_laptop
+            && self.host == host.host
+            && self.port == host.port
+            && self.user == host.user
+    }
 }
 
 impl PairedDevice {
@@ -214,16 +225,72 @@ impl DeviceRegistry {
         &self.devices
     }
 
-    pub(super) fn phone_hosts<'a>(
-        &'a self,
-        key: authorized_keys::Key<'a>,
-        host: &'a InventoryHost,
-    ) -> impl Iterator<Item = &'a PairedHostRecord> {
+    /// Send only the option fields of this public key. Never infer ownership
+    /// from a comment, and never send another phone's key or its options.
+    pub(super) fn recorded_options(&self, entry: &str) -> Vec<String> {
+        let Some((current, key)) = authorized_keys::fields(entry.as_bytes()) else {
+            return Vec::new();
+        };
+        let mut options = Vec::new();
+        for device in &self.devices {
+            let Some((field, other)) =
+                authorized_keys::fields(device.authorized_keys_entry.as_bytes())
+            else {
+                continue;
+            };
+            if other != key || field == current {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(field)
+                && authorized_keys::restricted_options(text)
+                && !options.iter().any(|option| option == text)
+            {
+                options.push(text.to_owned());
+            }
+        }
+        options
+    }
+
+    /// Prefer a confirmed installation over an interrupted attempt, then
+    /// use pairing time, independent of the order in which retries wrote.
+    /// If the inventory moved, keep the old account reachable for removal.
+    pub(super) fn phone_host(
+        &self,
+        key: authorized_keys::Key<'_>,
+        host: &InventoryHost,
+        inventory: &[InventoryHost],
+    ) -> Option<&PairedHostRecord> {
+        let same_id = |row: &PairedHostRecord| {
+            row.id == host.id
+                || inventory.iter().any(|alias| {
+                    alias.id == row.id
+                        && alias.host == host.host
+                        && alias.port == host.port
+                        && alias.user == host.user
+                })
+        };
         self.devices
             .iter()
-            .filter(move |device| device.key() == Some(key))
-            .flat_map(|device| &device.hosts)
-            .filter(move |record| same_revocation_endpoint(record, host))
+            .filter(|device| device.key() == Some(key))
+            .flat_map(|device| {
+                device
+                    .hosts
+                    .iter()
+                    .map(move |row| (device.paired_at_unix_ms, row))
+            })
+            .filter(|(_, row)| {
+                !row.this_laptop
+                    && (row.installed || row.host_key_fingerprint.is_some())
+                    && (row.same_account(host)
+                        || same_id(row)
+                        || (row.host == host.host
+                            && !inventory.iter().any(|other| row.same_account(other))))
+            })
+            .max_by_key(|(time, row)| {
+                let exact = row.same_account(host);
+                (exact, !exact && same_id(row), row.installed, *time)
+            })
+            .map(|(_, row)| row)
     }
 
     /// Finds a device by exact id, unique id prefix, or exact name.
@@ -310,13 +377,41 @@ impl DeviceRegistryLease {
             .iter_mut()
             .filter(|device| device.key() == Some(key))
         {
-            device
-                .hosts
-                .retain(|row| !same_revocation_endpoint(row, host));
+            device.hosts.retain(|row| !row.same_account(host));
             device.hosts.extend(record.cloned());
         }
         self.registry.write(&devices)?;
         self.registry.devices = devices;
+        Ok(())
+    }
+
+    /// A shared key survives revoking either pairing. Keep the last
+    /// confirmed pin even if the pairing that learned it is retired first.
+    pub(super) fn keep_shared_pin(
+        &mut self,
+        key: authorized_keys::Key<'_>,
+        host: &InventoryHost,
+        pin: &str,
+    ) -> Result<(), CliError> {
+        let mut devices = self.registry.devices.clone();
+        let mut changed = false;
+        for row in devices
+            .iter_mut()
+            .filter(|device| device.key() == Some(key))
+            .flat_map(|device| &mut device.hosts)
+        {
+            if row.installed
+                && row.same_account(host)
+                && row.host_key_fingerprint.as_deref() != Some(pin)
+            {
+                row.host_key_fingerprint = Some(pin.to_owned());
+                changed = true;
+            }
+        }
+        if changed {
+            self.registry.write(&devices)?;
+            self.registry.devices = devices;
+        }
         Ok(())
     }
 

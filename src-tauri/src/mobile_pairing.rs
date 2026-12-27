@@ -226,6 +226,8 @@ pub enum AccessOutcome {
     Unmanaged,
     UpdateRequired,
     Unreachable,
+    IdentityChanged,
+    NotSent,
 }
 
 fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<Command, String> {
@@ -963,6 +965,23 @@ fn ssh_pairings_of_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_outcomes_reach_the_webview_with_their_wire_spelling() {
+        for name in [
+            "added",
+            "removed",
+            "connectionsPending",
+            "unmanaged",
+            "updateRequired",
+            "unreachable",
+            "identityChanged",
+            "notSent",
+        ] {
+            let outcome: AccessOutcome = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(serde_json::to_value(outcome).unwrap(), name);
+        }
+    }
 
     /// The hub's pairing offer must stay small enough to scan comfortably as
     /// one QR code. Measured with this encoder's real module width, not the

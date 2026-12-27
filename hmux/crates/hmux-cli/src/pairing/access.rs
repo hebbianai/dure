@@ -1,6 +1,6 @@
 //! Direct SSH access belongs to the public key across all its pairings.
 use super::devices::{DeviceRegistry, DeviceRegistryLease, UNMANAGED};
-use super::installer::{self, ApplyRequest, Mutation, SshExecInstaller};
+use super::installer::{self, ApplyRequest, Mutation, RemoteError, SshExecInstaller};
 use super::{CommandResult, InventoryHost, authorized_keys, inventory, pending_record};
 use crate::CliError;
 use serde::Serialize;
@@ -51,20 +51,14 @@ fn access<'a>(
     registry: &DeviceRegistry,
     key: authorized_keys::Key<'_>,
     host: &'a InventoryHost,
+    inventory: &[InventoryHost],
 ) -> Access<'a> {
-    let mut installed = false;
-    let mut attempted = false;
-    let mut unmanaged = false;
-    for record in registry.phone_hosts(key, host) {
-        installed |= record.installed;
-        attempted |= record.host_key_fingerprint.is_some();
-        unmanaged |= record.failure.as_deref() == Some(UNMANAGED);
-    }
+    let record = registry.phone_host(key, host, inventory);
     Access {
         id: &host.id,
-        installed,
-        unconfirmed: attempted && !installed,
-        unmanaged,
+        installed: record.is_some_and(|row| row.installed),
+        unconfirmed: record.is_some_and(|row| !row.installed || !row.same_account(host)),
+        unmanaged: record.is_some_and(|row| row.failure.as_deref() == Some(UNMANAGED)),
     }
 }
 
@@ -78,7 +72,7 @@ pub(super) fn list(args: ListArgs) -> CommandResult {
             let key = device.key()?;
             let rows = hosts
                 .iter()
-                .map(|host| access(&registry, key, host))
+                .map(|host| access(&registry, key, host, &hosts))
                 .collect::<Vec<_>>();
             Some(serde_json::json!({"deviceId": device.device_id, "hosts": rows}))
         })
@@ -99,11 +93,13 @@ enum Outcome {
     ConnectionsPending,
     UpdateRequired,
     Unreachable,
+    IdentityChanged,
+    NotSent,
 }
 
 pub(super) fn change(args: ChangeArgs) -> CommandResult {
     let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
-    let host = inventory::selected_host(&args.list.path()?, &args.host_id)?;
+    let (host, others) = inventory::selected_host(&args.list.path()?, &args.host_id)?;
     let entry = registry
         .devices()
         .iter()
@@ -114,7 +110,7 @@ pub(super) fn change(args: ChangeArgs) -> CommandResult {
     let home =
         dirs::home_dir().ok_or_else(|| CliError("Could not locate the home directory".into()))?;
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
-    let outcome = set(&mut registry, &host, &entry, args.set, &installer)?;
+    let outcome = set(&mut registry, &host, &others, &entry, args.set, &installer)?;
     cli_println!(
         "{}",
         serde_json::json!({"schemaVersion": 1, "outcome": outcome})
@@ -125,6 +121,7 @@ pub(super) fn change(args: ChangeArgs) -> CommandResult {
 fn set(
     registry: &mut DeviceRegistryLease,
     host: &InventoryHost,
+    inventory: &[InventoryHost],
     entry: &str,
     switch: Switch,
     installer: &SshExecInstaller,
@@ -137,29 +134,30 @@ fn set(
     {
         return Err(CliError("Invalid paired key entry".into()));
     }
-    let mut pin = None;
-    for record in registry.phone_hosts(key, host) {
-        if let Some(known) = &record.host_key_fingerprint {
-            if pin.as_ref().is_some_and(|seen| seen != known) {
-                return Err(CliError(
-                    "Pairings disagree about the server's host key".into(),
-                ));
-            }
-            pin = Some(known.clone());
-        }
-    }
+    let known = registry.phone_host(key, host, inventory);
+    // An edited row may name a different machine. Only the saved route
+    // and its recorded pin can establish absence on the old one.
+    let previous = known
+        .filter(|row| !row.same_account(host) && matches!(switch, Switch::Off))
+        .map(|row| super::revocation_host(row, None));
+    let host = previous.as_ref().unwrap_or(host);
+    let known = known.filter(|row| row.same_account(host));
+    let pin = known.and_then(|row| row.host_key_fingerprint.clone());
     let mut record = pending_record(host);
-    record.installed = access(registry, key, host).installed;
+    record.installed = known.is_some_and(|row| row.installed);
     record.host_key_fingerprint = pin.clone();
     let mutation = match switch {
-        Switch::On => Mutation::Add,
+        Switch::On => Mutation::Add(pin.as_deref()),
+        Switch::Off if pin.is_none() => return Ok(Outcome::IdentityChanged),
         Switch::Off => Mutation::Remove(pin.as_deref()),
     };
     let request = ApplyRequest {
         version: installer::ACCESS_VERSION,
         entry: entry.to_owned(),
+        recorded_options: registry.recorded_options(entry),
     };
-    let receipt = installer.remote(host, mutation, request, None, &mut |observed| {
+    let mut may_have_sent = false;
+    let receipt = installer.remote(host, mutation, &request, None, &mut |observed| {
         if matches!(switch, Switch::On) {
             if pin.as_deref().is_some_and(|expected| expected != observed) {
                 return Err("The server's host key changed".into());
@@ -172,14 +170,20 @@ fn set(
                 .set_access(key, host, Some(&record))
                 .map_err(|e| e.0)?;
         }
+        may_have_sent = true;
         Ok(())
     });
     let receipt = match receipt {
         Ok(Some(receipt)) => receipt,
         Ok(None) => return Ok(Outcome::UpdateRequired),
-        Err(error) => {
+        Err(RemoteError::IdentityChanged(_)) => return Ok(Outcome::IdentityChanged),
+        Err(RemoteError::Other(error)) => {
             eprintln!("{error}");
-            return Ok(Outcome::Unreachable);
+            return Ok(if matches!(switch, Switch::On) && !may_have_sent {
+                Outcome::NotSent
+            } else {
+                Outcome::Unreachable
+            });
         }
     };
     if matches!(switch, Switch::On) || receipt.unmanaged == Some(true) {
