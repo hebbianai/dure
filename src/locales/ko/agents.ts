@@ -339,6 +339,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModelAfterInput": "에이전트 터미널에 입력된 텍스트를 보내거나 지우면 {model} 모델로 바뀝니다.",
 	"agents.chat.recovery.goOnWithModelAfterRest": "에이전트가 쉬게 되면 {model} 모델로 바뀝니다.",
 	"agents.chat.recovery.goOnWithModelThenTold": "그다음 Dure가 이어가라고 전합니다.",
+	"agents.chat.recovery.goOnWithModelThenToldIfCleared": "지우면 Dure가 에이전트에게 이어가라고 전합니다.",
 	"agents.chat.recovery.goOnWithModelThenTell": "그다음 이어가라고 직접 말해 주세요.",
 	"agents.chat.recovery.goOnAgain": "이어가기를 다시 누르세요.",
 	"agents.chat.recovery.chooseAccount": "계정 변경",

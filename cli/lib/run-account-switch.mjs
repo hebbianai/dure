@@ -38,6 +38,11 @@ const BACKEND_TAKING_OVER = new Set(["backend_transport_unavailable", "backend_t
   "backend_transport_generation_mismatch", "local_backend_descriptor_changed"]);
 const takingOver = (failure) => failure?.retryable === true || BACKEND_TAKING_OVER.has(failure?.code);
 
+/** The request that takes the switch out of `waiting` and leaves the rest
+ * waiting, with the wish to go on with its model (#4621): a backend that
+ * shows the wish takes it. */
+const withoutTheSwitch = ({ changeId, goesOnFrom }) => ({ replaces: changeId, ...(goesOnFrom ? { goesOn: true } : {}) });
+
 /** An admission still holds the source. Read its login and revision from
  * that exact intent, never from the target the Agent has yet to run. */
 async function pendingAccountSwitch({ run, observation, backend, requestBackend }) {
@@ -191,7 +196,7 @@ export async function collectRunAccountSwitch({
     const rest = carried({ ...waiting.choice, account: undefined }, launch);
     if (!rest) return uncarried("the switch can't be taken back without dropping that change. Nothing was changed.");
     const report = await collectAgentRuntimeCommand({ args: ["switch", run.agentId, rest.target],
-      expectedRevision: sourceRevision, launchSelection: rest.launchSelection, atRest: { replaces: waiting.changeId },
+      expectedRevision: sourceRevision, launchSelection: rest.launchSelection, atRest: withoutTheSwitch(waiting),
       resolveBackend: async () => backend, requestBackend });
     // Another request replaced the change this one was built on.
     if (report.error?.remoteCode === "agent_runtime_transition_conflict") return stale();
@@ -506,7 +511,7 @@ export async function collectRunAccountSwitch({
     if (!rest) return { refused: {} };
     const removal = await collectAgentRuntimeCommand({ args: ["switch", run.agentId, rest.target],
       expectedRevision: seen.receipt.selectionRevision, launchSelection: rest.launchSelection,
-      atRest: { replaces: kept.changeId }, resolveBackend: async () => backend, requestBackend });
+      atRest: withoutTheSwitch(kept), resolveBackend: async () => backend, requestBackend });
     // An Agent that rests by now takes what else waited at once, as any request.
     if (removal.ok) return { made: removal.result?.receipt?.selectionRevision > seen.receipt.selectionRevision };
     // Another request replaced it meanwhile: the runtime says which.

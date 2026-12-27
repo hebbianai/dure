@@ -92,8 +92,8 @@ export interface AgentRuntimeLaunchSelectionView {
 	readonly pending?: {
 		requestId: string;
 		selection: DureAgentRuntimeLaunchSelectionV1;
-		/** Its backend then tells the agent to go on. */
-		goesOn?: true;
+		/** The stop its backend then tells the agent to go on from. */
+		goesOnFrom?: string;
 		error?: string;
 	};
 	/** Takes the model and effort out of the change that waits. */

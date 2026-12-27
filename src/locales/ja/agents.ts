@@ -340,6 +340,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModelAfterInput": "エージェントのターミナルに入力されたテキストを送信するか消すと、{model} に切り替わります。",
 	"agents.chat.recovery.goOnWithModelAfterRest": "エージェントの手が空くと、{model} に切り替わります。",
 	"agents.chat.recovery.goOnWithModelThenTold": "そのあと Dure が続けるよう伝えます。",
+	"agents.chat.recovery.goOnWithModelThenToldIfCleared": "消した場合は、Dure がエージェントに続けるよう伝えます。",
 	"agents.chat.recovery.goOnWithModelThenTell": "そのあと、続けるよう自分で伝えてください。",
 	"agents.chat.recovery.goOnAgain": "もう一度「続ける」を押してください。",
 	"agents.chat.recovery.chooseAccount": "アカウントを切り替え",

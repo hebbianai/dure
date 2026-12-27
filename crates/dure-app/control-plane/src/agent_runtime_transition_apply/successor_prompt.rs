@@ -361,6 +361,39 @@ pub(super) async fn tell_committed_target(
     }
 }
 
+/// Tells a Chat whose runtime took another model in place to go on from the
+/// limit it stands at, where its person asked for that (#4621). Its session
+/// is the one it was, so nothing ended with the change.
+pub(super) async fn tell_changed_in_place(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+) {
+    let intent = &committed.intent;
+    let (Some(reason), AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
+        (intent.continues_turn_stopped_by, &intent.source_authority)
+    else {
+        return;
+    };
+    if recovery_continues(state, intent).await || !still_stopped(state, binding).await {
+        return;
+    }
+    let notice = SuccessorNotice {
+        title: "Continue the turn your previous model's limit stopped",
+        text: format!(
+            "{} Dure changed this conversation's model, as requested; continue where you left off.",
+            dure_app::turn_stopped_by(reason.account_recovery_cause()),
+        ),
+        chat_notice: None,
+    };
+    tell_conversation(
+        state,
+        binding,
+        notice,
+        target_attempt_operation_id(committed),
+    )
+    .await;
+}
+
 /// How long a restore's notice waits for the provider's start before the
 /// Host keeps it. A restore is published while the provider starts, and the
 /// clients that restore a session wait less for that request (`dure resume

@@ -68,9 +68,14 @@ impl AtRest {
             .await
             .map_err(store_error)?;
         let now = clock_at_least(0)?;
+        let goes_on = match &row {
+            Some(row) => goes_on_with(state, row, body, now).await?,
+            None => None,
+        };
         Ok(row
             .map(|row| Self {
                 agreed: agreed_for(&row, body, now),
+                goes_on,
                 ..Self::of(Kind::Immediate, Some(row.change_id().to_owned()))
             })
             .filter(|ends| ends.end.as_ref().is_some_and(|end| end.validate().is_ok()))
@@ -135,6 +140,53 @@ fn agreed_for(row: &Row, body: &AgentRuntimeTransitionApplyBodyV1, now_ms: i64) 
                 .as_ref()
                 .is_some_and(|target| pick.id.as_deref() == target.reference_id())
         })
+}
+
+/// The limit `body` tells its Agent to go on from, when it applies at once
+/// what `row` holds: the change its person asked that with, with the same
+/// model, while the Agent still stands at that stop. Another model is
+/// another choice, and ends the wish.
+async fn goes_on_with(
+    state: &ServiceState,
+    row: &Row,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    now_ms: i64,
+) -> Result<Option<AgentTurnFailureReasonV1>, String> {
+    let Row::Change(held) = row else {
+        return Ok(None);
+    };
+    let same_model = held.choice.model.as_ref().is_some_and(|pick| {
+        body.target_launch_selection
+            .as_ref()
+            .is_some_and(|launch| launch.model == pick.id)
+    });
+    if !held.waits_at(now_ms) || !same_model || held.goes_on_from.is_none() {
+        return Ok(None);
+    }
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(still_stands(state, &selection, &authority, held).await)
+}
+
+/// The limit `change` tells its Agent to go on from, while the Agent still
+/// stands at the stop its person saw. The stop's ID says so, also once the
+/// limit itself was reset.
+async fn still_stands(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+    change: &AgentRuntimeAtRestChangeV1,
+) -> Option<AgentTurnFailureReasonV1> {
+    let from = change.goes_on_from.as_ref()?;
+    standing_stop(state, source, authority)
+        .await
+        .filter(|stop| stop.id == *from)
+        .map(|_| AgentTurnFailureReasonV1::UsageLimit)
 }
 
 /// What a change waits on: a running turn, work the turn left, a question or
@@ -235,9 +287,11 @@ pub(crate) struct AgentRuntimeAtRestProjectionV1 {
     choice: AgentRuntimeAtRestChoiceV1,
     asked_at_ms: i64,
     deadline_ms: i64,
-    /// Its Agent is told to go on once the change applied.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    goes_on: bool,
+    /// The stop its Agent is told to go on from once the change applied, if
+    /// it still stands there. A client that shows another stop knows by it
+    /// that the Agent is told nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goes_on_from: Option<String>,
     /// Why the change ended without applying. A change without one waits.
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<String>,
@@ -251,7 +305,7 @@ impl AgentRuntimeAtRestProjectionV1 {
             choice: change.choice.clone(),
             asked_at_ms: change.asked_at_ms,
             deadline_ms: change.deadline_ms,
-            goes_on: change.goes_on_from.is_some(),
+            goes_on_from: change.goes_on_from.clone(),
             cause: change.cause_at(now_ms).map(str::to_owned),
         }
     }
@@ -558,10 +612,15 @@ pub(crate) async fn ask(
         .await
         .map_err(store_error)?;
     let asked_at = clock_at_least(0)?;
+    let goes_on = match &row {
+        Some(row) => goes_on_with(state, row, &body, asked_at).await?,
+        None => None,
+    };
     let at_rest = AtRest {
         agreed: row
             .as_ref()
             .is_some_and(|row| agreed_for(row, &body, asked_at)),
+        goes_on,
         ..at_rest
     };
     let (held, unread) = match row {
@@ -623,9 +682,10 @@ pub(crate) async fn ask(
                 agent_id: agent_id.clone(),
                 change_id,
                 asked_revision: kept.source.revision,
+                // A Chat its Agent moves into holds no stop to go on from.
+                goes_on_from: goes_on_from.filter(|_| kept.choice.interaction_profile.is_none()),
                 choice: kept.choice,
                 shares_conversations,
-                goes_on_from,
                 asked_at_ms: now,
                 deadline_ms: now + asked.within_ms.unwrap_or(AGENT_RUNTIME_AT_REST_MAX_WAIT_MS),
                 cause: None,
@@ -916,15 +976,7 @@ async fn look_locked(
         Err(cause) => return end(state, &change, &cause).await,
     };
     let in_terminal = without_the_move(&source, &change, &body);
-    // Only an Agent that still stands at the stop its person saw is told to
-    // go on. The stop's ID says so, also once the limit itself was reset.
-    let goes_on = match &change.goes_on_from {
-        Some(from) => standing_stop(state, &source, &authority)
-            .await
-            .filter(|stop| stop.id == *from)
-            .map(|_| AgentTurnFailureReasonV1::UsageLimit),
-        None => None,
-    };
+    let goes_on = still_stands(state, &source, &authority, &change).await;
     let mut tried = request(state, &change, body, goes_on).await;
     // Prompts scheduled for later hold the move into Chat where a terminal's
     // change goes ahead, also at its account's limit. They hold the move,

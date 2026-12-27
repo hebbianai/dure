@@ -1126,6 +1126,7 @@ async fn commit_in_place(
             );
         }
     }
+    super::successor_prompt::tell_changed_in_place(state, &committed).await;
     crate::agent_runtime_changes::announce(state, &target.agent_id).await;
     Ok(AdmissionOutcome::Transition(Box::new(committed), None))
 }

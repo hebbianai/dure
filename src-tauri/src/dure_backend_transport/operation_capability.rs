@@ -194,17 +194,18 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
     },
-    // A change that waits for its agent's rest instead of being refused
-    // while the agent is busy (#3902); an older backend refuses the field.
-    // Before the two entries below, whose fields the same body may carry:
-    // the first match wins.
-    // One that tells its agent to go on once it applied (#4621). A backend
-    // that takes it also keeps a change for its agent's rest.
+    // A waiting change that tells its agent to go on once it applied (#4621).
+    // A backend that takes the field also keeps a change for its agent's
+    // rest. Before `atRest`, which holds it: the first match wins.
     BodyCapability {
         operations: &["agent_runtime.transition"],
         applies: |body| body.pointer("/atRest/goesOn").is_some(),
         capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
+    // A change that waits for its agent's rest instead of being refused
+    // while the agent is busy (#3902); an older backend refuses the field.
+    // Before the two entries below, whose fields the same body may carry:
+    // the first match wins.
     BodyCapability {
         operations: &["agent_runtime.transition"],
         applies: |body| body.get("atRest").is_some(),

@@ -134,7 +134,8 @@ export function parseAgentRuntimeAtRest(value) {
     choice: picked,
     askedAtMs: value.askedAtMs,
     deadlineMs: value.deadlineMs,
-    ...(value.goesOn === true ? { goesOn: true } : {}),
+    // Left out when it can't be read: the agent is then told by hand.
+    ...(typeof value.goesOnFrom === "string" && value.goesOnFrom ? { goesOnFrom: value.goesOnFrom } : {}),
     ...(value.cause === undefined ? {} : { cause: value.cause }),
   };
 }

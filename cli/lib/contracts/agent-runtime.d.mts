@@ -97,8 +97,9 @@ export interface RuntimeAtRest {
   };
   readonly askedAtMs: number;
   readonly deadlineMs: number;
-  /** Its backend tells the agent to go on once it applied (#4621). */
-  readonly goesOn?: true;
+  /** The stop its backend tells the agent to go on from once it applied
+   * (#4621). */
+  readonly goesOnFrom?: string;
   /** Why it ended without applying. One without a cause waits. */
   readonly cause?: string;
 }

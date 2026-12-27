@@ -2200,6 +2200,37 @@ mod tests {
         );
         let mut unchanged = moved.clone();
         unchanged.target_execution_profile = unchanged.source.execution_profile.clone();
+        // On the same account a limit stop goes on with another model, where
+        // its person asked for that, also over the work that held it (#4621).
+        let mut another_model = unchanged.clone();
+        another_model.target_launch_selection = Some(AgentRuntimeLaunchSelectionV1 {
+            model: Some(crate::AgentSpawnModelSelectionV1::parse("another-model").unwrap()),
+            effort: None,
+            permission_mode: None,
+        });
+        let limit = Some(AgentTurnFailureReasonV1::UsageLimit);
+        for policy in [
+            AgentRuntimeSourceStopPolicyV1::Preserve,
+            AgentRuntimeSourceStopPolicyV1::Discard,
+        ] {
+            another_model.source_stop_policy = policy;
+            let asked = another_model.clone().going_on_with_another_model(limit);
+            assert_eq!(asked.continues_turn_stopped_by, limit, "{policy:?}");
+            asked.validate().unwrap();
+        }
+        assert_eq!(
+            another_model
+                .continuing_turn_stopped_by(limit)
+                .continues_turn_stopped_by,
+            None
+        );
+        assert_eq!(
+            unchanged
+                .clone()
+                .going_on_with_another_model(limit)
+                .continues_turn_stopped_by,
+            None
+        );
         assert_eq!(
             unchanged
                 .continuing_turn_stopped_by(Some(AgentTurnFailureReasonV1::AuthenticationFailed))

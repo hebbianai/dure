@@ -74,8 +74,9 @@ export interface AgentWaitingChange {
 	readonly effort?: ChosenValue;
 	/** It moves a terminal agent into Chat. */
 	readonly chat?: true;
-	/** Its agent is told to go on from its limit once it applied (#4621). */
-	readonly goesOn?: true;
+	/** The stop its agent is told to go on from once it applied, by its
+	 * backend's ID (#4621). */
+	readonly goesOnFrom?: string;
 	/** Why it ended without applying. One without a cause waits. */
 	readonly cause?: string;
 }
@@ -99,7 +100,7 @@ export function agentWaitingChange(
 			...(interactionProfile === "structured_protocol" && {
 				chat: true as const,
 			}),
-			...(kept.goesOn && { goesOn: true as const }),
+			...(kept.goesOnFrom !== undefined && { goesOnFrom: kept.goesOnFrom }),
 			...(kept.cause !== undefined && { cause: kept.cause }),
 		};
 	}
@@ -196,7 +197,7 @@ export function waitingChangeRequest(
 			: undefined;
 	const update = edit.settings === "drop" ? undefined : edit.settings;
 	// The wish belongs to the model it was asked with: another pick ends it.
-	const goesOn = update ? edit.goesOn : waitingSettings?.goesOn;
+	const goesOn = update ? edit.goesOn : waitingSettings?.goesOnFrom !== undefined || undefined;
 	return {
 		targetInteractionProfile: chat ? "structured_protocol" : "preserve",
 		...(account && { account }),
@@ -210,6 +211,13 @@ export function waitingChangeRequest(
 		...(goesOn && { goesOn }),
 	};
 }
+
+/** Whether a waiting change that goes on from `from` tells its agent at
+ * `stop`, the stop a card shows. The backend names a terminal's stop with the
+ * terminal's epoch before it. An agent that worked since stands at another
+ * one, and is told nothing. */
+export const waitingChangeTellsAt = (from: string | undefined, stop: string): boolean =>
+	from === stop || from?.endsWith(`:${stop}`) === true;
 
 /** Whether `request` asks for anything: one that asks for nothing only
  * removes the change it replaces. */

@@ -339,6 +339,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModelAfterInput": "{model} takes over once the text typed in the agent's terminal is sent or cleared.",
 	"agents.chat.recovery.goOnWithModelAfterRest": "{model} takes over once the agent rests.",
 	"agents.chat.recovery.goOnWithModelThenTold": "Dure then tells it to go on.",
+	"agents.chat.recovery.goOnWithModelThenToldIfCleared": "If you clear it, Dure tells the agent to go on.",
 	"agents.chat.recovery.goOnWithModelThenTell": "Then tell it to go on yourself.",
 	"agents.chat.recovery.goOnAgain": "Press Go on again.",
 	"agents.chat.recovery.chooseAccount": "Switch account",

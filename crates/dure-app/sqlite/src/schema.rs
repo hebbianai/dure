@@ -4220,17 +4220,14 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
             108 => {
                 // A waiting change may hold the stop its Agent goes on from
                 // (#4621). Every row keeps NULL: its Agent is told nothing.
-                let statements = if table_column_exists(
-                    pool,
-                    "agent_runtime_at_rest_changes",
-                    "goes_on_from",
-                )
-                .await?
-                {
-                    Vec::new()
-                } else {
-                    vec![crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM]
-                };
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_at_rest_changes", "goes_on_from")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM]
+                    };
                 migrate_schema(
                     pool,
                     &mut backup,

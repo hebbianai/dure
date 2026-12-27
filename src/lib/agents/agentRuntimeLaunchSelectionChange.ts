@@ -35,7 +35,7 @@ export function pendingLaunchSelectionChange(
 	return {
 		requestId: change.id,
 		selection: launchSelectionWith(change, current),
-		...(change.goesOn && { goesOn: change.goesOn }),
+		...(change.goesOnFrom !== undefined && { goesOnFrom: change.goesOnFrom }),
 		error: change.cause,
 	};
 }
@@ -112,12 +112,7 @@ export function requestAgentLaunchSelectionChange(
 		}
 		return {
 			outcome: "pending",
-			value: {
-				conversationId: conversationId ?? null,
-				settings: target,
-				requestId: outcome.atRest.changeId,
-				reasonCode: outcome.reasonCode,
-			},
+			value: { conversationId: conversationId ?? null, settings: target },
 		};
 	});
 }

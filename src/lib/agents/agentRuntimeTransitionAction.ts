@@ -143,12 +143,7 @@ export type AgentRuntimeAtRestOutcome =
 			readonly kind: "applied";
 			readonly result: DureAgentRuntimeTransitionResultV1;
 	  }
-	| {
-			readonly kind: "waits";
-			readonly atRest: AgentRuntimeAtRestV1;
-			/** The busy reason it waits after. */
-			readonly reasonCode: string;
-	  };
+	| { readonly kind: "waits"; readonly atRest: AgentRuntimeAtRestV1 };
 
 /** Executes one explicit runtime mutation against the backend-owned revision.
  * Every UI surface calls this action and observes the one atomic store
@@ -300,6 +295,11 @@ async function transitionOnce(
 			atRest.edit,
 			atRest.now === true,
 		);
+	// Asked to go on already: its backend tells the agent, so a second press
+	// that didn't see the change yet must not tell it too (#4621).
+	if (atRest?.edit.goesOn && kept?.goesOnFrom !== undefined && kept.cause === undefined) {
+		throw new Error("client_agent_runtime_transition_conflict");
+	}
 	// Applying at once needs a change to apply: one that waits or one that
 	// ended, which is asked for again.
 	if (asked && atRest?.now && !waitingChangeAsks(asked)) {
@@ -583,7 +583,7 @@ async function transitionOnce(
 			: client.transitionAtRest({ ...change, atRest: wait }));
 		if (answer.kind === "waits") {
 			projectAgentRuntimeAtRest(agentId, answer.atRest, backendProfileId);
-			return { kind: "waits", atRest: answer.atRest, reasonCode: answer.reasonCode };
+			return { kind: "waits", atRest: answer.atRest };
 		}
 		// It applied, or the agent already ran on it: its backend removed the
 		// change this one replaced, and keeps none.

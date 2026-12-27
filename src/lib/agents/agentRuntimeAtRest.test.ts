@@ -223,7 +223,7 @@ describe("one request for everything that is to wait (#3902)", () => {
 				choice: { model: { id: "neon" } },
 				askedAtMs: 1,
 				deadlineMs: 2,
-				goesOn: true,
+				goesOnFrom: "epoch-1:stop-1",
 			},
 		});
 		expect(waitingChangeRequest(waits, { account: { id: "work" } }).goesOn).toBe(true);

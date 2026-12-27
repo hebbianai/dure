@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { create } from "zustand";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { GoOn } from "@/components/agents/chat/useGoOn";
+import { useWaitReason } from "@/components/agents/chat/useWaitReason";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { waitingChangeTellsAt } from "@/lib/agents/agentRuntimeAtRest";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
@@ -13,17 +14,13 @@ import { noticeKey, noticeText } from "@/lib/team/teamNotices";
 import { showErrorToast } from "@/lib/toast";
 import { modelWithRoom } from "@/lib/usage/quotaGroup";
 import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
-import type { Provider } from "@/types";
+import type { Agent } from "@/types";
 
 /** The groups of the login that `limit` stopped, where one beside the used-up
  * one has room. */
 export function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | undefined {
 	return limit?.groups?.withRoom.some((group) => group !== limit.model) ? limit.groups : undefined;
 }
-
-/** What each waiting change waits after, by its ID, as the answer to the press
- * said it. Kept outside the card, which comes and goes meanwhile. */
-const useWaitReasons = create<Readonly<Record<string, string | undefined>>>(() => ({}));
 
 /** That `model` waits, for what, and who tells the agent to go on then. */
 function waitsText(model: string, reason: string | undefined, tells: boolean): string {
@@ -33,7 +30,12 @@ function waitsText(model: string, reason: string | undefined, tells: boolean): s
 			: reason === "agent_input_pending"
 				? t("agents.chat.recovery.goOnWithModelAfterInput", { model })
 				: t("agents.chat.recovery.goOnWithModelAfterRest", { model });
-	const then = tells ? t("agents.chat.recovery.goOnWithModelThenTold") : t("agents.chat.recovery.goOnWithModelThenTell");
+	// Text that is sent is what the agent goes on with, so nothing is added.
+	const then = !tells
+		? t("agents.chat.recovery.goOnWithModelThenTell")
+		: reason === "agent_input_pending"
+			? t("agents.chat.recovery.goOnWithModelThenToldIfCleared")
+			: t("agents.chat.recovery.goOnWithModelThenTold");
 	return `${until} ${then}`;
 }
 
@@ -68,14 +70,14 @@ function untoldText(model: string, notice: TeamNotice, again: boolean): string {
  * `goOn`. Work's card and the agent's own Chat both offer it from here. None
  * while no group is known to have room, or once the agent was told. */
 export function useGoOnWithModel({
-	provider,
+	agent,
 	limit,
 	launch,
 	catalogSource,
 	busy,
 	goOn,
 }: {
-	readonly provider: Provider;
+	readonly agent: Agent;
 	readonly limit: FailureLimit | undefined;
 	readonly launch: AgentRuntimeLaunchSelectionView | undefined;
 	readonly catalogSource: ProviderCatalogSource | undefined;
@@ -86,7 +88,9 @@ export function useGoOnWithModel({
 	const groups = groupsWithRoom(limit);
 	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
 	const [failed, setFailed] = useState<{ stop: string; model: string; why: Failed }>();
-	const waitsAfter = useWaitReasons((reasons) => reasons[launch?.pending?.requestId ?? ""]);
+	// One that ended without applying waits for nothing: the press asks again.
+	const pending = launch?.pending?.error === undefined ? launch?.pending : undefined;
+	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined);
 	const shown = useRef(true);
 	useEffect(() => {
 		shown.current = true;
@@ -107,7 +111,7 @@ export function useGoOnWithModel({
 	}, [source]);
 	if (!groups || !launch?.loaded || !catalog || !goOn || goOn.told) return undefined;
 	const { actions, modelOptions } = agentRuntimeSettingActions({
-		provider,
+		provider: agent.provider,
 		launch: {
 			...launch,
 			switchSelection: (update, expected, options) =>
@@ -118,9 +122,7 @@ export function useGoOnWithModel({
 		busy,
 	});
 	const group = limit?.model;
-	const pending = launch.pending;
-	// One that ended without applying waits for nothing: the press asks again.
-	if (pending && pending.error === undefined) {
+	if (pending) {
 		const next = pending.selection.model;
 		if (group === undefined || next === null || next === launch.model) return undefined;
 		const name = modelOptions.find(({ value }) => value === next)?.label ?? next;
@@ -130,7 +132,7 @@ export function useGoOnWithModel({
 			model: next,
 			name,
 			moving: false,
-			waits: waitsText(name, waitsAfter, pending.goesOn === true),
+			waits: waitsText(name, waitsAfter, waitingChangeTellsAt(pending.goesOnFrom, goOn.stop)),
 			run: () => {},
 		};
 	}
@@ -158,11 +160,7 @@ export function useGoOnWithModel({
 		if (outcome === "failed") return setFailed({ ...pressed, why: "unconfirmed" });
 		// One that waits for the agent's rest hasn't changed the model yet: its
 		// backend tells the agent once it has.
-		if (done.outcome === "pending") {
-			const { requestId, reasonCode } = (done.value ?? {}) as { requestId?: string; reasonCode?: string };
-			if (requestId !== undefined) useWaitReasons.setState({ [requestId]: reasonCode });
-			return;
-		}
+		if (outcome === "pending") return;
 		const notice = await goOn.run();
 		if (notice === undefined) return;
 		// A terminal agent starts again with the model, and its card is gone.

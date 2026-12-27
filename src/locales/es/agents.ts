@@ -339,6 +339,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModelAfterInput": "{model} tomará el relevo cuando se envíe o se borre el texto escrito en la terminal del agente.",
 	"agents.chat.recovery.goOnWithModelAfterRest": "{model} tomará el relevo cuando el agente esté en reposo.",
 	"agents.chat.recovery.goOnWithModelThenTold": "Dure le dirá entonces que continúe.",
+	"agents.chat.recovery.goOnWithModelThenToldIfCleared": "Si lo borras, Dure le dirá al agente que continúe.",
 	"agents.chat.recovery.goOnWithModelThenTell": "Después, dile tú que continúe.",
 	"agents.chat.recovery.goOnAgain": "Pulsa Continuar de nuevo.",
 	"agents.chat.recovery.chooseAccount": "Cambiar de cuenta",

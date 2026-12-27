@@ -1038,7 +1038,7 @@ async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
         .unwrap();
     assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
     assert!(waits.get("receipt").is_none(), "{waits}");
-    assert!(waits["atRest"].get("goesOn").is_none(), "{waits}");
+    assert!(waits["atRest"].get("goesOnFrom").is_none(), "{waits}");
     // Asked to go on from this limit, it keeps that too, and says so (#4621).
     let goes_on = ask(
         state,
@@ -1048,16 +1048,11 @@ async fn at_its_limit_a_change_on_the_same_account_ends_no_work() {
     )
     .await
     .unwrap();
-    assert_eq!(goes_on["atRest"]["goesOn"], true, "{goes_on}");
-    let shown = claude.hmux.session(&claude.source);
-    let stands_at = shown.agent_runtime_state.as_ref().unwrap();
+    let stop_id = stands_at(&claude.hmux, &claude.source);
+    assert_eq!(goes_on["atRest"]["goesOnFrom"], stop_id, "{goes_on}");
     assert_eq!(
         held(state, agent_id).await.unwrap().goes_on_from,
-        Some(format!(
-            "{}:{}",
-            shown.terminal_epoch,
-            stands_at.attention_id.as_deref().unwrap()
-        ))
+        Some(stop_id)
     );
     assert_eq!(look(state, agent_id).await, Tried::Waits);
     assert!(
@@ -1119,6 +1114,17 @@ async fn a_try_that_found_its_agent_on_the_choice_ends_the_change_after_a_backen
     stop(&state, &agent_id, "chosen-close").await;
 }
 
+/// The stop `source` stands at, by the ID a waiting change keeps of it.
+fn stands_at(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) -> String {
+    let shown = hmux.session(source);
+    let state = shown.agent_runtime_state.as_ref().unwrap();
+    format!(
+        "{}:{}",
+        shown.terminal_epoch,
+        state.attention_id.as_deref().unwrap()
+    )
+}
+
 /// A terminal that stopped at its limit, with a change of its model that waits
 /// and tells it to go on from that stop. What it is told is in the deliverer.
 async fn keeps_going_on(key: &str) -> (Terminal, FakePromptDeliverer) {
@@ -1131,25 +1137,14 @@ async fn keeps_going_on(key: &str) -> (Terminal, FakePromptDeliverer) {
         .await
         .unwrap();
     // It works: there is no stop to go on from yet.
-    assert!(waits["atRest"].get("goesOn").is_none(), "{waits}");
+    assert!(waits["atRest"].get("goesOnFrom").is_none(), "{waits}");
     let kept = held(state, agent_id).await.unwrap();
     state_reporter::report_turn_failure(
         &terminal.hmux,
         &terminal.source,
         Some(AgentTurnFailure::RateLimit),
     );
-    let shown = terminal.hmux.session(&terminal.source);
-    let stop = format!(
-        "{}:{}",
-        shown.terminal_epoch,
-        shown
-            .agent_runtime_state
-            .as_ref()
-            .unwrap()
-            .attention_id
-            .as_deref()
-            .unwrap()
-    );
+    let stop = stands_at(&terminal.hmux, &terminal.source);
     state
         .store
         .put_agent_runtime_at_rest_change(&dure_app::AgentRuntimeAtRestPutV1 {
@@ -1188,6 +1183,35 @@ async fn an_agent_that_still_stands_at_its_limit_is_told_once_to_go_on_with_the_
     assert_eq!(look(state, agent_id).await, Tried::Nothing);
     assert_eq!(prompts.requests().len(), 1);
     stop(state, agent_id, "goes-on-close").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_change_its_person_applies_at_once_still_tells_the_agent_to_go_on() {
+    // With the model it was asked with, also over the work that held it.
+    let (terminal, prompts) = keeps_going_on("at-rest-applied-now").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    let mut now = change(agent_id, Some(model(MODEL)));
+    now.source_stop_policy = dure_app::AgentRuntimeSourceStopPolicyV1::Discard;
+    plain(state, "applied-now", &now).await.unwrap();
+    assert_eq!(held(state, agent_id).await, None);
+    assert_eq!(selection(state, agent_id).await.model, model(MODEL).model);
+    assert_eq!(prompts.requests().len(), 1);
+    stop(state, agent_id, "applied-now-close").await;
+
+    // Another model is another choice.
+    let (terminal, prompts) = keeps_going_on("at-rest-another-model").await;
+    let (state, agent_id) = (&terminal.state, &terminal.agent_id);
+    plain(
+        state,
+        "another-model",
+        &change(agent_id, Some(effort("low"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(held(state, agent_id).await, None);
+    assert_eq!(prompts.requests().len(), 0);
+    stop(state, agent_id, "another-model-close").await;
 }
 
 #[tokio::test]

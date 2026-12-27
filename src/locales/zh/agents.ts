@@ -340,6 +340,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModelAfterInput": "代理终端中输入的文字发送或清除后，将改用 {model}。",
 	"agents.chat.recovery.goOnWithModelAfterRest": "代理空闲后，将改用 {model}。",
 	"agents.chat.recovery.goOnWithModelThenTold": "随后 Dure 会让它继续。",
+	"agents.chat.recovery.goOnWithModelThenToldIfCleared": "如果清除，Dure 会让代理继续。",
 	"agents.chat.recovery.goOnWithModelThenTell": "随后请你自己让它继续。",
 	"agents.chat.recovery.goOnAgain": "请再按一次“继续”。",
 	"agents.chat.recovery.chooseAccount": "切换账号",

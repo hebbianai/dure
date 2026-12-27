@@ -456,7 +456,7 @@ export function StructuredAgentPanel({
 		failure: failedTurn,
 	});
 	const goOnWithModel = useGoOnWithModel({
-		provider: agent.provider,
+		agent,
 		limit,
 		launch: launchSelection,
 		catalogSource,

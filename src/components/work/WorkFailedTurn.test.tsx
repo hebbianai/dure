@@ -41,7 +41,9 @@ const calls = vi.hoisted(() => ({
 	launch: vi.fn<() => unknown>(),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
+	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
 }));
+vi.mock("@/lib/ipc/dureAgentRuntimeHold", () => ({ readAgentRuntimeHold: calls.hold }));
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
 	showErrorToast: calls.toast,
@@ -832,30 +834,55 @@ it.each(["refused", "failed", "pending"] as const)("tells the agent nothing whil
 });
 
 it.each([
-	["agent_background_work", true],
-	["agent_input_pending", true],
-	["agent_background_work", false],
-] as const)("says what the change of model waits for, and who tells the agent then: %s, %s (#4621)", async (reasonCode, tells) => {
-	const failedAtMs = { agent_background_work: tells ? 14_030 : 14_031, agent_input_pending: 14_032 }[reasonCode];
-	const requestId = `change-${failedAtMs}`;
-	const selection = { model: "gemini-4-neon", effort: "high", permissionMode: "default" as const };
-	const switchSelection = vi.fn(async (..._asked: unknown[]) => ({ outcome: "pending" as const, value: { requestId, reasonCode } }));
-	groupLimit(2, { switchSelection: switchSelection as never });
-	const view = stoppedAtGroup(failedAtMs);
-	await press(await screen.findByRole("button", { name: withNeon }).then(() => withNeon));
-	expect(switchSelection.mock.calls[0]?.[2]).toMatchObject({ goesOn: true });
-	// Its backend keeps the change; the card comes back with it.
-	view.unmount();
-	groupLimit(2, { pending: { requestId, selection, ...(tells && { goesOn: true as const }) } });
-	stoppedAtGroup(failedAtMs);
+	["agent_background_work", "this stop"],
+	["agent_input_pending", "this stop"],
+	// The agent worked since and stopped again: its backend tells it nothing.
+	["agent_background_work", "an earlier stop"],
+	["agent_input_pending", undefined],
+	[undefined, "this stop"],
+] as const)("says what holds the change of model, %s, and who tells the agent then, going on from %s (#4621)", async (reason, from) => {
+	const at = 14_030;
 	const model = "Gemini 4 Neon";
-	const until = reasonCode === "agent_input_pending" ? "agents.chat.recovery.goOnWithModelAfterInput" : "agents.chat.recovery.goOnWithModelAfterWork";
-	const then = tells ? "agents.chat.recovery.goOnWithModelThenTold" : "agents.chat.recovery.goOnWithModelThenTell";
-	expect(await screen.findByText(`${t(until, { model })} ${t(then)}`)).toBeTruthy();
+	calls.hold.mockResolvedValue(reason);
+	groupLimit(2, {
+		pending: {
+			requestId: "change-1",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			...(from && { goesOnFrom: `epoch-1:${from === "this stop" ? `failed-${at}` : "failed-1"}` }),
+		},
+	});
+	stoppedAtGroup(at);
+	const until = t(
+		reason === undefined
+			? "agents.chat.recovery.goOnWithModelAfterRest"
+			: reason === "agent_input_pending"
+				? "agents.chat.recovery.goOnWithModelAfterInput"
+				: "agents.chat.recovery.goOnWithModelAfterWork",
+		{ model },
+	);
+	const then = t(
+		from !== "this stop"
+			? "agents.chat.recovery.goOnWithModelThenTell"
+			: reason === "agent_input_pending"
+				? "agents.chat.recovery.goOnWithModelThenToldIfCleared"
+				: "agents.chat.recovery.goOnWithModelThenTold",
+	);
+	expect(await screen.findByText(`${until} ${then}`)).toBeTruthy();
+	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
 	expect(calls.tell).not.toHaveBeenCalled();
 	render(<HubModelOffers />);
 	expect(useModelOffers.getState().chatty).toBeUndefined();
+});
+
+it("asks for the wish with its press, and leaves the telling to the backend that keeps the change (#4621)", async () => {
+	const switchSelection = vi.fn(async (..._asked: unknown[]) => ({ outcome: "pending" as const }));
+	groupLimit(2, { switchSelection: switchSelection as never });
+	stoppedAtGroup(14_032);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(switchSelection.mock.calls[0]?.[2]).toMatchObject({ goesOn: true });
+	expect(calls.tell).not.toHaveBeenCalled();
 });
 
 it("offers the press again once the change of model ended without applying (#4621)", async () => {
@@ -863,7 +890,7 @@ it("offers the press again once the change of model ended without applying (#462
 		pending: {
 			requestId: "change-ended",
 			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
-			goesOn: true,
+			goesOnFrom: "epoch-1:failed-14033",
 			error: "deadline_passed",
 		},
 	});

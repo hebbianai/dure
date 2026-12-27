@@ -55,7 +55,7 @@ function backend(
 			const picked = input.edit.settings(base);
 			input.beforeTransition?.();
 			return answer === "waits"
-				? { kind: "waits", atRest: kept({ effort: { id: picked.effort ?? null } }), reasonCode: "agent_working" }
+				? { kind: "waits", atRest: kept({ effort: { id: picked.effort ?? null } }) }
 				: {
 						kind: "applied",
 						result: {
@@ -107,8 +107,6 @@ describe("a model or effort for a running agent", () => {
 			value: {
 				conversationId: "conversation-1",
 				settings: { ...selection, model: "gpt-6-nova", effort: "xhigh" },
-				requestId: "change-1",
-				reasonCode: "agent_working",
 			},
 		});
 	});
