@@ -41,6 +41,7 @@ mod pairing;
 #[cfg(unix)]
 mod process_inspection;
 mod remote_managed_attach;
+mod resume_settings;
 mod resurrection;
 #[cfg(unix)]
 mod route_end;
@@ -256,6 +257,10 @@ enum Command {
     #[command(name = "internal-discovery-census", hide = true)]
     DiscoveryCensus,
 
+    /// Say what model and effort a conversation goes on with, for its restart.
+    #[command(name = hmux_client::resume_launch::RESUME_SETTINGS_SUBCOMMAND, hide = true)]
+    ResumeSettings(resume_settings::ResumeSettingsArgs),
+
     /// Create or replay one journaled standalone session operation.
     #[cfg(unix)]
     #[command(name = "internal-standalone-create-operation", hide = true)]
@@ -371,6 +376,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             std::io::stdin().lock(),
             std::io::stdout().lock(),
         )?),
+        Command::ResumeSettings(args) => resume_settings::execute(&args, &catalog()?),
         #[cfg(unix)]
         Command::StandaloneCreateOperation => Ok(standalone_create_operation::serve(
             &catalog()?,

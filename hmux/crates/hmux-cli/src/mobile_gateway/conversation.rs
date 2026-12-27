@@ -400,7 +400,7 @@ pub(super) fn read_this_users_transcript(
 
 /// The file this user's provider keeps the conversation in now: its most
 /// recently written copy.
-pub(super) fn this_users_transcript(
+pub(crate) fn this_users_transcript(
     provider: &str,
     conversation_id: &str,
 ) -> Result<PathBuf, String> {

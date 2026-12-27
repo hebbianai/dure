@@ -6,7 +6,7 @@ use std::path::Path;
 
 use dure_app::{AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, ProviderIdV1};
 use dure_provider_adapter::{
-    native_provider_resume_command_names_model, native_provider_resume_command_with_selection,
+    native_provider_resume_command_selection, native_provider_resume_command_with_selection,
 };
 use hmux_runtime_contract::ProviderStateEnvironment;
 
@@ -31,6 +31,30 @@ pub fn recorded_selection(
     )
 }
 
+/// The model and effort a conversation goes on with in a new command, for a
+/// caller that has another host's answer and not its history. `recorded` is
+/// the command of the session that ran it last, `since_launch` its latest turn
+/// since that session started, and `latest` its latest turn of all. The rule
+/// is [`resume_command_with_session_settings`]'s.
+pub fn resumed_selection(
+    provider_id: &ProviderIdV1,
+    recorded: &[String],
+    since_launch: &ProviderSessionSettings,
+    latest: &ProviderSessionSettings,
+) -> (
+    Option<AgentSpawnModelSelectionV1>,
+    Option<AgentSpawnEffortSelectionV1>,
+) {
+    let (named_model, named_effort) =
+        native_provider_resume_command_selection(provider_id, recorded);
+    let (model, effort) = recorded_selection(if named_model.is_some() {
+        since_launch
+    } else {
+        latest
+    });
+    (model.or(named_model), effort.or(named_effort))
+}
+
 /// The recorded resume `command` with the settings `conversation` last ran
 /// on, read from the history of the account `environment` selects, or of the
 /// person's own login under `home`. `None` when `command` has them already,
@@ -52,8 +76,10 @@ pub fn resume_command_with_session_settings(
     let provider = ProviderIdV1::new(provider_id).ok()?;
     let roots =
         TranscriptRoots::resolve(home, |name| environment.values().get(name).map(Into::into));
-    let written_since_ms =
-        launched_at_ms.filter(|_| native_provider_resume_command_names_model(&provider, command));
+    let names_model = native_provider_resume_command_selection(&provider, command)
+        .0
+        .is_some();
+    let written_since_ms = launched_at_ms.filter(|_| names_model);
     let settings =
         read_session_settings_roots(&roots, provider_id, conversation, written_since_ms).ok()?;
     let (model, effort) = recorded_selection(&settings);
@@ -63,4 +89,40 @@ pub fn resume_command_with_session_settings(
         model.as_ref(),
         effort.as_ref(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hmux_runtime_contract::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER as CONVERSATION;
+
+    #[test]
+    fn a_named_model_stays_until_a_turn_since_the_launch_says_otherwise() {
+        let settings = |model: Option<&str>, effort: Option<&str>| ProviderSessionSettings {
+            model: model.map(String::from),
+            effort: effort.map(String::from),
+        };
+        let selected = |options: &[&str], since: &ProviderSessionSettings| {
+            let command = [&["claude"], options, &["--resume", CONVERSATION]].concat();
+            let (model, effort) = resumed_selection(
+                &ProviderIdV1::new("claude").unwrap(),
+                &command.into_iter().map(String::from).collect::<Vec<_>>(),
+                since,
+                &settings(Some("claude-fable-5-2"), Some("low")),
+            );
+            (
+                model.map(|model| model.as_str().to_owned()),
+                effort.map(|effort| effort.as_str().to_owned()),
+            )
+        };
+        let chosen = |model: &str, effort: &str| (Some(model.into()), Some(effort.into()));
+        let none = ProviderSessionSettings::default();
+        let picked = ["--model", "claude-opus-5-6", "--effort", "high"];
+        assert_eq!(selected(&picked, &none), chosen("claude-opus-5-6", "high"));
+        assert_eq!(
+            selected(&picked, &settings(Some("sonnet"), None)),
+            chosen("sonnet", "high")
+        );
+        assert_eq!(selected(&[], &none), chosen("claude-fable-5-2", "low"));
+    }
 }

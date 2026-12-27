@@ -1577,9 +1577,19 @@ pub fn read_session_settings_roots(
     conversation_id: &str,
     written_since_ms: Option<u64>,
 ) -> Result<ProviderSessionSettings, String> {
-    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let path = conversation_path(roots, provider, conversation_id)?;
-    Ok(read_newest_records(&path, |newest_first| {
+    read_session_settings(&path, provider, written_since_ms)
+}
+
+/// [`read_session_settings_roots`] of the conversation in `path`.
+pub fn read_session_settings(
+    path: &Path,
+    provider: &str,
+    written_since_ms: Option<u64>,
+) -> Result<ProviderSessionSettings, String> {
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    Ok(read_newest_records(path, |newest_first| {
         written_since(newest_first, written_since_ms)
             .find_map(|value| turn(&value).map(Found::Settled))
     })?

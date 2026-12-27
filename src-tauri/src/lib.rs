@@ -130,6 +130,7 @@ mod scm_write;
 mod remote_hmux_install;
 mod remote_path;
 mod remote_provider_runtime;
+mod remote_resume_settings;
 mod remote_github;
 mod remote_platform;
 mod remote_ports;

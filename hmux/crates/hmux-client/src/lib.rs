@@ -70,6 +70,8 @@ mod observer;
 pub mod recovery_journal;
 mod report_agent_state;
 #[cfg(feature = "local-runtime")]
+pub mod resume_launch;
+#[cfg(feature = "local-runtime")]
 mod runtime_broker;
 mod session;
 #[cfg(all(feature = "local-runtime", any(unix, windows)))]
