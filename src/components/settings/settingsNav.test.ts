@@ -33,7 +33,7 @@ describe("Settings by subject", () => {
   });
 
   it("finds every ring that can be shown for these accounts", () => {
-    for (const p of usageProviders([])) {
+    for (const p of usageProviders([], null)) {
       const label = t("settings.appearance.usage.title", { provider: usageProviderName(p) });
       expect(filterSettingsNavigation(nav, label)[0].items[0].target).toBe("usage");
     }

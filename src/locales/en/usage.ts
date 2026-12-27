@@ -105,6 +105,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.tokens.last24hWithWorking": "24h {total} · {n} working",
 	"usage.window.fiveHour": "5 hours",
 	"usage.window.weekly": "Weekly",
+	"usage.window.monthly": "Monthly",
 	"usage.window.weeklyAllModels": "Weekly · All models",
 	"usage.credits.remaining": "Workspace credits: {balance}",
 	"usage.credits.unlimited": "Unlimited workspace credits",

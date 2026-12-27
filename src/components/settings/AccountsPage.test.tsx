@@ -200,7 +200,7 @@ const listedAccountProviders = () =>
 describe("AccountsPage", () => {
 	it("checks every provider's account readings again when the page opens behind schedule", () => {
 		render(<AccountsPage />);
-		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity"]]]);
+		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity", "grok"]]]);
 	});
 
 	it("signs a new account in over the page, which reads it anew once that worked", async () => {

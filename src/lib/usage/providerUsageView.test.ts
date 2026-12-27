@@ -730,3 +730,58 @@ describe("the Antigravity usage view", () => {
 		});
 	});
 });
+
+describe("the Grok Build usage view", () => {
+	const grok = (login: Parameters<typeof servedLogin>[1]) =>
+		usageSurface("grok").view({
+			u5: report({ grokLogins: [servedLogin(null, login)] }),
+			u24: null,
+			working: 1,
+			nowSec: NOW,
+			account: undefined,
+			collector: "not_installed",
+			language: "en",
+		});
+	const read = { capturedAt: NOW - 120, source: "check" as const };
+
+	it("draws the plan's week with its reset", () => {
+		const view = grok({
+			...read,
+			weekly: { usedPercent: 27.5, resetsAt: NOW + 86_400 },
+		});
+		expect(view.pct).toBe(27.5);
+		expect(view.limits).toHaveLength(1);
+		expect(view.limits[0]).toMatchObject({
+			label: t("usage.window.weeklyAllModels"),
+			value: "28%",
+			reset: "Resets in 1 day",
+		});
+		expect(view.tip).toBe("Weekly — 28% of limit · resets in 1 day");
+		expect(view.notices).toEqual([t("usage.source.checkedAgo", { ago: "2 min" })]);
+	});
+
+	it("names a monthly plan and shows a real zero", () => {
+		const view = grok({
+			...read,
+			otherWindows: [{ name: "monthly", usedPercent: 0, resetsAt: null }],
+		});
+		expect(view.pct).toBe(0);
+		expect(view.limits).toMatchObject([
+			{ label: "Monthly", value: "0%", reset: null },
+		]);
+		const unnamed = grok({
+			...read,
+			otherWindows: [{ name: "plan", usedPercent: 5, resetsAt: null }],
+		});
+		expect(unnamed.limits[0].label).toBe(t("usage.limit.another"));
+	});
+
+	it("draws no share once the plan's window has reset or none was read", () => {
+		for (const login of [
+			{ ...read, weekly: { usedPercent: 90, resetsAt: NOW - 1 } },
+			{ capturedAt: null, lastCheck: { checkedAt: NOW, error: "grok_usage_timeout" } },
+		]) {
+			expect(grok(login)).toMatchObject({ pct: null, limits: [] });
+		}
+	});
+});

@@ -303,3 +303,109 @@ fn a_codex_balance_is_read_only_as_a_number_of_zero_or_more() {
     assert_eq!(read(Value::Null), None);
     assert!(codex_credits(&serde_json::json!({"unlimited": true, "balance": null})).unlimited);
 }
+
+/// Grok Build's cache with one entry for the person's own login: a reading a
+/// minute old, changed by `entry`.
+fn grok_home(entry: Value) -> tempfile::TempDir {
+    const NOW_S: i64 = NOW_MS / 1000;
+    let root = tempfile::tempdir().unwrap();
+    let mut snapshot = serde_json::json!({
+        "credentialId": null, "capturedAt": NOW_S - 60, "attemptedAt": NOW_S - 60,
+        "error": null, "email": "person@example.com", "plan": "Premium",
+        "period": "weekly", "usedPercent": 27.5, "resetsAt": NOW_S + 600,
+        "unlimitedPastPlan": false,
+    });
+    for (key, value) in entry.as_object().unwrap() {
+        snapshot[key] = value.clone();
+    }
+    fs::write(
+        root.path().join(GROK_USAGE_CHECK),
+        serde_json::to_vec(&serde_json::json!({"schemaVersion": 1, "snapshots": [snapshot]}))
+            .unwrap(),
+    )
+    .unwrap();
+    root
+}
+
+fn grok_usage(home: &Path, reference_ids: &[String]) -> LoginUsageReading {
+    read_login_usage(
+        "grok",
+        &LoginUsageLocation {
+            application_home: home,
+            profile_directory: None,
+            reference_ids,
+        },
+        NOW_MS,
+    )
+}
+
+#[test]
+fn grok_serves_its_plan_as_the_window_the_plan_starts_over_in() {
+    let window = |used_percent, resets_at_ms| UsageWindowV1 {
+        used_percent,
+        resets_at_ms,
+        captured_at_ms: NOW_MS - 60_000,
+    };
+    let weekly = grok_home(serde_json::json!({}));
+    let usage = grok_usage(weekly.path(), &[]).usage;
+    assert_eq!(usage.weekly, Some(window(27.5, Some(NOW_MS + 600_000))));
+    assert!(usage.other_windows.is_empty() && usage.credits.is_none());
+    // A login of another ID is not the one this file describes.
+    assert!(
+        grok_usage(weekly.path(), &["acc-x".to_owned()])
+            .usage
+            .is_unknown()
+    );
+
+    for (period, name) in [
+        (Value::from("monthly"), "monthly"),
+        (Value::from("Every 30 days"), "plan"),
+        (Value::Null, "plan"),
+    ] {
+        let home = grok_home(serde_json::json!({
+            "period": period, "usedPercent": 0.0, "resetsAt": null, "unlimitedPastPlan": true,
+        }));
+        let usage = grok_usage(home.path(), &[]).usage;
+        assert_eq!(usage.weekly, None);
+        // A real zero is served as one.
+        assert_eq!(
+            usage.other_windows,
+            [OtherUsageWindowV1 {
+                name: name.into(),
+                window: window(0.0, None),
+            }]
+        );
+        assert!(usage.credits.is_some_and(|credits| credits.unlimited));
+        assert!(usage.paid_usage);
+    }
+}
+
+#[test]
+fn grok_keeps_a_reading_through_a_failed_check_but_not_without_an_account() {
+    let failed = |error: &str| {
+        grok_home(serde_json::json!({"attemptedAt": NOW_MS / 1000 - 1, "error": error}))
+    };
+    let later = failed("grok_usage_timeout");
+    let reading = grok_usage(later.path(), &[]);
+    assert!(reading.usage.weekly.is_some() && !reading.signed_out);
+    assert_eq!(
+        read_grok_account(later.path(), NOW_MS),
+        Some(GrokAccountV1 {
+            email: Some("person@example.com".into()),
+            plan: Some("Premium".into()),
+        })
+    );
+    for (error, signed_out) in [(GROK_NOT_SIGNED_IN, true), (GROK_UNAVAILABLE_HERE, false)] {
+        let home = failed(error);
+        let reading = grok_usage(home.path(), &[]);
+        assert_eq!(reading.usage.captured_at_ms, None, "{error}");
+        assert_eq!(reading.usage.weekly, None, "{error}");
+        assert_eq!(reading.signed_out, signed_out, "{error}");
+        assert_eq!(read_grok_account(home.path(), NOW_MS), None, "{error}");
+    }
+    // A check that never read the login has no share to serve.
+    let never = grok_home(serde_json::json!({
+        "capturedAt": null, "usedPercent": null, "error": "grok_usage_timeout",
+    }));
+    assert_eq!(grok_usage(never.path(), &[]).usage.captured_at_ms, None);
+}

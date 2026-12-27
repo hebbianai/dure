@@ -119,7 +119,7 @@ function limitRow(
  * its own reset. `weeklyReset` is the provider's wording of the weekly one. */
 function generalLimitRows(
 	idPrefix: string,
-	usage: ProviderUsage,
+	usage: ReturnType<typeof loginGeneralLimits>,
 	nowSec: number,
 	weeklyReset: string | null,
 ): UsageLimitRow[] {
@@ -613,6 +613,52 @@ function antigravityUsageView({
 	};
 }
 
+// ── Grok Build ────────────────────────────────────────────────────────────
+
+/** Grok Build reports one limit, its plan's, and no tokens. */
+function grokUsageView({
+	u5,
+	working,
+	nowSec,
+	account,
+}: UsageViewInput): ProviderUsageView {
+	const login = accountLoginUsage(u5.grokLogins, account?.id);
+	const general = login && loginGeneralLimits(login, nowSec);
+	const weekly = general?.usedPercentWeekly ?? null;
+	const weeklyReset = fmtReset(general?.weeklyResetsAt, nowSec);
+	const other = login ? loginSeparateMeters(login, nowSec) : [];
+	const check = accountUsageCheck(login);
+	const source =
+		accountCheckSource(check, nowSec) ??
+		t(check?.error ? "usage.status.checkFailed" : "usage.status.noneObserved");
+	const fallbackName = t("usage.limit.another");
+	const tip = [
+		weekly == null
+			? null
+			: withInlineReset(
+					t("usage.limit.tipNamedPct", {
+						model: t("usage.window.weekly"),
+						pct: Math.round(weekly),
+					}),
+					weeklyReset,
+				),
+		...separateLimitTipLines(other, fallbackName),
+	].filter((line) => line != null);
+	return {
+		pct: weekly ?? highestPct(other),
+		tip: tip.length > 0 ? tip.join("\n") : source,
+		limits: [
+			...(general
+				? generalLimitRows("grok", general, nowSec, resetIn(weeklyReset))
+				: []),
+			...separateLimitRows(other, fallbackName),
+		],
+		metrics: [{ label: t("usage.agents.working"), value: String(working) }],
+		notices: [source],
+		offerCollectorInstall: false,
+	};
+}
+
 // ── Every provider ────────────────────────────────────────────────────────
 
 /** What differs between the providers' usage surfaces. */
@@ -653,6 +699,10 @@ const USAGE_SURFACES: Record<UsageRefreshProvider, UsageSurface> = {
 	},
 	antigravity: {
 		view: antigravityUsageView,
+		separateLimitName: () => t("usage.limit.another"),
+	},
+	grok: {
+		view: grokUsageView,
 		separateLimitName: () => t("usage.limit.another"),
 	},
 };

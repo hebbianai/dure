@@ -12,6 +12,7 @@ pub enum UsageRefreshProvider {
     Claude,
     Codex,
     Antigravity,
+    Grok,
 }
 
 #[derive(Clone, Default)]

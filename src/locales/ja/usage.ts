@@ -105,6 +105,7 @@ export const usage: Record<string, string> = {
 	"usage.tokens.last24hWithWorking": "24h {total} · 作業中 {n}",
 	"usage.window.fiveHour": "5時間",
 	"usage.window.weekly": "週間",
+	"usage.window.monthly": "月間",
 	"usage.window.weeklyAllModels": "週間 · 全モデル",
 	"usage.credits.remaining": "ワークスペースのクレジット: {balance}",
 	"usage.credits.unlimited": "ワークスペースのクレジット無制限",

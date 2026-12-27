@@ -17,6 +17,7 @@ const refreshPreparations: Partial<
 	codex: syncCheckCatalog,
 	claude: syncCheckCatalog,
 	antigravity: syncCheckCatalog,
+	grok: syncCheckCatalog,
 };
 
 /** Refresh collectors that require an account catalog before reading usage. */

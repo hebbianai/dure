@@ -65,6 +65,7 @@ import { useStore } from "@/store";
 /** provider별 팝오버 트리거의 접근성 이름 (PROVIDERS 라벨 기준). */
 const CLAUDE_METER = "Claude Code 사용량 상세 보기";
 const CODEX_METER = "Codex 사용량 상세 보기";
+const GROK_METER = t("usage.meter.viewDetails", { provider: "Grok Build" });
 const ANTIGRAVITY_METER = t("usage.meter.viewDetails", { provider: "Antigravity" });
 
 function meterRing(label: string): HTMLElement {
@@ -139,6 +140,7 @@ function mockUsage(
 		codexAccounts?: CodexAccountUsage[];
 		codexChecks?: CodexCheck[];
 		antigravityLogins?: AccountLoginUsage[];
+		grokLogins?: AccountLoginUsage[];
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
@@ -148,6 +150,7 @@ function mockUsage(
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexLogins: (accounts.codexChecks ?? []).map(codexLogin),
 		antigravityLogins: accounts.antigravityLogins ?? [],
+		grokLogins: accounts.grokLogins ?? [],
 	});
 }
 
@@ -686,6 +689,46 @@ describe("UsageBadge", () => {
 			]),
 		);
 		expect(checkBehindMock).toHaveBeenCalledWith("antigravity");
+	});
+
+	it("draws Grok Build's plan once it was read, with whose plan it is", async () => {
+		const failed = { checkedAt: 100, error: "grok_usage_timeout" };
+		mockUsage({}, {}, {
+			grokLogins: [servedLogin(null, { capturedAt: null, lastCheck: failed })],
+		});
+		const { unmount } = render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(screen.queryByLabelText(GROK_METER)).toBeNull();
+		unmount();
+
+		const now = Math.floor(Date.now() / 1000);
+		mockUsage({}, {}, {
+			grokLogins: [
+				servedLogin(null, {
+					capturedAt: now - 60,
+					source: "check",
+					weekly: { usedPercent: 27.5, resetsAt: now + 86_400 },
+				}),
+			],
+		});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "authenticated",
+			email: "person@example.com",
+			plan: "Premium",
+		});
+		const shown = render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(GROK_METER));
+		expect(await screen.findByText("person@example.com")).toBeTruthy();
+		expect(screen.getByText("Premium")).toBeTruthy();
+		expect(accountLoginIdentityMock).toHaveBeenCalledWith("grok", undefined);
+		// Dure keeps no accounts of it to add one to.
+		expect(screen.queryByText(t("settings.accounts.add"))).toBeNull();
+		shown.unmount();
+
+		useStore.getState().setUiPrefs({ hiddenUsageProviders: ["grok"] });
+		render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(screen.queryByLabelText(GROK_METER)).toBeNull();
 	});
 
 	// 사용자 요청(2026-07-29): codex를 누르면 codex dropdown, claude를 누르면 claude dropdown.

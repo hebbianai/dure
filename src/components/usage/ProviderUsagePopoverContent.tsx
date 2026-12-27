@@ -18,6 +18,7 @@ import {
 } from "@/components/usage/ProviderUsageReadout";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
+import { supportsAccounts } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import type { ProviderUsageView } from "@/lib/usage/providerUsageView";
@@ -127,15 +128,20 @@ export function ProviderUsagePopoverContent({
 				<ProviderUsageReadout provider={provider} view={view} />
 			</div>
 			<UsageDivider />
-			<Popover.Close asChild>
-				<UsageActionRow
-					label={t("settings.accounts.add")}
-					detail={
-						<Plus aria-hidden="true" className="size-3 text-muted-foreground" />
-					}
-					onClick={onAddAccount}
-				/>
-			</Popover.Close>
+			{supportsAccounts(provider) && (
+				<Popover.Close asChild>
+					<UsageActionRow
+						label={t("settings.accounts.add")}
+						detail={
+							<Plus
+								aria-hidden="true"
+								className="size-3 text-muted-foreground"
+							/>
+						}
+						onClick={onAddAccount}
+					/>
+				</Popover.Close>
+			)}
 			{/* 이름 변경·제거는 설정 → 계정 한 곳에 둔다 — 팝업에 같은 확인 절차를
 			    두 벌 만들지 않는다. */}
 			<Popover.Close asChild>

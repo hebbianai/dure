@@ -20,16 +20,22 @@ use serde_json::Value;
 pub const CLAUDE_STATUS_LINE_READINGS: &str = "usage/claude-rate-limits";
 /// The files in the application home where the app's account usage check
 /// keeps each provider's latest readings by account ID: Claude's from the
-/// account usage request, Codex's from App Server, Antigravity's from agy.
+/// account usage request, Codex's from App Server, Antigravity's from agy,
+/// Grok Build's from `grok usage`.
 pub const CLAUDE_USAGE_CHECK: &str = "claude-usage-snapshots.json";
 pub const CODEX_USAGE_CHECK: &str = "codex-usage-snapshots.json";
 pub const ANTIGRAVITY_USAGE_CHECK: &str = "antigravity-usage-snapshots.json";
+pub const GROK_USAGE_CHECK: &str = "grok-usage-snapshots.json";
 /// The check found no Codex login stored.
 pub const CODEX_NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
 /// The check found a Codex login stored that App Server cannot use.
 pub const CODEX_LOGIN_EXPIRED: &str = "codex_usage_login_expired";
 /// The check found no login in a Dure Antigravity account.
 pub const ANTIGRAVITY_NOT_SIGNED_IN: &str = "antigravity_usage_not_signed_in";
+/// The check found no Grok Build login, or one the program cannot use.
+pub const GROK_NOT_SIGNED_IN: &str = "grok_usage_not_signed_in";
+/// The check found no Grok Build that reports a plan's use.
+pub const GROK_UNAVAILABLE_HERE: &str = "grok_usage_program_unavailable";
 
 const MAX_USAGE_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 /// Provider names longer than this are not shown or matched.
@@ -236,6 +242,11 @@ pub struct LoginUsageLocation<'a> {
 }
 
 impl LoginUsageLocation<'_> {
+    /// Whether this is the provider's default login.
+    fn is_default(&self) -> bool {
+        self.profile_directory.is_none() && self.reference_ids.is_empty()
+    }
+
     /// Whether an entry of the app's account usage check reads this login: one
     /// stored under an ID registered for it, or one that names its profile
     /// folder, since the app can keep the login under an ID of its own (#2859).
@@ -270,7 +281,7 @@ pub struct LoginUsageReading {
 /// the 5-hour and weekly windows when that one is newer, Codex's App Server
 /// check, and the check of a Dure Antigravity account (the person's own agy
 /// login is in their keychain, which the app never has agy use, so it is
-/// never read). Any other provider, or a cache that cannot be read, gives
+/// never read), and Grok Build's of the person's own login. Any other provider, or a cache that cannot be read, gives
 /// nothing.
 pub fn read_login_usage(
     provider_id: &str,
@@ -322,8 +333,38 @@ pub fn read_login_usage(
                 .map(|cache| antigravity_check(&cache, location, observed_at_ms))
                 .unwrap_or_default()
         }
+        // Only the person's own login is checked.
+        "grok" if location.is_default() => cache(GROK_USAGE_CHECK)
+            .map(|cache| grok_check(&cache, location, observed_at_ms))
+            .unwrap_or_default(),
         _ => LoginUsageReading::default(),
     }
+}
+
+/// Whose plan the Grok Build check last read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GrokAccountV1 {
+    pub email: Option<String>,
+    pub plan: Option<String>,
+}
+
+/// The person's own Grok Build account as its latest reading names it, so the
+/// name shown is that of the account whose use is; `None` without a reading.
+pub fn read_grok_account(application_home: &Path, observed_at_ms: i64) -> Option<GrokAccountV1> {
+    let cache = read_json(
+        &application_home.join(GROK_USAGE_CHECK),
+        MAX_USAGE_CACHE_BYTES,
+    )?;
+    let location = LoginUsageLocation {
+        application_home,
+        profile_directory: None,
+        reference_ids: &[],
+    };
+    let (_, snapshot) = grok_reading(&cache, &location, observed_at_ms).0?;
+    Some(GrokAccountV1 {
+        email: text(snapshot.get("email")),
+        plan: text(snapshot.get("plan")),
+    })
 }
 
 /// A JSON file of at most `max_bytes`; `None` when it is missing, larger,
@@ -929,6 +970,79 @@ fn antigravity_check(
             ..LoginUsageV1::default()
         },
         signed_out,
+    }
+}
+
+/// Grok Build's newest reading and newest attempt. An attempt that found no
+/// login, or no program that reports a plan, leaves no reading: there is no
+/// account here whose use it could still be.
+fn grok_reading<'a>(
+    cache: &'a Value,
+    location: &LoginUsageLocation<'_>,
+    observed_at_ms: i64,
+) -> (Option<CheckEntry<'a>>, Option<CheckEntry<'a>>) {
+    let (snapshot, attempt) = latest_check(cache, location, observed_at_ms);
+    let gone = attempt
+        .and_then(|(_, attempt)| attempt.get("error")?.as_str())
+        .is_some_and(|error| [GROK_NOT_SIGNED_IN, GROK_UNAVAILABLE_HERE].contains(&error));
+    (snapshot.filter(|_| !gone), attempt)
+}
+
+/// The plan's one allowance: the weekly window, or one named by how often it
+/// starts over (`monthly`), `plan` when the program does not say. Paid use
+/// without a limit past the plan is the account's credits.
+fn grok_check(
+    cache: &Value,
+    location: &LoginUsageLocation<'_>,
+    observed_at_ms: i64,
+) -> LoginUsageReading {
+    let (snapshot, attempt) = grok_reading(cache, location, observed_at_ms);
+    let period = snapshot
+        .and_then(|(_, reading)| text(reading.get("period")))
+        .map(|period| period.to_ascii_lowercase())
+        .filter(|period| shown_identifier(period))
+        .unwrap_or_else(|| "plan".to_owned());
+    let window = snapshot.and_then(|(captured_at_ms, reading)| {
+        check_window(
+            reading,
+            "usedPercent",
+            "resetsAt",
+            &period,
+            captured_at_ms,
+            observed_at_ms,
+        )
+    });
+    let (weekly, other) = if period == "weekly" {
+        (window, None)
+    } else {
+        (None, window)
+    };
+    let unlimited = snapshot.is_some_and(|(_, reading)| {
+        reading.get("unlimitedPastPlan").and_then(Value::as_bool) == Some(true)
+    });
+    LoginUsageReading {
+        usage: LoginUsageV1 {
+            captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
+            source: snapshot.map(|_| UsageSourceV1::Check),
+            weekly,
+            other_windows: other
+                .map(|window| OtherUsageWindowV1 {
+                    name: period,
+                    window,
+                })
+                .into_iter()
+                .collect(),
+            credits: unlimited.then_some(UsageCreditsV1 {
+                unlimited: true,
+                balance: None,
+            }),
+            last_check: usage_check(attempt),
+            paid_usage: unlimited,
+            ..LoginUsageV1::default()
+        },
+        signed_out: attempt.is_some_and(|(_, attempt)| {
+            attempt.get("error").and_then(Value::as_str) == Some(GROK_NOT_SIGNED_IN)
+        }),
     }
 }
 

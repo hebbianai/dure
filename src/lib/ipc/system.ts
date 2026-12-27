@@ -135,7 +135,7 @@ export const codexSignInWarning = (dir: string | null) =>
 /** One account the app's periodic account usage check reads. A null
  * credential is the provider's default login (never Antigravity's). */
 export interface AccountUsageProfileInput {
-	providerId: "claude" | "codex" | "antigravity";
+	providerId: UsageRefreshProvider;
 	credentialId: string | null;
 	directory: string | null;
 }
@@ -180,6 +180,9 @@ export interface UsageRecentReport {
 	 * read as the backend reads them: a window over one group of models
 	 * each (`groupWindows`), and how its latest check went. */
 	antigravityLogins?: AccountLoginUsage[];
+	/** The plan of the person's own Grok Build login from its account usage
+	 * check, and how its latest check went. */
+	grokLogins?: AccountLoginUsage[];
 }
 
 interface UsageScanTelemetry {

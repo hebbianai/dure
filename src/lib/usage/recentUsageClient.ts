@@ -1,4 +1,4 @@
-export type UsageRefreshProvider = "codex" | "claude" | "antigravity";
+export type UsageRefreshProvider = "codex" | "claude" | "antigravity" | "grok";
 
 /** What a manual refresh did (`UsageRefreshOutcome`, src-tauri/src/usage.rs).
  *  `showedLast`: this computer's backend checks the accounts and could not be

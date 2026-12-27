@@ -1,0 +1,250 @@
+//! Grok Build's reader for the account usage check (#4494).
+//!
+//! One program answers for the person's plan: `grok usage --json`. The same
+//! program is also installed as `cursor-agent`, so the reader takes the first
+//! of the two names that is this program, and never asks both: two names are
+//! one login. An older program under either name is not asked at all, since it
+//! can read `usage` as a prompt.
+//!
+//! Only the person's own login is read, in `~/.grok`, where the program keeps
+//! it and renews it itself. Without a login file nothing is started. The
+//! schedule, the account catalog and the owner-only cache are the shared
+//! check's (`collector`).
+
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hebbian_bounded_process::{CommandFailure, CommandOutput, CommandSpec, OutputLimitAction};
+use serde_json::Value;
+
+use super::collector::{AccountUsageReader, UsageAccount};
+use super::launch::{LaunchCommand, LaunchError, Launches};
+use super::{GrokUsageReading, StoredLoginStamp, credential_file_stamp};
+use crate::login_usage::{GROK_NOT_SIGNED_IN, GROK_UNAVAILABLE_HERE};
+
+const PROVIDER: &str = "grok";
+/// The names the program is installed under, in the order they are tried.
+const PROGRAMS: [&str; 2] = ["grok", "cursor-agent"];
+/// The first major version whose `usage --json` reports the plan.
+const FIRST_SUPPORTED_MAJOR: u32 = 2;
+const LOGIN_FILE: &str = "auth.json";
+/// Variables that would sign the program in some other way than the login
+/// this check is compared by, or move its folder.
+const LOGIN_ENVIRONMENT_PREFIXES: [&str; 3] = ["GROK_", "XAI_", "CURSOR_"];
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// The program asks its service for the plan, so a read waits on the network.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_TEXT_CHARS: usize = 128;
+const UNRECOGNIZED: &str = "grok_usage_unrecognized";
+const UNAVAILABLE: &str = "grok_usage_unavailable";
+
+/// Grok Build's usage reader, which finds the program as `L` does.
+pub struct GrokUsage<L>(PhantomData<fn() -> L>);
+
+impl<L: Launches + Send + Sync + 'static> AccountUsageReader for GrokUsage<L> {
+    const PROVIDER: &'static str = PROVIDER;
+    const CACHE_FILE_NAME: &'static str = crate::login_usage::GROK_USAGE_CHECK;
+    const HOME_UNAVAILABLE: &'static str = "grok_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "grok_usage_credential_unavailable";
+    type Reading = GrokUsageReading;
+    /// The programs found under the names it goes by.
+    type Context = Vec<LaunchCommand>;
+    type Login = StoredLoginStamp;
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".grok")
+    }
+
+    async fn prepare(home: &Path) -> Result<Self::Context, &'static str> {
+        require_login_file(&Self::default_directory(home))?;
+        let mut programs = Vec::new();
+        for program in PROGRAMS {
+            match L::launch_command(program, home).await {
+                Ok(command) => programs.push(command),
+                Err(LaunchError::Unavailable) => {}
+                Err(LaunchError::Failed) => return Err("grok_usage_environment_failed"),
+            }
+        }
+        if programs.is_empty() {
+            return Err(GROK_UNAVAILABLE_HERE);
+        }
+        Ok(programs)
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, directory: &'a Path) -> Self::Login {
+        credential_file_stamp(&directory.join(LOGIN_FILE))
+    }
+
+    async fn read<'a>(
+        programs: &'a Self::Context,
+        home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<Self::Reading, &'static str> {
+        require_login_file(directory)?;
+        let (programs, home) = (programs.clone(), home.to_path_buf());
+        tokio::task::spawn_blocking(move || read_plan(&programs, &home))
+            .await
+            .map_err(|_| "grok_usage_read_failed")?
+    }
+}
+
+/// Never start the program to look for a login that is not there.
+fn require_login_file(directory: &Path) -> Result<(), &'static str> {
+    match std::fs::metadata(directory.join(LOGIN_FILE)) {
+        Ok(file) if file.is_file() => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(GROK_NOT_SIGNED_IN),
+        _ => Err("grok_usage_login_unreadable"),
+    }
+}
+
+fn read_plan(programs: &[LaunchCommand], home: &Path) -> Result<GrokUsageReading, &'static str> {
+    let program = programs
+        .iter()
+        .find(|program| reports_plan_usage(program, home))
+        .ok_or(GROK_UNAVAILABLE_HERE)?;
+    let output = run(program, home, &["usage", "--json"], READ_TIMEOUT)?;
+    if !output.status.success() {
+        // It says so in words only.
+        let signed_out = String::from_utf8_lossy(&output.stderr).contains("Not signed in");
+        return Err(if signed_out {
+            GROK_NOT_SIGNED_IN
+        } else {
+            UNAVAILABLE
+        });
+    }
+    let mut reading = parse_usage(&output.stdout)?;
+    // Whose plan it is: the reading stands without it.
+    reading.email = run(program, home, &["about", "--json"], READ_TIMEOUT)
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+        .and_then(|about| text(&about, "userEmail"));
+    Ok(reading)
+}
+
+/// Whether the program is the one that has `usage --json`.
+fn reports_plan_usage(program: &LaunchCommand, home: &Path) -> bool {
+    run(program, home, &["--version"], VERSION_TIMEOUT)
+        .ok()
+        .filter(|output| output.status.success())
+        .is_some_and(|output| supported_version(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// `grok 2.0.25 (d45bc0d81417, …) [unified]`, under every name it goes by. An
+/// older `cursor-agent` prints a date.
+fn supported_version(printed: &str) -> bool {
+    printed
+        .trim_start()
+        .strip_prefix("grok ")
+        .and_then(|version| version.split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|major| major >= FIRST_SUPPORTED_MAJOR)
+}
+
+/// Runs the program outside any project, on the person's own login. The run
+/// owns its process group: its exit, the deadline or too much output ends
+/// everything in it.
+fn run(
+    program: &LaunchCommand,
+    home: &Path,
+    arguments: &[&str],
+    timeout: Duration,
+) -> Result<CommandOutput, &'static str> {
+    hebbian_bounded_process::run(
+        &plan_command(program, home, arguments),
+        timeout,
+        MAX_OUTPUT_BYTES,
+    )
+    .map_err(|failure| match failure {
+        CommandFailure::Timeout(_) => "grok_usage_timeout",
+        CommandFailure::OutputLimit => "grok_usage_output_too_large",
+        CommandFailure::Spawn | CommandFailure::ProgramNotFound => "grok_usage_spawn_failed",
+        _ => "grok_usage_read_failed",
+    })
+}
+
+fn plan_command(program: &LaunchCommand, home: &Path, arguments: &[&str]) -> CommandSpec {
+    let mut command = CommandSpec::new(&program.executable);
+    command.clear_env();
+    for (key, value) in &program.environment {
+        if !LOGIN_ENVIRONMENT_PREFIXES
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+        {
+            command.env(key, value);
+        }
+    }
+    command
+        .env("HOME", home)
+        // A check never installs a newer program.
+        .env("GROK_DISABLE_AUTOUPDATER", "1")
+        .args(arguments)
+        .current_dir(home)
+        .on_output_limit(OutputLimitAction::TerminateProcessTree);
+    command
+}
+
+/// The plan's use in the program's answer. Anything but the shape below is
+/// refused; nothing is guessed, and a report that says part of it failed is
+/// not a reading.
+///
+/// ```text
+/// { "status": "ok", "plan": …, "period": "weekly" | "monthly" | … | null,
+///   "usedPercent": number, "resetsAt": RFC 3339 | null,
+///   "payAsYouGo": { "mode": …, … } | null, "partialFailure": null }
+/// ```
+fn parse_usage(stdout: &[u8]) -> Result<GrokUsageReading, &'static str> {
+    let report: Value = serde_json::from_slice(stdout).map_err(|_| UNRECOGNIZED)?;
+    match report.get("status").and_then(Value::as_str) {
+        Some("ok") => {}
+        Some(_) => return Err(UNAVAILABLE),
+        None => return Err(UNRECOGNIZED),
+    }
+    if report
+        .get("partialFailure")
+        .is_some_and(|failure| !failure.is_null())
+    {
+        return Err("grok_usage_partial");
+    }
+    let used_percent = report
+        .get("usedPercent")
+        .and_then(Value::as_f64)
+        .filter(|used| used.is_finite() && *used >= 0.0)
+        .ok_or(UNRECOGNIZED)?;
+    let resets_at = match report.get("resetsAt") {
+        None | Some(Value::Null) => None,
+        Some(at) => Some(
+            at.as_str()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .and_then(|at| u64::try_from(at.timestamp()).ok())
+                .ok_or(UNRECOGNIZED)?,
+        ),
+    };
+    Ok(GrokUsageReading {
+        email: None,
+        plan: text(&report, "plan"),
+        period: text(&report, "period"),
+        used_percent: Some(used_percent),
+        resets_at,
+        unlimited_past_plan: report
+            .pointer("/payAsYouGo/mode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode == "unlimited"),
+    })
+}
+
+/// A short, non-empty text field.
+fn text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.chars().count() <= MAX_TEXT_CHARS)
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests;
