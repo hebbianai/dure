@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -21,10 +22,12 @@ import { dirname, join, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   APP_ROOT_REFUSALS,
+  requireClosedHome,
   appRootDependency,
   ensureAppRoot,
   insideWindowsFolder,
 } from "../cli/lib/app-control-location.mjs";
+import { commandReadsHome } from "../cli/lib/home-check.mjs";
 import { recordingOutput } from "../cli/lib/browser-recording-output.mjs";
 import { defaultBrowserStateOutput } from "../cli/lib/browser-state-files.mjs";
 import { loadOrCreateFeedbackDeviceId } from "../cli/lib/feedback-command.mjs";
@@ -49,8 +52,10 @@ afterEach(() => {
 });
 
 function scratch() {
-  const root = mkdtempSync(join(tmpdir(), "dure-app-root-"));
-  expect(root.startsWith(tmpdir())).toBe(true);
+  // Without the link macOS has on the way to its temporary folder.
+  const folder = realpathSync(tmpdir());
+  const root = mkdtempSync(join(folder, "dure-app-root-"));
+  expect(root.startsWith(folder)).toBe(true);
   roots.push(root);
   return root;
 }
@@ -59,13 +64,19 @@ function scratch() {
 function openRoot() {
   const root = join(scratch(), "dure");
   mkdirSync(root);
-  chmodSync(root, 0o755);
+  if (unix) chmodSync(root, 0o755);
   return root;
 }
 
 const mode = (path) => statSync(path).mode & 0o777;
 
-describe.skipIf(!unix)("ensureAppRoot", () => {
+it("refuses a root that is not a folder", () => {
+  const root = join(scratch(), ".dure");
+  writeFileSync(root, "not a folder");
+  expect(() => ensureAppRoot(root)).toThrow(expect.objectContaining({ code: "dure_root_not_a_folder" }));
+});
+
+describe.skipIf(!unix)("ensureAppRoot (Unix modes and uids)", () => {
   it("creates a missing root, and the folders above it, owner-only", () => {
     const root = join(scratch(), "profiles", "dure");
     expect(ensureAppRoot(root)).toBe("created");
@@ -98,12 +109,6 @@ describe.skipIf(!unix)("ensureAppRoot", () => {
       expect.objectContaining({ code: "dure_root_foreign_owner" }),
     );
     expect(mode(root)).toBe(0o755);
-  });
-
-  it("refuses a root that is not a folder", () => {
-    const root = join(scratch(), ".dure");
-    writeFileSync(root, "not a folder");
-    expect(() => ensureAppRoot(root)).toThrow(expect.objectContaining({ code: "dure_root_not_a_folder" }));
   });
 
   it("refuses a link to a folder another account owns, and changes nothing there", () => {
@@ -235,9 +240,11 @@ describe("ensureAppRoot on Windows", () => {
     expect(calls).toEqual([
       [whoami, ["/user", "/fo", "csv", "/nh"]],
       [icacls, [staged("profile"), ...acl]],
+      [icacls, [staged("profile"), "/setowner", `*${person}`]],
       [powershell, staged("profile")],
       [whoami, ["/user", "/fo", "csv", "/nh"]],
       [icacls, [staged("dure"), ...acl]],
+      [icacls, [staged("dure"), "/setowner", `*${person}`]],
       [powershell, staged("dure")],
     ]);
     expect(readdirSync(dirname(parent))).toEqual(["profile"]);
@@ -249,7 +256,7 @@ describe("ensureAppRoot on Windows", () => {
     const calls = [];
     const paths = new Map([[folder, "C:\\Users\\person\\AppData"]]);
     expect(ensureAppRoot(join(folder, "dure"), windows(answering(calls), paths))).toBe("created");
-    expect(calls.map(([command]) => command)).toEqual([whoami, icacls]);
+    expect(calls.map(([command]) => command)).toEqual([whoami, icacls, icacls]);
   });
 
   it("reads a folder's security in PowerShell from its environment, never from the command", () => {
@@ -298,7 +305,7 @@ describe("ensureAppRoot on Windows", () => {
   });
 
   it("makes each way it fails to keep a root private a refusal: no checkpoint is kept there", () => {
-    for (const code of ["dure_root_foreign_owner", "dure_root_owner_unread", "dure_root_protect_failed"]) {
+    for (const code of ["dure_root_foreign_owner", "dure_root_open", "dure_root_owner_unread", "dure_root_protect_failed"]) {
       expect(APP_ROOT_REFUSALS.has(code)).toBe(true);
     }
   });
@@ -308,9 +315,13 @@ describe("ensureAppRoot on Windows", () => {
     const failing = (command) => (command === whoami ? user : { status: 5, stdout: "" });
     expect(() => ensureAppRoot(root, windows(failing))).toThrow(refused("dure_root_protect_failed"));
     expect(readdirSync(dirname(root))).toEqual([]);
+    const keepsOwner = (command, args) =>
+      command === whoami ? user : { status: args.includes("/setowner") ? 5 : 0, stdout: "" };
+    expect(() => ensureAppRoot(root, windows(keepsOwner))).toThrow(refused("dure_root_protect_failed"));
+    expect(readdirSync(dirname(root))).toEqual([]);
     const calls = [];
     expect(ensureAppRoot(root, windows(answering(calls)))).toBe("created");
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
   });
 
   it("does not read the owner of a root in this account's profile, through a junction too", () => {
@@ -318,8 +329,8 @@ describe("ensureAppRoot on Windows", () => {
     const paths = new Map([[root, "C:\\Users\\person\\.dure"]]);
     expect(ensureAppRoot(root, windows(never, paths))).toBe("kept");
     const link = join(scratch(), ".dure");
-    symlinkSync(root, link);
-    paths.set(link, "c:\\USERS\\PERSON\\AppData\\Local\\dure");
+    symlinkSync(root, link, unix ? undefined : "junction");
+    paths.set(link, "c:\\USERS\\PERSON\\AppData\\Local\\dure").set(dirname(link), profile);
     expect(ensureAppRoot(link, windows(never, paths))).toBe("linked");
   });
 
@@ -339,8 +350,8 @@ describe("ensureAppRoot on Windows", () => {
       refused("dure_root_foreign_owner"),
     );
     const link = join(scratch(), ".dure");
-    symlinkSync(theirs, link);
-    paths.set(link, paths.get(theirs));
+    symlinkSync(theirs, link, unix ? undefined : "junction");
+    paths.set(link, paths.get(theirs)).set(dirname(link), profile);
     expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_foreign_owner"));
 
     // What an elevated process makes on Windows Server.
@@ -377,17 +388,105 @@ describe("ensureAppRoot on Windows", () => {
     }
   });
 
+  it("refuses a link outside the profile, whatever it leads to", () => {
+    const root = openRoot();
+    const link = join(scratch(), "dure");
+    symlinkSync(root, link, unix ? undefined : "junction");
+    const paths = new Map([[root, "C:\\Users\\person\\.dure"], [link, "C:\\Users\\person\\.dure"], [dirname(link), "D:\\shared"]]);
+    expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_open"));
+    expect(() => requireClosedHome({ DURE_HOME: link }, windows(never, paths))).toThrow("is a link outside your profile");
+    expect(appRootDependency({ DURE_HOME: link }, windows(never, paths))).toMatchObject({
+      ok: false,
+      guidance: expect.stringContaining("use the folder it leads to"),
+      details: [{ path: link, state: "open" }],
+    });
+    // Also one that leads nowhere yet, and one on the way to the home.
+    rmSync(root, { recursive: true });
+    expect(() => ensureAppRoot(link, windows(never, paths))).toThrow("is a link outside your profile");
+    const shared = join(scratch(), "shared");
+    const mine = openRoot();
+    symlinkSync(dirname(mine), shared, unix ? undefined : "junction");
+    const home = join(shared, "dure");
+    const way = new Map([[home, "C:\\Users\\person\\dure"], [shared, profile], [dirname(shared), "D:\\"]]);
+    for (const root of [home, join(shared, "missing")]) {
+      expect(() => ensureAppRoot(root, windows(never, way))).toThrow(`${shared} is a link outside your profile`);
+      expect(() => requireClosedHome({ DURE_HOME: root }, windows(never, way))).toThrow("dure_root_open");
+    }
+    // Or one that this account's own link leads through.
+    const own = join(scratch(), ".dure");
+    symlinkSync(home, own, unix ? undefined : "junction");
+    way.set(own, "C:\\Users\\person\\dure").set(dirname(own), profile);
+    expect(() => ensureAppRoot(own, windows(never, way))).toThrow(`${shared} is a link outside your profile`);
+  });
+
   it("leaves a link to nothing, and refuses a link to a file", () => {
     const dangling = join(scratch(), ".dure");
-    symlinkSync(join(dangling, "..", "gone"), dangling);
-    expect(ensureAppRoot(dangling, windows(never))).toBe("linked");
+    symlinkSync(join(dangling, "..", "gone"), dangling, unix ? undefined : "junction");
+    const options = windows(never, new Map([[dirname(dangling), profile]]));
+    // Windows names no real path for it.
+    const realpath = (path) => options.realpath(path === dangling ? "" : path);
+    expect(ensureAppRoot(dangling, { ...options, realpath })).toBe("linked");
 
     const file = join(scratch(), "file");
     writeFileSync(file, "");
     const link = join(scratch(), ".dure");
-    symlinkSync(file, link);
-    const paths = new Map([[link, "C:\\Users\\person\\file"]]);
+    symlinkSync(file, link, unix ? undefined : "junction");
+    const paths = new Map([[dirname(link), profile]]);
     expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_not_a_folder"));
+    paths.set(link, "C:\\Users\\person\\file");
+    expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_not_a_folder"));
+  });
+
+  it("reports a resolved junction that cannot be opened as a directory", () => {
+    // Model Windows resolving the name but returning ENOENT on stat of a
+    // junction to a file. Unix can follow a link directly to the file.
+    const link = join(scratch(), ".dure");
+    symlinkSync(join(scratch(), "not-a-directory"), link, unix ? undefined : "junction");
+    const paths = new Map([[link, "C:\\Users\\person\\file"], [dirname(link), profile]]);
+    expect(() => ensureAppRoot(link, windows(never, paths))).toThrow(refused("dure_root_not_a_folder"));
+  });
+
+  it.each([
+    ["read data", 0x1], ["write data", 0x2], ["append data", 0x4], ["write extended attributes", 0x10],
+    ["delete children", 0x40], ["write attributes", 0x100], ["delete", 0x1_0000], ["change the list", 0x4_0000],
+    ["take the folder", 0x8_0000], ["do everything", 0x1000_0000], ["write", 0x4000_0000], ["read", 0x8000_0000],
+  ])("refuses a root another account may %s in", (_, rights) => {
+    const root = openRoot();
+    const read = security({ rules: [...privateRules, { sid: another, allow: true, rights }] });
+    expect(() => ensureAppRoot(root, windows(answering([], read), new Map([[root, outside()]]))))
+      .toThrow(refused("dure_root_open"));
+  });
+
+  it("checks a home before a program reads there, once, and makes nothing", () => {
+    const missing = join(scratch(), "dure");
+    requireClosedHome({ DURE_HOME: missing }, windows(never));
+    expect(existsSync(missing)).toBe(false);
+
+    const inProfile = openRoot();
+    const mine = openRoot();
+    const open = openRoot();
+    const theirs = openRoot();
+    const paths = new Map([[inProfile, "C:\\Users\\person\\.dure"], [mine, outside()], [open, outside()], [theirs, outside()]]);
+    requireClosedHome({ DURE_HOME: inProfile }, windows(never, paths));
+
+    const calls = [];
+    requireClosedHome({ DURE_HOME: mine }, windows(answering(calls), paths));
+    requireClosedHome({ DURE_HOME: mine }, windows(answering(calls), paths));
+    expect(calls).toHaveLength(1);
+    // Another folder at that path is read again.
+    renameSync(mine, `${mine}-before`);
+    mkdirSync(mine);
+    requireClosedHome({ DURE_HOME: mine }, windows(answering(calls), paths));
+    expect(calls).toHaveLength(2);
+
+    const everyone = security({ rules: [...privateRules, { sid: "S-1-1-0", allow: true, rights: 0x1200a9 }] });
+    for (const name of ["DURE_HOME", "DURE_ORCHESTRATION_HOME"]) {
+      const environment = { DURE_HOME: inProfile, [name]: open };
+      expect(() => requireClosedHome(environment, windows(answering([], everyone), paths))).toThrow(refused("dure_root_open"));
+    }
+    expect(() => requireClosedHome({ DURE_HOME: theirs }, windows(answering([], security({ owner: another })), paths)))
+      .toThrow(refused("dure_root_foreign_owner"));
+    requireClosedHome({ DURE_HOME: open }, { ...windows(never, paths), platform: "linux" });
   });
 
   it("is the row dure doctor shows: the owner, then who else the ACL lets in", () => {
@@ -429,10 +528,8 @@ describe("ensureAppRoot on Windows", () => {
       { sid: "S-1-3-0", allow: true, rights: 0x10000000 },
       { sid: another, allow: false, rights: full },
     ];
-    const row = appRootDependency(
-      { DURE_HOME: open },
-      windows(answering([], security({ owner: administrators, isProtected: false, rules })), paths),
-    );
+    const readsOpen = windows(answering([], security({ owner: administrators, isProtected: false, rules })), paths);
+    const row = appRootDependency({ DURE_HOME: open }, readsOpen);
     expect(row).toMatchObject({
       ok: false,
       details: [{ state: "open", openTo: ["S-1-5-32-545", "S-1-5-11"] }],
@@ -442,6 +539,29 @@ describe("ensureAppRoot on Windows", () => {
         `icacls "${openPath}" /inheritance:r /grant:r "*${person}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" ` +
         "/remove:g *S-1-5-32-545 *S-1-5-11",
     );
+    // No command works in it before that.
+    expect(() => ensureAppRoot(open, readsOpen)).toThrow(
+      expect.objectContaining({ code: "dure_root_open", message: `dure_root_open: ${row.guidance}` }),
+    );
+
+    // Closing a folder leaves what is in it whose it was.
+    writeFileSync(join(open, "backend-profiles.json"), "{}");
+    const used = `other accounts on this computer can open ${openPath} (Users, Authenticated Users) and may have ` +
+      "changed what is in it; use a folder in your profile, or a new one";
+    expect(appRootDependency({ DURE_HOME: open }, readsOpen).guidance).toBe(used);
+    expect(() => ensureAppRoot(open, readsOpen)).toThrow(`dure_root_open: ${used}`);
+    // The other home a program reads is looked at too, and named by its variable.
+    expect(appRootDependency({ DURE_HOME: missing, DURE_ORCHESTRATION_HOME: open }, readsOpen).guidance).toBe(used);
+    expect(foreign.guidance).toContain("point DURE_HOME at");
+    const orchestration = { DURE_HOME: missing, DURE_ORCHESTRATION_HOME: theirs };
+    expect(appRootDependency(orchestration, windows(never, paths)).guidance).toContain("point DURE_ORCHESTRATION_HOME at");
+
+    const file = join(scratch(), "dure");
+    writeFileSync(file, "");
+    expect(appRootDependency({ DURE_HOME: file }, windows(never))).toMatchObject({
+      ok: false,
+      guidance: `${file} is not a folder`,
+    });
 
     const unread = openRoot();
     paths.set(unread, outside());
@@ -452,7 +572,7 @@ describe("ensureAppRoot on Windows", () => {
   });
 });
 
-describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
+describe.skipIf(!unix)("dure doctor's Dure folder row (Unix modes and uids)", () => {
   it("is fine for a private root and a missing one", () => {
     const root = join(scratch(), "dure");
     expect(appRootDependency({ DURE_HOME: root }).ok).toBe(true);
@@ -486,8 +606,19 @@ describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
   });
 });
 
+describe("the commands that read a Dure home", () => {
+  it("are all but the few that read nothing there, whatever else is written behind them", () => {
+    const none = [[], ["--help"], ["-h", "ls"], ["help"], ["version"], ["--version", "--json"], ["doctor", "--json"],
+      ["skills", "get", "dure"], ["checkpoint", "done"], ["comment", "--hook-json"]];
+    for (const words of none) expect(commandReadsHome(words), words.join(" ")).toBe(false);
+    const reading = [["ls"], ["ls", "--help"], ["perf", "report", "--help"], ["goal", "put", "A", "--objective", "--help"],
+      ["help", "client"], ["doctor", "--apply", "migrate-home"], ["skills", "list"], ["--json", "version"]];
+    for (const words of reading) expect(commandReadsHome(words), words.join(" ")).toBe(true);
+  });
+});
+
 /** Each CLI path that can create the root keeps it private on the way. */
-describe.skipIf(!unix)("every CLI path that can create the root", () => {
+describe.skipIf(!unix)("every CLI path that can create the root (Unix modes and uids)", () => {
   it("the local backend's home, before its own owner-only check", async () => {
     const root = openRoot();
     // No backend to start here: the home is made private on the way to it.

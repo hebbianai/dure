@@ -31,14 +31,15 @@ pub(crate) enum LimitDecisionV1 {
     /// (`None`: there was none) said nothing, and only a newer one decides
     /// again.
     Undecided { read_at_ms: Option<i64> },
-    /// Claude's dialog showed, but no look since `first_looked_at_ms` found
-    /// its limit message, or could read its records: Claude writes the
-    /// message apart from the dialog, so each pass asks the owner again
+    /// Claude's dialog, or a provider error, showed, but no look since `first_looked_at_ms` found
+    /// its message about it, or could read its records: Claude writes the
+    /// message apart from what its Host shows, so each pass asks the owner again
     /// until a look long enough after the first decides.
     Unread { first_looked_at_ms: i64 },
     /// No reading makes the episode a limit: agy's model has no family word,
     /// so it belongs to no group, or Claude's dialog follows no limit
-    /// message of its own (#2662).
+    /// message of its own (#2662), or its provider error does not pass by
+    /// itself (#4529).
     NeverALimit,
     /// The model's group ran out and recovery does not continue the agent:
     /// the reading captured at `read_at_ms` says it runs again at

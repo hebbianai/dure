@@ -2,13 +2,15 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { LaunchPermissions } from "./AgentLaunchPreferences";
+import { ProviderLaunchFeatures } from "./ProviderLaunchFeatures";
 import { InterfaceSettings, AgentSettings, EditorSettings } from "@/components/settings/GeneralPage";
 import { t } from "@/lib/i18n";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import { normalizePersistedState, persistedSlice } from "@/lib/persistence/persistedAppState";
 
 function GeneralSettings() {
-  return <><InterfaceSettings /><AgentSettings /><EditorSettings /></>;
+  return <><InterfaceSettings /><AgentSettings /><LaunchPermissions /><ProviderLaunchFeatures /><EditorSettings /></>;
 }
 
 afterEach(() => {

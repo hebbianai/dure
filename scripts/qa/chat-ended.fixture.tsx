@@ -369,6 +369,7 @@ if (lost) {
 					kind: "codex_cloud_contact_lost",
 					reason: cause,
 					cause,
+					cause_code: "restarted",
 					resumable: true,
 					followed: true,
 				}),

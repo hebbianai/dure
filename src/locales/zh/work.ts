@@ -288,4 +288,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmAction": "清理",
 	"work.list.finished.cleaning": "正在清理 {done}/{total}…",
 	"work.list.finished.cleanUpPartialFailed": "无法移除 {total} 个已完成代理中的 {failed} 个。请重试。",
+	"work.importSession.action": "导入过去的 CLI 会话…",
+	"work.importSession.title": "导入过去的 CLI 会话",
+	"work.importSession.description": "浏览并恢复此计算机或已连接 SSH 主机上过去的 Claude Code、Codex 或 Gemini CLI 会话。",
 };
