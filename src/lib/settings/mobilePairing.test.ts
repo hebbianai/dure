@@ -103,6 +103,13 @@ describe("pairingCodeState", () => {
 		expect(pairingCodeState({ deviceId: "phone-1" }, [listed], true)).toEqual({ kind: "open" });
 	});
 
+	it("shows a legacy phone only after the hub confirms a connection", () => {
+		const legacy = { deviceId: "phone-1" };
+		const phone = { device_id: "phone-1", label: "My phone", connected: true };
+		expect(pairingCodeState(legacy, [{ ...phone, connected: false }], false)).toEqual({ kind: "open" });
+		expect(pairingCodeState(legacy, [phone], false)).toEqual({ kind: "paired", device: phone });
+	});
+
 	/** A clock set back, or a computer that slept, never keeps a code alive. */
 	it("ends a code on whichever clock gets there first", () => {
 		expect(codeEnded(code, { wallMs: 999, monoMs: 49 })).toBe(false);
@@ -137,7 +144,7 @@ describe("mobilePageBody", () => {
 	const backend: HubHostState = { route: "backend", notice: null };
 
 	it("offers nothing but the waiting line while nothing serves the phones", () => {
-		for (const stage of [undefined, "install", "pair"] as const) {
+		for (const stage of [undefined, "install", "servers", "pair"] as const) {
 			for (const readFailed of [false, true]) {
 				expect(
 					mobilePageBody({ ...read, host: WAITING_HOST, stage, readFailed, deviceCount: 2 }),
@@ -164,7 +171,7 @@ describe("mobilePageBody", () => {
 		{ route: "backend", notice: { cause: "lock_failed", file: "/l", reason: "denied" } },
 		{ route: "backend", notice: { cause: "mutes_unreadable", reason: "busy" } },
 	] as const)("shows only the $notice.cause notice, even over an open pairing step", (host) => {
-		for (const stage of [undefined, "install", "pair"] as const) {
+		for (const stage of [undefined, "install", "servers", "pair"] as const) {
 			expect(mobilePageBody({ ...read, host, stage, deviceCount: 3 })).toBe("notice");
 		}
 	});

@@ -51,6 +51,7 @@ async fn a_delegated_worker_waits_until_its_folder_is_trusted() {
     let started = settle(state, &asked[0], "go_on").await.unwrap();
     assert_eq!(started["receipt"]["status"], "active", "{started}");
     assert_eq!(on.launcher.requests().len(), 1);
+    assert!(on.launcher.requests()[0].unattended);
     assert!(questions(state).await.is_empty());
     assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     // Whoever delegated reads the same worker.

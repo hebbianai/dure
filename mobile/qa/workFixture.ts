@@ -27,6 +27,10 @@ interface Agent {
 	readonly manager?: string;
 	/** Its usage limit stopped it, and resets in this many minutes. */
 	readonly resetsIn?: number;
+	/** Its computer continues it by itself in this many minutes. */
+	readonly continuesIn?: number;
+	/** Its computer moves it to another account. */
+	readonly switching?: boolean;
 	readonly ended?: boolean;
 	/** Its computer stopped it while it was idle, this many minutes ago. */
 	readonly restedFor?: number;
@@ -283,6 +287,8 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			...(agent.unconfirmed ? { progressUnconfirmed: true } : {}),
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
+			...(agent.continuesIn ? { continuesAtMs: now + agent.continuesIn * MINUTE } : {}),
+			...(agent.switching ? { switchingAccount: true } : {}),
 			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
 			...(question
@@ -348,6 +354,16 @@ export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error", resetsIn: 95 },
 	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
+};
+
+/** Agents that stopped (#4550): on a fault, on one with unread words, at a
+ * limit under a long name, one its computer continues, and one it moves. */
+export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
+	"login-fix": { state: "error" },
+	"release-notes": { state: "error" },
+	"docs-lead": { state: "error", resetsIn: 95, name: "release-review-and-publishing-assistant" },
+	"help-ko": { state: "waiting", continuesIn: 70 },
+	"certificate-check": { state: "connecting", switching: true },
 };
 
 /** Agents that rest (#3928): one that said something, one that said nothing

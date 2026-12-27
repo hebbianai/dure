@@ -13,6 +13,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -361,16 +362,49 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("wrote")).toBe(`${t("agents.progress.unconfirmed")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
-	it("keeps the newest words while they wait for the person, at rest, and for any wait", () => {
-		runsHere(["unread", "rests", "approval", "failed"], 3 * MINUTE);
+	it("keeps the newest words while they wait for the person, at rest, and for a wait its mark names", () => {
+		runsHere(["unread", "rests", "approval"], 3 * MINUTE);
 		listed.rows = [
 			agentRow("unread", 1, "working"),
 			agentRow("rests", 0, "waiting"),
 			agentRow("approval", 0, "blocked"),
-			agentRow("failed", 0, "error"),
 		];
 		render(<WorkConversationList />);
-		for (const key of ["unread", "rests", "approval", "failed"]) expect(words(key)).toBe(`${key} says`);
+		for (const key of ["unread", "rests", "approval"]) expect(words(key)).toBe(`${key} says`);
+	});
+
+	it("says why its agent stopped, or when it continues, until it works again (#4550)", () => {
+		const now = Date.now();
+		runsHere(["failed", "limited", "continues", "moves", "asks"], 3 * MINUTE);
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				Object.entries(sessions).map(([id, runtime]) => [id, { ...runtime, attention: "error", attentionSinceUnixMs: now }]),
+			) as typeof sessions,
+		}));
+		listed.rows = [
+			agentRow("failed", 1, "error"),
+			agentRow("limited", 0, "error"),
+			agentRow("continues", 0, "waiting"),
+			agentRow("moves", 0, "connecting"),
+			agentRow("asks", 0, "error"),
+		];
+		listed.rows = listed.rows.map((each) =>
+			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
+		);
+		useAgentAttention.setState({
+			recoveryLimits: { limited: now + 60 * MINUTE },
+			recoveryWaits: { continues: now + 60 * MINUTE },
+			switchingAccount: { moves: true },
+		});
+		render(<WorkConversationList />);
+		const resets = clockTimeLabel(now + 60 * MINUTE, currentLang(), now);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limited")).toBe(t("agents.row.limitReached", { time: resets }));
+		expect(words("continues")).toBe(t("agents.row.continuesAt", { time: resets }));
+		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
+		expect(words("asks")).toBe("asks says");
+		act(() => useAgentAttention.setState((state) => ({ displayStates: { ...state.displayStates, failed: "waiting" } })));
+		expect(words("failed")).toBe("failed says");
 	});
 
 	it("keeps them for an agent this app doesn't run", () => {
