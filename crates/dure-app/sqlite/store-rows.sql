@@ -447,7 +447,7 @@ INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state, attempt,
 VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'agents.agent_id', 'told', 1, 'pr-checks-235a003d50260fb65ac10a6f371948ab');
 
 -- step 108 -> 109
-INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, record_json)
-VALUES ('agent-1', 'chat-1', NULL, 'handover-1', 1, '{"agent":"agent-1","revision":1,"conversation":"old-1","chat":"chat-1","terminal":null,"key":"handover-1","compact":false,"earlier":[],"step":"Waiting"}');
-INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, record_json)
-VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, '{"agent":"agent-2","revision":2,"conversation":"old-2","chat":null,"terminal":"terminal-2","key":"handover-2","compact":false,"earlier":[],"step":{"Ready":"Message"}}');
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
+VALUES ('agent-1', 'chat-1', NULL, 'handover-1', 1, 100, '{"asked_at_ms":100,"progress_at_ms":100,"attempts":0,"waiting":false,"agent":"agent-1","revision":1,"conversation":"old-1","chat":"chat-1","terminal":null,"key":"handover-1","compact":false,"earlier":[],"step":"Waiting"}');
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, asked_at_ms, record_json)
+VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, 100, '{"asked_at_ms":100,"progress_at_ms":150,"attempts":0,"waiting":false,"agent":"agent-2","revision":2,"conversation":"old-2","chat":null,"terminal":"terminal-2","key":"handover-2","compact":false,"earlier":[],"step":{"Ready":"Message"}}');

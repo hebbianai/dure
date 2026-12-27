@@ -137,12 +137,19 @@ pub(super) async fn apply_marked(
             .await
             .map(Applied::from);
     }
-    let admission = if let Some(existing) = state
-        .store
-        .agent_runtime_transition_by_idempotency_key(&idempotency_key)
-        .await
-        .map_err(store_error)?
-    {
+    // A replacement of a failed handover keeps the fresh conversation
+    // marker in its journal key. Its operation ID still comes from the
+    // exact public attempt, including on a replay after a restart.
+    let existing = if body.expected_operation_id.is_some() {
+        state.store.agent_runtime_transition(&operation_id).await
+    } else {
+        state
+            .store
+            .agent_runtime_transition_by_idempotency_key(&idempotency_key)
+            .await
+    }
+    .map_err(store_error)?;
+    let admission = if let Some(existing) = existing {
         if body.expected_journal_revision.is_some() {
             return Err("agent_runtime_transition_idempotency_conflict".into());
         }

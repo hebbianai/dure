@@ -11,11 +11,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         .service()
         .on_accepted_input(move |id| accepted.changed(id));
     state.wait_for_mutation_authority().await;
-    if let Ok(ids) = state.store.context_actions().await {
-        for id in ids {
-            state.compactions.watch_action(&id, true);
-        }
-    }
+    state.compactions.restore_actions(&state).await;
     let mut after = None;
     while let Ok(page) = state
         .store

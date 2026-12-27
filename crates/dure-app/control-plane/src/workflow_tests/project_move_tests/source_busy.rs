@@ -28,6 +28,8 @@ pub(super) fn write_restart_inspection_for(
     target: Option<&OperationIdV1>,
     conversation: &str,
 ) {
+    let mut runtime = runtime;
+    let target_state = runtime.as_object_mut().unwrap().remove("target");
     let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
         "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
         "attention": "none", "attention_id": null, "source": "provider_event", "turn_completed_count": "1"});
@@ -66,6 +68,9 @@ pub(super) fn write_restart_inspection_for(
             .unwrap()
             .clone(),
         );
+        if let Some(extra) = target_state {
+            target.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        }
         target
     });
     write_session_inspections(state, &source, &target);

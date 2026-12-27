@@ -8,21 +8,29 @@ pub(crate) const CREATE: &str = "CREATE TABLE IF NOT EXISTS agent_context_action
     chat TEXT UNIQUE,
     terminal TEXT UNIQUE,
     input_id TEXT NOT NULL,
+    asked_at_ms INTEGER NOT NULL,
     active INTEGER NOT NULL,
     record_json TEXT NOT NULL
 )";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum ContextStep {
     Waiting,
     Writing { turns: u64, offset: u64 },
     Ready(String),
-    Starting,
+    Starting(String),
+    Uncertain(String),
     Failed(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ContextAction {
+    pub asked_at_ms: i64,
+    pub progress_at_ms: i64,
+    pub attempts: u8,
+    pub waiting: bool,
     pub agent: AgentIdV1,
     pub revision: i64,
     pub conversation: String,
@@ -64,7 +72,10 @@ pub(crate) async fn held(
 async fn outstanding(
     connection: &mut SqliteConnection,
     session: &str,
+    retries: Option<(&[&str], i64)>,
 ) -> Result<BTreeSet<String>, DomainStoreErrorV1> {
+    let (reasons, since) = retries.unwrap_or_default();
+    let reasons = serde_json::to_string(reasons).map_err(|e| serialization("wake reasons", e))?;
     sqlx::query_scalar::<_,String>("SELECT d.receipt_id
         FROM workflow_dispatch_launches l INDEXED BY workflow_dispatch_launches_active_session_idx
         CROSS JOIN workflow_interaction_authorities a ON a.dispatch_id=l.dispatch_id
@@ -73,8 +84,42 @@ async fn outstanding(
         JOIN workflow_interaction_events e ON e.authority_key=d.authority_key AND e.cursor=d.event_cursor
         WHERE l.state='active' AND l.session_id=?1 AND d.delivery_state <> 'acknowledged'
           AND d.delivery_state='queued' AND json_extract(e.event_json,'$.target.dispatchId')=l.dispatch_id
-          AND json_extract(d.delivery_json,'$.receipt.wake.state') IN ('pending','queued_until_next_turn','claimed')")
-        .bind(session).fetch_all(connection).await.map(|rows|rows.into_iter().collect()).map_err(error)
+          AND json_extract(d.delivery_json,'$.receipt.wake.state') IN ('pending','queued_until_next_turn','claimed')
+          AND (?2 OR json_extract(d.delivery_json,'$.receipt.wake.state') <> 'queued_until_next_turn'
+            OR (json_extract(d.delivery_json,'$.receipt.wake.reasonCode') IN (SELECT value FROM json_each(?3))
+             AND (MAX(json_extract(e.event_json,'$.recordedAtMs'),COALESCE(d.wake_held_at_ms,0)) >= ?4
+              OR json_extract(d.delivery_json,'$.receipt.wake.reasonCode') IN (?5,?6))))")
+        .bind(session).bind(retries.is_none()).bind(reasons).bind(since)
+        .bind(crate::WORK_REBOUND_WAKE_REASON).bind(crate::WORK_CHECK_AT_REST).fetch_all(connection).await.map(|rows|rows.into_iter().collect()).map_err(error)
+}
+
+/// A provider that exited before reading the turn can leave a second
+/// queue receipt. Withdraw both without touching the surrounding messages.
+async fn withdraw_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    key: &str,
+) -> Result<bool, DomainStoreErrorV1> {
+    let mut original = false;
+    for raw in [key, &dure_app::refused_steer_queue_id(key)] {
+        let id =
+            AgentClientMessageIdV1::new(raw).map_err(|e| corrupt_identifier("context input", e))?;
+        if let Some(queued) = receipt_on(connection, session, &id).await?
+            && queued.state == AgentQueuedTurnStateV1::Queued
+        {
+            let binding = required_binding(connection, session).await?;
+            record_state_on(
+                connection,
+                &binding,
+                &queued.intent,
+                AgentQueuedTurnStateV1::Canceled,
+                binding.updated_at_ms.max(queued.intent.requested_at_ms),
+            )
+            .await?;
+            original |= raw == key;
+        }
+    }
+    Ok(original)
 }
 
 impl SqliteDomainStore {
@@ -82,15 +127,71 @@ impl SqliteDomainStore {
         &self,
         id: &AgentIdV1,
     ) -> Result<Option<ContextAction>, DomainStoreErrorV1> {
-        sqlx::query_scalar::<_, String>(
-            "SELECT record_json FROM agent_context_actions WHERE agent_id=?1",
+        let Some((raw, chat, key)) = sqlx::query_as::<_, (String, Option<String>, String)>(
+            "SELECT record_json,chat,input_id FROM agent_context_actions WHERE agent_id=?1
+             AND (chat IS NOT NULL OR terminal IS NOT NULL)",
         )
         .bind(id.as_str())
         .fetch_optional(&self.pool)
         .await
         .map_err(error)?
-        .map(|s| serde_json::from_str(&s).map_err(|e| serialization("agent_context_action", e)))
-        .transpose()
+        else {
+            return Ok(None);
+        };
+        if let Ok(action) = serde_json::from_str::<ContextAction>(&raw) {
+            return Ok(Some(action));
+        }
+        // Leave an unknown record intact for a newer reader. Detach its
+        // queue fence once, even if several readers discover it together.
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(error)?;
+        let changed = sqlx::query(
+            "UPDATE agent_context_actions SET active=0,chat=NULL,terminal=NULL
+            WHERE agent_id=?1 AND record_json=?2 AND (chat IS NOT NULL OR terminal IS NOT NULL)",
+        )
+        .bind(id.as_str())
+        .bind(raw)
+        .execute(&mut *tx)
+        .await
+        .map_err(error)?;
+        if changed.rows_affected() > 0 {
+            if let Some(session) = chat.and_then(|s| AgentInteractionSessionIdV1::new(s).ok()) {
+                withdraw_on(&mut tx, &session, &key).await?;
+            }
+            tx.commit().await.map_err(error)?;
+            log::warn!("Set aside an unreadable context action for agent {id}");
+        }
+        Ok(None)
+    }
+
+    /// A cancel racing with the Chat drain may win only before the claim.
+    pub async fn cancel_waiting_context_action(
+        &self,
+        action: &ContextAction,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        if action.step != ContextStep::Waiting {
+            return Ok(false);
+        }
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(error)?;
+        let deleted=sqlx::query("DELETE FROM agent_context_actions WHERE agent_id=?1 AND active AND input_id=?2 AND json_extract(record_json,'$.step')='Waiting'")
+            .bind(action.agent.as_str()).bind(&action.key).execute(&mut *tx).await.map_err(error)?;
+        if deleted.rows_affected() == 0 {
+            return Ok(false);
+        }
+        if let Some(session) = &action.chat
+            && !withdraw_on(&mut tx, session, &action.key).await?
+        {
+            return Ok(false);
+        }
+        tx.commit().await.map_err(error)?;
+        Ok(true)
     }
 
     pub async fn context_actions(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
@@ -116,9 +217,13 @@ impl SqliteDomainStore {
         &self,
         session: &str,
         earlier: &BTreeSet<String>,
+        reasons: &[&str],
+        since: i64,
     ) -> Result<bool, DomainStoreErrorV1> {
         let mut conn = self.pool.acquire().await.map_err(error)?;
-        Ok(!outstanding(&mut conn, session).await?.is_disjoint(earlier))
+        Ok(!outstanding(&mut conn, session, Some((reasons, since)))
+            .await?
+            .is_disjoint(earlier))
     }
 
     /// Caller holds the agent operation lock. A request and its queue
@@ -136,11 +241,19 @@ impl SqliteDomainStore {
         let mut action = action.clone();
         if let Some(session) = &action.terminal
             && action.step == ContextStep::Waiting
+            && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE agent_id=?1 AND input_id=?2)")
+                .bind(action.agent.as_str()).bind(&action.key).fetch_one(&mut *tx).await.map_err(error)?
         {
-            action.earlier = outstanding(&mut tx, session).await?;
+            action.earlier = outstanding(&mut tx, session, None).await?;
         }
-        let failed = matches!(action.step, ContextStep::Failed(_));
-        let first = action.step == ContextStep::Starting;
+        let failed = matches!(
+            action.step,
+            ContextStep::Failed(_) | ContextStep::Uncertain(_)
+        );
+        let first = matches!(
+            action.step,
+            ContextStep::Starting(_) | ContextStep::Uncertain(_)
+        );
         let key = if first {
             format!("{}-first", action.key)
         } else {
@@ -175,27 +288,13 @@ impl SqliteDomainStore {
             )
             .await?;
         } else if failed && let Some(session) = &action.chat {
-            let id = AgentClientMessageIdV1::new(&action.key)
-                .map_err(|e| corrupt_identifier("context input", e))?;
-            if let Some(queued) = receipt_on(&mut tx, session, &id).await?
-                && queued.state == AgentQueuedTurnStateV1::Queued
-            {
-                let binding = required_binding(&mut tx, session).await?;
-                record_state_on(
-                    &mut tx,
-                    &binding,
-                    &queued.intent,
-                    AgentQueuedTurnStateV1::Canceled,
-                    binding.updated_at_ms.max(queued.intent.requested_at_ms),
-                )
-                .await?;
-            }
+            withdraw_on(&mut tx, session, &key).await?;
         }
         sqlx::query(
-            "INSERT INTO agent_context_actions(agent_id,chat,terminal,input_id,active,record_json)
-            VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(agent_id) DO UPDATE SET
+            "INSERT INTO agent_context_actions(agent_id,chat,terminal,input_id,active,record_json,asked_at_ms)
+            VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(agent_id) DO UPDATE SET
             chat=excluded.chat, terminal=excluded.terminal,input_id=excluded.input_id,
-            active=excluded.active,record_json=excluded.record_json",
+            active=excluded.active,record_json=excluded.record_json,asked_at_ms=excluded.asked_at_ms",
         )
         .bind(action.agent.as_str())
         .bind(action.chat.as_ref().map(|s| s.as_str()))
@@ -203,6 +302,7 @@ impl SqliteDomainStore {
         .bind(key)
         .bind(!failed)
         .bind(serde_json::to_string(&action).map_err(|e| serialization("agent_context_action", e))?)
+        .bind(action.asked_at_ms)
         .execute(&mut *tx)
         .await
         .map_err(error)?;

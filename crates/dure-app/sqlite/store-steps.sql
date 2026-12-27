@@ -2535,6 +2535,7 @@ CREATE TABLE IF NOT EXISTS agent_context_actions (
     chat TEXT UNIQUE,
     terminal TEXT UNIQUE,
     input_id TEXT NOT NULL,
+    asked_at_ms INTEGER NOT NULL,
     active INTEGER NOT NULL,
     record_json TEXT NOT NULL
 );

@@ -896,7 +896,11 @@ async fn replace_runtime_on(
         &replacement.target,
     )
     .await?;
-    required_binding(connection, &replacement.interaction_session_id).await
+    let target = required_binding(connection, &replacement.interaction_session_id).await?;
+    if handover {
+        crate::agent_goals::continue_handover_on(connection, &current, &target).await?;
+    }
+    Ok(target)
 }
 
 pub(crate) async fn provider_cursor(
@@ -3274,6 +3278,8 @@ pub(crate) async fn automatic_turn_ready_on(
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     Ok(binding.history_complete
+        && !crate::agent_queue::context::held(connection, &binding.interaction_session_id, true)
+            .await?
         && !crate::agent_queue::has_pending_on(connection, &binding.interaction_session_id).await?
         && active_turn_for_session(connection, binding)
             .await?

@@ -1263,3 +1263,65 @@ async fn canceling_a_goal_projection_read_does_not_poison_the_next_write() {
     );
     assert_eq!(tail(&store).await.goal, Some(result.unwrap()));
 }
+
+#[tokio::test]
+async fn a_goal_waits_for_the_handover_and_continues_in_the_new_epoch() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("goal.sqlite")).await;
+    store
+        .put_agent_goal(&goal_request(), AgentGoalWriter::Person, 101)
+        .await
+        .unwrap();
+    let old = interaction_binding();
+    let job = crate::ContextAction {
+        asked_at_ms: 100,
+        progress_at_ms: 100,
+        attempts: 0,
+        waiting: false,
+        agent: old.agent_id.clone(),
+        revision: 1,
+        conversation: "conversation-1".into(),
+        chat: Some(old.interaction_session_id.clone()),
+        terminal: None,
+        key: "handover-one".into(),
+        compact: false,
+        earlier: Default::default(),
+        step: crate::ContextStep::Ready("Work remains".into()),
+    };
+    store.keep_context_action(&job, None).await.unwrap();
+    let next = continuation(&store, 1, "automatic").await;
+    assert!(
+        store
+            .prepare_agent_goal_turn(&next)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut fresh = replacement(1, 2, 1, 200);
+    fresh.provider_conversation_ref = None;
+    let target = store
+        .replace_agent_interaction_runtime(&fresh)
+        .await
+        .unwrap();
+    let mut next = continuation(&store, 1, "later").await;
+    next.intent.runtime = target.runtime.clone();
+    next.intent.requested_at_ms = 220;
+    assert!(
+        store
+            .prepare_agent_goal_turn(&next)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.finish_context_action(&job.agent).await.unwrap();
+    let goal = store.agent_goal(&job.agent).await.unwrap().unwrap();
+    assert_eq!(goal.status, AgentGoalStatusV1::Active);
+    assert_eq!(goal.activation_cursor.epoch, target.timeline_epoch);
+    assert!(
+        store
+            .prepare_agent_goal_turn(&next)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

@@ -88,6 +88,23 @@ async fn save_on(
     Ok(())
 }
 
+/// Only a handover continues the same work on an empty timeline. Move the
+/// active goal's boundary with it in the transaction that opens that epoch.
+pub(crate) async fn continue_handover_on(
+    connection: &mut SqliteConnection,
+    source: &AgentInteractionBindingV1,
+    target: &AgentInteractionBindingV1,
+) -> Result<(), DomainStoreErrorV1> {
+    if let Some(mut goal) = read_on(connection, &source.agent_id).await?
+        && goal.status == AgentGoalStatusV1::Active
+        && goal.activation_cursor.epoch == source.timeline_epoch
+    {
+        goal.activation_cursor = timeline_cursor_on(connection, target).await?;
+        save_on(connection, &goal).await?;
+    }
+    Ok(())
+}
+
 async fn put_on(
     connection: &mut SqliteConnection,
     request: &AgentGoalPutRequestV1,

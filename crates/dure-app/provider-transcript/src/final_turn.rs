@@ -65,31 +65,65 @@ pub fn read(
     read_for_reply(roots, provider, conversation, None, None)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeReplyError {
+    Interleaved,
+    Interrupted,
+    Unconfirmed,
+}
+
 /// Only the appended records of one explicitly requested Claude turn.
 /// The caller recorded the byte position while the terminal was idle.
 /// Earlier input (even a turn with no final marker) cannot join this one.
-pub fn claude_reply_after(path: &Path, mut offset: u64, prompt: &str) -> Option<FinalTurn> {
+pub fn claude_reply_after(
+    path: &Path,
+    mut offset: u64,
+    prompt: &str,
+) -> Result<FinalTurn, ClaudeReplyError> {
+    use ClaudeReplyError::*;
     use std::io::{Seek, SeekFrom};
     const LIMIT: u64 = 512 * 1024;
-    let mut file = std::fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut file = std::fs::File::open(path).map_err(|_| Unconfirmed)?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| Unconfirmed)?;
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Unconfirmed)?;
     if bytes.len() as u64 > LIMIT || !bytes.ends_with(b"\n") {
-        return None;
+        return Err(Unconfirmed);
     }
     let mut collector = Collector::new(true, None);
-    collector
-        .read_records(&bytes, &mut offset, "claude", crate::claude_turn, None)
-        .ok()?;
-    if !collector.first_turn {
-        return None;
+    // Only call another input an interruption of this request once
+    // the transcript proves the request itself was present.
+    for record in bytes.split_inclusive(|b| *b == b'\n') {
+        collector
+            .read_records(record, &mut offset, "claude", crate::claude_turn, None)
+            .map_err(|_| Unconfirmed)?;
+        if collector.inputs.last() == Some(&InputOrigin::Interrupted) {
+            return Err(Interrupted);
+        }
+        if collector
+            .initial_prompt
+            .as_deref()
+            .is_some_and(|s| s != prompt)
+        {
+            return Err(Unconfirmed);
+        }
+        if collector.inputs.len() > 1
+            || (!collector.first_turn && collector.last_finished.is_some())
+        {
+            return Err(Interleaved);
+        }
     }
-    collector.finish().filter(|turn| {
-        turn.inputs_complete
-            && turn.inputs.len() == 1
-            && turn.initial_prompt.as_deref() == Some(prompt)
-    })
+    collector
+        .finish()
+        .filter(|turn| {
+            turn.inputs_complete
+                && turn.inputs.len() == 1
+                && turn.initial_prompt.as_deref() == Some(prompt)
+        })
+        .ok_or(Unconfirmed)
 }
 
 /// Prefer the first prompt's answer when the caller still needs it and
@@ -485,6 +519,16 @@ impl Collector {
     }
 
     pub(crate) fn record(&mut self, provider: &str, value: &Value, offset: u64, parse: TurnParser) {
+        // Claude records its own summary as a user message. It neither
+        // starts a turn nor adds another person's input to one in progress.
+        if provider == "claude"
+            && value
+                .get(crate::CLAUDE_SUMMARY_FLAG)
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return;
+        }
         let parsed = parse(value);
         let payload = value.get("payload").unwrap_or(value);
         let started = payload.get("type").and_then(Value::as_str) == Some("task_started");
@@ -787,25 +831,37 @@ mod tests {
                 .as_deref(),
             Some("Yes")
         );
-        assert!(read(vec![input("other"), done("answer", "Wrong")]).is_none());
-        assert!(
+        assert_eq!(
+            read(vec![
+                input("handover"),
+                json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}),
+                json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Earlier work"}}),
+                done("answer","Continue here"),
+            ]).unwrap().response.as_deref(),
+            Some("Continue here")
+        );
+        assert_eq!(
+            read(vec![input("other"), done("answer", "Wrong")]),
+            Err(ClaudeReplyError::Unconfirmed)
+        );
+        assert_eq!(
             read(vec![
                 input("handover"),
                 input("later"),
                 done("answer", "Wrong")
-            ])
-            .is_none()
+            ]),
+            Err(ClaudeReplyError::Interleaved)
         );
-        assert!(
+        assert_eq!(
             read(vec![
                 input("handover"),
                 done("one", "Yes"),
                 input("other"),
                 done("two", "Wrong")
-            ])
-            .is_none()
+            ]),
+            Err(ClaudeReplyError::Interleaved)
         );
-        assert!(read(vec![input("handover")]).is_none());
+        assert!(read(vec![input("handover")]).is_err());
     }
 
     fn claude_reply(between: &str, next: &str, answer: &str) -> FinalTurn {

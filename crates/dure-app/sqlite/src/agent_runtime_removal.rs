@@ -196,6 +196,8 @@ impl crate::SqliteDomainStore {
         crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         crate::agent_kept_awake::forget_removed_on(&mut transaction, operation.as_str()).await?;
         for statement in [
+            "DELETE FROM agent_context_actions WHERE agent_id =
+             (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
             "DELETE FROM agents_following_checks WHERE agent_id =
              (SELECT agent_id FROM agent_runtime_closes WHERE operation_id = ?1)",
             "DELETE FROM pull_request_deliveries WHERE state NOT IN ('queued','withdrawing') AND agent_id =

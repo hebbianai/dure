@@ -403,7 +403,7 @@ async fn handover_joins_the_same_pending_request_and_rejects_untrusted_text() {
     request.expected.required_capabilities = vec![request.operation.clone()];
     request.body = json!({"schemaVersion":1,"agentId":"coordinator-1","action":"handover"});
     let first = dispatch(&state, &request).await.unwrap();
-    assert_eq!(first["state"], "waiting");
+    assert_eq!(first["state"], "writing");
     assert_eq!(dispatch(&state, &request).await.unwrap(), first);
     request.body["text"] = json!("/clear");
     assert!(dispatch(&state, &request).await.is_err());
@@ -463,12 +463,33 @@ async fn handover_never_retypes_an_uncertain_terminal_write_or_takes_an_earlier_
 
 #[tokio::test]
 async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_first_prompt() {
+    use crate::agent_compaction::handover::advance;
+    let (_root, _destination, state, deliverer, id, message) =
+        switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;
+    advance(&state, &id).await.unwrap();
+    advance(&state, &id).await.unwrap();
+    assert_eq!(deliverer.requests().len(), 1);
+    assert_eq!(deliverer.requests()[0].handoff, message);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+}
+
+async fn switched_terminal(
+    target: Value,
+    outcomes: impl IntoIterator<Item = DeliveryOutcome>,
+) -> (
+    TempDir,
+    TempDir,
+    ServiceState,
+    FakePromptDeliverer,
+    AgentIdV1,
+    String,
+) {
     use crate::agent_compaction::handover::{advance, ask, prompt};
     use dure_app_sqlite::ContextStep;
     let (root, _destination, mut state, launcher) =
         setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
     make_fixture_mutation_authority(&mut state);
-    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    let deliverer = FakePromptDeliverer::new(outcomes);
     state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
     write_restart_inspection(&mut state, "claude", json!({}), false, None);
     let id = AgentIdV1::new("coordinator-1").unwrap();
@@ -489,6 +510,8 @@ async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_firs
         root.path(),
         &[
             json!({"type":"user","uuid":"asked","timestamp":NOW,"message":{"role":"user","content":prompt(&job)}}),
+            json!({"type":"system","subtype":"compact_boundary","timestamp":NOW,"compactMetadata":{"trigger":"auto"}}),
+            json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Earlier work"}}),
             json!({"type":"assistant","uuid":"wrote","timestamp":NOW,"message":{"role":"assistant","content":"Work remains.","stop_reason":"end_turn"}}),
         ],
     );
@@ -513,7 +536,7 @@ async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_firs
     write_restart_inspection_for(
         &mut state,
         "claude",
-        json!({}),
+        json!({"target":target}),
         false,
         Some(&admitted.intent.operation_id),
         "019f0000-0000-7000-8000-000000000190",
@@ -552,9 +575,160 @@ async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_firs
             .await
             .unwrap()
     );
-    advance(&state, &id).await.unwrap();
-    advance(&state, &id).await.unwrap();
-    assert_eq!(deliverer.requests().len(), 1);
-    assert_eq!(deliverer.requests()[0].handoff, message);
+
+    (root, _destination, state, deliverer, id, message)
+}
+
+async fn missed_handover(target: Value, uncertain: bool, attempts: usize) {
+    use crate::agent_compaction::handover::{advance, ask};
+    let (_root, _destination, state, deliverer, id, message) = switched_terminal(
+        target,
+        vec![DeliveryOutcome::Fail("workflow_prompt_provider_busy", uncertain); 5],
+    )
+    .await;
+    for _ in 0..5 {
+        advance(&state, &id).await.unwrap();
+    }
+    assert_eq!(deliverer.requests().len(), attempts);
+    assert!(state.store.context_actions().await.unwrap().is_empty());
+    let reply = ask(
+        &state,
+        &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["state"], "uncertain");
+    assert!(
+        serde_json::to_string(&state.store.context_action(&id).await.unwrap())
+            .unwrap()
+            .contains("Work remains.")
+    );
+    assert!(deliverer.requests().iter().all(|r| r.handoff == message));
+    let load = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap(),"hideEpisode":reply["episode"]});
+    crate::agent_compaction::read(&state, &load).await.unwrap();
     assert!(state.store.context_action(&id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn handover_a_person_typed_first() {
+    missed_handover(json!({"agentRuntimeState":{"terminal_epoch":"worker-terminal","revision":"1",
+        "observed_through_output_seq":"0","lifecycle":"running","activity":"waiting","attention":"none",
+        "source":"provider_event","fresh_prompt":{"state":"let_go","reason":"person_prompt"}}}),false,0).await;
+}
+
+#[tokio::test]
+async fn handover_lost_receipt_is_never_retyped() {
+    missed_handover(json!({}), true, 1).await;
+}
+
+#[tokio::test]
+async fn handover_stops_after_three_certain_refusals() {
+    missed_handover(json!({}), false, 3).await;
+}
+
+#[tokio::test]
+async fn handover_early_process_exit_releases_messages() {
+    missed_handover(json!({"lifecycle":"exited","health":"exited"}), false, 0).await;
+}
+
+#[tokio::test]
+async fn handover_native_input_operation_keeps_the_persons_message() {
+    let (_root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let mut run = existing_session_run_body();
+    run["session"]["providerId"] = json!("claude");
+    invoke_orchestration(&state, "managed-inbox", "run.create", run).await;
+    let body = json!({"schemaVersion":1,"agentId":"coordinator-1","action":"handover"});
+    crate::agent_compaction::handover::ask(&state, &body)
+        .await
+        .unwrap();
+    let mut request = orchestration_backend_request(&state, "hold-input", "", Value::Null);
+    request.operation = "agent_runtime.native.input".into();
+    request.expected.required_capabilities.clear();
+    request.body = json!({"schemaVersion":1,"agentId":"coordinator-1","text":"After the handover",
+        "expectedSelectionRevision":1,"expectedTerminalEpoch":"coordinator-terminal"});
+    let receipt = dispatch(&state, &request).await.unwrap();
+    assert_eq!(receipt["receipt"]["state"], "kept_in_inbox");
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workflow_interactions WHERE record_json LIKE '%After the handover%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn handover_direct_input_mixed_into_the_turn_keeps_the_source() {
+    use crate::agent_compaction::handover::{advance, ask, prompt};
+    use dure_app_sqlite::ContextStep;
+    let (root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    ask(
+        &state,
+        &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
+    )
+    .await
+    .unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
+    let path = root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    job.step = ContextStep::Writing {
+        turns: 1,
+        offset: fs::metadata(path).unwrap().len(),
+    };
+    state.store.keep_context_action(&job, None).await.unwrap();
+    append_records(
+        root.path(),
+        &[
+            json!({"type":"user","uuid":"asked","timestamp":NOW,"message":{"role":"user","content":prompt(&job)}}),
+            json!({"type":"user","uuid":"person","timestamp":NOW,"message":{"role":"user","content":"Another task"}}),
+            json!({"type":"assistant","uuid":"wrote","timestamp":NOW,"message":{"role":"assistant","content":"Wrong","stop_reason":"end_turn"}}),
+        ],
+    );
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({"turn_completed_count":"2"}),
+        false,
+        None,
+    );
+    advance(&state, &id).await.unwrap();
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        ContextStep::Failed("interleaved".into())
+    );
+    assert!(active_switch(&state).await.is_none());
+}
+
+#[tokio::test]
+async fn handover_an_unreachable_host_cannot_hold_the_inbox_forever() {
+    use crate::agent_compaction::handover::{advance, ask};
+    let (_root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    ask(
+        &state,
+        &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
+    )
+    .await
+    .unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
+    job.progress_at_ms = crate::now_ms().unwrap() - 600_000;
+    state.store.keep_context_action(&job, None).await.unwrap();
+    write_session_inspections(&state, &Value::Null, &Value::Null);
+    advance(&state, &id).await.unwrap();
+    assert!(state.store.context_actions().await.unwrap().is_empty());
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        dure_app_sqlite::ContextStep::Failed("unconfirmed".into())
+    );
 }

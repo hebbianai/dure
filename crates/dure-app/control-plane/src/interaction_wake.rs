@@ -675,7 +675,7 @@ const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 /// exact Session was not ready for a prompt yet, moved to a new Session
 /// (#2429), or an earlier wake to its inbox was not read yet. Other reasons
 /// cannot change by waiting.
-const RETRYABLE_WAKE_REASONS: &[&str] = &[
+pub(crate) const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
     WORK_REBOUND_WAKE_REASON,
     work::CHECK_AT_REST,
@@ -708,7 +708,7 @@ const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
 const WAKE_RETRY_TICK: Duration = Duration::from_secs(15);
 const WAKE_RETRY_MIN_INTERVAL_MS: i64 = 30_000;
 const WAKE_RETRY_MAX_INTERVAL_MS: i64 = 5 * 60_000;
-const WAKE_RETRY_WINDOW_MS: i64 = 24 * 60 * 60_000;
+pub(crate) const WAKE_RETRY_WINDOW_MS: i64 = 24 * 60 * 60_000;
 const WAKE_RETRY_LIMIT: u32 = 256;
 const WAKE_RETRY_ATTEMPTS_PER_TICK: usize = 8;
 

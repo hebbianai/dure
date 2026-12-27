@@ -1329,6 +1329,10 @@ async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after
     let session = first.session.unwrap().session_id;
     let id = dure_app::AgentIdV1::new("child").unwrap();
     let job = crate::ContextAction {
+        asked_at_ms: 100,
+        progress_at_ms: 100,
+        attempts: 0,
+        waiting: false,
         agent: id.clone(),
         revision: 1,
         conversation: "old".into(),
@@ -1343,7 +1347,12 @@ async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after
     store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
     let earlier = store.context_action(&id).await.unwrap().unwrap().earlier;
-    assert!(store.context_has_earlier(&session, &earlier).await.unwrap());
+    assert!(
+        store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 0)
+            .await
+            .unwrap()
+    );
     assert!(
         !store
             .context_holds_terminal(&session, Some(held.receipt_id.as_str()))
@@ -1353,6 +1362,20 @@ async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after
     assert!(
         store
             .context_holds_terminal(&session, Some("later"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 1651)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE workflow_interaction_deliveries SET delivery_json=json_set(delivery_json,'$.receipt.wake.reasonCode','never_retry') WHERE receipt_id=?1")
+        .bind(held.receipt_id.as_str()).execute(&store.pool).await.unwrap();
+    assert!(
+        !store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 0)
             .await
             .unwrap()
     );

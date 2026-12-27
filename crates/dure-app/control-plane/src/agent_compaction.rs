@@ -358,6 +358,7 @@ struct TerminalState {
 
 #[derive(Default)]
 pub(super) struct Compactions {
+    restored: tokio::sync::OnceCell<()>,
     actions: Mutex<std::collections::BTreeSet<AgentIdV1>>,
     writes: Mutex<BTreeMap<AgentIdV1, String>>,
     terminals: Mutex<BTreeMap<AgentIdV1, TerminalState>>,
@@ -379,6 +380,11 @@ impl Compactions {
                 .remove(id);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn watches_for_test(&self, id: &AgentIdV1) -> bool {
+        self.actions.lock().unwrap().contains(id)
+    }
+
     pub(crate) fn check_action(&self, id: &AgentIdV1) {
         if self
             .actions
@@ -389,6 +395,18 @@ impl Compactions {
             self.pending.mark(id, Change::Retry)
         }
     }
+    pub(crate) async fn restore_actions(&self, state: &ServiceState) {
+        let _ = self
+            .restored
+            .get_or_try_init(|| async {
+                for id in state.store.context_actions().await? {
+                    self.watch_action(&id, true);
+                }
+                Ok::<_, dure_app::DomainStoreErrorV1>(())
+            })
+            .await;
+    }
+
     pub(crate) fn retry_actions(&self) {
         for id in self
             .actions
