@@ -118,7 +118,7 @@ export const work: Record<string, string> = {
 	"work.cloud.remote.canceled": "リモートエージェントがキャンセルを確認しました。",
 	"work.cloud.claudeInstall": "バックエンドに Claude Code をインストールするか更新してください。",
 	"work.cloud.claudeCheckout": "GitHub の main と一致し、変更がなく、すべてのブランチとタグのコミットをプッシュ済みのコピーを選んでください。",
-	"work.cloud.claudeGitHub": "GitHub CLI でこのリポジトリとプルリクエストを読めるか確認してください。",
+	"work.cloud.claudeGitHub": "Claude が GitHub でこのリポジトリを読めません。読めるアカウントで GitHub CLI にサインインしてから、もう一度お試しください。",
 	"work.cloud.claudeTrust": "Claude はこのフォルダーを信頼しておらず、Dure からは確認できませんでした。クラウドではなくこのフォルダーで Claude エージェントを開始し、信頼するかどうかを答えてください。その後、クラウドエージェントをもう一度開始してください。",
 	"work.cloud.claudeLogin": "クラウドセッションを利用できるアカウントで Claude Code にログインしてください。",
 	"work.cloud.claudeUnconfirmed": "Claude から受信確認がありません。再送する前に Claude で確認してください。",

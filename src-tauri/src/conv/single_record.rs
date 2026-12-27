@@ -976,7 +976,12 @@ mod tests {
                 // Rewriting with preserved mtime only stays hidden if the cache already held it.
                 rewrite_keeping_modified(
                     &unrelated,
-                    "{\"type\":\"user\",\"cwd\":\"/other\",\"message\":{\"content\":\"Changed!\"}}",
+                    &serde_json::json!({
+                        "type": "user",
+                        "cwd": crate::test_environment::absolute("/other"),
+                        "message": {"content": "Changed!"},
+                    })
+                    .to_string(),
                 );
                 let outcome = transcript_facts::local_claude(
                     &cache,

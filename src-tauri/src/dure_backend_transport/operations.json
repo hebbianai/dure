@@ -23,6 +23,7 @@
 		"agent_name.set": "agent_name.v1",
 		"agent_read.mark": "agent_read.v1",
 		"agent_read.marks": "agent_read.v1",
+		"agent_recovery.fault.settle": "account_recovery.fault.v1",
 		"agent_recovery.pin.get": "account_recovery.boundary.v1",
 		"agent_recovery.pin.put": "account_recovery.boundary.v1",
 		"agent_recovery.read": "account_recovery.v1",

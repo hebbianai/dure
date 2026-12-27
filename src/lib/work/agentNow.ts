@@ -1,7 +1,13 @@
 // What the agent of a conversation is doing now, for the one line under its
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
-import { type AgentDisplayState, hostTurnRuns } from "@/lib/agents/agentStateModel";
+import type { RecoveryFault } from "@/lib/agents/accountRecoveryContract";
+import {
+	type AgentDisplayState,
+	hostTurnRuns,
+	isFailedDisplayState,
+	type RestingAfterFailure,
+} from "@/lib/agents/agentStateModel";
 import { type AgentRecoveryNote, agentRecoveryNote } from "@/lib/agents/agentRowModel";
 import { currentLang } from "@/lib/i18n";
 import { waitsForPerson } from "@/lib/agents/needsPerson";
@@ -52,13 +58,14 @@ export type AgentNow =
 	 * program's own words for it when they say something. `stop` only beside
 	 * `error`. */
 	| { kind: "waits"; display: AgentDisplayState; reported?: string; stop?: AgentStop }
-	/** Its turn stopped at its account's limit, and its backend continues it
-	 * by itself then: no one needs to act. */
-	| { kind: "continues"; atMs: number }
+	/** Its turn stopped at its account's limit, or a passing fault (`fault`)
+	 * cut it off, and its backend continues it by itself then: no one needs to
+	 * act. */
+	| { kind: "continues"; atMs: number; fault?: RecoveryFault }
 	/** Its session ended, or this window can't reach it: each as its mark
 	 * names it, so one that can't be reached is never called ended. One that
 	 * its backend lists as resting ended, and says since when it rests. */
-	| { kind: "away"; display: "exited" | "unknown"; restingSinceMs?: number; restsAfterFailure?: true };
+	| { kind: "away"; display: "exited" | "unknown"; restingSinceMs?: number; restsAfterFailure?: RestingAfterFailure };
 
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
@@ -77,12 +84,12 @@ export interface AgentNowFacts {
 	activityAtMs?: number;
 	/** Since when its backend says that it rests (#3928). */
 	restingSinceMs?: number;
-	/** Its last turn had failed when it was put to rest (#4550). */
-	restsAfterFailure?: boolean;
+	/** Its last turn had failed when it was put to rest (#4550); `"limit"` for a usage/rate limit. */
+	restsAfterFailure?: boolean | "limit";
 	/** The error reported of it now (`reportedError`). */
 	error?: AgentReportedError;
 	/** What its backend's recovery last reported for it. */
-	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "limitResetsAtMs" | "switchingAccount">;
+	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "fault" | "limitResetsAtMs" | "switchingAccount">;
 }
 
 /** The error reported of `agent` now. A Chat's session id may still name the
@@ -189,20 +196,25 @@ export function agentNow(
 			kind: "waits",
 			display,
 			...(message && readableProgramMessage(message) ? { reported: message } : {}),
-			...(display === "error" && Object.keys(stop).length > 0 ? { stop } : {}),
+			...(isFailedDisplayState(display) && Object.keys(stop).length > 0 ? { stop } : {}),
 		};
 	}
 	// An error that its backend continues by itself reads as waiting
 	// (`recoveryAdjustedDisplayState`). A wait listed for one that finished
 	// since is over.
 	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
-		return { kind: "continues", atMs: recovery.continuesAtMs };
+		return { kind: "continues", atMs: recovery.continuesAtMs, ...(recovery.fault ? { fault: recovery.fault } : {}) };
 	}
 	if (display === "exited" || display === "unknown") {
 		const { restingSinceMs, restsAfterFailure } = facts;
 		return restingSinceMs === undefined
 			? { kind: "away", display }
-			: { kind: "away", display: "exited", restingSinceMs, ...(restsAfterFailure ? { restsAfterFailure } : {}) };
+			: {
+					kind: "away",
+					display: "exited",
+					restingSinceMs,
+					...(restsAfterFailure ? { restsAfterFailure } : {}),
+				};
 	}
 	return undefined;
 }

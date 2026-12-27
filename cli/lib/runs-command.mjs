@@ -25,7 +25,7 @@ import { collectConversationAgentResume, conversationAgentArgs, formatConversati
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, earlierHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
-import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
+import { followChecksLine, formatFollowChecks, requestFollowChecks, pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-awake.mjs";
@@ -63,6 +63,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
+  dure runs follow-checks <agent> [on|off] [--backend ID] [--json]
   dure runs handover <agent> [--json]   Start fresh from the agent's written handover
   dure runs compact <agent> [--json]    Compact with a short summary
   Both take a local Claude agent name or ID and wait for its current turn to end.
@@ -89,6 +90,12 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, closed, reopened or merged) and show checks while the pull request is open.
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
+Follow-checks shows the agent's branch and open pull requests. It is off by default.
+On a branch other than the default, turn it on to tell the agent once per failing commit,
+including a failure that still stands. Dure waits for the next turn and wakes a
+resting agent. Off or the end of the watch cancels waiting messages.
+Show says what was sent, what waits and when a person is needed (run.followChecks
+in --json). The message grants no permissions.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
@@ -376,7 +383,7 @@ const NO_RUNTIME_CODES = Object.freeze({
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
@@ -385,7 +392,7 @@ function exactRunRetry({ action, agentId, opts, backendId }) {
 }
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
-  "keep-awake": KEEP_AWAKE_SWITCHES, lifecycle: AGENT_LIFECYCLE_MODES });
+  "keep-awake": KEEP_AWAKE_SWITCHES, "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
 // What a person types to select one Agent or registered account: a name or ID.
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 /** How long --when-idle waits by default, and at most, in seconds. */
@@ -448,7 +455,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "lifecycle", "response", "rename", "handover", "compact"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -549,6 +556,12 @@ export async function collectRunsCommand({
       const { pin, error } = await requestRecoveryPin({ backend, requestBackend, agentId: selected.agentId,
         pinned: opts.rest[2] === undefined ? undefined : opts.rest[2] === "off" });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
+    }
+    if (action === "follow-checks") {
+      const { followChecks, error } = await requestFollowChecks({ backend, requestBackend, agentId: selected.agentId,
+        choice: opts.rest[2] });
+      if (error) return failure(error, owner());
+      return { ...base, ok: true, ...owner({ ...selected, followChecks: { ...selected.followChecks, enabled: followChecks } }), followChecks };
     }
     if (action === "keep-awake") {
       const { keepAwake, error } = await requestKeepAwake({ backend, requestBackend, agentId: selected.agentId,
@@ -805,6 +818,7 @@ function runsReportText(report, nowMs) {
   if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
+  if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
   if (report.action === "handover" || report.action === "compact") return report.state === "waiting"
     ? "Starts when the agent finishes its current turn."
     : report.action === "handover" ? "Writing a handover…" : "Compacting";
@@ -849,6 +863,7 @@ function formatRun(report, reference, nowMs) {
       `Operation: ${run.operationId}`,
       ...formatRunLifecycleLine(run),
       ...pullRequestLines(run, nowMs),
+      ...followChecksLine(run),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
       ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),

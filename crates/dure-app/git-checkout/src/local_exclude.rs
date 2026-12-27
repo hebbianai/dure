@@ -75,7 +75,7 @@ pub fn exclude_worktree_directory(
         match file.try_lock_exclusive() {
             Ok(()) => break,
             Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
+                if error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
                     && std::time::Instant::now() < deadline =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(10));

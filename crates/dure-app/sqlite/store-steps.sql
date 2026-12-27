@@ -2514,6 +2514,22 @@ CREATE INDEX IF NOT EXISTS pull_request_events_agent_history_idx ON pull_request
 CREATE INDEX IF NOT EXISTS pull_request_events_url_kind_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), kind, sequence);
 
 -- step 107 -> 108 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agents_following_checks (
+    agent_id TEXT PRIMARY KEY NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pull_request_deliveries (
+    url TEXT NOT NULL,
+    head_commit TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    input_id TEXT,
+    PRIMARY KEY (url, head_commit)
+);
+CREATE INDEX IF NOT EXISTS pull_request_deliveries_agent_idx ON pull_request_deliveries(agent_id);
+CREATE INDEX IF NOT EXISTS pull_request_deliveries_queued_idx ON pull_request_deliveries(state) WHERE state IN ('queued','withdrawing');
+
+-- step 108 -> 109 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_context_actions (
     agent_id TEXT PRIMARY KEY NOT NULL,
     chat TEXT UNIQUE,

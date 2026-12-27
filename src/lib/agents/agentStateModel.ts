@@ -6,9 +6,18 @@
 // - agentActivity is presentation-only lifecycle evidence while an exact Host
 //   projection is unavailable; it never invents semantic attention or done.
 
-import type { SignedOutSwitch } from "@/lib/agents/accountRecoveryContract";
+import type {
+  RecoveryFaultOver,
+  RecoveryLimitReached,
+  SignedOutSwitch,
+} from "@/lib/agents/accountRecoveryContract";
+import {
+  stoppedAtLimit,
+  type TurnFailureReason,
+} from "@/lib/agents/chat/turnFailureReason";
 import type { AgentInputReason } from "@/lib/agents/inputReason";
 import type { AgentStartupGate } from "@/lib/agents/startupGate";
+import { matchedLimitReached } from "@/lib/agents/terminalTurnFailure";
 import type { AgentActivity } from "@/types";
 
 /** 표시 상태 — 기존 AgentActivity(4종)에 input/blocked/error를 더한 상위
@@ -22,20 +31,30 @@ export type AgentDisplayState =
   | "connecting"
   | "working"
   | "error"
+  | "limit"
   | "input"
   | "signedOut"
   | "blocked"
   | "waiting"
   | "exited";
 
-/** 알림·unread 에피소드 계층의 등가 상태 — input/error는 기존 blocked
+/** Whether `state` is a failed turn: an error, or a usage/rate limit that
+ * stopped it. Both need a person and show the failure bar and stop words;
+ * only `error` draws a red mark, while `limit` takes the person-wait accent. */
+export function isFailedDisplayState(
+  state: AgentDisplayState | undefined,
+): state is "error" | "limit" {
+  return state === "error" || state === "limit";
+}
+
+/** 알림·unread 에피소드 계층의 등가 상태 — input/error/limit는 기존 blocked
  * 에피소드 정책을 그대로 쓴다. 표시만 분리해 정상 입력 대기와 실제 승인·오류를
  * 같은 빨간 점으로 오해하지 않게 한다. A sign-out is its own episode: whatever
  * wait came before it, being signed out is news to the person. */
 export function attentionEquivalentState(
   state: AgentDisplayState,
-): Exclude<AgentDisplayState, "error" | "input"> {
-  return state === "error" || state === "input" ? "blocked" : state;
+): Exclude<AgentDisplayState, "error" | "limit" | "input"> {
+  return isFailedDisplayState(state) || state === "input" ? "blocked" : state;
 }
 
 /** The episode families that wait for a person; entering one is an episode. */
@@ -61,15 +80,15 @@ export function hostTurnRuns(
 export function hostActivityDisplayState(
   runtime: Pick<
     HmuxStateInput,
-    "activity" | "attention" | "startupGate" | "backgroundWork"
+    "activity" | "attention" | "startupGate" | "backgroundWork" | "turnFailure"
   >,
 ): Extract<
   AgentDisplayState,
-  "working" | "waiting" | "error" | "input" | "signedOut" | "blocked"
+  "working" | "waiting" | "error" | "limit" | "input" | "signedOut" | "blocked"
 > {
   switch (runtime.attention) {
     case "error":
-      return "error";
+      return stoppedAtLimit(runtime.turnFailure) ? "limit" : "error";
     case "input_required":
       return runtime.startupGate === "login" ? "signedOut" : "input";
     case "approval_required":
@@ -90,6 +109,8 @@ export interface HmuxStateInput {
   /** When that attention began, on the Host's clock (Unix ms). Older Hosts
    * and backends omit it. */
   attentionSinceUnixMs?: number;
+  /** Why the provider's last turn failed, beside `error`. */
+  turnFailure?: TurnFailureReason;
   compactingSinceUnixMs?: number;
   /** Host-owned observation authority. */
   source?:
@@ -131,21 +152,32 @@ export interface AgentTierInputs {
     SignedOutSwitch,
     "terminalEpoch" | "movingAttentionId" | "stoppedAttentionId"
   >;
-  /** How long this window has watched the Host's current sign-out episode;
-   * absent when it has only just seen it. */
-  signOutAgeMs?: number;
+  /** The error episode its backend's recovery was last done with; null when it
+   * named none, and absent for an agent whose passing faults its
+   * backend does not repair (#4529). */
+  faultOver?: Omit<RecoveryFaultOver, "agentId"> | null;
+  /** How long this window has watched the Host's current sign-out or failed
+   * turn, or since when it knows the agent was told to go on after it; absent
+   * when it has only just seen it. */
+  episodeAgeMs?: number;
   /** When the agent's backend recovery continues it by itself after its usage
    * limit resets, while it waits for that. */
   continuesAtMs?: number;
+  /** The terminal usage-limit episode its backend reported for this agent
+   * while nothing continues it by itself (#4592), used when the Host itself
+   * omitted `turnFailure`. */
+  limitReached?: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId">;
 }
 
 /** While automatic account recovery waits for a usage limit's reset, an
- * error reads as waiting rather than as a failure needing the person. */
+ * error or limit reads as waiting rather than as needing the person. */
 export function recoveryAdjustedDisplayState(
   state: AgentDisplayState,
   continuesAtMs: number | undefined,
 ): AgentDisplayState {
-  return state === "error" && continuesAtMs !== undefined ? "waiting" : state;
+  return isFailedDisplayState(state) && continuesAtMs !== undefined
+    ? "waiting"
+    : state;
 }
 
 /** The mark of an agent that its backend put to rest (#3928): that of any idle
@@ -158,15 +190,24 @@ export function restingMarkState(
   return restingSinceMs !== undefined && (state === "exited" || state === "unknown") ? "waiting" : state;
 }
 
+/** A resting agent whose last turn failed: `"limit"` when its account's usage
+ * or rate limit stopped it, `true` for any other or unnamed failure. Both are
+ * truthy so callers that only check whether it rests after a failure keep
+ * working without a second map. */
+export type RestingAfterFailure = true | "limit";
+
 /** The state that a mark, a list or a count shows for an ended session whose
- * agent rests after a failed turn (#3928): that failure, as before the rest.
- * What reads whether a session runs, or tells of a change, reads the session's
- * own state. */
+ * agent rests after a failed turn (#3928): that failure, or `"limit"` when a
+ * usage/rate limit stopped it, as before the rest. What reads whether a
+ * session runs, or tells of a change, reads the session's own state. */
 export function shownAgentState(
   state: AgentDisplayState,
-  restsAfterFailure: boolean | undefined,
+  restsAfterFailure: boolean | "limit" | undefined,
 ): AgentDisplayState {
-  return restsAfterFailure && (state === "exited" || state === "unknown") ? "error" : state;
+  if (!restsAfterFailure || (state !== "exited" && state !== "unknown")) {
+    return state;
+  }
+  return restsAfterFailure === "limit" ? "limit" : "error";
 }
 
 /** How long a sign-out recovery lists, but has not taken, still reads as
@@ -188,7 +229,7 @@ export const SIGN_OUT_RECOVERY_GRACE_MS = 45_000;
 export function signOutRecovery({
   hmux,
   signedOutSwitch: move,
-  signOutAgeMs = 0,
+  episodeAgeMs = 0,
 }: AgentTierInputs): "moving" | "promised" | undefined {
   if (
     hmux?.lifecycle !== "running" ||
@@ -201,7 +242,45 @@ export function signOutRecovery({
     return undefined;
   }
   if (hmux.attentionId === move.movingAttentionId) return "moving";
-  return signOutAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
+  return episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS ? "promised" : undefined;
+}
+
+/** How long an agent that was told to go on is held for its turn to start: the
+ * minute its backend gives it and the time until its list is read again. The
+ * window counts it too, since the backend may go away meanwhile. */
+const TURN_START_GRACE_MS = 75_000;
+
+/** What its backend said of the error the agent shows. */
+export function faultOutcome({ hmux, faultOver }: AgentTierInputs): RecoveryFaultOver["outcome"] | undefined {
+  return faultOver && faultOver.terminalEpoch === hmux?.terminalEpoch && faultOver.attentionId === hmux?.attentionId
+    ? faultOver.outcome
+    : undefined;
+}
+
+/** Whether the person left the agent stopped at the error it shows, so that
+ * error calls nobody. */
+export function faultLeft(input: AgentTierInputs): boolean {
+  return input.hmux?.attention === "error" && faultOutcome(input) === "left";
+}
+
+/** Whether a failed turn waits for what the backend says of it: a fault that
+ * passes goes on by itself (#4529), and only the provider's own records tell
+ * it from an error that lasts. Until the backend said which, for the time a
+ * sign-out gets too, the agent reads as waiting and nobody is called; so it
+ * does from when it was told to go on until its turn starts. */
+export function faultHeld(input: AgentTierInputs): boolean {
+  const { hmux, faultOver, episodeAgeMs = 0 } = input;
+  if (
+    hmux?.lifecycle !== "running" ||
+    hmux.attention !== "error" ||
+    hmux.turnFailure !== "provider_error" ||
+    faultOver === undefined
+  ) {
+    return false;
+  }
+  const outcome = faultOutcome(input);
+  if (outcome === "went_on") return episodeAgeMs < TURN_START_GRACE_MS;
+  return outcome === undefined && episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS;
 }
 
 /** 스토어 원료 → 표시 상태 해석의 단일 어댑터. The attention watcher resolves
@@ -225,12 +304,17 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
     // Recovery is about to start the conversation again on another account:
     // it reads as starting, and nobody is called for it. Once recovery cannot
     // move it, the sign-out is a wait for a person.
-    return signOutRecovery(input)
-      ? "connecting"
-      : recoveryAdjustedDisplayState(
-          hostActivityDisplayState(hmux),
-          input.continuesAtMs,
-        );
+    if (signOutRecovery(input)) return "connecting";
+    const base = hostActivityDisplayState(hmux);
+    const state =
+      base === "error" &&
+      hmux.turnFailure === undefined &&
+      matchedLimitReached(hmux, input.limitReached)
+        ? "limit"
+        : base;
+    return faultHeld(input)
+      ? "waiting"
+      : recoveryAdjustedDisplayState(state, input.continuesAtMs);
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =

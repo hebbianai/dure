@@ -1,3 +1,8 @@
+import type { RestingAfterFailure } from "@/lib/agents/agentStateModel";
+import {
+	parseTurnFailureReason,
+	stoppedAtLimit,
+} from "@/lib/agents/chat/turnFailureReason";
 import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
 import {
 	createDureBackendRequester,
@@ -17,8 +22,9 @@ function predatesRestingList(error: unknown): boolean {
 export interface RestingAgents {
 	/** Since when, in Unix ms. */
 	readonly since: Readonly<Record<string, number>>;
-	/** Those whose last turn failed: resting doesn't settle that. */
-	readonly afterFailure: Readonly<Record<string, true>>;
+	/** Those whose last turn failed: resting doesn't settle that. `"limit"`
+	 * when the backend recorded a usage/rate limit reason, `true` otherwise. */
+	readonly afterFailure: Readonly<Record<string, RestingAfterFailure>>;
 }
 
 /** Since when each Agent of this backend rests: stopped while it was
@@ -52,12 +58,18 @@ export async function readRestingAgents(
 	if (!answer) return undefined;
 	const { result } = answer;
 	const since: Record<string, number> = {};
-	const afterFailure: Record<string, true> = {};
+	const afterFailure: Record<string, RestingAfterFailure> = {};
 	for (const raw of Array.isArray(result.agents) ? result.agents : []) {
 		const entry = asRecord(raw);
 		if (typeof entry?.agentId === "string" && nonNegativeInteger(entry.restingSinceMs) && entry.startedBySchedule !== true) {
 			since[entry.agentId] = entry.restingSinceMs;
-			if (asRecord(entry.lastTurnFailed)) afterFailure[entry.agentId] = true;
+			const failed = asRecord(entry.lastTurnFailed);
+			if (failed) {
+				const reason = parseTurnFailureReason(
+					typeof failed.reason === "string" ? failed.reason : undefined,
+				);
+				afterFailure[entry.agentId] = stoppedAtLimit(reason) ? "limit" : true;
+			}
 		}
 	}
 	return { since, afterFailure };

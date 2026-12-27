@@ -23,7 +23,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { validateControlPlaneBundleIdentity } from "./control-plane-contract.mjs";
-import { buildSequence, executableBits, parseMetadata } from "./dure-cli-channel-launcher.mjs";
+import { buildSequence, executableBits, INSTALL_SIGNATURE, parseMetadata } from "./dure-cli-channel-launcher.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { validateOrchestrationPayloadIdentity } from "./orchestration-integration.mjs";
 import {
@@ -305,6 +305,29 @@ function commandUsesLauncher(commandPath, launcherPath) {
   }
 }
 
+// The same build can arrive first in an unsigned desktop bundle, then in
+// a signed backend archive. Refresh only the detached signature, and only
+// for the exact same manifest. An unsigned bundle leaves a signature intact.
+function refreshInstallSignature(source, installed, installRoot) {
+  if (source === installed) return;
+  const from = join(source, INSTALL_SIGNATURE);
+  const stat = lstatSync(from, { throwIfNoEntry: false });
+  if (!stat?.isFile() || executableBits(stat.mode) || stat.size > 4096) return;
+  if (!readFileSync(join(source, "install.json")).equals(readFileSync(join(installed, "install.json")))) return;
+  const target = join(installed, INSTALL_SIGNATURE);
+  const current = lstatSync(target, { throwIfNoEntry: false });
+  if (current?.isFile() && current.size === stat.size && readFileSync(target).equals(readFileSync(from))) return;
+  const scratch = mkdtempSync(join(installRoot, ".install-"));
+  try {
+    const staged = join(scratch, INSTALL_SIGNATURE);
+    copyFileSync(from, staged, constants.COPYFILE_EXCL);
+    chmodSync(staged, 0o644);
+    renameSync(staged, target);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 function installLauncher(prepared, canonicalInstallRoot) {
   const launcherDirectory = join(canonicalInstallRoot, "launcher");
   mkdirSync(launcherDirectory, { recursive: true });
@@ -409,6 +432,7 @@ export function promoteDureCli({
           commandUsesLauncher(join(canonicalInstallRoot, "bin", COMMAND), launcher) &&
           readFileSync(launcher).equals(readFileSync(sourceLauncher))
         ) {
+          refreshInstallSignature(prepared.source, installed.source, canonicalInstallRoot);
           return {
             schemaVersion: 1,
             status: "current",
@@ -443,6 +467,7 @@ export function promoteDureCli({
       }
       // One installed before its modes were settled is repaired in place.
       settleInstalledModes(versionDirectory);
+      refreshInstallSignature(prepared.source, installed.source, canonicalInstallRoot);
     } else {
       temporaryRoot = mkdtempSync(join(canonicalInstallRoot, ".install-"));
       const stagedVersion = join(temporaryRoot, prepared.metadata.buildId);

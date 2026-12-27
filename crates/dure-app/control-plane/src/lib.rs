@@ -81,6 +81,7 @@ mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
 mod browser_service;
+mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
@@ -4504,6 +4505,7 @@ async fn dispatch_authorized(
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
         | "agent_recovery.waits"
+        | provider_recovery_api::FAULT_SETTLE_OPERATION
         | provider_recovery_api::PIN_GET_OPERATION
         | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
@@ -4682,6 +4684,9 @@ async fn dispatch_authorized(
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
+        agent_start::CHOOSE_PLACE => {
+            boxed_operation(|| agent_start::choose_place(state, &request.body)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4734,7 +4739,17 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
             boxed_operation(|| {
-                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+                let follows = request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name == pull_requests::follow::CAPABILITY);
+                agent_spawn_api::list(
+                    &state.store,
+                    state.pull_requests.observations(),
+                    follows,
+                    body,
+                )
             })
             .await
             .map_err(Into::into)
@@ -4859,6 +4874,8 @@ async fn dispatch_authorized(
         | agent_compaction::OPERATION
         | agent_compaction::handover::OPERATION
         | agent_turn_model::OPERATION
+        | pull_requests::follow::GET
+        | pull_requests::follow::SET
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"

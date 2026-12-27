@@ -644,3 +644,50 @@ async fn handover_survives_each_queue_boundary_and_preserves_later_input() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_move_to_a_terminal_withdraws_only_the_check_input_still_queued() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("check-move.sqlite")).await;
+    let binding = interaction_binding();
+    for head in ["first", "second"] {
+        let mut input = queued_input(usize::from(head == "first"));
+        input.client_message_id = AgentClientMessageIdV1::new(format!("pr-checks-{head}")).unwrap();
+        store
+            .record_check_delivery(&binding.agent_id, "url", head, "waiting")
+            .await
+            .unwrap();
+        store
+            .queue_check_delivery("url", head, input.client_message_id.as_str())
+            .await
+            .unwrap();
+        store.enqueue_agent_turn(&input, None).await.unwrap();
+        if head == "first" {
+            store
+                .cancel_queued_agent_turn(&cancel(&input), 130)
+                .await
+                .unwrap();
+        }
+    }
+    let mut transaction = store.pool.begin().await.unwrap();
+    crate::agent_queue::cancel_pending_on(&mut transaction, &binding, 140)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    assert_eq!(
+        store
+            .check_delivery("url", "first")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("queued")
+    );
+    assert_eq!(
+        store
+            .check_delivery("url", "second")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("withdrawing")
+    );
+}

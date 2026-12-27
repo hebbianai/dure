@@ -23,7 +23,7 @@ mod native_scan;
 pub(crate) mod passing_fault;
 mod target_wait;
 
-pub(crate) use limit_episodes::LimitEpisodes;
+pub(crate) use limit_episodes::{AgentLimitReachedV1, LimitEpisodes};
 use limit_episodes::{LimitDecisionV1, ReachedRefreshV1};
 pub(crate) use native_scan::NativeFailures;
 #[cfg(test)]
@@ -330,6 +330,12 @@ fn stopped_result(
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     match reason {
         Some(AgentRecoveryStopV1::Exhausted) => Err("agent_recovery_accounts_exhausted"),
+        // A person's choice is no failure.
+        Some(AgentRecoveryStopV1::Failed { code })
+            if code == dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1 =>
+        {
+            Ok(AgentRecoveryHoldV1::Released)
+        }
         Some(AgentRecoveryStopV1::Failed { .. }) => Err("agent_recovery_failed"),
         Some(AgentRecoveryStopV1::Superseded) | None => Ok(AgentRecoveryHoldV1::Released),
     }
@@ -1132,10 +1138,22 @@ async fn advance_attempt(
             if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
-            if record.repairs_passing_fault() && !passing_fault::reaches_provider().await {
-                return Ok(AgentRecoveryHoldV1::WaitsUntil(
-                    observed_at_ms + passing_fault::UNREACHED_RECHECK_MS,
-                ));
+            if let AgentRecoveryAttemptV1::Native(native) = &record
+                && record.repairs_passing_fault()
+            {
+                let answered = passing_fault::reaches_provider().await;
+                let failure = &native.native_failure;
+                state.native_limits.note_fault(
+                    agent_id,
+                    &failure.terminal_epoch,
+                    &failure.attention_id,
+                    |fault| fault.unreached = !answered,
+                );
+                if !answered {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        observed_at_ms + passing_fault::UNREACHED_RECHECK_MS,
+                    ));
+                }
             }
             break operation_id;
         }
@@ -2036,6 +2054,15 @@ async fn continue_native(
     };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {
+            if attempt.repairs_passing_fault() {
+                let failure = &record.native_failure;
+                state.native_limits.note_fault(
+                    &record.agent_id,
+                    &failure.terminal_epoch,
+                    &failure.attention_id,
+                    |fault| fault.went_on_at_ms = now_ms().ok(),
+                );
+            }
             state
                 .store
                 .settle_native_agent_recovery_continuation(&record.attempt_id, Some(&evidence))

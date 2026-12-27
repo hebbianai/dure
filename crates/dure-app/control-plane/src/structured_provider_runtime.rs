@@ -310,6 +310,16 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Only the runtime that can verify the login and list its models
+    /// on the same connection returns a catalog.
+    fn login_catalog<'a>(
+        &'a self,
+        _provider: &'a ProviderIdV1,
+        _profile: &'a AgentExecutionProfileV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Vec<serde_json::Value>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
         Box::pin(async {
             Err(StructuredProviderRuntimeErrorV1::new(

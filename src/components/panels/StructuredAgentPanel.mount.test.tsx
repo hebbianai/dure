@@ -42,6 +42,7 @@ import { workspacePerformance } from "@/lib/workspace/performance/workspacePerfo
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { codexLogin } from "@/test/loginUsageFixture";
 import type { Project, SshHostConfig } from "@/types";
@@ -56,7 +57,7 @@ const mocks = vi.hoisted(() => ({
 	project: undefined as Project | undefined,
 	accounts: [] as Array<{
 		id: string;
-		provider: "codex" | "claude";
+		provider: "codex" | "claude" | "antigravity";
 		name: string;
 		dir: string;
 	}>,
@@ -67,6 +68,7 @@ const mocks = vi.hoisted(() => ({
 	usageRecent: vi.fn(),
 	autoSwitch: true,
 	launchFreshConversation: vi.fn(async () => ({})),
+	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	openAgentSessionWindow: vi.fn(async () => {}),
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
@@ -140,6 +142,18 @@ vi.mock("@/lib/ipc", () => ({
 	listConversations: mocks.listConversations,
 	sshListConversations: mocks.sshListConversations,
 	usageRecent: mocks.usageRecent,
+}));
+vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.tell }));
+vi.mock("@/lib/ipc/providerCatalog", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/providerCatalog")>()),
+	readProviderCatalog: async () => ({
+		models: ["Claude Opus 5.5", "Gemini 4 Neon"].map((displayName) => ({
+			value: displayName.toLowerCase().split(" ").join("-"),
+			displayName,
+			supportsEffort: true,
+			supportedEffortLevels: ["high"],
+		})),
+	}),
 }));
 vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
 	launchManagedConversationTargetInSibling: mocks.launchFreshConversation,
@@ -912,6 +926,76 @@ describe("StructuredAgentPanel mount", () => {
 		await expect(run({ kind: "new_conversation" })).rejects.toThrow(
 			"no sibling",
 		);
+	});
+
+	it("goes on with a model that has room from the agent's own Chat, as Work's card does (#4621)", async () => {
+		const at = Date.now();
+		const window = (group: string, usedPercent: number) => ({
+			group,
+			window: "5h",
+			usedPercent,
+			resetsAtMs: at + 3_600_000,
+			capturedAtMs: at,
+		});
+		mocks.accounts = [
+			{ id: "acc-agy", provider: "antigravity", name: "Team", dir: "/accounts/antigravity-team" },
+		];
+		useStore.setState({ accounts: mocks.accounts as never });
+		mocks.usageRecent.mockResolvedValue({
+			antigravityLogins: [
+				{
+					credentialId: "acc-agy",
+					usage: {
+						capturedAtMs: at,
+						source: "check",
+						fiveHour: null,
+						weekly: null,
+						modelWeekly: [],
+						quotaGroups: [],
+						groupWindows: [window("Claude and GPT models", 100), window("Gemini Models", 2)],
+					},
+				},
+			],
+		});
+		mocks.chatHook.mockReturnValue({
+			...mocks.chatHook(),
+			page: {
+				...chatComposerSessionFixture("antigravity").page,
+				latestFailure: { itemId: "failed-agy", createdAtMs: at, reason: "usage_limit", userInput: "Review" },
+			},
+		});
+		mocks.tell.mockReset().mockResolvedValue({ taken: true });
+		const switchSelection = vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+			async () => ({ outcome: "applied" }),
+		);
+		const grouped = { ...agent, provider: "antigravity" as const, credentialId: "acc-agy" };
+		const pane = (switching: boolean) => (
+			<StructuredAgentPanel
+				agent={grouped}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={{ ...launchSelection, model: "claude-opus-5.5", switching, switchSelection }}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>
+		);
+		const { rerender } = render(pane(false));
+		const offered = () => mocks.published?.surface.presentation.recovery?.goOnWithModel;
+		await waitFor(() => expect(offered()).toEqual({ name: "Gemini 4 Neon", moving: false }));
+		// While the agent's runtime changes the press waits, and a second does nothing.
+		rerender(pane(true));
+		expect(offered()).toEqual({ name: "Gemini 4 Neon", moving: true });
+		await expect(
+			mocks.published!.surface.run({ kind: "recovery_go_on_with_model" }),
+		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+		rerender(pane(false));
+		const recovery = mocks.chatProps?.recovery as { goOnWithModel?: { run(): void } };
+		await act(async () => recovery.goOnWithModel?.run());
+		expect(switchSelection).toHaveBeenCalledOnce();
+		expect(mocks.tell).toHaveBeenCalledOnce();
+		// It was told: Work's card and this Chat offer no second press.
+		expect(offered()).toBeUndefined();
 	});
 
 	it("gives the composer's /clear the history menu's fresh sibling launch", async () => {

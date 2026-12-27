@@ -23,7 +23,7 @@ import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
 import { limitMoveSuggestion } from "@/lib/ipc/limitMoveSuggestion";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
-import { shareQuota } from "@/lib/usage/quotaGroup";
+import { quotaGroupForModel, shareQuota } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -51,6 +51,14 @@ const failureLogins = new Map<
 		readonly model: string | null | undefined;
 	}
 >();
+
+/** The limit of `login` reported at `at` was the one of `model`, not the
+ * whole account's. Another agent's stop may have been noted there since. */
+function keepToModel(login: string, model: string, at: number): void {
+	const times = reportedLimits.get(login) ?? new Map<string | null, number>();
+	if (times.get(null) === at) times.delete(null);
+	reportedLimits.set(login, times.set(model, Math.max(at, times.get(model) ?? 0)));
+}
 
 /** When the provider last reported a limit of `login` that also stops
  * `model`: any, or one its quota shares (#1925). */
@@ -187,10 +195,10 @@ export function useUsageLimitDecision({
 			if (login) {
 				const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
 				// The cause can be read after its failure: what then counted as the
-				// whole account's limit was this model's.
+				// whole account's limit was this model's. The agent may go on with
+				// another model since, which this stop says nothing of.
 				const at = failureCreatedAtMs / 1000;
-				if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
-					reportedLimits.get(login)?.delete(null);
+				if (ofThisModel && limited) keepToModel(login, limited, at);
 				failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
 				if (limited !== undefined) {
 					const times = reportedLimits.get(login) ?? new Map<string | null, number>();
@@ -219,7 +227,18 @@ export function useUsageLimitDecision({
 					model,
 				);
 				// An account not read yet has the groups its provider's others name.
-				const groups = [...new Set(read.flatMap((account) => account.quotaGroups ?? []))];
+				const groups = [...new Set(read.flatMap((account) => account.groups?.names ?? []))];
+				// A login with limits per group has no other (#4621).
+				const stop = failureLogins.get(agentId);
+				if (
+					stop?.model === null &&
+					stop.failureAtMs === failureCreatedAtMs &&
+					model &&
+					quotaGroupForModel(model, groups) !== null
+				) {
+					keepToModel(stop.login, model, stop.failureAtMs / 1000);
+					failureLogins.set(agentId, { ...stop, model });
+				}
 				const observations = read.map((observation) => {
 					const reportedAt = reportedLimitAt(
 						`${provider}:${observation.credentialId}`,

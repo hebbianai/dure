@@ -2242,6 +2242,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
     crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
     crate::pull_request_events::CREATE_URL_KIND_INDEX,
+    crate::pull_request_events::CREATE_FOLLOWERS,
+    crate::pull_request_events::CREATE_DELIVERIES,
+    crate::pull_request_events::CREATE_DELIVERY_INDEX,
+    crate::pull_request_events::CREATE_QUEUED_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4203,8 +4207,25 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     metadata.migration,
                     107,
                     108,
-                    &[crate::agent_queue::context::CREATE],
+                    &[
+                        crate::pull_request_events::CREATE_FOLLOWERS,
+                        crate::pull_request_events::CREATE_DELIVERIES,
+                        crate::pull_request_events::CREATE_DELIVERY_INDEX,
+                        crate::pull_request_events::CREATE_QUEUED_INDEX,
+                    ],
                     "migrate_v107_to_v108",
+                )
+                .await?;
+            }
+            108 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    108,
+                    109,
+                    &[crate::agent_queue::context::CREATE],
+                    "migrate_v108_to_v109",
                 )
                 .await?;
             }

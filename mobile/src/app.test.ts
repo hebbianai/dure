@@ -5884,6 +5884,54 @@ describe("페어링한 컴퓨터", () => {
     }
   }, 20_000);
 
+  it("says in an agent's open chat when the limit that stopped it resets, and keeps the keyboard in the box (#4588)", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    let presentation: object = { displayState: "working" };
+    let failed = false;
+    const probe = vi.spyOn(ipc, "hubOpen").mockImplementation(async (id) => ({
+      ...hubProbe(), id, boxes: [], sessions: [{
+        ...remoteSession(), session_id: "wiring", session_name: "wiring", box_id: "this-laptop", box_label: "Laptop", provider_id: "claude",
+        session_class: "chat_owned", lifecycle: "ready", ready: true, agent_chat: true, chat_watch: true,
+        presentation: { kind: "agent", agentId: "wiring", ...presentation },
+      }],
+    }) as never);
+    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({ outcome: "timeline", timeline: { provider_id: "claude",
+      items: failed ? [{ kind: "status", state: "turn_failed", reason: "usage_limit", sequence: 7 }] : [], older: null, history_complete: true,
+      latest: 7, turn: failed ? null : { turn_id: "turn" }, live_text: null, pending: [], queued: [], latest_failure: failed ? { sequence: 7 } : null } }) as never);
+    let changed = () => {};
+    const watch = vi.spyOn(ipc, "hubAgentChatWatch").mockImplementation(async (_hub, _target, onNotice) => {
+      changed = () => onNotice("changed");
+      return () => {};
+    });
+    try {
+      const root = await launch();
+      await vi.waitFor(() => expect(root.querySelector(".work-row__open")?.textContent).toContain("wiring"));
+      pick(root, ".work-row__open").click();
+      await vi.waitFor(() => expect(watch).toHaveBeenCalled());
+      const input = root.querySelector<HTMLTextAreaElement>(".agent-chat .chat__input")!;
+      input.focus();
+      const row = () => root.querySelector(".agent-chat__failure")?.textContent;
+
+      failed = true;
+      presentation = { displayState: "error" };
+      changed();
+      await vi.waitFor(() => expect(row()).toBe(t("agents.chat.turnFailure.usageLimit")));
+      const limitResetsAtMs = Date.now() + 3_600_000;
+      presentation = { displayState: "error", limitResetsAtMs };
+      await vi.waitFor(() => expect(row()).toContain(t("agents.chat.turnFailure.resets", { time: "" }).trim()), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+
+      // It moved to another account: the failure stays its last turn.
+      presentation = { displayState: "error" };
+      await vi.waitFor(() => expect(row()).toBe(t("agents.chat.turnFailure.usageLimit")), { timeout: 6_000 });
+      expect(document.activeElement).toBe(input);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [probe, read, watch]) mock.mockRestore();
+    }
+  }, 20_000);
+
   describe("a message the terminal has not taken (#4125)", () => {
     afterEach(() => vi.restoreAllMocks());
 

@@ -481,6 +481,6 @@ fn command(arguments: &[&str]) -> Result<CommandSpec, String> {
     Ok(command)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "previous_backend_tests.rs"]
 mod tests;

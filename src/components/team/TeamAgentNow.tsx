@@ -9,9 +9,10 @@ import { ChatTurnFailureActions, TurnFailureDetailLine } from "@/components/agen
 import { FailedTurnBox } from "@/components/agents/chat/FailedTurnBox";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
+import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
+import { NowLine } from "@/components/team/NowLine";
 import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
@@ -28,7 +29,10 @@ import { useWorkResume } from "@/components/work/useWorkResume";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { resolveText, t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
@@ -62,8 +66,6 @@ function Quote({ message, emphasis = false }: { message: string | undefined; emp
 	) : null;
 }
 
-const LINE = "flex min-w-0 items-baseline gap-2 text-[0.85em] text-muted-foreground";
-
 const Dot = () => (
 	<span aria-hidden="true" className="shrink-0">
 		·
@@ -78,25 +80,28 @@ export function FailedTurnBar({
 	failure,
 	stop = {},
 	reported,
+	atLimit,
 	children,
 }: {
 	failure?: TurnFailurePresentation;
 	stop?: AgentStop;
 	reported?: string;
+	/** The turn stopped at a usage or rate limit, even without a loaded `failure`. */
+	atLimit?: boolean;
 	/** What came of the last way on, under the reason. */
 	children?: ReactNode;
 }) {
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
-	const { text, atMs, recoveries } = failure
-		? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs, recoveries: failure.recoveries }
-		: stopWords(stop);
+	const { text, atMs, atLimit: fromStop, recoveries } = failure
+		? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs, atLimit: failure.atLimit, recoveries: failure.recoveries }
+		: stopWords(stop, undefined, atLimit);
 	const detail = failure?.detail && resolveText(failure.detail);
 	// The sentence of a fault that may pass says it all; the provider's code
 	// for it is there on hover.
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
-		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={failure?.atLimit}>
+		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit || fromStop}>
 			<Quote message={reported} emphasis />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 			{children}
@@ -127,7 +132,9 @@ export function AgentWaitBar({ display, reported, stop, onAct }: {
 	onAct?: () => void;
 }) {
 	const openWork = useContext(OpenAgentWork);
-	if (display === "error") return <FailedTurnBar reported={reported} stop={stop} />;
+	if (isFailedDisplayState(display)) {
+		return <FailedTurnBar reported={reported} stop={stop} atLimit={display === "limit"} />;
+	}
 	const run = onAct ?? (openWork && isWorkAttentionState(display) ? () => openWork(display) : undefined);
 	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
@@ -197,25 +204,6 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 	);
 }
 
-/** That the agent goes on by itself, and when: no one needs to act (#4550). */
-export function AgentContinuesLine({ atMs }: { atMs: number }) {
-	return <NowLine>{agentRecoveryText({ continuesAtMs: atMs })}</NowLine>;
-}
-
-/** The line's place, level with the words of the message above it. */
-function NowLine({ children }: { children: ReactNode }) {
-	return (
-		// No live region: its time changes as the turn goes.
-		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
-			<div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5">
-				<div className="col-start-2 min-w-0">
-					<div className={LINE}>{children}</div>
-				</div>
-			</div>
-		</div>
-	);
-}
-
 export function TeamAgentNow({
 	listed,
 	sideOpen = false,
@@ -258,7 +246,7 @@ export function TeamAgentNow({
 	if (now === undefined) return null;
 	if (signedOut && app) return <SignedOutBar agent={app} />;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
-	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} />;
+	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} />;
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
@@ -266,7 +254,9 @@ export function TeamAgentNow({
 		<span className="shrink-0">
 			{now.restsAfterFailure && !crashed && (
 				<>
-					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					<span className={now.restsAfterFailure === "limit" ? "text-status-warn" : "text-status-error"}>
+						{t(now.restsAfterFailure === "limit" ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")}
+					</span>
 					{" · "}
 				</>
 			)}
